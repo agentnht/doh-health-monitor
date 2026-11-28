@@ -251,7 +251,6 @@ func TestEndpointIPUnavailableSelectionReturnsSERVFAIL(t *testing.T) {
 	})
 }
 
-
 func TestActiveDoHForwardsClientQueryThroughSelectedSystemDNS(t *testing.T) {
 	query := makeDNSQuery("example.test", 1)
 	called := false
