@@ -297,13 +297,12 @@ func TestParseDoHProvidersKeepsIDWhenEndpointHostnameChanges(t *testing.T) {
 	}
 }
 
-
 func TestParseDoHProvidersRejectsDuplicateIDsAndInvalidEndpoints(t *testing.T) {
 	cases := [][]byte{
-		[]byte("dagami;https://one.example/dns-query\\ndagami;https://two.example/dns-query\\n"),
-		[]byte("system-dns;\\n"),
-		[]byte("bad id;https://resolver.example/dns-query\\n"),
-		[]byte("dagami;http://resolver.example/dns-query\\n"),
+		[]byte("dagami;https://one.example/dns-query\ndagami;https://two.example/dns-query\n"),
+		[]byte("system-dns;\n"),
+		[]byte("bad id;https://resolver.example/dns-query\n"),
+		[]byte("dagami;http://resolver.example/dns-query\n"),
 	}
 	for _, input := range cases {
 		if _, err := parseDoHProviders(input); err == nil {

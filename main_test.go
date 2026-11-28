@@ -184,7 +184,6 @@ func TestDefaultConfigValid(t *testing.T) {
 	}
 }
 
-
 func TestDefaultConfigContainsOnlyDoHUpstreamsAndExpectedChecks(t *testing.T) {
 	cfg := defaultConfig()
 	wantIDs := []string{"geohide-eu", "dagami", "comss-one", "bezmezhau", "zapret", "pereval"}
