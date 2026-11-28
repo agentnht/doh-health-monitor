@@ -1,11 +1,9 @@
 package main
 
 import (
-	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
-	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -14,154 +12,12 @@ import (
 	"lucx-doh-health-monitor/internal/activedoh"
 )
 
-const (
-	smartDNSProbeTimeout  = 10 * time.Second
-	smartDNSMaxCandidates = 8
-	smartDNSProbeWorkers  = 16
-)
-
-type smartDNSProbeJob struct {
-	ip       string
-	check    Check
-	required bool
-}
-
 type smartDNSProbeResult struct {
 	ip             string
 	latency        time.Duration
 	optionalScore  int
 	successful     int
 	requiredFailed bool
-}
-
-// smartDNSSelectResponse validates every answer IP against the editable checks
-// from tst-domen.txt. Each check pins the candidate IP while retaining that
-// check's hostname as TLS SNI and HTTP Host. Probes use the VPS default route.
-func (r *Runtime) smartDNSSelectResponse(query, response []byte) []byte {
-	if len(response) < 12 || dnsRCode(response) != 0 || dnsTruncated(response) {
-		return response
-	}
-	flags := binary.BigEndian.Uint16(response[2:4])
-	// Rewriting an authenticated DNS answer would invalidate DNSSEC. Leave
-	// signed/DO responses untouched rather than returning misleading AD data.
-	if flags&0x0020 != 0 || dnsQueryDO(query) {
-		return response
-	}
-	_, qtype, _, err := parseQuestion(query)
-	if err != nil || (qtype != 1 && qtype != 28) {
-		return response
-	}
-	ips, err := parseActiveDoHAddressRecords(response, qtype)
-	if err != nil || len(ips) == 0 {
-		return response
-	}
-	if len(ips) > smartDNSMaxCandidates {
-		ips = ips[:smartDNSMaxCandidates]
-	}
-	snapshot := r.currentSnapshot()
-	checks := smartDNSConfiguredChecks(snapshot)
-	if len(checks) == 0 {
-		logLine("WARN", "SMARTDNS no checks configured in tst-domen.txt; preserving DoH response")
-		return response
-	}
-
-	candidates := make([]string, 0, len(ips))
-	for _, ip := range ips {
-		if isPublicDoHIP(net.ParseIP(ip)) {
-			candidates = append(candidates, ip)
-		}
-	}
-	if len(candidates) == 0 {
-		return response
-	}
-
-	probeCtx, cancel := context.WithTimeout(context.Background(), smartDNSProbeTimeout)
-	defer cancel()
-	jobCount := len(candidates) * len(checks)
-	jobs := make(chan smartDNSProbeJob)
-	results := make(chan smartDNSProbeResult, jobCount)
-	workers := smartDNSProbeWorkers
-	if workers > jobCount {
-		workers = jobCount
-	}
-	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for job := range jobs {
-				started := time.Now()
-				checkCtx, checkCancel := context.WithTimeout(probeCtx, activeDoHProbeTimeout)
-				ok := smartDNSProbeConfiguredDomain(checkCtx, job.check, job.ip)
-				checkCancel()
-				var latency time.Duration
-				if ok {
-					latency = time.Since(started)
-				}
-				results <- smartDNSProbeResult{
-					ip: job.ip, latency: latency,
-					optionalScore: boolScore(ok && !job.required), successful: boolScore(ok),
-					requiredFailed: job.required && !ok,
-				}
-			}
-		}()
-	}
-
-sendJobs:
-	for _, ip := range candidates {
-		for _, check := range checks {
-			select {
-			case jobs <- smartDNSProbeJob{ip: ip, check: check, required: check.Required}:
-			case <-probeCtx.Done():
-				break sendJobs
-			}
-		}
-	}
-	close(jobs)
-	wg.Wait()
-	close(results)
-	if probeCtx.Err() != nil {
-		logLine("DEBUG", "SMARTDNS checks timed out; preserving original DoH response")
-		return response
-	}
-
-	byIP := make(map[string]*smartDNSProbeResult, len(candidates))
-	for _, ip := range candidates {
-		byIP[ip] = &smartDNSProbeResult{ip: ip}
-	}
-	for result := range results {
-		current := byIP[result.ip]
-		if current == nil {
-			continue
-		}
-		current.optionalScore += result.optionalScore
-		current.successful += result.successful
-		current.latency += result.latency
-		current.requiredFailed = current.requiredFailed || result.requiredFailed
-	}
-	best := smartDNSBestCandidate(byIP)
-	if best == nil {
-		logLine("DEBUG", "SMARTDNS no IP passed configured checks; preserving DoH response")
-		return response
-	}
-
-	// Required checks are hard gates; optional checks contribute score.
-	bestLatency := best.latency / time.Duration(best.successful)
-	rewritten, err := smartDNSKeepAddress(response, qtype, best.ip)
-	if err != nil {
-		logLine("WARN", "SMARTDNS could not rewrite DNS answer for selected IP: %v", err)
-		return response
-	}
-	logLine("DEBUG", "SMARTDNS selected %s after configured checks optional_successes=%d latency=%s",
-		best.ip, best.optionalScore, bestLatency.Round(time.Millisecond))
-	return rewritten
-}
-
-func boolScore(ok bool) int {
-	if ok {
-		return 1
-	}
-	return 0
 }
 
 func smartDNSConfiguredChecks(snapshot *Snapshot) []Check {
@@ -187,42 +43,6 @@ func smartDNSConfiguredChecks(snapshot *Snapshot) []Check {
 		}
 	}
 	return checks
-}
-
-func smartDNSProbeConfiguredDomain(ctx context.Context, check Check, ip string) bool {
-	domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(check.Domain)), ".")
-	if domain == "" || !isPublicDoHIP(net.ParseIP(ip)) {
-		return false
-	}
-	targetURL := strings.TrimSpace(check.HTTPURL)
-	if targetURL == "" {
-		targetURL = (&url.URL{Scheme: "https", Host: domain, Path: "/"}).String()
-	}
-	parsed, err := url.Parse(targetURL)
-	if err != nil || !validActiveDoHProbeURL(parsed, domain) {
-		return false
-	}
-	status, body, err := probeActiveDoHIP(ctx, targetURL, domain, ip)
-	if err != nil {
-		return false
-	}
-	accepted := len(check.ExpectedStatus) == 0 && status >= 200 && status < 400
-	for _, expected := range check.ExpectedStatus {
-		if status == expected {
-			accepted = true
-			break
-		}
-	}
-	if strings.EqualFold(domain, "gemini.google.com") {
-		accepted = status >= 200 && status < 400 && !geminiRegionBlocked(body)
-	}
-	if !accepted {
-		return false
-	}
-	if check.VerifyOIDC && verifyOIDCIssuer(body, targetURL) != nil {
-		return false
-	}
-	return true
 }
 
 func smartDNSBestCandidate(results map[string]*smartDNSProbeResult) *smartDNSProbeResult {
@@ -255,11 +75,6 @@ func smartDNSCandidateFaster(candidate, current *smartDNSProbeResult) bool {
 		return candidate.ip < current.ip
 	}
 	return candidateMean < currentMean
-}
-
-func dnsQueryDO(query []byte) bool {
-	opt := extractEDNSOPT(query)
-	return len(opt) >= 9 && binary.BigEndian.Uint16(opt[7:9])&0x8000 != 0
 }
 
 // smartDNSKeepAddress preserves the question, CNAME chain, authority and
