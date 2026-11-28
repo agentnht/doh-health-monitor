@@ -184,6 +184,71 @@ func TestDefaultConfigValid(t *testing.T) {
 	}
 }
 
+
+func TestDefaultConfigContainsOnlyDoHUpstreamsAndExpectedChecks(t *testing.T) {
+	cfg := defaultConfig()
+	wantIDs := []string{"geohide-eu", "dagami", "comss-one", "bezmezhau", "zapret", "pereval"}
+	gotIDs := make([]string, 0, len(cfg.Upstreams))
+	for _, upstream := range cfg.Upstreams {
+		gotIDs = append(gotIDs, upstream.ID)
+		if upstream.Type == "system" {
+			t.Fatalf("default config contains system upstream: %+v", upstream)
+		}
+	}
+	if !reflect.DeepEqual(gotIDs, wantIDs) {
+		t.Fatalf("default upstream IDs = %v, want %v", gotIDs, wantIDs)
+	}
+	if len(cfg.Groups) != 1 || cfg.Groups[0].ID != "google" {
+		t.Fatalf("default groups = %+v, want only Google", cfg.Groups)
+	}
+	if !reflect.DeepEqual(cfg.Groups[0].Upstreams, wantIDs) {
+		t.Fatalf("default Google upstreams = %v, want %v", cfg.Groups[0].Upstreams, wantIDs)
+	}
+	if len(cfg.Groups[0].Checks) != 9 {
+		t.Fatalf("Google checks = %d, want 9", len(cfg.Groups[0].Checks))
+	}
+	requiredChecks := map[string]string{
+		"gemini.google.com":  "https://gemini.google.com/",
+		"notebook.google.com": "https://notebook.google.com/",
+		"accounts.google.com": "https://accounts.google.com/.well-known/openid-configuration",
+	}
+	for domain, wantURL := range requiredChecks {
+		found := false
+		for _, check := range cfg.Groups[0].Checks {
+			if check.Domain == domain && check.HTTPURL == wantURL && check.Required {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing required HTTP check for %s at %s", domain, wantURL)
+		}
+	}
+}
+
+func TestNormalizeConfigDropsLegacySystemDNS(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Upstreams = append([]Upstream{{ID: "system-dns", Name: "legacy", Type: "system"}}, cfg.Upstreams...)
+	cfg.Groups[0].Upstreams = append([]string{"system-dns"}, cfg.Groups[0].Upstreams...)
+	normalized, err := normalizeConfigGroups(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, upstream := range normalized.Upstreams {
+		if upstream.ID == "system-dns" || upstream.Type == "system" {
+			t.Fatalf("legacy system DNS upstream survived normalization: %+v", upstream)
+		}
+	}
+	for _, id := range normalized.Groups[0].Upstreams {
+		if id == "system-dns" {
+			t.Fatal("legacy system DNS remained in the Google group")
+		}
+	}
+	if err := validateConfig(normalized); err != nil {
+		t.Fatalf("normalized DoH-only config does not validate: %v", err)
+	}
+}
+
 func TestCacheRejectsZeroEntryLimitWhenEnabled(t *testing.T) {
 	c := defaultConfig()
 	c.Cache.MaxEntries = 0

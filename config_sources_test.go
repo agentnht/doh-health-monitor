@@ -297,6 +297,21 @@ func TestParseDoHProvidersKeepsIDWhenEndpointHostnameChanges(t *testing.T) {
 	}
 }
 
+
+func TestParseDoHProvidersRejectsDuplicateIDsAndInvalidEndpoints(t *testing.T) {
+	cases := [][]byte{
+		[]byte("dagami;https://one.example/dns-query\\ndagami;https://two.example/dns-query\\n"),
+		[]byte("system-dns;\\n"),
+		[]byte("bad id;https://resolver.example/dns-query\\n"),
+		[]byte("dagami;http://resolver.example/dns-query\\n"),
+	}
+	for _, input := range cases {
+		if _, err := parseDoHProviders(input); err == nil {
+			t.Errorf("expected invalid DoH source to be rejected: %q", input)
+		}
+	}
+}
+
 func TestParseHealthChecksParsesEveryConfigurableField(t *testing.T) {
 	input := []byte("accounts.example.com;A,AAAA,TXT;1;https://accounts.example.com/.well-known/openid-configuration;200,302;1\n")
 	checks, err := parseHealthChecks(input)
