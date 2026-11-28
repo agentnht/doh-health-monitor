@@ -307,11 +307,18 @@ func TestRunActiveDoHSelectionCanChooseSystemDNS(t *testing.T) {
 		cfg:       Upstream{ID: "slower-doh", URL: "https://resolver.example.test/dns-query"},
 		bootstrap: &bootstrapResolver{host: "resolver.example.test", ips: []string{"1.1.1.1"}, refreshed: now, refreshFor: time.Hour},
 	}
+	checks := make([]Check, 0, len(activedoh.ControlDomains()))
+	for _, domain := range activedoh.ControlDomains() {
+		checks = append(checks, Check{Domain: domain})
+	}
 	snapshot := &Snapshot{
 		activeDoHGeneration: 19,
 		upstreams: map[string]*UpstreamRuntime{
 			systemDNSUpstreamID: system,
 			"slower-doh":        doh,
+		},
+		groups: map[string]Group{
+			"default": {Checks: checks},
 		},
 	}
 	runtime := &Runtime{activeDoHSelector: activedoh.NewSelector(activedoh.DefaultPolicy())}
