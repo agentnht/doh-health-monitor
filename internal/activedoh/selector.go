@@ -452,7 +452,7 @@ func scoreResults(results []ProbeResult) map[string]int {
 	for _, result := range results {
 		id := strings.TrimSpace(result.ServerID)
 		domain := normalizeHostname(result.Domain)
-		if id == "" || !isControlDomain(domain) {
+		if id == "" || domain == "" {
 			continue
 		}
 		byDomain := latest[id]
