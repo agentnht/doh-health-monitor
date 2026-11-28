@@ -5,6 +5,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"lucx-doh-health-monitor/internal/activedoh"
 )
 
 func smartDNSTestResponse(q []byte, ips ...string) []byte {
@@ -170,5 +172,25 @@ func TestSmartDNSActiveAddressKeepsAddressFamiliesSeparate(t *testing.T) {
 	}
 	if got := bestSmartDNSAddress(scores, false); got != "2606:4700:4700::1111" {
 		t.Fatalf("best IPv6=%q", got)
+	}
+}
+
+
+func TestSmartDNSActiveAddressStoresOnlyCurrentServerIP(t *testing.T) {
+	runtime := &Runtime{}
+	runtime.setSmartDNSActiveAddress([]activedoh.ProbeResult{
+		{ServerID: "selected", Domain: "one.example", Success: true, Addresses: []string{"1.1.1.1"}, AddressLatencies: []time.Duration{100 * time.Millisecond}},
+		{ServerID: "selected", Domain: "two.example", Success: true, Addresses: []string{"1.1.1.1", "1.1.1.2"}, AddressLatencies: []time.Duration{200 * time.Millisecond, 50 * time.Millisecond}},
+		{ServerID: "other", Domain: "three.example", Success: true, Addresses: []string{"9.9.9.9"}, AddressLatencies: []time.Duration{10 * time.Millisecond}},
+	}, "selected", 42)
+	active, ok := runtime.smartDNSActive.get(42)
+	if !ok {
+		t.Fatal("expected active server address")
+	}
+	if active.IPv4 != "1.1.1.1" {
+		t.Fatalf("active IPv4=%q, want most frequently successful selected-server IP 1.1.1.1", active.IPv4)
+	}
+	if _, ok := runtime.smartDNSActive.get(41); ok {
+		t.Fatal("old selector generation must not read current active IP")
 	}
 }
