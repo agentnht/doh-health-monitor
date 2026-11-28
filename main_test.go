@@ -207,7 +207,7 @@ func TestDefaultConfigContainsOnlyDoHUpstreamsAndExpectedChecks(t *testing.T) {
 		t.Fatalf("Google checks = %d, want 9", len(cfg.Groups[0].Checks))
 	}
 	requiredChecks := map[string]string{
-		"gemini.google.com":  "https://gemini.google.com/",
+		"gemini.google.com":   "https://gemini.google.com/",
 		"notebook.google.com": "https://notebook.google.com/",
 		"accounts.google.com": "https://accounts.google.com/.well-known/openid-configuration",
 	}
