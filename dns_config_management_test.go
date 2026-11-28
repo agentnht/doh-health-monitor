@@ -16,32 +16,52 @@ func TestSaveDNSModeConfigOnlyPersistsMode1AndCreatesBackup(t *testing.T) {
 	dir := newTestWebUIData(t)
 	configPath := filepath.Join(dir, "config.json")
 	before, err := os.ReadFile(configPath)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	got, err := saveDNSModeConfig(dir, "endpoint_ip", nil)
-	if err != nil { t.Fatalf("save mode 1 config: %v", err) }
+	if err != nil {
+		t.Fatalf("save mode 1 config: %v", err)
+	}
 	if got.DNSMode != "endpoint_ip" || len(got.ResolverUpstreams) != 0 {
 		t.Fatalf("saved config = mode %q, legacy resolver count %d", got.DNSMode, len(got.ResolverUpstreams))
 	}
 	backup, err := os.ReadFile(configPath + ".bak")
-	if err != nil { t.Fatalf("read backup: %v", err) }
-	if !bytes.Equal(backup, before) { t.Fatal("backup does not contain exact pre-change config") }
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+	if !bytes.Equal(backup, before) {
+		t.Fatal("backup does not contain exact pre-change config")
+	}
 	info, err := os.Stat(configPath + ".bak")
-	if err != nil { t.Fatal(err) }
-	if info.Mode().Perm() != 0600 { t.Fatalf("backup permissions=%#o, want 0600", info.Mode().Perm()) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("backup permissions=%#o, want 0600", info.Mode().Perm())
+	}
 }
 
 func TestSaveDNSModeConfigRejectsRemovedResolverModeWithoutChangingConfig(t *testing.T) {
 	dir := newTestWebUIData(t)
 	configPath := filepath.Join(dir, "config.json")
 	before, err := os.ReadFile(configPath)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, err = saveDNSModeConfig(dir, "resolver", []ResolverUpstream{
 		{ID: "legacy", Type: "udp", Address: "9.9.9.9"},
 	})
-	if err == nil { t.Fatal("removed resolver mode unexpectedly accepted") }
+	if err == nil {
+		t.Fatal("removed resolver mode unexpectedly accepted")
+	}
 	after, err := os.ReadFile(configPath)
-	if err != nil { t.Fatal(err) }
-	if !bytes.Equal(before, after) { t.Fatal("rejected update changed config.json") }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("rejected update changed config.json")
+	}
 	if _, err := os.Lstat(configPath + ".bak"); !os.IsNotExist(err) {
 		t.Fatalf("rejected update unexpectedly created backup: %v", err)
 	}
@@ -55,7 +75,9 @@ func TestRunDNSConfigCLIOnlyOffersMode1(t *testing.T) {
 		t.Fatalf("run DNS config CLI: %v", err)
 	}
 	cfg, err := loadConfigNoCreate(filepath.Join(dir, "config.json"))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if cfg.DNSMode != "endpoint_ip" || len(cfg.ResolverUpstreams) != 0 {
 		t.Fatalf("CLI persisted removed mode or legacy upstreams: mode=%s upstreams=%+v", cfg.DNSMode, cfg.ResolverUpstreams)
 	}
@@ -72,13 +94,21 @@ func TestRunDNSConfigCLIRejectsLegacyModeChoiceAndSupportsCancel(t *testing.T) {
 	dir := newTestWebUIData(t)
 	configPath := filepath.Join(dir, "config.json")
 	before, err := os.ReadFile(configPath)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	var output bytes.Buffer
 	err = runDNSConfigCLIWithIO(nil, dir, bufio.NewReader(strings.NewReader("2\n")), &output)
-	if err == nil { t.Fatal("CLI accepted removed mode 2") }
+	if err == nil {
+		t.Fatal("CLI accepted removed mode 2")
+	}
 	after, err := os.ReadFile(configPath)
-	if err != nil { t.Fatal(err) }
-	if !bytes.Equal(before, after) { t.Fatal("invalid CLI choice changed config.json") }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("invalid CLI choice changed config.json")
+	}
 
 	output.Reset()
 	if err := runDNSConfigCLIWithIO(nil, dir, bufio.NewReader(strings.NewReader("no\n")), &output); err != nil {

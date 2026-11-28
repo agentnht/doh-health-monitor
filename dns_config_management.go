@@ -265,14 +265,6 @@ func runDNSConfigCLIWithIO(args []string, dataDir string, reader *bufio.Reader, 
 	if !strings.EqualFold(strings.TrimSpace(choice), "y") && !strings.EqualFold(strings.TrimSpace(choice), "yes") {
 		fmt.Fprintln(out, "Изменения отменены.")
 		return nil
-}
-	confirm, err := reader.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("read confirmation: %w", err)
-	}
-	if !strings.EqualFold(strings.TrimSpace(confirm), "y") && !strings.EqualFold(strings.TrimSpace(confirm), "yes") {
-		fmt.Fprintln(out, "Изменения отменены.")
-		return nil
 	}
 	saved, err := saveDNSModeConfig(dataDir, "endpoint_ip", nil)
 	if err != nil {
