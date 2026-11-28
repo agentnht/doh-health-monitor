@@ -312,6 +312,7 @@ func TestRunActiveDoHSelectionCanChooseSystemDNS(t *testing.T) {
 		checks = append(checks, Check{Domain: domain})
 	}
 	snapshot := &Snapshot{
+		cfg:                 Config{SmartDNSEnabled: true},
 		activeDoHGeneration: 19,
 		upstreams: map[string]*UpstreamRuntime{
 			systemDNSUpstreamID: system,
