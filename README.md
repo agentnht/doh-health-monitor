@@ -71,7 +71,7 @@ DoH Health Monitor — локальный DNS sidecar для LucX-UI/Xray. В л
 
 Плагин поддерживает два взаимоисключающих режима обработки A/AAAA запросов:
 
-- **`endpoint_ip` (режим по умолчанию):** ActiveDoHSelector выбирает здоровый DoH endpoint по семи контрольным доменам. Плагин отправляет исходный DNS-запрос выбранному endpoint-у и возвращает полноценный ответ для запрошенного домена (A/AAAA, включая CNAME и DNSSEC/EDNS-данные ответа). Соединение закрепляется за bootstrap IP endpoint-а, при этом сохраняются исходное имя хоста, TLS SNI, проверка сертификата и HTTP Host. Это режим для Xray Geosite DNS path.
+- **`endpoint_ip` (режим по умолчанию):** ActiveDoHSelector выбирает лучший DNS upstream из настроенных DoH endpoint-ов и системного DNS VPS по семи контрольным доменам. Системный DNS проверяется и при победе получает клиентские запросы напрямую через `/etc/resolv.conf`; DoH endpoint-ы проверяются через bootstrap IP и при победе получают запросы по HTTPS с сохранением hostname, TLS SNI, проверки сертификата и HTTP Host. Плагин возвращает полноценный DNS-ответ для исходного домена. Это режим для Xray Geosite DNS path.
 - **SmartDNS selection (опционально, `smartdns_enabled: true`):** после получения A/AAAA ответа в режиме `endpoint_ip` плагин проверяет до восьми публичных IP-кандидатов по всем доменам и HTTP-параметрам из редактируемого `tst-domen.txt`. Для каждого кандидата выполняются HTTPS-проверки с соответствующим доменом в TLS SNI и HTTP Host, закрепляя соединение за проверяемым IP. Обязательные проверки (`required=1`) должны пройти; число успешных необязательных проверок формирует health score. Среди кандидатов с одинаковым score выбирается IP с наименьшей средней задержкой успешных проверок. Если ни один IP не прошёл обязательные проверки или хотя бы одну проверку, DNS-ответ остаётся исходным. Проверки идут по обычному сетевому маршруту VPS, не через Xray/VLESS/Reality. При DNSSEC AD или запросе с EDNS DO ответ также остаётся неизменным, поскольку переписывание нарушило бы DNSSEC. Флаг по умолчанию выключен для полной обратной совместимости.
 - **`resolver`:** плагин разрешает исходное имя запроса через независимый упорядоченный список `resolver_upstreams`. По умолчанию используется системный resolver ОС сервера; можно настроить UDP, TCP и DoH upstream-ы.
 
@@ -450,9 +450,9 @@ Web UI создаёт `local-hosts.txt.bak` с правами `0600` перед 
 
 Обычный health monitor продолжает собирать DNS/HTTP/OIDC результаты по группам `config.json`. Он показывает состояние upstream-ов и не является тем же механизмом, что ActiveDoHSelector.
 
-ActiveDoHSelector режима `endpoint_ip` независимо оценивает настроенные DoH endpoint-ы по семи контрольным доменам: `chatgpt.com`, `claude.ai`, `gemini.google.com`, `elevenlabs.io`, `grok.com`, `www.perplexity.ai` и `aistudio.google.com`. Для каждого кандидата выполняются A/AAAA запросы через проверяемый DoH, затем HTTPS/TLS probes напрямую к IP сайта с исходным hostname/SNI/Host и проверкой сертификата.
+ActiveDoHSelector режима `endpoint_ip` независимо оценивает настроенные DoH endpoint-ы и системный DNS VPS по семи контрольным доменам: `chatgpt.com`, `claude.ai`, `gemini.google.com`, `elevenlabs.io`, `grok.com`, `www.perplexity.ai` и `aistudio.google.com`. Для каждого кандидата выполняются A/AAAA запросы через проверяемый DoH, затем HTTPS/TLS probes напрямую к IP сайта с исходным hostname/SNI/Host и проверкой сертификата.
 
-Selector использует freshness, score, failure grace cycles, minimum hold и switch cooldown для снижения flapping. Системный resolver не является кандидатом ActiveDoHSelector: он может использоваться отдельно в `resolver_upstreams` режима 2.
+Selector использует freshness, score, failure grace cycles, minimum hold и switch cooldown для снижения flapping. Для DoH-кандидатов DNS-проверки идут через соответствующий DoH, для системного кандидата — через DNS-серверы из `/etc/resolv.conf`; затем IP ответов проверяются HTTPS/TLS по контрольным доменам. Если выбран системный DNS, клиентские запросы режима `endpoint_ip` также отправляются через него. Независимая настройка `resolver_upstreams` режима 2 остаётся без изменений.
 
 Настройки `health.interval_seconds`, `failure_threshold` и `success_threshold` относятся к существующему health monitor и не заменяют политику ActiveDoHSelector. Новый DNS-запрос в режиме `resolver` выполняет собственный последовательный fallback по списку `resolver_upstreams`.
 
@@ -489,7 +489,7 @@ Selector использует freshness, score, failure grace cycles, minimum ho
 
 ### 5.4 DoH endpoints и bootstrap
 
-`doh-servers.txt` содержит настроенные upstream-ы и DoH URL в формате `стабильный_ID;HTTPS_URL`. Эти DoH URL используются существующей health-monitor моделью и как кандидаты ActiveDoHSelector режима `endpoint_ip`; системный DNS не рассматривается selector-ом как DoH endpoint.
+`doh-servers.txt` содержит настроенные upstream-ы и DoH URL в формате `стабильный_ID;HTTPS_URL`. Эти DoH URL используются существующей health-monitor моделью и как DoH-кандидаты ActiveDoHSelector режима `endpoint_ip`. Отдельно в ActiveDoHSelector участвует системный DNS VPS, если он присутствует в конфигурации upstream-ов; он проверяется через системные DNS-серверы из `/etc/resolv.conf`, а не как DoH endpoint.
 
 Для каждой DoH hostname плагин получает bootstrap A/AAAA через независимые `bootstrap_resolvers` (по умолчанию `1.1.1.1` и `8.8.8.8`). Bootstrap IP нужны для соединения с DoH endpoint-ом; они не разрешают пользовательские QNAME.
 `resolver_upstreams` режима `resolver` — отдельный список. Он не читается из `doh-servers.txt` и задаёт собственный упорядоченный набор `system`, `udp`, `tcp` и `doh` upstream-ов. Если поле отсутствует или равно `null`, используется один system resolver. Явный пустой массив `[]` означает, что upstream-ов нет.
@@ -507,7 +507,7 @@ zapret;https://dns.zapret.moe/dns-query
 pereval;https://free.pereval.top/dns-query
 ```
 
-Новая установка по умолчанию включает `pereval` с URL `https://free.pereval.top/dns-query`. Порядок строк по-прежнему влияет на существующие upstream groups. ActiveDoHSelector выбирает DoH endpoint по результатам контрольных DNS/HTTPS/TLS probes и своей anti-flap политике; не следует трактовать `system-dns` как fallback-кандидата selector-а.
+Новая установка по умолчанию включает `pereval` с URL `https://free.pereval.top/dns-query`. Порядок строк по-прежнему влияет на существующие upstream groups. ActiveDoHSelector выбирает лучший DoH endpoint или системный DNS VPS по результатам контрольных DNS/HTTPS/TLS probes и своей anti-flap политике; `system-dns` — полноценный кандидат, а не только fallback.
 
 Старый URL-only `doh-servers.txt` и hostname-based IDs поддерживают предусмотренную в проекте миграцию. Изменения конфигурации проходят валидацию и применяются через runtime snapshot.
 
