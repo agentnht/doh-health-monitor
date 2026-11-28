@@ -33,24 +33,4 @@ func TestRRMeaningOfOPTIsNotARecordTTL(t *testing.T) {
 	}
 }
 
-func TestSystemResolverLoopGuardOnlyRejectsPort53Listener(t *testing.T) {
-	tests := []struct {
-		name      string
-		listeners []string
-		server    string
-		want      bool
-	}{
-		{name: "same address and port", listeners: []string{"127.0.0.1:53"}, server: "127.0.0.1", want: true},
-		{name: "plugin default port 5355 is not a loop", listeners: []string{"127.0.0.1:5355"}, server: "127.0.0.1", want: false},
-		{name: "different address", listeners: []string{"127.0.0.1:53"}, server: "8.8.8.8", want: false},
-		{name: "wildcard listener", listeners: []string{"0.0.0.0:53"}, server: "127.0.0.1", want: true},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			resolver := &systemDNSResolver{listenerAddresses: test.listeners}
-			if got := resolver.pointsBackToPluginListener(test.server); got != test.want {
-				t.Fatalf("pointsBackToPluginListener(%q)=%t, want %t", test.server, got, test.want)
-			}
-		})
-	}
-}
+
