@@ -42,8 +42,8 @@ func TestActiveDoHFreshCacheHitBypassesSingleflight(t *testing.T) {
 		ServerID: "cache-hit", URL: "https://doh.example/dns-query", Hostname: "doh.example",
 		IPv4: []string{"1.1.1.1"}, ResolvedAt: now, ConfigGeneration: 23,
 	}
-	probes := make([]activedoh.ProbeResult, 0, len(activedoh.ControlDomains()))
-	for _, domain := range activedoh.ControlDomains() {
+	probes := make([]activedoh.ProbeResult, 0, len(activeDoHTestDomains))
+	for _, domain := range activeDoHTestDomains {
 		probes = append(probes, activedoh.ProbeResult{
 			ServerID: candidate.ServerID, Domain: domain, Success: true, CheckedAt: now,
 		})
