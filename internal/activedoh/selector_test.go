@@ -423,7 +423,6 @@ func TestLatencyPreferredRequiresRelativeAndAbsoluteImprovement(t *testing.T) {
 	}
 }
 
-
 func TestSelectorAcceptsSystemDNSCandidateWithoutBootstrapAddresses(t *testing.T) {
 	now := time.Now().UTC()
 	s := NewSelector(DefaultPolicy())
