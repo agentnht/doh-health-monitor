@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,8 +14,45 @@ import (
 	"lucx-doh-health-monitor/internal/activedoh"
 )
 
+
+func activeDoHCNAMEAddressResponse(query []byte, cnameTTL, addressTTL uint32) []byte {
+	if len(query) < 12 {
+		return nil
+	}
+	questionEnd, err := skipName(query, 12)
+	if err != nil || questionEnd+4 > len(query) {
+		return nil
+	}
+	target := []byte{6, 't', 'a', 'r', 'g', 'e', 't', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0}
+	response := append([]byte(nil), query[:questionEnd+4]...)
+	flags := binary.BigEndian.Uint16(response[2:4]) | 0x8080
+	flags &^= 0x0200
+	binary.BigEndian.PutUint16(response[2:4], flags)
+	binary.BigEndian.PutUint16(response[6:8], 2)
+	binary.BigEndian.PutUint16(response[8:10], 0)
+	binary.BigEndian.PutUint16(response[10:12], 0)
+
+	response = append(response, 0xc0, 0x0c, 0, 5, 0, 1)
+	var ttl [4]byte
+	binary.BigEndian.PutUint32(ttl[:], cnameTTL)
+	response = append(response, ttl[:]...)
+	var length [2]byte
+	binary.BigEndian.PutUint16(length[:], uint16(len(target)))
+	response = append(response, length[:]...)
+	response = append(response, target...)
+
+	response = append(response, target...)
+	response = append(response, 0, 1, 0, 1)
+	binary.BigEndian.PutUint32(ttl[:], addressTTL)
+	response = append(response, ttl[:]...)
+	binary.BigEndian.PutUint16(length[:], 4)
+	response = append(response, length[:]...)
+	response = append(response, 203, 0, 113, 10)
+	return response
+}
+
 func TestSendActiveDoHForwardsOriginalQueryAndReturnsRealAnswer(t *testing.T) {
-	query := mode2QueryWithEDNSDO("www.example.test", 1)
+	query := activeDoHTestQueryWithEDNS("www.example.test", 1)
 	var requestCount atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		requestCount.Add(1)
@@ -38,7 +76,7 @@ func TestSendActiveDoHForwardsOriginalQueryAndReturnsRealAnswer(t *testing.T) {
 			t.Errorf("DoH query differs from original client packet")
 		}
 		w.Header().Set("Content-Type", "application/dns-message")
-		_, _ = w.Write(mode2CNAMEAddressResponse(body, 1, 120, 60))
+		_, _ = w.Write(activeDoHCNAMEAddressResponse(body, 120, 60))
 	}))
 	defer server.Close()
 
