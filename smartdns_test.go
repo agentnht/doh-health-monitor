@@ -163,7 +163,7 @@ func TestSmartDNSBestActiveAddressUsesDomainVotesThenLatency(t *testing.T) {
 
 func TestSmartDNSActiveAddressKeepsAddressFamiliesSeparate(t *testing.T) {
 	scores := map[string]*smartDNSAddressScore{
-		"1.1.1.1":    {ip: "1.1.1.1", count: 2, latency: 200 * time.Millisecond},
+		"1.1.1.1":              {ip: "1.1.1.1", count: 2, latency: 200 * time.Millisecond},
 		"2606:4700:4700::1111": {ip: "2606:4700:4700::1111", count: 2, latency: 100 * time.Millisecond},
 	}
 	if got := bestSmartDNSAddress(scores, true); got != "1.1.1.1" {
