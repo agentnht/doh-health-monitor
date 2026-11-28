@@ -15,6 +15,19 @@ import (
 )
 
 
+
+func activeDoHResponseWithRCode(query []byte, rcode uint16) []byte {
+	response := append([]byte(nil), query...)
+	if len(response) < 12 {
+		return response
+	}
+	flags := binary.BigEndian.Uint16(response[2:4])
+	flags |= 0x8080
+	flags = (flags & 0xfff0) | (rcode & 0x000f)
+	binary.BigEndian.PutUint16(response[2:4], flags)
+	return response
+}
+
 func activeDoHCNAMEAddressResponse(query []byte, cnameTTL, addressTTL uint32) []byte {
 	if len(query) < 12 {
 		return nil
@@ -170,7 +183,7 @@ func TestSendActiveDoHRejectsUnusableDNSAnswersAndTriesNextBootstrapIP(t *testin
 						response = testAResponse(query, 30)
 						response[2] |= 0x02
 					} else {
-						response = mode2ResponseWithRCode(query, tc.rcode)
+						response = activeDoHResponseWithRCode(query, tc.rcode)
 					}
 				} else {
 					response = testAResponse(query, 45)
@@ -215,7 +228,7 @@ func TestSendActiveDoHDoesNotRetryNXDOMAIN(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		requests.Add(1)
 		w.Header().Set("Content-Type", "application/dns-message")
-		_, _ = w.Write(mode2ResponseWithRCode(query, 3))
+		_, _ = w.Write(activeDoHResponseWithRCode(query, 3))
 	}))
 	defer server.Close()
 
