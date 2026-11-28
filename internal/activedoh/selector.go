@@ -31,6 +31,8 @@ func ControlDomains() []string {
 }
 
 type Candidate struct {
+	// Type is doh (default for existing candidates) or system.
+	Type             string
 	ServerID         string
 	URL              string
 	Hostname         string
@@ -290,21 +292,34 @@ func (s *Selector) clearCurrent() {
 
 func normalizeCandidate(raw Candidate, now time.Time, maxAge time.Duration) (Candidate, bool) {
 	c := cloneCandidate(raw)
+	c.Type = strings.ToLower(strings.TrimSpace(c.Type))
+	if c.Type == "" {
+		c.Type = "doh"
+	}
 	c.ServerID = strings.TrimSpace(c.ServerID)
 	c.URL = strings.TrimSpace(c.URL)
 	c.Hostname = normalizeHostname(c.Hostname)
-	if c.ServerID == "" || len(c.ServerID) > 128 || c.URL == "" || c.Hostname == "" ||
+	if c.ServerID == "" || len(c.ServerID) > 128 ||
 		c.ResolvedAt.IsZero() || c.ResolvedAt.After(now) || !now.Before(c.ResolvedAt.Add(maxAge)) {
 		return Candidate{}, false
 	}
-	u, err := url.Parse(c.URL)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil ||
-		!strings.EqualFold(normalizeHostname(u.Hostname()), c.Hostname) {
-		return Candidate{}, false
-	}
-	c.IPv4 = normalizeIPs(c.IPv4, true)
-	c.IPv6 = normalizeIPs(c.IPv6, false)
-	if len(c.IPv4)+len(c.IPv6) == 0 {
+	if c.Type == "system" {
+		c.URL, c.Hostname, c.IPv4, c.IPv6 = "", "", nil, nil
+	} else if c.Type == "doh" {
+		if c.URL == "" || c.Hostname == "" {
+			return Candidate{}, false
+		}
+		u, err := url.Parse(c.URL)
+		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil ||
+			!strings.EqualFold(normalizeHostname(u.Hostname()), c.Hostname) {
+			return Candidate{}, false
+		}
+		c.IPv4 = normalizeIPs(c.IPv4, true)
+		c.IPv6 = normalizeIPs(c.IPv6, false)
+		if len(c.IPv4)+len(c.IPv6) == 0 {
+			return Candidate{}, false
+		}
+	} else {
 		return Candidate{}, false
 	}
 	c.ResolvedAt = c.ResolvedAt.UTC()
@@ -462,7 +477,7 @@ func isControlDomain(domain string) bool {
 }
 
 func sameEndpoint(a, b Candidate) bool {
-	if a.ConfigGeneration != b.ConfigGeneration ||
+	if a.ConfigGeneration != b.ConfigGeneration || a.Type != b.Type ||
 		a.ServerID != b.ServerID || a.URL != b.URL || normalizeHostname(a.Hostname) != normalizeHostname(b.Hostname) {
 		return false
 	}
