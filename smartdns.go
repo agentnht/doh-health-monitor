@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"lucx-doh-health-monitor/internal/activedoh"
 )
 
 const (
@@ -335,4 +337,186 @@ func activeDoHCacheKey(query []byte, snapshot *Snapshot) string {
 		return key + "|smartdns"
 	}
 	return key
+}
+
+
+const smartDNSActiveAnswerTTL = 60
+
+type smartDNSActiveAddress struct {
+	IPv4       string
+	IPv6       string
+	Generation uint64
+	UpdatedAt  time.Time
+}
+
+type smartDNSActiveState struct {
+	mu      sync.RWMutex
+	current smartDNSActiveAddress
+	valid   bool
+}
+
+func (s *smartDNSActiveState) set(value smartDNSActiveAddress) {
+	s.mu.Lock()
+	s.current = value
+	s.valid = value.IPv4 != "" || value.IPv6 != ""
+	s.mu.Unlock()
+}
+
+func (s *smartDNSActiveState) clear() {
+	s.mu.Lock()
+	s.current = smartDNSActiveAddress{}
+	s.valid = false
+	s.mu.Unlock()
+}
+
+func (s *smartDNSActiveState) get(generation uint64) (smartDNSActiveAddress, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if !s.valid || s.current.Generation != generation {
+		return smartDNSActiveAddress{}, false
+	}
+	return s.current, true
+}
+
+type smartDNSAddressScore struct {
+	ip      string
+	count   int
+	latency time.Duration
+}
+
+func (r *Runtime) setSmartDNSActiveAddress(results []activedoh.ProbeResult, serverID string, generation uint64) {
+	scores := make(map[string]*smartDNSAddressScore)
+	for _, result := range results {
+		if result.ServerID != serverID || !result.Success {
+			continue
+		}
+		seen := make(map[string]bool)
+		for index, raw := range result.Addresses {
+			ip := net.ParseIP(raw)
+			if !isPublicDoHIP(ip) {
+				continue
+			}
+			address := ip.String()
+			if seen[address] {
+				continue
+			}
+			seen[address] = true
+			latency := result.Duration
+			if index < len(result.AddressLatencies) && result.AddressLatencies[index] > 0 {
+				latency = result.AddressLatencies[index]
+			}
+			score := scores[address]
+			if score == nil {
+				score = &smartDNSAddressScore{ip: address}
+				scores[address] = score
+			}
+			score.count++
+			score.latency += latency
+		}
+	}
+
+	ipv4 := bestSmartDNSAddress(scores, true)
+	ipv6 := bestSmartDNSAddress(scores, false)
+	if ipv4 == "" && ipv6 == "" {
+		r.smartDNSActive.clear()
+		logLine("WARN", "SMARTDNS active resolver %s produced no working server IP; DNS answers will fail until the next successful probe", serverID)
+		return
+	}
+	r.smartDNSActive.set(smartDNSActiveAddress{
+		IPv4: ipv4, IPv6: ipv6, Generation: generation, UpdatedAt: time.Now().UTC(),
+	})
+	logLine("INFO", "SMARTDNS active server IP selected resolver=%s ipv4=%s ipv6=%s generation=%d",
+		serverID, ipv4, ipv6, generation)
+}
+
+func bestSmartDNSAddress(scores map[string]*smartDNSAddressScore, wantIPv4 bool) string {
+	candidates := make([]*smartDNSAddressScore, 0, len(scores))
+	for _, score := range scores {
+		ip := net.ParseIP(score.ip)
+		if ip == nil || (ip.To4() != nil) != wantIPv4 {
+			continue
+		}
+		candidates = append(candidates, score)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		if a.count != b.count {
+			return a.count > b.count
+		}
+		meanA := a.latency / time.Duration(maxInt(a.count, 1))
+		meanB := b.latency / time.Duration(maxInt(b.count, 1))
+		if meanA != meanB {
+			return meanA < meanB
+		}
+		return a.ip < b.ip
+	})
+	if len(candidates) == 0 {
+		return ""
+	}
+	return candidates[0].ip
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// smartDNSActiveIPResponse ignores the client QNAME when choosing the answer.
+// The panel's existing rules decide which names reach this listener; the plugin
+// only returns the current globally selected server address.
+func (r *Runtime) smartDNSActiveIPResponse(query []byte, snapshot *Snapshot) []byte {
+	if len(query) < 12 || binary.BigEndian.Uint16(query[4:6]) != 1 {
+		return formerrResponse(query)
+	}
+	_, qtype, questionEnd, err := parseQuestion(query)
+	if err != nil || questionEnd > len(query) {
+		return formerrResponse(query)
+	}
+	if qtype != 1 && qtype != 28 {
+		return emptyNoErrorDNSResponse(query)
+	}
+	current := r.currentSnapshot()
+	if snapshot == nil || current == nil || current.activeDoHGeneration != snapshot.activeDoHGeneration ||
+		!r.activeDoHConfigMatches(snapshot) || r.activeDoHSelector == nil {
+		return servfailResponse(query)
+	}
+	selection, ok := r.activeDoHSelector.Current(time.Now())
+	if !ok || selection.Candidate.ConfigGeneration != current.activeDoHGeneration {
+		return servfailResponse(query)
+	}
+	active, ok := r.smartDNSActive.get(selection.Generation)
+	if !ok {
+		return servfailResponse(query)
+	}
+	address := active.IPv4
+	if qtype == 28 {
+		address = active.IPv6
+	}
+	return smartDNSAddressDNSResponse(query, questionEnd, qtype, address)
+}
+
+func smartDNSAddressDNSResponse(query []byte, questionEnd int, qtype uint16, rawIP string) []byte {
+	if questionEnd < 12 || questionEnd > len(query) {
+		return formerrResponse(query)
+	}
+	response := newDNSResponseHeader(query)
+	response = append(response, query[12:questionEnd]...)
+	if rawIP != "" {
+		ip := net.ParseIP(rawIP)
+		var rdata []byte
+		if qtype == 1 && ip != nil && ip.To4() != nil {
+			rdata = ip.To4()
+		} else if qtype == 28 && ip != nil && ip.To4() == nil && ip.To16() != nil {
+			rdata = ip.To16()
+		}
+		if len(rdata) > 0 {
+			response = append(response, 0xc0, 0x0c, byte(qtype>>8), byte(qtype), 0, 1,
+				0, 0, 0, smartDNSActiveAnswerTTL, 0, byte(len(rdata)))
+			response = append(response, rdata...)
+			binary.BigEndian.PutUint16(response[6:8], 1)
+		}
+	}
+	return appendMinimalResponseOPT(response, query)
 }
