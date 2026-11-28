@@ -114,7 +114,7 @@ func TestInitializeConfigSourceFilesPreservesExistingUserFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-		if string(gotDoH) != doh || string(gotChecks) != checks {
+	if string(gotDoH) != doh || string(gotChecks) != checks {
 		t.Fatalf("existing user source files must remain unchanged: doh=%q checks=%q", gotDoH, gotChecks)
 	}
 }
