@@ -368,4 +368,3 @@ func (r *Runtime) clearActiveDoHCache() {
 	}
 	r.compactCacheOrderLocked(maxEntries)
 }
-

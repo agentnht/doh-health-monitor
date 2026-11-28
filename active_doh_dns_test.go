@@ -250,4 +250,3 @@ func TestEndpointIPUnavailableSelectionReturnsSERVFAIL(t *testing.T) {
 		}
 	})
 }
-
