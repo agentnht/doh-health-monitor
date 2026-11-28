@@ -42,11 +42,11 @@ type ConfigSourceChecksums struct {
 }
 
 type ConfigSources struct {
-	Providers        []DoHProvider
-	Checks           []Check
-	LocalHosts       map[string]LocalHost
-	DoHURLs          map[string]string
-	Checksums        ConfigSourceChecksums
+	Providers  []DoHProvider
+	Checks     []Check
+	LocalHosts map[string]LocalHost
+	DoHURLs    map[string]string
+	Checksums  ConfigSourceChecksums
 }
 
 func initializeConfigSourceFiles(dataDir string) error {
