@@ -346,7 +346,11 @@ func activeDoHChecks(snapshot *Snapshot) map[string]Check {
 			if domain == "" {
 				continue
 			}
-			if _, exists := out[domain]; !exists {
+			if existing, exists := out[domain]; exists {
+				// A duplicate domain is required if any configured group marks it required.
+				existing.Required = existing.Required || check.Required
+				out[domain] = existing
+			} else {
 				out[domain] = check
 			}
 		}

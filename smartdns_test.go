@@ -152,9 +152,9 @@ func TestSmartDNSActiveAddressIsIndependentOfClientQNAME(t *testing.T) {
 
 func TestSmartDNSBestActiveAddressUsesDomainVotesThenLatency(t *testing.T) {
 	scores := map[string]*smartDNSAddressScore{
-		"1.1.1.1": {ip: "1.1.1.1", count: 3, latency: 900 * time.Millisecond},
-		"1.1.1.2": {ip: "1.1.1.2", count: 2, latency: 100 * time.Millisecond},
-		"1.1.1.3": {ip: "1.1.1.3", count: 3, latency: 300 * time.Millisecond},
+		"1.1.1.1": {ip: "1.1.1.1", optionalCount: 3, successfulCount: 3, latency: 900 * time.Millisecond},
+		"1.1.1.2": {ip: "1.1.1.2", optionalCount: 2, successfulCount: 2, latency: 100 * time.Millisecond},
+		"1.1.1.3": {ip: "1.1.1.3", optionalCount: 3, successfulCount: 3, latency: 300 * time.Millisecond},
 	}
 	if got := bestSmartDNSAddress(scores, true); got != "1.1.1.3" {
 		t.Fatalf("best IPv4=%q, want 1.1.1.3 (most domain votes, then lowest mean latency)", got)
@@ -163,8 +163,8 @@ func TestSmartDNSBestActiveAddressUsesDomainVotesThenLatency(t *testing.T) {
 
 func TestSmartDNSActiveAddressKeepsAddressFamiliesSeparate(t *testing.T) {
 	scores := map[string]*smartDNSAddressScore{
-		"1.1.1.1":              {ip: "1.1.1.1", count: 2, latency: 200 * time.Millisecond},
-		"2606:4700:4700::1111": {ip: "2606:4700:4700::1111", count: 2, latency: 100 * time.Millisecond},
+		"1.1.1.1":              {ip: "1.1.1.1", optionalCount: 2, successfulCount: 2, latency: 200 * time.Millisecond},
+		"2606:4700:4700::1111": {ip: "2606:4700:4700::1111", optionalCount: 2, successfulCount: 2, latency: 100 * time.Millisecond},
 	}
 	if got := bestSmartDNSAddress(scores, true); got != "1.1.1.1" {
 		t.Fatalf("best IPv4=%q", got)
@@ -190,5 +190,22 @@ func TestSmartDNSActiveAddressStoresOnlyCurrentServerIP(t *testing.T) {
 	}
 	if _, ok := runtime.smartDNSActive.get(41); ok {
 		t.Fatal("old selector generation must not read current active IP")
+	}
+}
+
+
+func TestSmartDNSActiveIPMustPassEveryRequiredDomain(t *testing.T) {
+	runtime := &Runtime{}
+	runtime.setSmartDNSActiveAddress([]activedoh.ProbeResult{
+		{ServerID: "selected", Domain: "required-one.example", Required: true, Success: true, Addresses: []string{"1.1.1.1", "1.1.1.2"}},
+		{ServerID: "selected", Domain: "required-two.example", Required: true, Success: true, Addresses: []string{"1.1.1.2"}},
+		{ServerID: "selected", Domain: "optional.example", Success: true, Addresses: []string{"1.1.1.1"}},
+	}, "selected", 99)
+	active, ok := runtime.smartDNSActive.get(99)
+	if !ok {
+		t.Fatal("expected an address that passed all required checks")
+	}
+	if active.IPv4 != "1.1.1.2" {
+		t.Fatalf("active IPv4=%q, want 1.1.1.2; 1.1.1.1 missed one required domain", active.IPv4)
 	}
 }

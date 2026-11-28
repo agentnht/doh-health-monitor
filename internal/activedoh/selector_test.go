@@ -470,3 +470,20 @@ func TestSelectorScoresEditableDomainsOutsideLegacyControlSet(t *testing.T) {
 		t.Fatalf("score/check count = %d/%d, want 2/3", selected.Score, selected.CheckCount)
 	}
 }
+
+
+func TestSelectorTreatsRequiredChecksAsHardGate(t *testing.T) {
+	now := time.Now().UTC()
+	a := candidate("a", "192.0.2.1", now)
+	b := candidate("b", "192.0.2.2", now)
+	probes := []ProbeResult{
+		{ServerID: "a", Domain: "required.example", Required: true, Success: false, CheckedAt: now},
+		{ServerID: "a", Domain: "optional.example", Success: true, CheckedAt: now, Duration: time.Millisecond},
+		{ServerID: "b", Domain: "required.example", Required: true, Success: true, CheckedAt: now},
+		{ServerID: "b", Domain: "optional.example", Success: false, CheckedAt: now},
+	}
+	selected, ok := NewSelector(DefaultPolicy()).Select([]Candidate{a, b}, probes, now)
+	if !ok || selected.Candidate.ServerID != "b" {
+		t.Fatalf("required check must exclude A even with a better optional score; selected=%+v ok=%t", selected, ok)
+	}
+}
