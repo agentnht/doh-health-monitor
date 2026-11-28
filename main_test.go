@@ -1897,7 +1897,6 @@ func TestBootstrapAddressesRetriesWhenNoCachedOrFallbackIPsExist(t *testing.T) {
 	}
 }
 
-
 func TestRemovedDNSMode2IsMigratedToTheSingleActiveDoHMode(t *testing.T) {
 	legacy := Config{DNSMode: "resolver", ResolverUpstreams: []ResolverUpstream{{ID: "legacy", Type: "system"}}}
 	got := normalizeDNSConfig(legacy)
