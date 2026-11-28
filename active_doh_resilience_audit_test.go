@@ -20,8 +20,8 @@ func TestActiveDoHStaleCacheSurvivesSelectionWithdrawal(t *testing.T) {
 		ServerID: "selected", URL: "https://doh.example/dns-query", Hostname: "doh.example",
 		IPv4: []string{"1.1.1.1"}, ResolvedAt: now, ConfigGeneration: 41,
 	}
-	probes := make([]activedoh.ProbeResult, 0, len(activedoh.ControlDomains()))
-	for _, domain := range activedoh.ControlDomains() {
+	probes := make([]activedoh.ProbeResult, 0, len(activeDoHTestDomains))
+	for _, domain := range activeDoHTestDomains {
 		probes = append(probes, activedoh.ProbeResult{ServerID: "selected", Domain: domain, Success: true, CheckedAt: now})
 	}
 	if _, ok := selector.Select([]activedoh.Candidate{candidate}, probes, now); !ok {
@@ -89,7 +89,7 @@ func TestSendActiveDoHReturnsSERVFAILAfterOneAlternateIP(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		requests.Add(1)
 		w.Header().Set("Content-Type", "application/dns-message")
-		_, _ = w.Write(mode2ResponseWithRCode(query, 2))
+		_, _ = w.Write(activeDoHResponseWithRCode(query, 2))
 	}))
 	defer server.Close()
 
