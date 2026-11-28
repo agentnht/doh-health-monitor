@@ -453,3 +453,21 @@ func TestSelectorRejectsUnknownCandidateType(t *testing.T) {
 		t.Fatalf("unsupported candidate type must not be selected: %+v", selected)
 	}
 }
+
+
+func TestSelectorScoresEditableDomainsOutsideLegacyControlSet(t *testing.T) {
+	now := time.Now().UTC()
+	candidate := candidate("custom", "192.0.2.10", now)
+	probes := []ProbeResult{
+		{ServerID: "custom", Domain: "custom-a.example", Success: true, CheckedAt: now, Duration: 30 * time.Millisecond},
+		{ServerID: "custom", Domain: "custom-b.example", Success: true, CheckedAt: now, Duration: 40 * time.Millisecond},
+		{ServerID: "custom", Domain: "custom-c.example", Success: false, CheckedAt: now},
+	}
+	selected, ok := NewSelector(DefaultPolicy()).Select([]Candidate{candidate}, probes, now)
+	if !ok {
+		t.Fatal("configured custom domains should be eligible health probes")
+	}
+	if selected.Score != 2 || selected.CheckCount != 3 {
+		t.Fatalf("score/check count = %d/%d, want 2/3", selected.Score, selected.CheckCount)
+	}
+}
