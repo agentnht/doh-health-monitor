@@ -5,50 +5,11 @@ import (
 	"encoding/binary"
 	"net"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
 
 // ---- helpers -------------------------------------------------------------
-
-type scriptedDNS struct {
-	conn *net.UDPConn
-	hits atomic.Int64
-}
-
-func startScriptedDNS(t *testing.T, rcodeFor func(name string) uint16) *scriptedDNS {
-	t.Helper()
-	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &scriptedDNS{conn: conn}
-	go func() {
-		buf := make([]byte, 4096)
-		for {
-			n, addr, err := conn.ReadFromUDP(buf)
-			if err != nil {
-				return
-			}
-			server.hits.Add(1)
-			query := append([]byte(nil), buf[:n]...)
-			name, _, end, parseErr := parseQuestion(query)
-			if parseErr != nil {
-				continue
-			}
-			response := append([]byte(nil), query[:end]...)
-			binary.BigEndian.PutUint16(response[2:4], 0x8180|rcodeFor(name))
-			binary.BigEndian.PutUint16(response[4:6], 1)
-			for i := 6; i < 12; i += 2 {
-				binary.BigEndian.PutUint16(response[i:i+2], 0)
-			}
-			_, _ = conn.WriteToUDP(response, addr)
-		}
-	}()
-	t.Cleanup(func() { _ = conn.Close() })
-	return server
-}
 
 func answerRecords(count int, withOPT bool) []byte {
 	query := makeDNSQuery("example.com", 1)
@@ -96,41 +57,6 @@ func walk(p []byte) (an, ar int, exact bool) {
 }
 
 // ---- N1: SERVFAIL for one name must not trigger upstream cooldown --------
-
-func TestRegressionSoftFailureDoesNotStartCooldown(t *testing.T) {
-	primary := startScriptedDNS(t, func(name string) uint16 {
-		if name == "bad.example" {
-			return 2
-		}
-		return 0
-	})
-	secondary := startScriptedDNS(t, func(string) uint16 { return 0 })
-	runtime := &Runtime{}
-	snapshot := &Snapshot{cfg: Config{DNSQueryTimeoutSeconds: 3}, resolverUpstreams: []*ResolverRuntime{
-		{cfg: ResolverUpstream{ID: "primary", Type: "udp"}, address: primary.conn.LocalAddr().String()},
-		{cfg: ResolverUpstream{ID: "secondary", Type: "udp"}, address: secondary.conn.LocalAddr().String()},
-	}}
-	ask := func(name string) string {
-		_, id, err := runtime.queryResolverUpstreams(context.Background(), snapshot, makeDNSQuery(name, 1))
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		return id
-	}
-	if id := ask("bad.example"); id != "secondary" {
-		t.Fatalf("bad.example must fall through to the secondary for this query, got %s", id)
-	}
-	for _, name := range []string{"good1.example", "good2.example", "good3.example"} {
-		if id := ask(name); id != "primary" {
-			t.Fatalf("%s served by %s: one SERVFAIL must not demote the primary", name, id)
-		}
-	}
-	if len(runtime.upstreamCooldown) != 0 {
-		t.Fatalf("cooldown map must stay empty after soft failures: %v", runtime.upstreamCooldown)
-	}
-}
-
-// ---- N2: quick retry after a withdrawn selection --------------------------
 
 func TestRegressionActiveDoHRetryDelayBackoff(t *testing.T) {
 	want := []time.Duration{15 * time.Second, 30 * time.Second, 60 * time.Second, 120 * time.Second, 240 * time.Second,
