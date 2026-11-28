@@ -263,6 +263,11 @@ func (r *Runtime) activeDoHCandidates(ctx context.Context, snapshot *Snapshot) [
 	}
 
 	candidates := make([]activedoh.Candidate, 0, len(ids))
+	var currentSelection activedoh.Selection
+	hasCurrentSelection := false
+	if r.activeDoHSelector != nil {
+		currentSelection, hasCurrentSelection = r.activeDoHSelector.LastSelection()
+	}
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			return candidates
@@ -297,6 +302,17 @@ func (r *Runtime) activeDoHCandidates(ctx context.Context, snapshot *Snapshot) [
 		if resolveErr != nil {
 			logLine("WARN", "ACTIVE_DOH bootstrap refresh warning server=%s error=%s", id, safeLog(resolveErr.Error()))
 		}
+		resolvedAt := status.ResolvedAt
+		// If bootstrap DNS is temporarily unavailable, keep probing the last
+		// known addresses of the active endpoint. A failed refresh is not proof
+		// that the endpoint itself is unhealthy; the pinned health checks decide.
+		if hasCurrentSelection && currentSelection.Candidate.ServerID == id &&
+			(len(ips) == 0 || !time.Now().Before(resolvedAt.Add(activedoh.DefaultEndpointMaxAge))) &&
+			len(status.ResolvedIPs) > 0 {
+			ips = append([]string(nil), status.ResolvedIPs...)
+			resolvedAt = time.Now().UTC()
+			logLine("WARN", "ACTIVE_DOH revalidating active endpoint with retained bootstrap addresses server=%s", id)
+		}
 		if len(ips) == 0 {
 			continue
 		}
@@ -305,7 +321,7 @@ func (r *Runtime) activeDoHCandidates(ctx context.Context, snapshot *Snapshot) [
 			ServerID:         id,
 			URL:              upstream.cfg.URL,
 			Hostname:         status.Hostname,
-			ResolvedAt:       status.ResolvedAt,
+			ResolvedAt:       resolvedAt,
 			ConfigGeneration: snapshot.activeDoHGeneration,
 		}
 		for _, raw := range ips {

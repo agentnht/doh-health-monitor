@@ -54,7 +54,8 @@ type Config struct {
 	LocalHosts             map[string]LocalHost `json:"local_hosts"`
 	DNSMode                string               `json:"dns_mode"`
 	SmartDNSEnabled        bool                 `json:"smartdns_enabled,omitempty"`
-	ResolverUpstreams      []ResolverUpstream   `json:"resolver_upstreams"`
+	IPv6Enabled            bool                 `json:"ipv6_enabled,omitempty"`
+	ResolverUpstreams      []ResolverUpstream   `json:"resolver_upstreams,omitempty"`
 	DNSListenUDP           string               `json:"dns_listen_udp"`
 	DNSListenTCP           string               `json:"dns_listen_tcp"`
 	HTTPListen             string               `json:"http_listen"`
@@ -108,12 +109,6 @@ type ResolverUpstream struct {
 	BootstrapIPs []string `json:"bootstrap_ips,omitempty"`
 }
 
-type ResolverRuntime struct {
-	cfg       ResolverUpstream
-	address   string
-	systemDNS *systemDNSResolver
-	upstream  *UpstreamRuntime
-}
 type Group struct {
 	ID string `json:"id"`
 	// Deprecated legacy fields are accepted for config compatibility and ignored.
@@ -146,8 +141,6 @@ type Snapshot struct {
 	localHosts          map[string]LocalHost
 	upstreams           map[string]*UpstreamRuntime
 	groups              map[string]Group
-	resolverUpstreams   []*ResolverRuntime
-	resolverGeneration  uint64
 	activeDoHGeneration uint64
 	loadedAt            time.Time
 	configMod           time.Time
@@ -357,7 +350,6 @@ type Runtime struct {
 	mu                     sync.RWMutex
 	health                 map[string]map[string]HealthEntry
 	active                 map[string]string
-	upstreamCooldown       map[string]time.Time
 	cacheMu                sync.Mutex
 	staleRecheckMu         sync.Mutex
 	staleRechecks          map[string]time.Time
@@ -642,6 +634,7 @@ func defaultConfig() Config {
 		Cache:           CacheConfig{Enabled: true, MinTTL: 5, MaxTTL: 300, NegativeTTL: 15, StaleTTL: 1800, MaxEntries: 8192, MaxBytes: defaultCacheMaxBytes},
 		DNSMode:         "endpoint_ip",
 		SmartDNSEnabled: false,
+		IPv6Enabled:     false,
 
 		LocalHosts:         map[string]LocalHost{},
 		BootstrapResolvers: []string{"1.1.1.1", "8.8.8.8"},
@@ -1408,16 +1401,6 @@ func (r *Runtime) initHealth(s *Snapshot) {
 	for uid := range s.upstreams {
 		validUpstreams[uid] = struct{}{}
 	}
-	// Mode-2 resolver IDs share the cooldown map; do not discard their state on reload.
-	cooldownIDs := make(map[string]struct{}, len(validUpstreams)+len(s.resolverUpstreams))
-	for uid := range validUpstreams {
-		cooldownIDs[uid] = struct{}{}
-	}
-	for _, resolver := range s.resolverUpstreams {
-		if resolver != nil {
-			cooldownIDs[strings.TrimSpace(resolver.cfg.ID)] = struct{}{}
-		}
-	}
 	for gid, g := range s.groups {
 		valid := make(map[string]struct{}, len(g.Upstreams))
 		for _, uid := range g.Upstreams {
@@ -1460,63 +1443,8 @@ func (r *Runtime) initHealth(s *Snapshot) {
 			delete(r.lastGemini, uid)
 		}
 	}
-	if r.upstreamCooldown != nil {
-		for uid := range r.upstreamCooldown {
-			if _, ok := cooldownIDs[uid]; !ok {
-				delete(r.upstreamCooldown, uid)
-			}
-		}
-	}
 }
 func (r *Runtime) currentSnapshot() *Snapshot { return r.snapshot.Load() }
-
-const upstreamFailureCooldown = 30 * time.Second
-
-func (r *Runtime) upstreamsToAttempt(order []string, now time.Time) []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.upstreamCooldown == nil {
-		r.upstreamCooldown = make(map[string]time.Time)
-	}
-	available := make([]string, 0, len(order))
-	earliestID := ""
-	var earliest time.Time
-	for _, uid := range order {
-		until, cooling := r.upstreamCooldown[uid]
-		if !cooling || !now.Before(until) {
-			delete(r.upstreamCooldown, uid)
-			available = append(available, uid)
-			continue
-		}
-		if earliestID == "" || until.Before(earliest) {
-			earliestID, earliest = uid, until
-		}
-	}
-	if len(available) > 0 {
-		return available
-	}
-	// If every upstream is cooling down, probe only the one whose cooldown
-	// expires first to avoid hammering every known-bad endpoint on each query.
-	if earliestID != "" {
-		return []string{earliestID}
-	}
-	return append([]string(nil), order...)
-}
-
-func (r *Runtime) markUpstreamFailure(uid string, now time.Time) {
-	r.mu.Lock()
-	if r.upstreamCooldown == nil {
-		r.upstreamCooldown = make(map[string]time.Time)
-	}
-	r.upstreamCooldown[uid] = now.Add(upstreamFailureCooldown)
-	r.mu.Unlock()
-}
-
-func (r *Runtime) markUpstreamSuccess(uid string) {
-	r.mu.Lock()
-	delete(r.upstreamCooldown, uid)
-	r.mu.Unlock()
-}
 
 func sendUpstreamDNS(ctx context.Context, u *UpstreamRuntime, packet []byte) ([]byte, error) {
 	if u != nil && u.systemDNS != nil {

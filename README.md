@@ -660,7 +660,7 @@ dig @127.0.0.1 -p 5355 example.com AAAA +time=5 +tries=1
 dig @127.0.0.1 -p 5355 google.com HTTPS +time=5 +tries=1
 ```
 
-В обычном режиме 1 ответ содержит DNS-записи исходного QNAME, полученные от выбранного upstream. При включённом SmartDNS для A/AAAA возвращается глобально выбранный активный IP. Запросы HTTPS/SVCB и другие QTYPE вне A/AAAA возвращают `NOERROR`/NODATA.
+В обычном режиме 1 ответ содержит DNS-записи исходного QNAME, полученные от выбранного upstream. При включённом SmartDNS для A/AAAA возвращается глобально выбранный активный IP. IPv6 (`AAAA`) выключен по умолчанию; включите `"ipv6_enabled": true` в `config.json`, если IPv6 нужен. Запросы HTTPS/SVCB и другие QTYPE вне A/AAAA возвращают `NOERROR`/NODATA.
 
 [↑ К меню](#навигация-по-readme)
 

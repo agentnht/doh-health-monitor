@@ -321,6 +321,9 @@ func (r *Runtime) smartDNSActiveIPResponse(query []byte, snapshot *Snapshot) []b
 	if qtype != 1 && qtype != 28 {
 		return emptyNoErrorDNSResponse(query)
 	}
+	if qtype == 28 && snapshot != nil && !snapshot.cfg.IPv6Enabled {
+		return emptyNoErrorDNSResponse(query)
+	}
 	current := r.currentSnapshot()
 	if snapshot == nil || current == nil || current.activeDoHGeneration != snapshot.activeDoHGeneration ||
 		!r.activeDoHConfigMatches(snapshot) || r.activeDoHSelector == nil {

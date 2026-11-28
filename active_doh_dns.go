@@ -55,7 +55,7 @@ func (r *Runtime) activeDoHDNSResponse(query []byte, snapshot *Snapshot) []byte 
 		_, qtype, questionEnd, err := parseQuestion(query)
 		if err == nil && questionEnd >= 2 && questionEnd <= len(query) &&
 			binary.BigEndian.Uint16(query[questionEnd-2:questionEnd]) == 1 &&
-			(qtype == 1 || qtype == 28) {
+			(qtype == 1 || (qtype == 28 && snapshot.cfg.IPv6Enabled)) {
 			current := r.currentSnapshot()
 			selection, ok := r.activeDoHSelector.Current(time.Now())
 			if ok && current != nil &&
@@ -91,6 +91,9 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 	// original A/AAAA query to the selected DoH endpoint; do not synthesize the
 	// endpoint's bootstrap address as the answer for the requested name.
 	if qtype != 1 && qtype != 28 {
+		return emptyNoErrorDNSResponse(query)
+	}
+	if qtype == 28 && snapshot != nil && !snapshot.cfg.IPv6Enabled {
 		return emptyNoErrorDNSResponse(query)
 	}
 	if questionEnd < 2 || binary.BigEndian.Uint16(query[questionEnd-2:questionEnd]) != 1 {
@@ -213,8 +216,11 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 	}
 	cancel()
 	if queryErr != nil {
-		// A failed request does not change the selected upstream. The selector
-		// retains its current choice until the next scheduled health-check cycle.
+		// Try only endpoints that passed the latest health cycle. This is a
+		// request-scoped fallback and never changes the sticky active selection.
+		if fallback, ok := r.activeDoHRequestFallback(snapshot, selection, query, dohTimeout); ok {
+			return fallback
+		}
 		if cacheConfig.Enabled {
 			if stale, found := r.cacheGetStale(staleKey, packetID(query), cacheConfig.StaleTTL); found {
 				r.cacheHits.Add(1)
@@ -248,7 +254,7 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 		if cacheConfig.MaxTTL > 0 && time.Duration(cacheConfig.MaxTTL)*time.Second < maxTTL {
 			maxTTL = time.Duration(cacheConfig.MaxTTL) * time.Second
 		}
-		cacheable := prepareMode2ResponseForCache(cacheResponse, uint32(maxTTL/time.Second))
+		cacheable := prepareDNSResponseForCache(cacheResponse, uint32(maxTTL/time.Second))
 		if cacheable && r.activeDoHSelector.Generation() == selection.Generation &&
 			r.activeDoHConfigMatches(snapshot) {
 			cacheConfig.MinTTL = 0
@@ -262,6 +268,46 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 		}
 	}
 	return response
+}
+
+func (r *Runtime) activeDoHRequestFallback(snapshot *Snapshot, primary activedoh.Selection, query []byte, timeout time.Duration) ([]byte, bool) {
+	if snapshot == nil || r.activeDoHSelector == nil || !r.activeDoHConfigMatches(snapshot) {
+		return nil, false
+	}
+	for _, candidate := range r.activeDoHSelector.HealthyFallbackCandidates(primary.Candidate.ServerID) {
+		if candidate.ConfigGeneration != snapshot.activeDoHGeneration ||
+			!time.Now().Before(candidate.ResolvedAt.Add(activedoh.DefaultEndpointMaxAge)) ||
+			!r.activeDoHConfigMatches(snapshot) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		metrics := &activeDoHForwardMetrics{
+			extraAttempts:     &r.resilience.bootstrapExtraAttempts,
+			hedgeWins:         &r.resilience.hedgeWins,
+			qualityRejections: &r.resilience.dnsQualityRejections,
+			hedgeDelay:        r.activeDoHHedgeDelay(candidate),
+			recordLatency:     r.recordPinnedDoHLatency,
+		}
+		var response []byte
+		var err error
+		if r.activeDoHForwarder != nil {
+			response, err = r.activeDoHForwarder(ctx, candidate, query, timeout, metrics)
+		} else if candidate.Type == "system" {
+			response, err = r.forwardActiveDoHSystemDNS(ctx, snapshot, candidate, query)
+		} else {
+			response, err = sendActiveDoHWithClientFactoryAndMetrics(ctx, candidate, query, timeout, r.pinnedDoHHTTPClient, metrics)
+		}
+		cancel()
+		if err != nil || validateDNSResponse(query, response, candidate.ServerID) != nil || activeDoHResponseQualityError(response) != nil {
+			continue
+		}
+		if !r.activeDoHConfigMatches(snapshot) || r.activeDoHSelector.Generation() != primary.Generation {
+			return nil, false
+		}
+		logLine("WARN", "ACTIVE_DOH request served by verified fallback server=%s active=%s", candidate.ServerID, primary.Candidate.ServerID)
+		return response, true
+	}
+	return nil, false
 }
 
 func emptyNoErrorDNSResponse(query []byte) []byte {

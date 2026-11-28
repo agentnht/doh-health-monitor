@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+var testDomains = []string{
+	"chatgpt.com", "claude.ai", "gemini.google.com", "elevenlabs.io", "grok.com", "www.perplexity.ai", "aistudio.google.com",
+}
+
 func candidate(id, ip string, resolvedAt time.Time) Candidate {
 	return Candidate{
 		ServerID:   id,
@@ -17,7 +21,7 @@ func candidate(id, ip string, resolvedAt time.Time) Candidate {
 }
 
 func results(id string, successes int, now time.Time) []ProbeResult {
-	domains := ControlDomains()
+	domains := testDomains
 	out := make([]ProbeResult, 0, len(domains))
 	for i, domain := range domains {
 		out = append(out, ProbeResult{
@@ -28,31 +32,6 @@ func results(id string, successes int, now time.Time) []ProbeResult {
 		})
 	}
 	return out
-}
-
-func TestControlDomainsAreStableAndCopied(t *testing.T) {
-	first := ControlDomains()
-	want := []string{
-		"chatgpt.com",
-		"claude.ai",
-		"gemini.google.com",
-		"elevenlabs.io",
-		"grok.com",
-		"www.perplexity.ai",
-		"aistudio.google.com",
-	}
-	if len(first) != len(want) {
-		t.Fatalf("got %d control domains, want %d", len(first), len(want))
-	}
-	for i := range want {
-		if first[i] != want[i] {
-			t.Fatalf("control domain %d = %q, want %q", i, first[i], want[i])
-		}
-	}
-	first[0] = "mutated.example"
-	if ControlDomains()[0] != "chatgpt.com" {
-		t.Fatal("caller mutated package control-domain set")
-	}
 }
 
 func TestInitialSelectionChoosesBestHealthyCandidate(t *testing.T) {
@@ -492,5 +471,31 @@ func TestSelectorTreatsRequiredChecksAsHardGate(t *testing.T) {
 	selected, ok := NewSelector(DefaultPolicy()).Select([]Candidate{a, b}, probes, now)
 	if !ok || selected.Candidate.ServerID != "b" {
 		t.Fatalf("required check must exclude A even with a better optional score; selected=%+v ok=%t", selected, ok)
+	}
+}
+
+
+func TestHealthyFallbackCandidatesOnlyReturnsVerifiedAlternates(t *testing.T) {
+	now := time.Now().UTC()
+	s := NewSelector(DefaultPolicy())
+	a := candidate("active", "192.0.2.1", now)
+	b := candidate("fallback", "192.0.2.2", now)
+	c := candidate("required-failure", "192.0.2.3", now)
+	probes := append(results("active", 7, now), results("fallback", 5, now)...)
+	failed := results("required-failure", 7, now)
+	failed[0].Required = true
+	failed[0].Success = false
+	probes = append(probes, failed...)
+	selected, ok := s.Select([]Candidate{a, b, c}, probes, now)
+	if !ok || selected.Candidate.ServerID != "active" {
+		t.Fatalf("unexpected active selection: %+v ok=%t", selected, ok)
+	}
+	fallbacks := s.HealthyFallbackCandidates("active")
+	if len(fallbacks) != 1 || fallbacks[0].ServerID != "fallback" {
+		t.Fatalf("fallback candidates = %+v, want only healthy fallback", fallbacks)
+	}
+	last, ok := s.LastSelection()
+	if !ok || last.Candidate.ServerID != "active" {
+		t.Fatalf("LastSelection = %+v ok=%t, want active endpoint", last, ok)
 	}
 }

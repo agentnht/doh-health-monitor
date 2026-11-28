@@ -11,21 +11,6 @@ import (
 
 const DefaultEndpointMaxAge = 6 * time.Hour
 
-var controlDomains = [...]string{
-	"chatgpt.com",
-	"claude.ai",
-	"gemini.google.com",
-	"elevenlabs.io",
-	"grok.com",
-	"www.perplexity.ai",
-	"aistudio.google.com",
-}
-
-// ControlDomains returns the bundled default health-check domains. Select scores every domain supplied in ProbeResult.
-func ControlDomains() []string {
-	return append([]string(nil), controlDomains[:]...)
-}
-
 type Candidate struct {
 	// Type is doh (default for existing candidates) or system.
 	Type             string
@@ -86,7 +71,8 @@ type Selector struct {
 	current    *Selection
 	generation uint64
 
-	latencyEWMA map[string]time.Duration
+	latencyEWMA       map[string]time.Duration
+	healthyCandidates []Candidate
 }
 
 func NewSelector(policy Policy) *Selector {
@@ -124,6 +110,22 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 	requiredFailed := requiredCheckFailures(results)
 	checkCount := countProbeDomains(results)
 	s.updateLatencyEWMA(results)
+	s.healthyCandidates = s.healthyCandidates[:0]
+	for id, candidate := range eligible {
+		if !requiredFailed[id] && scores[id] > 0 {
+			s.healthyCandidates = append(s.healthyCandidates, cloneCandidate(candidate))
+		}
+	}
+	sort.Slice(s.healthyCandidates, func(i, j int) bool {
+		a, b := s.healthyCandidates[i], s.healthyCandidates[j]
+		if scores[a.ServerID] != scores[b.ServerID] {
+			return scores[a.ServerID] > scores[b.ServerID]
+		}
+		if latencyEWMA := s.latencyEWMA; latencyEWMA[a.ServerID] != latencyEWMA[b.ServerID] {
+			return latencyLower(latencyEWMA[a.ServerID], latencyEWMA[b.ServerID])
+		}
+		return a.ServerID < b.ServerID
+	})
 	candidateIDs := make([]string, 0, len(eligible))
 	for id := range eligible {
 		candidateIDs = append(candidateIDs, id)
@@ -200,6 +202,38 @@ func (s *Selector) Current(now time.Time) (Selection, bool) {
 		return Selection{}, false
 	}
 	return cloneSelection(*s.current), true
+}
+
+// LastSelection returns the last selected endpoint even if its bootstrap freshness window elapsed.
+// It is used only to revalidate retained bootstrap addresses; client DNS queries must use Current.
+func (s *Selector) LastSelection() (Selection, bool) {
+	if s == nil {
+		return Selection{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current == nil {
+		return Selection{}, false
+	}
+	return cloneSelection(*s.current), true
+}
+
+// HealthyFallbackCandidates returns only candidates that passed the latest full health cycle.
+// It does not change the sticky active selection; callers may use these candidates for
+// a single DNS request after a transport failure of the active endpoint.
+func (s *Selector) HealthyFallbackCandidates(excludeServerID string) []Candidate {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Candidate, 0, len(s.healthyCandidates))
+	for _, candidate := range s.healthyCandidates {
+		if candidate.ServerID != excludeServerID {
+			out = append(out, cloneCandidate(candidate))
+		}
+	}
+	return out
 }
 
 // Generation is increased whenever the active endpoint identity or address set changes,
