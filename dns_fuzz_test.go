@@ -19,7 +19,7 @@ func FuzzStaleAndTTLParsers(f *testing.F) {
 		_ = extractEDNSOPT(packet)
 		_ = truncateDNSResponse(packet, 512)
 		cacheCopy := append([]byte(nil), packet...)
-		_ = prepareMode2ResponseForCache(cacheCopy, 300)
+		_ = prepareDNSResponseForCache(cacheCopy, 300)
 		copyPacket := append([]byte(nil), packet...)
 		decrementTTLs(copyPacket, uint32(len(packet)%300))
 		r := &Runtime{
