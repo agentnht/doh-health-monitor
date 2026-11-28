@@ -24,9 +24,14 @@ func activeDoHTestFixture() (*Runtime, *Snapshot) {
 		cfg:       Upstream{ID: "primary", URL: "https://resolver.example.test/dns-query"},
 		bootstrap: bootstrap,
 	}
+	checks := make([]Check, 0, len(activedoh.ControlDomains()))
+	for _, domain := range activedoh.ControlDomains() {
+		checks = append(checks, Check{Domain: domain})
+	}
 	snapshot := &Snapshot{
 		activeDoHGeneration: 7,
 		upstreams:           map[string]*UpstreamRuntime{"primary": upstream},
+		groups:              map[string]Group{"default": {Checks: checks}},
 	}
 	runtime := &Runtime{
 		activeDoHSelector: activedoh.NewSelector(activedoh.DefaultPolicy()),
@@ -173,7 +178,7 @@ func TestActiveDoHCandidatesFilterAndSortConfiguredUpstreams(t *testing.T) {
 	}
 }
 
-func TestActiveDoHChecksSelectOnlyConfiguredControlDomains(t *testing.T) {
+func TestActiveDoHChecksUseAllConfiguredDomains(t *testing.T) {
 	control := activedoh.ControlDomains()[0]
 	snapshot := &Snapshot{groups: map[string]Group{
 		"z-later": {Checks: []Check{
@@ -186,11 +191,14 @@ func TestActiveDoHChecksSelectOnlyConfiguredControlDomains(t *testing.T) {
 		}},
 	}}
 	checks := activeDoHChecks(snapshot)
-	if len(checks) != 1 {
-		t.Fatalf("got %d control checks, want one: %+v", len(checks), checks)
+	if len(checks) != 2 {
+		t.Fatalf("got %d checks, want both configured domains: %+v", len(checks), checks)
 	}
 	if got := checks[control]; got.HTTPURL != "https://first.example.test/" || !got.Required {
-		t.Fatalf("the first normalized control-domain check was not retained: %+v", got)
+		t.Fatalf("the first normalized duplicate-domain check was not retained: %+v", got)
+	}
+	if got := checks["unrelated.example.test"]; got.HTTPURL != "https://unrelated.example.test/" {
+		t.Fatalf("editable custom check was not retained: %+v", got)
 	}
 }
 
