@@ -135,7 +135,7 @@ func TestActiveDoHCandidatesFilterAndSortConfiguredUpstreams(t *testing.T) {
 			host: host, ips: ips, refreshed: now, refreshFor: time.Hour,
 		}
 	}
-	snapshot := &Snapshot{upstreams: map[string]*UpstreamRuntime{
+	snapshot := &Snapshot{cfg: Config{SmartDNSEnabled: true}, upstreams: map[string]*UpstreamRuntime{
 		"z-good": {
 			cfg:       Upstream{ID: "z-good", URL: "https://z.example.test/dns-query"},
 			bootstrap: makeBootstrap("z.example.test", []string{"10.0.0.1", "1.1.1.1", "2001:4860:4860::8888"}),
@@ -180,7 +180,7 @@ func TestActiveDoHCandidatesFilterAndSortConfiguredUpstreams(t *testing.T) {
 
 func TestActiveDoHChecksUseAllConfiguredDomains(t *testing.T) {
 	control := activedoh.ControlDomains()[0]
-	snapshot := &Snapshot{groups: map[string]Group{
+	snapshot := &Snapshot{cfg: Config{SmartDNSEnabled: true}, groups: map[string]Group{
 		"z-later": {Checks: []Check{
 			{Domain: control, HTTPURL: "https://later.example.test/"},
 		}},
