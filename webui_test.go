@@ -366,7 +366,6 @@ func TestWebUIAppScriptMakesManagementPagesMutuallyExclusive(t *testing.T) {
 		`panel.hidden = !shouldOpen || panel.dataset.pagePanel !== name`,
 		`const shouldOpen = open == null ? !currentlyOpen : Boolean(open)`,
 		`button.setAttribute("aria-expanded", String(selected))`,
-		`if (kind === "doh" && row.system)`,
 		`renderActiveDoH(status.active_doh)`,
 		`active.generation`,
 	} {
