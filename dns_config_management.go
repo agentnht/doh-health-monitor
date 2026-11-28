@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -215,23 +214,6 @@ func saveDNSModeConfig(dataDir, mode string, resolvers []ResolverUpstream) (Conf
 		return Config{}, err
 	}
 	return cfg, nil
-}
-
-func parseResolverUpstreamsJSON(raw string) ([]ResolverUpstream, error) {
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	var resolvers []ResolverUpstream
-	if err := decoder.Decode(&resolvers); err != nil {
-		return nil, fmt.Errorf("invalid resolver_upstreams JSON: %w", err)
-	}
-	if resolvers == nil {
-		return nil, errors.New("resolver_upstreams must be a JSON array, not null")
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		return nil, errors.New("resolver_upstreams must contain exactly one JSON value")
-	}
-	return resolvers, nil
 }
 
 func runDNSConfigCLI(args []string) error {

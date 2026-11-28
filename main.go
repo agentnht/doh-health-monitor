@@ -46,7 +46,6 @@ const (
 	maxUDPWorkers             = 64
 	udpQueueCapacity          = 128
 	maxTCPConnections         = 128
-	maxResolverUpstreams      = 64
 	tcpIdleTimeout            = 30 * time.Second
 	tcpWriteTimeout           = 10 * time.Second
 )
@@ -730,74 +729,6 @@ func normalizeDNSConfig(c Config) Config {
 	c.DNSMode = "endpoint_ip"
 	c.ResolverUpstreams = nil
 	return c
-}
-
-func normalizeResolverAddress(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if ip := net.ParseIP(raw); ip != nil {
-		return net.JoinHostPort(ip.String(), "53"), nil
-	}
-	host, port, err := net.SplitHostPort(raw)
-	if err != nil {
-		return "", fmt.Errorf("resolver address must be an IP literal with optional port: %w", err)
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return "", errors.New("plain DNS resolver address must use an IP literal; use a DoH URL for hostname-based upstreams")
-	}
-	portNumber, err := strconv.Atoi(port)
-	if err != nil || portNumber < 1 || portNumber > 65535 {
-		return "", errors.New("resolver address port must be in 1..65535")
-	}
-	return net.JoinHostPort(ip.String(), strconv.Itoa(portNumber)), nil
-}
-
-func validateResolverUpstreams(upstreams []ResolverUpstream) error {
-	if len(upstreams) > maxResolverUpstreams {
-		return fmt.Errorf("resolver_upstreams supports at most %d entries", maxResolverUpstreams)
-	}
-	ids := make(map[string]bool, len(upstreams))
-	systemCount := 0
-	for i, resolver := range upstreams {
-		id := strings.TrimSpace(resolver.ID)
-		if id == "" || len(id) > 128 || strings.ContainsAny(id, "/:@ \t") || ids[id] {
-			return fmt.Errorf("resolver_upstreams[%d] has an empty, invalid or duplicate id %q", i, resolver.ID)
-		}
-		ids[id] = true
-		switch resolver.Type {
-		case "system":
-			systemCount++
-			if systemCount > 1 {
-				return errors.New("resolver_upstreams may contain at most one system resolver")
-			}
-			if resolver.Address != "" || resolver.URL != "" || len(resolver.BootstrapIPs) != 0 {
-				return fmt.Errorf("system resolver %q must not define address, url or bootstrap_ips", id)
-			}
-		case "udp", "tcp":
-			if resolver.URL != "" || len(resolver.BootstrapIPs) != 0 {
-				return fmt.Errorf("plain DNS resolver %q must not define url or bootstrap_ips", id)
-			}
-			if _, err := normalizeResolverAddress(resolver.Address); err != nil {
-				return fmt.Errorf("resolver %q: %w", id, err)
-			}
-		case "doh":
-			if resolver.Address != "" {
-				return fmt.Errorf("DoH resolver %q must use url, not address", id)
-			}
-			parsed, err := url.Parse(strings.TrimSpace(resolver.URL))
-			if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
-				return fmt.Errorf("DoH resolver %q must have an HTTPS URL without userinfo or fragment", id)
-			}
-			for _, rawIP := range resolver.BootstrapIPs {
-				if net.ParseIP(strings.TrimSpace(rawIP)) == nil {
-					return fmt.Errorf("DoH resolver %q has invalid bootstrap IP %q", id, rawIP)
-				}
-			}
-		default:
-			return fmt.Errorf("resolver %q has unsupported type %q", id, resolver.Type)
-		}
-	}
-	return nil
 }
 
 func configGeneration(value any) uint64 {

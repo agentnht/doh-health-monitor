@@ -11,8 +11,6 @@ import (
 
 const (
 	DefaultEndpointMaxAge = 6 * time.Hour
-	DefaultMinimumHold    = 10 * time.Minute
-	DefaultSwitchCooldown = 10 * time.Minute
 )
 
 var controlDomains = [...]string{
@@ -56,28 +54,16 @@ type ProbeResult struct {
 
 type Policy struct {
 	EndpointMaxAge time.Duration
-	MinimumHold    time.Duration
-	SwitchCooldown time.Duration
 }
 
 func DefaultPolicy() Policy {
-	return Policy{
-		EndpointMaxAge: DefaultEndpointMaxAge,
-		MinimumHold:    DefaultMinimumHold,
-		SwitchCooldown: DefaultSwitchCooldown,
-	}
+	return Policy{EndpointMaxAge: DefaultEndpointMaxAge}
 }
 
 func normalizePolicy(p Policy) Policy {
 	d := DefaultPolicy()
 	if p.EndpointMaxAge <= 0 {
 		p.EndpointMaxAge = d.EndpointMaxAge
-	}
-	if p.MinimumHold <= 0 {
-		p.MinimumHold = d.MinimumHold
-	}
-	if p.SwitchCooldown <= 0 {
-		p.SwitchCooldown = d.SwitchCooldown
 	}
 	return p
 }
@@ -92,7 +78,7 @@ type Selection struct {
 	Latency    time.Duration
 }
 
-// Selector applies deterministic scoring and anti-flap policy to one active DoH candidate.
+// Selector applies deterministic scoring and failover policy to one active DoH candidate.
 // It is deliberately independent of Auto Hosts persistence and DNS request handling.
 type Selector struct {
 	mu sync.Mutex
@@ -102,10 +88,6 @@ type Selector struct {
 	current    *Selection
 	generation uint64
 
-	activeSince           time.Time
-	lastSwitch            time.Time
-	betterCandidate       string
-	betterCandidateStreak int
 	latencyEWMA           map[string]time.Duration
 }
 
@@ -183,12 +165,8 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 
 	currentCandidate := eligible[currentID]
 	if currentScore == 0 {
-		// A zero score is a hard failure, not an ordinary anti-flap improvement.
-		// Never keep returning an endpoint that failed every health probe while a
-		// healthy alternative exists. If no candidate is healthy, withdraw it so
-		// endpoint_ip answers SERVFAIL instead of querying a stale DoH endpoint.
-		s.betterCandidate = ""
-		s.betterCandidateStreak = 0
+		// A zero score is a hard health failure. Do not retain an endpoint
+		// that failed every configured check.
 		if bestID != "" && bestScore > 0 && bestID != currentID {
 			return s.setCurrent(eligible[bestID], bestScore, checkCount, now), true
 		}
@@ -205,8 +183,6 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 
 	// The active endpoint has failed its health gate. Switch immediately to the
 	// best remaining healthy candidate; if none exists, withdraw the selection.
-	s.betterCandidate = ""
-	s.betterCandidateStreak = 0
 	if bestID != "" && bestScore > 0 && bestID != currentID {
 		return s.setCurrent(eligible[bestID], bestScore, checkCount, now), true
 	}
@@ -239,21 +215,11 @@ func (s *Selector) Generation() uint64 {
 	return s.generation
 }
 
-func (s *Selector) canSwitch(now time.Time) bool {
-	holdElapsed := !s.activeSince.IsZero() && now.Sub(s.activeSince) >= s.policy.MinimumHold
-	cooldownElapsed := s.lastSwitch.IsZero() || now.Sub(s.lastSwitch) >= s.policy.SwitchCooldown
-	return holdElapsed && cooldownElapsed
-}
-
 func (s *Selector) setCurrent(candidate Candidate, score, checkCount int, now time.Time) Selection {
 	freshUntil := candidate.ResolvedAt.Add(s.policy.EndpointMaxAge)
 	changed := s.current == nil || !sameEndpoint(s.current.Candidate, candidate)
 	if changed {
 		s.generation++
-		s.activeSince = now
-		s.lastSwitch = now
-		s.betterCandidate = ""
-		s.betterCandidateStreak = 0
 	}
 	selectedAt := now
 	if !changed && s.current != nil {
@@ -286,10 +252,6 @@ func (s *Selector) clearCurrent() {
 		s.generation++
 	}
 	s.current = nil
-	s.activeSince = time.Time{}
-	s.lastSwitch = time.Time{}
-	s.betterCandidate = ""
-	s.betterCandidateStreak = 0
 }
 
 func normalizeCandidate(raw Candidate, now time.Time, maxAge time.Duration) (Candidate, bool) {
@@ -417,25 +379,6 @@ func latencyLower(candidate, current time.Duration) bool {
 		return false
 	}
 	return current <= 0 || candidate < current
-}
-
-// latencyPreferred treats health-probe duration as a conservative tie-breaker,
-// not as DoH request latency. Require both a 25% relative improvement and at
-// least 100ms absolute gain; repeated-cycle and selector hold/cooldown gates
-// still apply before a switch.
-func latencyPreferred(candidate, current time.Duration) bool {
-	if candidate <= 0 {
-		return false
-	}
-	if current <= 0 {
-		return true
-	}
-	improvement := current - candidate
-	minimum := current / 4
-	if minimum < 100*time.Millisecond {
-		minimum = 100 * time.Millisecond
-	}
-	return improvement >= minimum
 }
 
 func countProbeDomains(results []ProbeResult) int {

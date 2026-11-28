@@ -172,10 +172,7 @@ func TestStaleBootstrapEndpointIsRejected(t *testing.T) {
 
 func TestZeroScoreImmediatelyFailsOverToHealthyCandidate(t *testing.T) {
 	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
-	policy := DefaultPolicy()
-	policy.MinimumHold = 10 * time.Minute
-	policy.SwitchCooldown = 10 * time.Minute
-	s := NewSelector(policy)
+	s := NewSelector(DefaultPolicy())
 	a := candidate("a", "192.0.2.1", now)
 	b := candidate("b", "192.0.2.2", now)
 	if _, ok := s.Select([]Candidate{a, b}, results("a", 7, now), now); !ok {
@@ -402,24 +399,6 @@ func TestLatencyOnlySwitchIgnoresInsignificantAdvantage(t *testing.T) {
 		if !ok || selected.Candidate.ServerID != "a" {
 			t.Fatalf("sub-10%% latency advantage must not cause a switch, got %+v", selected)
 		}
-	}
-}
-
-func TestLatencyPreferredRequiresRelativeAndAbsoluteImprovement(t *testing.T) {
-	if latencyPreferred(950*time.Millisecond, time.Second) {
-		t.Fatal("50ms improvement should not pass 100ms absolute threshold")
-	}
-	if latencyPreferred(800*time.Millisecond, time.Second) {
-		t.Fatal("200ms improvement should not pass 25% relative threshold")
-	}
-	if !latencyPreferred(700*time.Millisecond, time.Second) {
-		t.Fatal("300ms improvement should pass both thresholds")
-	}
-	if latencyPreferred(100*time.Millisecond, 150*time.Millisecond) {
-		t.Fatal("50ms gain must not pass the 100ms absolute threshold")
-	}
-	if !latencyPreferred(350*time.Millisecond, 500*time.Millisecond) {
-		t.Fatal("150ms gain at 500ms should pass both thresholds")
 	}
 }
 
