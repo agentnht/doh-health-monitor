@@ -455,7 +455,6 @@ func countProbeDomains(results []ProbeResult) int {
 	return len(domains)
 }
 
-
 // requiredCheckFailures marks candidates unhealthy if any required check fails.
 func requiredCheckFailures(results []ProbeResult) map[string]bool {
 	latest := make(map[string]map[string]ProbeResult)
