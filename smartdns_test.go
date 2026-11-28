@@ -193,7 +193,6 @@ func TestSmartDNSActiveAddressStoresOnlyCurrentServerIP(t *testing.T) {
 	}
 }
 
-
 func TestSmartDNSActiveIPMustPassEveryRequiredDomain(t *testing.T) {
 	runtime := &Runtime{}
 	runtime.setSmartDNSActiveAddress([]activedoh.ProbeResult{

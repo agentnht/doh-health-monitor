@@ -471,7 +471,6 @@ func TestSelectorScoresEditableDomainsOutsideLegacyControlSet(t *testing.T) {
 	}
 }
 
-
 func TestSelectorTreatsRequiredChecksAsHardGate(t *testing.T) {
 	now := time.Now().UTC()
 	a := candidate("a", "192.0.2.1", now)
