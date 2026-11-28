@@ -173,4 +173,3 @@ func setSOARRTTLs(packet []byte, ttl uint32) bool {
 	}
 	return found
 }
-

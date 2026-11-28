@@ -33,18 +33,18 @@ import (
 )
 
 const (
-	pluginID                  = "doh-health-monitor"
-	pluginVersion             = "2.5.0"
-	statusAPITokenFile        = "status-api.token"
-	maxDNSMessage             = 65535
-	maxHTTPBody               = 2 << 20
-	defaultCacheMaxBytes      = 8 << 20
-	maxCacheMaxBytes          = 256 << 20
-	maxUDPWorkers             = 64
-	udpQueueCapacity          = 128
-	maxTCPConnections         = 128
-	tcpIdleTimeout            = 30 * time.Second
-	tcpWriteTimeout           = 10 * time.Second
+	pluginID              = "doh-health-monitor"
+	pluginVersion         = "2.5.0"
+	statusAPITokenFile    = "status-api.token"
+	maxDNSMessage         = 65535
+	maxHTTPBody           = 2 << 20
+	defaultCacheMaxBytes  = 8 << 20
+	maxCacheMaxBytes      = 256 << 20
+	maxUDPWorkers         = 64
+	udpQueueCapacity      = 128
+	maxTCPConnections     = 128
+	tcpIdleTimeout        = 30 * time.Second
+	tcpWriteTimeout       = 10 * time.Second
 )
 
 type Config struct {

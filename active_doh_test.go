@@ -296,4 +296,3 @@ func TestActiveDoHCandidatesRejectMalformedAndNonPublicAddresses(t *testing.T) {
 		t.Fatalf("private or malformed bootstrap addresses must not become candidates: %+v", got)
 	}
 }
-

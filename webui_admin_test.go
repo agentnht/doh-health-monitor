@@ -268,7 +268,9 @@ func TestWebUISourceEditorCommentsRowsAndValidatesBeforeWriting(t *testing.T) {
 		t.Fatal("invalid source update unexpectedly succeeded")
 	}
 	after, err := os.ReadFile(filepath.Join(dir, "doh-servers.txt"))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Equal(before, after) {
 		t.Fatal("invalid source update changed the existing file")
 	}

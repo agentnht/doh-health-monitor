@@ -181,7 +181,9 @@ func readConfigSources(dohPath, checksPath string, localHostsPaths ...string) (C
 		return ConfigSources{Checksums: checksums}, fmt.Errorf("%s: %w", localHostsSourceFile, err)
 	}
 	urls := make(map[string]string, len(providers))
-	for _, provider := range providers { urls[provider.ID] = provider.URL }
+	for _, provider := range providers {
+		urls[provider.ID] = provider.URL
+	}
 	return ConfigSources{Providers: providers, Checks: checks, LocalHosts: localHosts, DoHURLs: urls, Checksums: checksums}, nil
 }
 func configSourceChecksums(dohData, checksData []byte, localHostsData ...[]byte) ConfigSourceChecksums {
