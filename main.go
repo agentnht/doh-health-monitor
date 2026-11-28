@@ -271,6 +271,16 @@ type Status struct {
 	ActiveUDP         int64                         `json:"active_udp"`
 	UDPQueueDepth     int64                         `json:"udp_queue_depth"`
 	UDPDropped        uint64                        `json:"udp_dropped"`
+	ActiveTCP         int64                         `json:"active_tcp"`
+	TCPRejected       uint64                        `json:"tcp_rejected"`
+	Goroutines        int                           `json:"goroutines"`
+	HeapAllocBytes    uint64                        `json:"heap_alloc_bytes"`
+	HeapInuseBytes    uint64                        `json:"heap_inuse_bytes"`
+	HeapSysBytes      uint64                        `json:"heap_sys_bytes"`
+	CPUUserNS         uint64                        `json:"cpu_user_ns"`
+	CPUSystemNS       uint64                        `json:"cpu_system_ns"`
+	LastReload        time.Time                     `json:"last_reload,omitempty"`
+	LastError         string                        `json:"last_error,omitempty"`
 }
 type CacheStatus struct {
 	Enabled    bool `json:"enabled"`
