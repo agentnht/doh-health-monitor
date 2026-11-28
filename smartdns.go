@@ -339,7 +339,6 @@ func activeDoHCacheKey(query []byte, snapshot *Snapshot) string {
 	return key
 }
 
-
 const smartDNSActiveAnswerTTL = 60
 
 type smartDNSActiveAddress struct {
