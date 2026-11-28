@@ -264,7 +264,7 @@ func (r *Runtime) activeDoHCandidates(ctx context.Context, snapshot *Snapshot) [
 			continue
 		}
 		// The VPS system resolver is a real mode-1 candidate. Its health probes
-		// resolve the same control domains through resolv.conf; it has no DoH
+		// resolve the same configured check domains through resolv.conf; it has no DoH
 		// bootstrap hostname or pinned endpoint addresses.
 		if upstream.systemDNS != nil {
 			candidates = append(candidates, activedoh.Candidate{
