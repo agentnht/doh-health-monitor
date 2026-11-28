@@ -333,7 +333,6 @@ func (r *Runtime) clearActiveDoHCache() {
 	r.compactCacheOrderLocked(maxEntries)
 }
 
-
 // forwardActiveDoHSystemDNS sends the original mode-1 client query through the
 // selected VPS system resolver. SmartDNS selection is applied by the common
 // response path after this function returns.
