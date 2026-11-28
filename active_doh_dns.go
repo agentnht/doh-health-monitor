@@ -310,8 +310,26 @@ func (r *Runtime) activeDoHFastFallback(query []byte, snapshot *Snapshot, failed
 			break
 		}
 		upstream := snapshot.upstreams[id]
-		if upstream == nil || upstream.systemDNS != nil || upstream.bootstrap == nil ||
-			strings.TrimSpace(upstream.cfg.URL) == "" {
+		if upstream == nil {
+			continue
+		}
+		if upstream.systemDNS != nil {
+			attempted++
+			candidate := activedoh.Candidate{
+				Type: "system", ServerID: id,
+				ResolvedAt: time.Now().UTC(),
+				ConfigGeneration: snapshot.activeDoHGeneration,
+			}
+			attemptCtx, attemptCancel := context.WithTimeout(ctx, activeDoHFastFallbackTimeout)
+			response, forwardErr := r.forwardActiveDoHSystemDNS(attemptCtx, snapshot, candidate, query)
+			attemptCancel()
+			if forwardErr == nil {
+				logLine("WARN", "ACTIVE_DOH request-level fallback succeeded failed_server=%s fallback_server=%s", failedServerID, id)
+				return response
+			}
+			continue
+		}
+		if upstream.bootstrap == nil || strings.TrimSpace(upstream.cfg.URL) == "" {
 			continue
 		}
 		lookupCtx, lookupCancel := context.WithTimeout(ctx, activeDoHBootstrapTimeout)

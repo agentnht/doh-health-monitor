@@ -8,8 +8,8 @@ The plugin's answer is the **single IP address of the currently selected active 
 
 ## Selection
 
-1. Read the enabled DoH candidates from the editable mode-1 server list. The VPS system resolver is an additional peer candidate only when SmartDNS is enabled and the system resolver is explicitly present in the list.
-2. Read all enabled health-check domains from the editable `tst-domen.txt`. The shipped entries are defaults only, not a compiled-in allowlist. With SmartDNS disabled, ordinary mode 1 retains the seven control domains used by release 2.5.0.
+1. Read the enabled DoH candidates from the editable mode-1 server list. The VPS system resolver is a peer candidate in either mode only when its entry is explicitly present and enabled in `doh-servers.txt`.
+2. Read all enabled health-check domains from the editable `tst-domen.txt`. The shipped entries are initial defaults only, not a compiled-in allowlist; both modes use the current file contents without a built-in domain filter.
 3. For each candidate server, resolve the configured check domains through that candidate. Probe the returned public IPs using HTTPS/TLS with the checked domain as SNI/HTTP Host and normal certificate validation. Probes use the VPS ordinary/default network route, not Xray, VLESS, or Reality.
 4. A candidate fails if any `required=1` domain check fails. For the global SmartDNS address, the same exact IP must pass every required domain; `required=0` checks contribute to the optional score and mean latency breaks ties. The selector then applies its health and anti-flap policy.
 5. Persist/expose only the active server selection and its address(es). Do not persist a `QNAME -> IP` mapping and do not write `/etc/hosts`.
@@ -43,6 +43,6 @@ The plugin performs the same active-server discovery/health-selection role but e
 ## Compatibility invariants
 
 - SmartDNS behavior is opt-in unless explicitly enabled by configuration.
-- With SmartDNS disabled, existing mode-1 behavior remains unchanged.
+- With SmartDNS disabled, ordinary DNS answer behavior remains QNAME-specific forwarding through the selected upstream; its candidate and health-check inputs are the current editable lists.
 - Mode 2 remains unchanged.
 - Xray configuration, Geosite rules, routing, firewall, and system `/etc/hosts` remain untouched.

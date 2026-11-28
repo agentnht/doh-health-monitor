@@ -275,16 +275,15 @@ func (r *Runtime) activeDoHCandidates(ctx context.Context, snapshot *Snapshot) [
 		// resolve the same configured check domains through resolv.conf; it has no DoH
 		// bootstrap hostname or pinned endpoint addresses.
 		if upstream.systemDNS != nil {
-			// Preserve the v2.5.0 mode-1 candidate set by default. The VPS
-			// system resolver is an optional peer only in explicit SmartDNS mode.
-			if snapshot.cfg.SmartDNSEnabled {
-				candidates = append(candidates, activedoh.Candidate{
-					Type:             "system",
-					ServerID:         id,
-					ResolvedAt:       time.Now().UTC(),
-					ConfigGeneration: snapshot.activeDoHGeneration,
-				})
-			}
+			// The editable doh-servers.txt list is the sole source of mode-1
+			// candidates. A system resolver is a peer candidate in either mode
+			// only when its entry is explicitly present and enabled there.
+			candidates = append(candidates, activedoh.Candidate{
+				Type:             "system",
+				ServerID:         id,
+				ResolvedAt:       time.Now().UTC(),
+				ConfigGeneration: snapshot.activeDoHGeneration,
+			})
 			continue
 		}
 		if upstream.bootstrap == nil || strings.TrimSpace(upstream.cfg.URL) == "" {
@@ -355,19 +354,8 @@ func activeDoHChecks(snapshot *Snapshot) map[string]Check {
 			}
 		}
 	}
-	// The ordinary mode-1 selector retains the seven control domains used
-	// by the official v2.5.0 release. SmartDNS opts into the editable list.
-	if !snapshot.cfg.SmartDNSEnabled {
-		allowed := make(map[string]struct{})
-		for _, domain := range activedoh.ControlDomains() {
-			allowed[domain] = struct{}{}
-		}
-		for domain := range out {
-			if _, ok := allowed[domain]; !ok {
-				delete(out, domain)
-			}
-		}
-	}
+	// tst-domen.txt (loaded into snapshot.groups) is the sole source of
+	// health-check domains in both ordinary mode 1 and SmartDNS mode.
 	return out
 }
 
