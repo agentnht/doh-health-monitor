@@ -281,7 +281,6 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 	return response
 }
 
-
 const (
 	activeDoHFastFallbackMaxCandidates = 3
 	activeDoHFastFallbackTimeout       = 3 * time.Second
