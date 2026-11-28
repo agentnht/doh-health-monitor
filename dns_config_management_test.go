@@ -96,24 +96,21 @@ func TestRunDNSConfigCLIRejectsLegacyModeChoiceAndSupportsCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	err = runDNSConfigCLIWithIO(nil, dir, bufio.NewReader(strings.NewReader("2\n")), &output)
-	if err == nil {
-		t.Fatal("CLI accepted removed mode 2")
+	if err := runDNSConfigCLIWithIO(nil, dir, bufio.NewReader(strings.NewReader("2\n")), &output); err != nil {
+		t.Fatalf("legacy choice should be treated as a negative confirmation: %v", err)
 	}
 	after, err := os.ReadFile(configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(before, after) {
-		t.Fatal("invalid CLI choice changed config.json")
-	}
-
-	output.Reset()
-	if err := runDNSConfigCLIWithIO(nil, dir, bufio.NewReader(strings.NewReader("no\n")), &output); err != nil {
-		t.Fatalf("cancel should be clean: %v", err)
+		t.Fatal("legacy mode choice changed config.json")
 	}
 	if !strings.Contains(output.String(), "Изменения отменены") {
-		t.Fatalf("cancel confirmation missing: %s", output.String())
+		t.Fatalf("legacy choice was not safely cancelled: %s", output.String())
+	}
+	if _, err := os.Lstat(configPath + ".bak"); !os.IsNotExist(err) {
+		t.Fatalf("legacy mode choice unexpectedly created a backup: %v", err)
 	}
 }
 
