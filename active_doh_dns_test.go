@@ -10,7 +10,11 @@ import (
 )
 
 func activeDoHTestQuery(qtype uint16, withEDNS bool) []byte {
-	query := makeDNSQuery("geosite.example", qtype)
+	return activeDoHTestQueryForName("geosite.example", qtype, withEDNS)
+}
+
+func activeDoHTestQueryForName(name string, qtype uint16, withEDNS bool) []byte {
+	query := makeDNSQuery(name, qtype)
 	if withEDNS {
 		binary.BigEndian.PutUint16(query[10:12], 1)
 		// UDP payload 1232, EDNS version 0, DO=1, no request options.
