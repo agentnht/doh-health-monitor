@@ -49,7 +49,6 @@ type webUIEditableConfig struct {
 type webUISourceRow struct {
 	Active   bool     `json:"active"`
 	Editable bool     `json:"editable"`
-	System   bool     `json:"system,omitempty"`
 	Fields   []string `json:"fields,omitempty"`
 	Raw      string   `json:"raw,omitempty"`
 }
@@ -547,8 +546,7 @@ func parseWebUISourceRows(data []byte, fieldCount int, header string) []webUISou
 		for len(fields) < fieldCount {
 			fields = append(fields, "")
 		}
-		system := fieldCount == 2 && strings.EqualFold(strings.TrimSpace(fields[0]), systemDNSUpstreamID)
-		rows = append(rows, webUISourceRow{Active: active, Editable: true, System: system, Fields: fields})
+		rows = append(rows, webUISourceRow{Active: active, Editable: true, Fields: fields})
 	}
 	return rows
 }
@@ -621,19 +619,6 @@ func saveWebUISources(dataDir string, update webUISourceUpdate) error {
 			fields[2] = strings.Join(entry.IPv6, ",")
 		}
 		line := strings.Join(fields, ";")
-		if update.Kind == "doh" {
-			isSystemID := strings.EqualFold(fields[0], systemDNSUpstreamID)
-			if row.System || isSystemID {
-				if !row.System || !isSystemID {
-					return fmt.Errorf("row %d: system-dns is a protected system row", index+1)
-				}
-				if fields[1] != "" {
-					return fmt.Errorf("row %d: system-dns uses /etc/resolv.conf and must not have a DoH URL", index+1)
-				}
-				fields[0] = systemDNSUpstreamID
-				line = strings.Join(fields, ";")
-			}
-		}
 		if !row.Active {
 			line = "# " + line
 		}

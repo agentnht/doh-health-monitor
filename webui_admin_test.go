@@ -242,112 +242,31 @@ func TestWriteManagedSourceWithBackupRejectsSymlinkBackup(t *testing.T) {
 }
 func TestWebUISourceEditorCommentsRowsAndValidatesBeforeWriting(t *testing.T) {
 	dir := newTestWebUIData(t)
-	update := webUISourceUpdate{
-		Kind: "doh",
-		Rows: []webUISourceRow{
-			{Active: true, Editable: true, System: true, Fields: []string{systemDNSUpstreamID, ""}},
-			{Active: true, Editable: true, Fields: []string{"example-provider", "https://dns.example/dns-query"}},
-			{Active: false, Editable: true, Fields: []string{"disabled-provider", "https://disabled.example/dns-query"}},
-		},
-	}
-	if err := saveWebUISources(dir, update); err != nil {
-		t.Fatal(err)
-	}
+	update := webUISourceUpdate{Kind: "doh", Rows: []webUISourceRow{
+		{Active: true, Editable: true, Fields: []string{"example-provider", "https://dns.example/dns-query"}},
+		{Active: false, Editable: true, Fields: []string{"disabled-provider", "https://disabled.example/dns-query"}},
+	}}
+	if err := saveWebUISources(dir, update); err != nil { t.Fatal(err) }
 	data, err := os.ReadFile(filepath.Join(dir, "doh-servers.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "system-dns;\n") ||
-		!strings.Contains(string(data), "example-provider;https://dns.example/dns-query") ||
+	if err != nil { t.Fatal(err) }
+	if !strings.Contains(string(data), "example-provider;https://dns.example/dns-query") ||
 		!strings.Contains(string(data), "# disabled-provider;https://disabled.example/dns-query") {
 		t.Fatalf("source rows were not serialized as active/commented lines: %s", data)
 	}
-	if _, err := parseDoHProviders(data); err != nil {
-		t.Fatalf("saved DoH source does not validate: %v", err)
-	}
-
+	if _, err := parseDoHProviders(data); err != nil { t.Fatalf("saved DoH source does not validate: %v", err) }
 	before := append([]byte(nil), data...)
-	invalid := webUISourceUpdate{
-		Kind: "doh",
-		Rows: []webUISourceRow{
-			{Active: true, Editable: true, System: true, Fields: []string{systemDNSUpstreamID, ""}},
-			{Active: true, Editable: true, Fields: []string{"bad-id", "http://not-https.example/dns-query"}},
-		},
-	}
-	if err := saveWebUISources(dir, invalid); err == nil {
-		t.Fatal("invalid source update unexpectedly succeeded")
-	}
+	invalid := webUISourceUpdate{Kind: "doh", Rows: []webUISourceRow{
+		{Active: true, Editable: true, Fields: []string{"bad-id", "http://not-https.example/dns-query"}},
+	}}
+	if err := saveWebUISources(dir, invalid); err == nil { t.Fatal("invalid source update unexpectedly succeeded") }
 	after, err := os.ReadFile(filepath.Join(dir, "doh-servers.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Fatal("invalid source update changed the existing file")
-	}
-
-	deleteSystem := webUISourceUpdate{Kind: "doh", Rows: []webUISourceRow{
-		{Active: true, Editable: true, Fields: []string{"example-provider", "https://dns.example/dns-query"}},
-	}}
-	if err := saveWebUISources(dir, deleteSystem); err != nil {
-		t.Fatalf("removing system-dns from the editable source should be allowed: %v", err)
-	}
-	deletedData, err := os.ReadFile(filepath.Join(dir, "doh-servers.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	deletedProviders, err := parseDoHProviders(deletedData)
-	if err != nil || len(deletedProviders) != 1 || deletedProviders[0].ID != "example-provider" {
-		t.Fatalf("removed system-dns still appears as a candidate: providers=%+v err=%v", deletedProviders, err)
-	}
-
-	disableSystem := webUISourceUpdate{Kind: "doh", Rows: []webUISourceRow{
-		{Active: false, Editable: true, System: true, Fields: []string{systemDNSUpstreamID, ""}},
-		{Active: true, Editable: true, Fields: []string{"example-provider", "https://dns.example/dns-query"}},
-	}}
-	if err := saveWebUISources(dir, disableSystem); err != nil {
-		t.Fatalf("disabling system-dns should be allowed: %v", err)
-	}
-	disabledData, err := os.ReadFile(filepath.Join(dir, "doh-servers.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(disabledData), "# system-dns;") {
-		t.Fatalf("disabled system-dns should remain as a comment row: %s", disabledData)
-	}
+	if err != nil { t.Fatal(err) }
+	if !bytes.Equal(before, after) { t.Fatal("invalid source update changed the existing file") }
 	noActiveUpstreams := webUISourceUpdate{Kind: "doh", Rows: []webUISourceRow{
-		{Active: false, Editable: true, System: true, Fields: []string{systemDNSUpstreamID, ""}},
+		{Active: false, Editable: true, Fields: []string{"disabled-provider", "https://disabled.example/dns-query"}},
 	}}
-	if err := saveWebUISources(dir, noActiveUpstreams); err == nil {
-		t.Fatal("disabling system-dns without another enabled upstream must be rejected")
-	}
-
-	providers, err := parseDoHProviders(disabledData)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, provider := range providers {
-		if provider.ID == systemDNSUpstreamID {
-			t.Fatal("commented system-dns should not be an active provider")
-		}
-	}
+	if err := saveWebUISources(dir, noActiveUpstreams); err == nil { t.Fatal("disabling every DoH upstream must be rejected") }
 }
-
-func TestWebUISourceRowsMarkSystemDNSAsProtectedAndEditable(t *testing.T) {
-	rows := parseWebUISourceRows([]byte("# id;url\nsystem-dns;\n# system-dns;\n# free-form comment\n"), 2, "id;url")
-	if len(rows) != 4 {
-		t.Fatalf("parsed %d rows, want 4", len(rows))
-	}
-	if !rows[1].System || !rows[1].Editable || !rows[1].Active {
-		t.Fatalf("active system DNS row was not identified: %+v", rows[1])
-	}
-	if !rows[2].System || !rows[2].Editable || rows[2].Active {
-		t.Fatalf("commented system DNS row was not identified as disabled: %+v", rows[2])
-	}
-	if rows[3].Editable || rows[3].Raw != "# free-form comment" {
-		t.Fatalf("free-form comment should remain read-only: %+v", rows[3])
-	}
-}
-
 func TestWebUISourceRowsPreserveHeaderComments(t *testing.T) {
 	rows := parseWebUISourceRows([]byte("# id;url — provider IDs remain stable\nalpha;https://dns.example/dns-query\n# beta;https://beta.example/dns-query\n"), 2, "id;url")
 	if len(rows) != 3 {
