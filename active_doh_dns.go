@@ -346,7 +346,7 @@ func (r *Runtime) forwardActiveDoHSystemDNS(ctx context.Context, snapshot *Snaps
 	}
 	response, _, err := r.queryVia(ctx, upstream, query)
 	if err != nil {
-		return nil, err
+		return nil, &activeDoHForwardError{err: err, transportOnly: true}
 	}
 	if err := validateDNSResponse(query, response, candidate.ServerID); err != nil {
 		return nil, fmt.Errorf("invalid system DNS response: %w", err)
