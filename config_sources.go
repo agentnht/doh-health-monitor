@@ -30,8 +30,8 @@ const (
 )
 
 type DoHProvider struct {
-	ID     string
-	URL    string
+	ID  string
+	URL string
 }
 
 type ConfigSourceChecksums struct {

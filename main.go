@@ -33,18 +33,18 @@ import (
 )
 
 const (
-	pluginID = "doh-health-monitor"
-	pluginVersion = "2.5.0"
-	statusAPITokenFile = "status-api.token"
-	maxDNSMessage = 65535
-	maxHTTPBody = 2 << 20
+	pluginID             = "doh-health-monitor"
+	pluginVersion        = "2.5.0"
+	statusAPITokenFile   = "status-api.token"
+	maxDNSMessage        = 65535
+	maxHTTPBody          = 2 << 20
 	defaultCacheMaxBytes = 8 << 20
-	maxCacheMaxBytes = 256 << 20
-	maxUDPWorkers = 64
-	udpQueueCapacity = 128
-	maxTCPConnections = 128
-	tcpIdleTimeout = 30 * time.Second
-	tcpWriteTimeout = 10 * time.Second
+	maxCacheMaxBytes     = 256 << 20
+	maxUDPWorkers        = 64
+	udpQueueCapacity     = 128
+	maxTCPConnections    = 128
+	tcpIdleTimeout       = 30 * time.Second
+	tcpWriteTimeout      = 10 * time.Second
 )
 
 type Config struct {
@@ -243,31 +243,31 @@ type GroupStatus struct {
 	Upstreams      map[string]HealthEntry `json:"upstreams"`
 }
 type Status struct {
-	ID	string	`json:"id"`
-	Version	string	`json:"version"`
-	StartedAt	time.Time	`json:"started_at"`
-	UpdatedAt	time.Time	`json:"updated_at"`
-	DNSUDP	string	`json:"dns_udp"`
-	DNSTCP	string	`json:"dns_tcp"`
-	DNSMode	string	`json:"dns_mode"`
-	HTTP	string	`json:"http"`
-	Config	string	`json:"config"`
-	Cache	CacheStatus	`json:"cache"`
-	Groups	map[string]GroupStatus	`json:"groups"`
-	DoHBootstrap	map[string]DoHBootstrapStatus	`json:"doh_bootstrap,omitempty"`
-	ActiveDoH	*ActiveDoHStatus	`json:"active_doh,omitempty"`
-	GeminiAPI	string	`json:"gemini_api"`
-	Queries	uint64	`json:"queries"`
-	CacheHits	uint64	`json:"cache_hits"`
-	DNSCoalesced	uint64	`json:"dns_coalesced"`
-	StaleCacheHits	uint64	`json:"stale_cache_hits"`
-	ExtraAttempts	uint64	`json:"bootstrap_extra_attempts"`
-	HedgeWins	uint64	`json:"hedge_wins"`
-	DNSQualityReject	uint64	`json:"dns_quality_rejections"`
-	DoHForwardP50MS	uint64	`json:"doh_forward_p50_ms"`
-	DoHForwardP95MS	uint64	`json:"doh_forward_p95_ms"`
-	DoHForwardSamples	uint64	`json:"doh_forward_samples"`
-	Failures	uint64	`json:"failures"`
+	ID                string                        `json:"id"`
+	Version           string                        `json:"version"`
+	StartedAt         time.Time                     `json:"started_at"`
+	UpdatedAt         time.Time                     `json:"updated_at"`
+	DNSUDP            string                        `json:"dns_udp"`
+	DNSTCP            string                        `json:"dns_tcp"`
+	DNSMode           string                        `json:"dns_mode"`
+	HTTP              string                        `json:"http"`
+	Config            string                        `json:"config"`
+	Cache             CacheStatus                   `json:"cache"`
+	Groups            map[string]GroupStatus        `json:"groups"`
+	DoHBootstrap      map[string]DoHBootstrapStatus `json:"doh_bootstrap,omitempty"`
+	ActiveDoH         *ActiveDoHStatus              `json:"active_doh,omitempty"`
+	GeminiAPI         string                        `json:"gemini_api"`
+	Queries           uint64                        `json:"queries"`
+	CacheHits         uint64                        `json:"cache_hits"`
+	DNSCoalesced      uint64                        `json:"dns_coalesced"`
+	StaleCacheHits    uint64                        `json:"stale_cache_hits"`
+	ExtraAttempts     uint64                        `json:"bootstrap_extra_attempts"`
+	HedgeWins         uint64                        `json:"hedge_wins"`
+	DNSQualityReject  uint64                        `json:"dns_quality_rejections"`
+	DoHForwardP50MS   uint64                        `json:"doh_forward_p50_ms"`
+	DoHForwardP95MS   uint64                        `json:"doh_forward_p95_ms"`
+	DoHForwardSamples uint64                        `json:"doh_forward_samples"`
+	Failures          uint64                        `json:"failures"`
 }
 type CacheStatus struct {
 	Enabled    bool `json:"enabled"`
