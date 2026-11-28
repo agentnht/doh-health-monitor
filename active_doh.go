@@ -356,7 +356,7 @@ func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJo
 		response, _, queryErr := r.queryVia(queryCtx, job.upstream, query)
 		cancel()
 		if queryErr != nil {
-			lastErr = fmt.Errorf("DoH A/AAAA query: %w", queryErr)
+			lastErr = fmt.Errorf("upstream DNS A/AAAA query: %w", queryErr)
 			continue
 		}
 		if err := validateDNSResponse(query, response, job.serverID); err != nil {
