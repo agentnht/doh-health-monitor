@@ -175,35 +175,3 @@ func setSOARRTTLs(packet []byte, ttl uint32) bool {
 	return found
 }
 
-func (r *systemDNSResolver) pointsBackToPluginListener(server string) bool {
-	host, _, _ := strings.Cut(strings.TrimSpace(server), "%")
-	serverIP := net.ParseIP(host)
-	if serverIP == nil {
-		return false
-	}
-	for _, raw := range r.listenerAddresses {
-		listenerHost, listenerPort, err := net.SplitHostPort(strings.TrimSpace(raw))
-		if err != nil {
-			continue
-		}
-		port, err := strconv.Atoi(listenerPort)
-		if err != nil || port != 53 {
-			continue
-		}
-		listenerHost = strings.Trim(listenerHost, "[]")
-		if listenerHost == "" {
-			return true
-		}
-		if strings.EqualFold(listenerHost, "localhost") {
-			if serverIP.IsLoopback() {
-				return true
-			}
-			continue
-		}
-		listenerIP := net.ParseIP(listenerHost)
-		if listenerIP != nil && (listenerIP.IsUnspecified() || listenerIP.Equal(serverIP)) {
-			return true
-		}
-	}
-	return false
-}

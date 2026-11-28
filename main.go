@@ -36,10 +36,7 @@ const (
 	pluginID                  = "doh-health-monitor"
 	pluginVersion             = "2.5.0"
 	statusAPITokenFile        = "status-api.token"
-	systemDNSUpstreamID       = "system-dns"
-	systemResolvConfPath      = "/etc/resolv.conf"
-	systemDNSPerServerTimeout = 2 * time.Second
-	maxDNSMessage             = 65535
+		maxDNSMessage             = 65535
 	maxHTTPBody               = 2 << 20
 	defaultCacheMaxBytes      = 8 << 20
 	maxCacheMaxBytes          = 256 << 20
@@ -149,13 +146,6 @@ type UpstreamRuntime struct {
 	cfg       Upstream
 	client    *http.Client
 	bootstrap *bootstrapResolver
-	systemDNS *systemDNSResolver
-}
-
-type systemDNSResolver struct {
-	resolvConfPath    string
-	listenerAddresses []string
-	queryFunc         func(context.Context, []byte) ([]byte, error)
 }
 
 type bootstrapResolver struct {
@@ -639,7 +629,6 @@ func defaultConfig() Config {
 		LocalHosts:         map[string]LocalHost{},
 		BootstrapResolvers: []string{"1.1.1.1", "8.8.8.8"},
 		Upstreams: []Upstream{
-			{ID: systemDNSUpstreamID, Name: "System DNS (VPS)", Type: "system"},
 			{ID: "geohide-eu", Name: "GeoHide EU"},
 			{ID: "dagami", Name: "Dagami"},
 			{ID: "comss-one", Name: "Comss.one"},
@@ -648,7 +637,7 @@ func defaultConfig() Config {
 			{ID: "pereval", Name: "Pereval"},
 		},
 		Groups: []Group{
-			{ID: "google", Upstreams: []string{systemDNSUpstreamID, "geohide-eu", "dagami", "comss-one", "bezmezhau", "zapret", "pereval"}},
+			{ID: "google", Upstreams: []string{"geohide-eu", "dagami", "comss-one", "bezmezhau", "zapret", "pereval"}},
 		},
 		GeminiAPI: GeminiAPIConfig{Enabled: false, RequiredForGroup: false, GroupID: "google", Model: "gemini-3.8-flash", IntervalSeconds: 1800, KeyFile: "gemini_api_key", Prompt: "Reply with exactly OK.", MaxOutputTokens: 8},
 	}
@@ -665,55 +654,21 @@ func normalizeConfigGroups(c Config) (Config, error) {
 	for _, g := range c.Groups {
 		if g.ID == "google" {
 			c.Groups = []Group{g}
-			return ensureSystemDNSFirst(c)
+			upstreams := c.Upstreams[:0]
+			for _, upstream := range c.Upstreams {
+				if upstream.ID == "system-dns" || upstream.Type == "system" { continue }
+				upstreams = append(upstreams, upstream)
+			}
+			c.Upstreams = upstreams
+			for i := range c.Groups {
+				ids := c.Groups[i].Upstreams[:0]
+				for _, id := range c.Groups[i].Upstreams { if id != "system-dns" { ids = append(ids, id) } }
+				c.Groups[i].Upstreams = ids
+			}
+			return c, nil
 		}
 	}
 	return Config{}, errors.New("configuration has no group with id 'google'")
-}
-
-func ensureSystemDNSFirst(c Config) (Config, error) {
-	var system Upstream
-	found := false
-	remaining := make([]Upstream, 0, len(c.Upstreams))
-	for _, u := range c.Upstreams {
-		if u.ID == systemDNSUpstreamID {
-			if found {
-				return Config{}, fmt.Errorf("duplicate upstream id %q", systemDNSUpstreamID)
-			}
-			if u.Type != "system" {
-				return Config{}, fmt.Errorf("upstream %q is reserved for type system", systemDNSUpstreamID)
-			}
-			system = u
-			found = true
-			continue
-		}
-		remaining = append(remaining, u)
-	}
-	if !found {
-		// The source list controls whether system-dns is enabled. Do not
-		// recreate it when a previous reload removed it intentionally.
-		c.Upstreams = remaining
-		return c, nil
-	}
-	c.Upstreams = append([]Upstream{system}, remaining...)
-
-	// Keep system DNS first only when the saved group already references it.
-	// Membership itself is controlled by doh-servers.txt.
-	group := c.Groups[0]
-	containsSystem := false
-	ordered := make([]string, 0, len(group.Upstreams))
-	for _, id := range group.Upstreams {
-		if id == systemDNSUpstreamID {
-			containsSystem = true
-			continue
-		}
-		ordered = append(ordered, id)
-	}
-	if containsSystem {
-		group.Upstreams = append([]string{systemDNSUpstreamID}, ordered...)
-		c.Groups[0] = group
-	}
-	return c, nil
 }
 
 func normalizeDNSConfig(c Config) Config {
@@ -796,7 +751,6 @@ func validateConfig(c Config) error {
 		}
 	}
 	ids := map[string]bool{}
-	systemDNSCount := 0
 	for _, u := range c.Upstreams {
 		if u.ID == "" || ids[u.ID] {
 			return fmt.Errorf("upstream id empty or duplicate: %q", u.ID)
@@ -806,22 +760,7 @@ func validateConfig(c Config) error {
 			return fmt.Errorf("upstream id must be a hostname: %s", u.ID)
 		}
 		switch u.Type {
-		case "":
-			if u.ID == systemDNSUpstreamID {
-				return fmt.Errorf("upstream %q must have type system", systemDNSUpstreamID)
-			}
-		case "system":
-			systemDNSCount++
-			if u.ID != systemDNSUpstreamID {
-				return fmt.Errorf("system DNS upstream must use id %q", systemDNSUpstreamID)
-			}
-			if len(u.BootstrapIPs) != 0 {
-				return errors.New("system DNS upstream must not define bootstrap_ips")
-			}
-		case "doh":
-			if u.ID == systemDNSUpstreamID {
-				return fmt.Errorf("upstream id %q is reserved for system DNS", systemDNSUpstreamID)
-			}
+		case "", "doh":
 		default:
 			return fmt.Errorf("unsupported upstream type %q for %s", u.Type, u.ID)
 		}
@@ -830,9 +769,6 @@ func validateConfig(c Config) error {
 				return fmt.Errorf("invalid bootstrap IP %q in %s", ip, u.ID)
 			}
 		}
-	}
-	if systemDNSCount > 1 {
-		return fmt.Errorf("at most one system DNS upstream is allowed; got %d", systemDNSCount)
 	}
 	groups := map[string]bool{}
 	for _, g := range c.Groups {
@@ -945,24 +881,12 @@ func buildSnapshot(c Config, dohURLs map[string]string) (*Snapshot, error) {
 		if !known[id] {
 			return nil, fmt.Errorf("DoH server %s in doh-servers.txt has no upstream/bootstrap entry in config.json", id)
 		}
-		for _, configured := range c.Upstreams {
-			if configured.ID == id && configured.Type == "system" {
-				return nil, fmt.Errorf("system DNS upstream %s must not have a DoH URL", id)
-			}
-		}
 	}
 	resolvers := c.BootstrapResolvers
 	if len(resolvers) == 0 {
 		resolvers = defaultBootstrapResolvers()
 	}
 	for _, u := range c.Upstreams {
-		if u.Type == "system" {
-			s.upstreams[u.ID] = &UpstreamRuntime{
-				cfg:       u,
-				systemDNS: &systemDNSResolver{resolvConfPath: systemResolvConfPath, listenerAddresses: []string{c.DNSListenUDP, c.DNSListenTCP}},
-			}
-			continue
-		}
 		urlValue, ok := dohURLs[u.ID]
 		if !ok {
 			continue
@@ -1447,9 +1371,6 @@ func (r *Runtime) initHealth(s *Snapshot) {
 func (r *Runtime) currentSnapshot() *Snapshot { return r.snapshot.Load() }
 
 func sendUpstreamDNS(ctx context.Context, u *UpstreamRuntime, packet []byte) ([]byte, error) {
-	if u != nil && u.systemDNS != nil {
-		return u.systemDNS.query(ctx, packet)
-	}
 	return sendDoH(ctx, u, packet)
 }
 
@@ -2139,180 +2060,6 @@ func (r *Runtime) queryVia(ctx context.Context, u *UpstreamRuntime, q []byte) ([
 	return resp, u.cfg.ID, e
 }
 
-func parseSystemDNSServers(contents string) []string {
-	servers := make([]string, 0, 2)
-	seen := make(map[string]bool)
-	for _, raw := range strings.Split(contents, "\n") {
-		fields := strings.Fields(raw)
-		if len(fields) < 2 || fields[0] != "nameserver" {
-			continue
-		}
-		value := strings.TrimSpace(fields[1])
-		host, zone, hasZone := strings.Cut(value, "%")
-		ip := net.ParseIP(host)
-		if ip == nil {
-			continue
-		}
-		normalized := ip.String()
-		if hasZone && zone != "" {
-			normalized += "%" + zone
-		}
-		if !seen[normalized] {
-			seen[normalized] = true
-			servers = append(servers, normalized)
-		}
-	}
-	return servers
-}
-
-func readSystemDNSServers(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read system resolver config %s: %w", path, err)
-	}
-	servers := parseSystemDNSServers(string(data))
-	if len(servers) == 0 {
-		return nil, fmt.Errorf("no valid nameserver entries in %s", path)
-	}
-	return servers, nil
-}
-
-func (r *systemDNSResolver) query(ctx context.Context, packet []byte) ([]byte, error) {
-	if r != nil && r.queryFunc != nil {
-		return r.queryFunc(ctx, packet)
-	}
-	path := r.resolvConfPath
-	if path == "" {
-		path = systemResolvConfPath
-	}
-	servers, err := readSystemDNSServers(path)
-	if err != nil {
-		return nil, err
-	}
-	var failures []string
-	for _, server := range servers {
-		if r.pointsBackToPluginListener(server) {
-			failures = append(failures, server+": resolver target matches the plugin DNS listener; refusing a DNS loop")
-			continue
-		}
-		perServer := systemDNSPerServerTimeout
-		if deadline, ok := ctx.Deadline(); ok {
-			remaining := time.Until(deadline)
-			if remaining <= 0 {
-				break
-			}
-			if perServer > remaining {
-				perServer = remaining
-			}
-		}
-		serverCtx, cancel := context.WithTimeout(ctx, perServer)
-		response, queryErr := exchangeSystemDNS(serverCtx, net.JoinHostPort(server, "53"), packet)
-		cancel()
-		if queryErr == nil {
-			rcode := dnsRCode(response)
-			if rcode != 2 && rcode != 5 {
-				return response, nil
-			}
-			queryErr = fmt.Errorf("system resolver %s returned DNS RCODE %d", server, rcode)
-		}
-		failures = append(failures, server+": "+queryErr.Error())
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	if len(failures) == 0 && ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if len(failures) == 0 {
-		return nil, errors.New("system DNS has no responsive nameserver")
-	}
-	return nil, fmt.Errorf("all system DNS resolvers failed: %s", strings.Join(failures, "; "))
-}
-
-func exchangeSystemDNS(ctx context.Context, address string, packet []byte) ([]byte, error) {
-	if len(packet) < 12 || len(packet) > maxDNSMessage {
-		return nil, errors.New("invalid DNS query size for system resolver")
-	}
-	response, err := exchangeSystemDNSNetwork(ctx, address, "udp", packet)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateSystemDNSResponse(packet, response); err != nil {
-		return nil, err
-	}
-	if dnsTruncated(response) {
-		response, err = exchangeSystemDNSNetwork(ctx, address, "tcp", packet)
-		if err != nil {
-			return nil, fmt.Errorf("retry truncated system DNS response over TCP: %w", err)
-		}
-		if err := validateSystemDNSResponse(packet, response); err != nil {
-			return nil, err
-		}
-		if dnsTruncated(response) {
-			return nil, errors.New("system DNS response remains truncated over TCP")
-		}
-	}
-	return response, nil
-}
-
-func exchangeSystemDNSNetwork(ctx context.Context, address, network string, packet []byte) ([]byte, error) {
-	conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	deadline := time.Now().Add(systemDNSPerServerTimeout)
-	if ctxDeadline, ok := ctx.Deadline(); ok {
-		deadline = ctxDeadline
-	}
-	if err := conn.SetDeadline(deadline); err != nil {
-		return nil, err
-	}
-	if network == "udp" {
-		if _, err := conn.Write(packet); err != nil {
-			return nil, err
-		}
-		buf := make([]byte, dnsUDPResponseLimit(packet)+1)
-		n, err := conn.Read(buf)
-		if err != nil {
-			return nil, err
-		}
-		if n > dnsUDPResponseLimit(packet) {
-			return nil, errors.New("system DNS UDP response exceeds the query's advertised UDP payload size")
-		}
-		return append([]byte(nil), buf[:n]...), nil
-	}
-	if network != "tcp" {
-		return nil, fmt.Errorf("unsupported system DNS network %q", network)
-	}
-	frame := make([]byte, len(packet)+2)
-	binary.BigEndian.PutUint16(frame[:2], uint16(len(packet)))
-	copy(frame[2:], packet)
-	for len(frame) > 0 {
-		n, writeErr := conn.Write(frame)
-		if writeErr != nil {
-			return nil, writeErr
-		}
-		if n == 0 {
-			return nil, io.ErrShortWrite
-		}
-		frame = frame[n:]
-	}
-	var header [2]byte
-	if _, err := io.ReadFull(conn, header[:]); err != nil {
-		return nil, err
-	}
-	responseLen := int(binary.BigEndian.Uint16(header[:]))
-	if responseLen < 12 || responseLen > maxDNSMessage {
-		return nil, fmt.Errorf("invalid system DNS TCP response size %d", responseLen)
-	}
-	response := make([]byte, responseLen)
-	if _, err := io.ReadFull(conn, response); err != nil {
-		return nil, err
-	}
-	return response, nil
-}
-
 func validateDNSResponse(query, response []byte, source string) error {
 	if len(query) < 12 {
 		return errors.New("original DNS query is too short")
@@ -2346,10 +2093,6 @@ func validateDNSResponse(query, response []byte, source string) error {
 		return fmt.Errorf("%s DNS response question does not match query", source)
 	}
 	return nil
-}
-
-func validateSystemDNSResponse(query, response []byte) error {
-	return validateDNSResponse(query, response, "system")
 }
 
 func readHTTPProbeBody(body io.Reader) ([]byte, error) {
@@ -3095,8 +2838,6 @@ func (r *Runtime) handleStatus(w http.ResponseWriter, req *http.Request) {
 	// /status contains detailed diagnostics and requires the private bearer token.
 	// Keep filesystem paths and host resolver details out of the response as well.
 	out.Config = ""
-	out.SystemDNSServers = nil
-	out.SystemDNSError = ""
 	if s.cfg.GeminiAPI.Enabled {
 		out.GeminiAPI = "enabled"
 	}

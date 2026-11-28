@@ -187,12 +187,8 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 		if r.activeDoHForwarder != nil {
 			// Preserve the injectable forwarding seam used by integration tests.
 			response, err = r.activeDoHForwarder(ctx, selection.Candidate, query, dohTimeout, metrics)
-		} else if selection.Candidate.Type == "system" {
-			response, err = r.forwardActiveDoHSystemDNS(ctx, snapshot, selection.Candidate, query)
 		} else {
-			response, err = sendActiveDoHWithClientFactoryAndMetrics(
-				ctx, selection.Candidate, query, dohTimeout, r.pinnedDoHHTTPClient, metrics,
-			)
+			response, err = sendActiveDoHWithClientFactoryAndMetrics(ctx, selection.Candidate, query, dohTimeout, r.pinnedDoHHTTPClient, metrics)
 		}
 		result <- dnsAttemptResult{response: response, err: err}
 	}()
@@ -292,8 +288,6 @@ func (r *Runtime) activeDoHRequestFallback(snapshot *Snapshot, primary activedoh
 		var err error
 		if r.activeDoHForwarder != nil {
 			response, err = r.activeDoHForwarder(ctx, candidate, query, timeout, metrics)
-		} else if candidate.Type == "system" {
-			response, err = r.forwardActiveDoHSystemDNS(ctx, snapshot, candidate, query)
 		} else {
 			response, err = sendActiveDoHWithClientFactoryAndMetrics(ctx, candidate, query, timeout, r.pinnedDoHHTTPClient, metrics)
 		}
@@ -378,23 +372,3 @@ func (r *Runtime) clearActiveDoHCache() {
 // forwardActiveDoHSystemDNS sends the original mode-1 client query through the
 // selected VPS system resolver. SmartDNS selection is applied by the common
 // response path after this function returns.
-func (r *Runtime) forwardActiveDoHSystemDNS(ctx context.Context, snapshot *Snapshot, candidate activedoh.Candidate, query []byte) ([]byte, error) {
-	if snapshot == nil {
-		return nil, fmt.Errorf("system DNS snapshot is unavailable")
-	}
-	upstream := snapshot.upstreams[candidate.ServerID]
-	if upstream == nil || upstream.systemDNS == nil {
-		return nil, fmt.Errorf("selected system DNS upstream %q is unavailable", candidate.ServerID)
-	}
-	response, _, err := r.queryVia(ctx, upstream, query)
-	if err != nil {
-		return nil, &activeDoHForwardError{err: err, transportOnly: true}
-	}
-	if err := validateDNSResponse(query, response, candidate.ServerID); err != nil {
-		return nil, fmt.Errorf("invalid system DNS response: %w", err)
-	}
-	if err := activeDoHResponseQualityError(response); err != nil {
-		return response, err
-	}
-	return response, nil
-}

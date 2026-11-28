@@ -276,21 +276,6 @@ func (r *Runtime) activeDoHCandidates(ctx context.Context, snapshot *Snapshot) [
 		if upstream == nil {
 			continue
 		}
-		// The VPS system resolver is a real mode-1 candidate. Its health probes
-		// resolve the same configured check domains through resolv.conf; it has no DoH
-		// bootstrap hostname or pinned endpoint addresses.
-		if upstream.systemDNS != nil {
-			// The editable doh-servers.txt list is the sole source of mode-1
-			// candidates. A system resolver is a peer candidate in either mode
-			// only when its entry is explicitly present and enabled there.
-			candidates = append(candidates, activedoh.Candidate{
-				Type:             "system",
-				ServerID:         id,
-				ResolvedAt:       time.Now().UTC(),
-				ConfigGeneration: snapshot.activeDoHGeneration,
-			})
-			continue
-		}
 		if upstream.bootstrap == nil || strings.TrimSpace(upstream.cfg.URL) == "" {
 			continue
 		}

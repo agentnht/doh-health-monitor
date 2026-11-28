@@ -32,7 +32,6 @@ const (
 type DoHProvider struct {
 	ID     string
 	URL    string
-	System bool
 }
 
 type ConfigSourceChecksums struct {
@@ -47,7 +46,6 @@ type ConfigSources struct {
 	Checks           []Check
 	LocalHosts       map[string]LocalHost
 	DoHURLs          map[string]string
-	SystemDNSEnabled bool
 	Checksums        ConfigSourceChecksums
 }
 
@@ -183,18 +181,8 @@ func readConfigSources(dohPath, checksPath string, localHostsPaths ...string) (C
 		return ConfigSources{Checksums: checksums}, fmt.Errorf("%s: %w", localHostsSourceFile, err)
 	}
 	urls := make(map[string]string, len(providers))
-	systemDNSEnabled := false
-	for _, provider := range providers {
-		if provider.System || provider.ID == systemDNSUpstreamID {
-			systemDNSEnabled = true
-			continue
-		}
-		urls[provider.ID] = provider.URL
-	}
-	return ConfigSources{
-		Providers: providers, Checks: checks, LocalHosts: localHosts, DoHURLs: urls,
-		SystemDNSEnabled: systemDNSEnabled, Checksums: checksums,
-	}, nil
+	for _, provider := range providers { urls[provider.ID] = provider.URL }
+	return ConfigSources{Providers: providers, Checks: checks, LocalHosts: localHosts, DoHURLs: urls, Checksums: checksums}, nil
 }
 func configSourceChecksums(dohData, checksData []byte, localHostsData ...[]byte) ConfigSourceChecksums {
 	if len(localHostsData) == 0 {
@@ -395,11 +383,7 @@ func parseDoHProviders(data []byte) ([]DoHProvider, error) {
 			return nil, fmt.Errorf("line %d: invalid provider ID %q", lineNumber+1, id)
 		}
 		id = strings.ToLower(id)
-		if id == systemDNSUpstreamID {
-			if endpoint != "" {
-				return nil, fmt.Errorf("line %d: system-dns is a system resolver and must not have a DoH URL", lineNumber+1)
-			}
-			if seen[id] {
+		if seen[id] {
 				return nil, fmt.Errorf("line %d: duplicate provider ID %q", lineNumber+1, id)
 			}
 			seen[id] = true
@@ -598,34 +582,17 @@ func applyConfigSources(base Config, sources ConfigSources) (Config, error) {
 	}
 
 	existing := make(map[string]Upstream, len(base.Upstreams))
-	var system Upstream
 	for _, upstream := range base.Upstreams {
-		if upstream.ID == systemDNSUpstreamID {
-			system = upstream
-			continue
-		}
+		if upstream.ID == "system-dns" || upstream.Type == "system" { continue }
 		key := upstream.ID
 		if strings.Contains(key, ".") {
 			key = legacyProviderID(key)
 		}
 		existing[key] = upstream
 	}
-	if system.ID == "" {
-		system = Upstream{ID: systemDNSUpstreamID, Name: "System DNS (VPS)", Type: "system"}
-	}
-	system.Type = "system"
-	system.BootstrapIPs = nil
-
-	upstreams := make([]Upstream, 0, len(sources.Providers)+1)
-	ordered := make([]string, 0, len(sources.Providers)+1)
-	if sources.SystemDNSEnabled {
-		upstreams = append(upstreams, system)
-		ordered = append(ordered, systemDNSUpstreamID)
-	}
+	upstreams := make([]Upstream, 0, len(sources.Providers))
+	ordered := make([]string, 0, len(sources.Providers))
 	for _, provider := range sources.Providers {
-		if provider.System || provider.ID == systemDNSUpstreamID {
-			continue
-		}
 		upstream, ok := existing[provider.ID]
 		if !ok {
 			upstream = Upstream{ID: provider.ID, Name: provider.ID}
@@ -640,7 +607,7 @@ func applyConfigSources(base Config, sources ConfigSources) (Config, error) {
 		ordered = append(ordered, provider.ID)
 	}
 	if len(ordered) == 0 {
-		return Config{}, errors.New("at least one DoH or system DNS upstream must be enabled")
+		return Config{}, errors.New("at least one DoH upstream must be enabled")
 	}
 
 	base.Upstreams = upstreams
