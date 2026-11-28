@@ -92,62 +92,10 @@ func initializeConfigSourceFiles(dataDir string) error {
 		logLine("INFO", "CONFIG_SOURCE_MIGRATED file=doh-servers.txt format=id;url")
 		raw = migrated
 	}
-	withSystem, addedSystem, err := ensureSystemDNSDoHEntry(raw)
-	if err != nil {
-		return fmt.Errorf("ensure system-dns entry in doh-servers.txt: %w", err)
-	}
-	if addedSystem {
-		if err := writeAtomicFile(dohPath, withSystem, 0600); err != nil {
-			return fmt.Errorf("write system-dns entry to doh-servers.txt: %w", err)
-		}
-		logLine("INFO", "CONFIG_SOURCE_MIGRATED file=doh-servers.txt added_system_dns_entry")
-	}
 	if err := initializeLocalHostsSourceFile(dataDir); err != nil {
 		return fmt.Errorf("initialize %s: %w", localHostsSourceFile, err)
 	}
 	return nil
-}
-
-func ensureSystemDNSDoHEntry(data []byte) ([]byte, bool, error) {
-	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	found := 0
-	for lineNumber, raw := range lines {
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "#") {
-			line = strings.TrimSpace(strings.TrimPrefix(line, "#"))
-		}
-		fields := strings.SplitN(line, ";", 2)
-		if len(fields) == 2 && strings.EqualFold(strings.TrimSpace(fields[0]), systemDNSUpstreamID) {
-			found++
-			if strings.TrimSpace(fields[1]) != "" {
-				return nil, false, fmt.Errorf("line %d: system-dns must not have a DoH URL", lineNumber+1)
-			}
-		}
-	}
-	if found > 1 {
-		return nil, false, errors.New("doh-servers.txt must contain exactly one system-dns row; duplicate rows found")
-	}
-	if found == 1 {
-		return data, false, nil
-	}
-
-	// Older versions always enabled system DNS implicitly. Preserve that
-	// behaviour when migrating a list that predates the editable system row.
-	insertAt := 0
-	for i, raw := range lines {
-		lower := strings.ToLower(strings.TrimSpace(raw))
-		if strings.HasPrefix(lower, "#") && strings.Contains(lower, "id;url") {
-			insertAt = i + 1
-			break
-		}
-	}
-	lines = append(lines, "")
-	copy(lines[insertAt+1:], lines[insertAt:])
-	lines[insertAt] = systemDNSUpstreamID + ";"
-	return []byte(strings.Join(lines, "\n")), true, nil
 }
 
 func migrateLegacyDoHList(data []byte) ([]byte, bool, error) {

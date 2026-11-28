@@ -365,23 +365,16 @@
       });
 
       const actionCell = document.createElement("td");
-      if (kind === "doh" && row.system) {
-        const protectedLabel = document.createElement("span");
-        protectedLabel.className = "source-protected";
-        protectedLabel.textContent = "Защищён";
-        actionCell.append(protectedLabel);
-      } else {
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "danger small";
-        remove.textContent = "del";
-        remove.setAttribute("aria-label", "Удалить строку " + (index + 1));
-        remove.addEventListener("click", () => {
-          sourceState[kind].splice(index, 1);
-          renderSource(kind);
-        });
-        actionCell.append(remove);
-      }
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "danger small";
+      remove.textContent = "del";
+      remove.setAttribute("aria-label", "Удалить строку " + (index + 1));
+      remove.addEventListener("click", () => {
+        sourceState[kind].splice(index, 1);
+        renderSource(kind);
+      });
+      actionCell.append(remove);
       tr.append(actionCell);
       body.append(tr);
     });

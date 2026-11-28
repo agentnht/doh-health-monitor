@@ -247,26 +247,25 @@ func TestLocalHostsSourceChangesChecksumAndConfigGeneration(t *testing.T) {
 	}
 }
 
-func TestEnsureSystemDNSDoHEntryAddsEnabledRowForLegacyLists(t *testing.T) {
-	legacy := []byte("# id;url\ndagami;https://dns.dagami.ru/dns-query\n")
-	got, changed, err := ensureSystemDNSDoHEntry(legacy)
+func TestInitializeConfigSourceFilesDoesNotInjectSystemDNS(t *testing.T) {
+	dir := t.TempDir()
+	configured := []byte("# id;url\ndagami;https://dns.dagami.ru/dns-query\n")
+	if err := os.WriteFile(filepath.Join(dir, "doh-servers.txt"), configured, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeConfigSourceFiles(dir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "doh-servers.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !changed || !strings.Contains(string(got), "# id;url\nsystem-dns;\ndagami;") {
-		t.Fatalf("legacy DoH list was not migrated with active system-dns row: changed=%v data=%q", changed, got)
-	}
-
-	disabled := []byte("# id;url\n# system-dns;\ndagami;https://dns.dagami.ru/dns-query\n")
-	got, changed, err = ensureSystemDNSDoHEntry(disabled)
+	providers, err := parseDoHProviders(got)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if changed || string(got) != string(disabled) {
-		t.Fatalf("explicitly disabled system-dns row must remain disabled: changed=%v data=%q", changed, got)
-	}
-	if _, _, err := ensureSystemDNSDoHEntry([]byte("system-dns;\n# system-dns;\n")); err == nil {
-		t.Fatal("duplicate active/commented system DNS rows should be rejected")
+	if len(providers) != 1 || providers[0].ID != "dagami" {
+		t.Fatalf("startup injected or removed an upstream: %+v (file %q)", providers, got)
 	}
 }
 

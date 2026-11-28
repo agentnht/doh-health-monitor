@@ -288,8 +288,16 @@ func TestWebUISourceEditorCommentsRowsAndValidatesBeforeWriting(t *testing.T) {
 	deleteSystem := webUISourceUpdate{Kind: "doh", Rows: []webUISourceRow{
 		{Active: true, Editable: true, Fields: []string{"example-provider", "https://dns.example/dns-query"}},
 	}}
-	if err := saveWebUISources(dir, deleteSystem); err == nil {
-		t.Fatal("deleting the protected system-dns row must be rejected")
+	if err := saveWebUISources(dir, deleteSystem); err != nil {
+		t.Fatalf("removing system-dns from the editable source should be allowed: %v", err)
+	}
+	deletedData, err := os.ReadFile(filepath.Join(dir, "doh-servers.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deletedProviders, err := parseDoHProviders(deletedData)
+	if err != nil || len(deletedProviders) != 1 || deletedProviders[0].ID != "example-provider" {
+		t.Fatalf("removed system-dns still appears as a candidate: providers=%+v err=%v", deletedProviders, err)
 	}
 
 	disableSystem := webUISourceUpdate{Kind: "doh", Rows: []webUISourceRow{
