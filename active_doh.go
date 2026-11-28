@@ -147,6 +147,7 @@ func (r *Runtime) runActiveDoHSelectionWithProbe(parent context.Context, probeAc
 	// have refreshed ResolvedAt during candidate collection, so it must not appear future-dated.
 	now := time.Now().UTC()
 	if len(candidates) == 0 {
+		r.smartDNSActive.clear()
 		previousGeneration := r.activeDoHSelector.Generation()
 		_, _ = r.activeDoHSelector.Select(nil, nil, now)
 		if r.activeDoHSelector.Generation() != previousGeneration {
@@ -163,6 +164,7 @@ func (r *Runtime) runActiveDoHSelectionWithProbe(parent context.Context, probeAc
 	}
 	sort.Strings(domains)
 	if len(domains) == 0 {
+		r.smartDNSActive.clear()
 		previousGeneration := r.activeDoHSelector.Generation()
 		_, _ = r.activeDoHSelector.Select(nil, nil, now)
 		if r.activeDoHSelector.Generation() != previousGeneration {
@@ -233,8 +235,14 @@ sendJobs:
 		r.clearActiveDoHCache()
 	}
 	if !ok {
+		r.smartDNSActive.clear()
 		logLine("WARN", "ACTIVE_DOH no healthy endpoint selected candidates=%d successful_checks=%d", len(candidates), successes)
 		return false
+	}
+	if s.cfg.SmartDNSEnabled {
+		r.setSmartDNSActiveAddress(results, selected.Candidate.ServerID, selected.Generation)
+	} else {
+		r.smartDNSActive.clear()
 	}
 	logLine("INFO", "ACTIVE_DOH selected server=%s score=%d/%d latency=%s ipv4=%d ipv6=%d generation=%d freshness_until=%s",
 		selected.Candidate.ServerID, selected.Score, selected.CheckCount, selected.Latency,
@@ -405,6 +413,7 @@ func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJo
 	}
 
 	for _, ip := range websiteIPs {
+		ipStarted := time.Now()
 		status, body, probeErr := probeActiveDoHIP(ctx, probeURL, parsed.Hostname(), ip)
 		if probeErr != nil {
 			lastErr = probeErr
@@ -436,10 +445,11 @@ func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJo
 			}
 		}
 		result.Success = true
+		result.Addresses = append(result.Addresses, ip)
+		result.AddressLatencies = append(result.AddressLatencies, time.Since(ipStarted))
 		result.Error = ""
-		return result
 	}
-	if lastErr != nil {
+	if len(result.Addresses) == 0 && lastErr != nil {
 		result.Error = "HTTPS probe: " + lastErr.Error()
 	}
 	return result
