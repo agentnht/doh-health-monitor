@@ -25,7 +25,7 @@ var controlDomains = [...]string{
 	"aistudio.google.com",
 }
 
-// ControlDomains returns the fixed health-check set used to select one active DoH endpoint.
+// ControlDomains returns the bundled default health-check domains. Select scores every domain supplied in ProbeResult.
 func ControlDomains() []string {
 	return append([]string(nil), controlDomains[:]...)
 }
