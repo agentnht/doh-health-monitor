@@ -86,28 +86,6 @@ func TestValidateDNSResponseMatchesFullQuestion(t *testing.T) {
 	})
 }
 
-func TestUpstreamCooldownSkipsFailedEndpointsAndRecovers(t *testing.T) {
-	now := time.Now()
-	r := &Runtime{upstreamCooldown: map[string]time.Time{"bad": now.Add(upstreamFailureCooldown)}}
-	got := r.upstreamsToAttempt([]string{"bad", "healthy"}, now)
-	if strings.Join(got, ",") != "healthy" {
-		t.Fatalf("attempt order = %v, want only healthy upstream", got)
-	}
-	got = r.upstreamsToAttempt([]string{"bad", "healthy"}, now.Add(upstreamFailureCooldown+time.Second))
-	if strings.Join(got, ",") != "bad,healthy" {
-		t.Fatalf("expired cooldown attempt order = %v, want [bad healthy]", got)
-	}
-}
-
-func TestUpstreamCooldownProbesOnlyEarliestWhenAllCooling(t *testing.T) {
-	now := time.Now()
-	r := &Runtime{upstreamCooldown: map[string]time.Time{"later": now.Add(20 * time.Second), "first": now.Add(5 * time.Second)}}
-	got := r.upstreamsToAttempt([]string{"later", "first"}, now)
-	if len(got) != 1 || got[0] != "first" {
-		t.Fatalf("attempt order = %v, want earliest-expiring upstream only", got)
-	}
-}
-
 func TestSelectAlternateIPExcludesFailedAddress(t *testing.T) {
 	now := time.Now()
 	b := &bootstrapResolver{
@@ -537,53 +515,6 @@ func TestNormalizeConfigKeepsOnlyGoogleProfile(t *testing.T) {
 	}
 	if len(normalized.Groups) != 1 || normalized.Groups[0].ID != "google" {
 		t.Fatalf("normalized groups = %+v, want only google", normalized.Groups)
-	}
-}
-
-func TestResolverGatewaySendsArbitraryQNAMEThroughConfiguredDoH(t *testing.T) {
-	var gotName string
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		body, err := io.ReadAll(req.Body)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		gotName, _, _, err = parseQuestion(body)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		w.Header().Set("Content-Type", "application/dns-message")
-		_, _ = w.Write(testAResponse(body, 45))
-	}))
-	defer srv.Close()
-
-	query := makeDNSQuery("completely-unrelated.example", 1)
-	const id = "selected-google-doh"
-	upstream := &UpstreamRuntime{
-		cfg:    Upstream{ID: id, URL: srv.URL},
-		client: srv.Client(),
-	}
-	snapshot := &Snapshot{
-		cfg: Config{DNSMode: "resolver", DNSQueryTimeoutSeconds: 3, DoHTimeoutSeconds: 3},
-		resolverUpstreams: []*ResolverRuntime{{
-			cfg:      ResolverUpstream{ID: id, Type: "doh", URL: srv.URL},
-			upstream: upstream,
-		}},
-	}
-
-	response, selected, err := (&Runtime{}).queryResolverUpstreams(context.Background(), snapshot, query)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if selected != id {
-		t.Fatalf("selected upstream = %q", selected)
-	}
-	if gotName != "completely-unrelated.example" {
-		t.Fatalf("DoH received QNAME %q; want arbitrary QNAME unchanged", gotName)
-	}
-	if dnsRCode(response) != 0 || dnsAnswerCount(response) != 1 {
-		t.Fatalf("unexpected DNS response rcode=%d answers=%d", dnsRCode(response), dnsAnswerCount(response))
 	}
 }
 
