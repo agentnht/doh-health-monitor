@@ -454,7 +454,6 @@ func TestSelectorRejectsUnknownCandidateType(t *testing.T) {
 	}
 }
 
-
 func TestSelectorScoresEditableDomainsOutsideLegacyControlSet(t *testing.T) {
 	now := time.Now().UTC()
 	candidate := candidate("custom", "192.0.2.10", now)
