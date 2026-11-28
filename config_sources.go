@@ -576,7 +576,9 @@ func applyConfigSources(base Config, sources ConfigSources) (Config, error) {
 
 	existing := make(map[string]Upstream, len(base.Upstreams))
 	for _, upstream := range base.Upstreams {
-		if upstream.ID == "system-dns" || upstream.Type == "system" { continue }
+		if upstream.ID == "system-dns" || upstream.Type == "system" {
+			continue
+		}
 		key := upstream.ID
 		if strings.Contains(key, ".") {
 			key = legacyProviderID(key)

@@ -36,7 +36,7 @@ const (
 	pluginID                  = "doh-health-monitor"
 	pluginVersion             = "2.5.0"
 	statusAPITokenFile        = "status-api.token"
-		maxDNSMessage             = 65535
+	maxDNSMessage             = 65535
 	maxHTTPBody               = 2 << 20
 	defaultCacheMaxBytes      = 8 << 20
 	maxCacheMaxBytes          = 256 << 20
@@ -654,13 +654,19 @@ func normalizeConfigGroups(c Config) (Config, error) {
 			c.Groups = []Group{g}
 			upstreams := c.Upstreams[:0]
 			for _, upstream := range c.Upstreams {
-				if upstream.ID == "system-dns" || upstream.Type == "system" { continue }
+				if upstream.ID == "system-dns" || upstream.Type == "system" {
+					continue
+				}
 				upstreams = append(upstreams, upstream)
 			}
 			c.Upstreams = upstreams
 			for i := range c.Groups {
 				ids := c.Groups[i].Upstreams[:0]
-				for _, id := range c.Groups[i].Upstreams { if id != "system-dns" { ids = append(ids, id) } }
+				for _, id := range c.Groups[i].Upstreams {
+					if id != "system-dns" {
+						ids = append(ids, id)
+					}
+				}
 				c.Groups[i].Upstreams = ids
 			}
 			return c, nil

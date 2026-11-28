@@ -246,26 +246,38 @@ func TestWebUISourceEditorCommentsRowsAndValidatesBeforeWriting(t *testing.T) {
 		{Active: true, Editable: true, Fields: []string{"example-provider", "https://dns.example/dns-query"}},
 		{Active: false, Editable: true, Fields: []string{"disabled-provider", "https://disabled.example/dns-query"}},
 	}}
-	if err := saveWebUISources(dir, update); err != nil { t.Fatal(err) }
+	if err := saveWebUISources(dir, update); err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile(filepath.Join(dir, "doh-servers.txt"))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(string(data), "example-provider;https://dns.example/dns-query") ||
 		!strings.Contains(string(data), "# disabled-provider;https://disabled.example/dns-query") {
 		t.Fatalf("source rows were not serialized as active/commented lines: %s", data)
 	}
-	if _, err := parseDoHProviders(data); err != nil { t.Fatalf("saved DoH source does not validate: %v", err) }
+	if _, err := parseDoHProviders(data); err != nil {
+		t.Fatalf("saved DoH source does not validate: %v", err)
+	}
 	before := append([]byte(nil), data...)
 	invalid := webUISourceUpdate{Kind: "doh", Rows: []webUISourceRow{
 		{Active: true, Editable: true, Fields: []string{"bad-id", "http://not-https.example/dns-query"}},
 	}}
-	if err := saveWebUISources(dir, invalid); err == nil { t.Fatal("invalid source update unexpectedly succeeded") }
+	if err := saveWebUISources(dir, invalid); err == nil {
+		t.Fatal("invalid source update unexpectedly succeeded")
+	}
 	after, err := os.ReadFile(filepath.Join(dir, "doh-servers.txt"))
 	if err != nil { t.Fatal(err) }
-	if !bytes.Equal(before, after) { t.Fatal("invalid source update changed the existing file") }
+	if !bytes.Equal(before, after) {
+		t.Fatal("invalid source update changed the existing file")
+	}
 	noActiveUpstreams := webUISourceUpdate{Kind: "doh", Rows: []webUISourceRow{
 		{Active: false, Editable: true, Fields: []string{"disabled-provider", "https://disabled.example/dns-query"}},
 	}}
-	if err := saveWebUISources(dir, noActiveUpstreams); err == nil { t.Fatal("disabling every DoH upstream must be rejected") }
+	if err := saveWebUISources(dir, noActiveUpstreams); err == nil {
+		t.Fatal("disabling every DoH upstream must be rejected")
+	}
 }
 func TestWebUISourceRowsPreserveHeaderComments(t *testing.T) {
 	rows := parseWebUISourceRows([]byte("# id;url — provider IDs remain stable\nalpha;https://dns.example/dns-query\n# beta;https://beta.example/dns-query\n"), 2, "id;url")
