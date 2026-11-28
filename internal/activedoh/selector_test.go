@@ -450,6 +450,35 @@ func TestSelectorScoresEditableDomainsOutsideLegacyControlSet(t *testing.T) {
 	}
 }
 
+func TestRequiredCheckFailureOnCurrentTriggersImmediateFailover(t *testing.T) {
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	s := NewSelector(DefaultPolicy())
+	a := candidate("a", "192.0.2.1", now)
+	b := candidate("b", "192.0.2.2", now)
+	initial := []ProbeResult{
+		{ServerID: "a", Domain: "required.example", Required: true, Success: true, CheckedAt: now},
+		{ServerID: "a", Domain: "optional.example", Success: true, CheckedAt: now},
+		{ServerID: "b", Domain: "required.example", Required: true, Success: true, CheckedAt: now},
+		{ServerID: "b", Domain: "optional.example", Success: true, CheckedAt: now},
+	}
+	selected, ok := s.Select([]Candidate{a, b}, initial, now)
+	if !ok || selected.Candidate.ServerID != "a" {
+		t.Fatalf("expected initial A selection, got %+v ok=%t", selected, ok)
+	}
+
+	failureAt := now.Add(time.Minute)
+	failedActive := []ProbeResult{
+		{ServerID: "a", Domain: "required.example", Required: true, Success: false, CheckedAt: failureAt},
+		{ServerID: "a", Domain: "optional.example", Success: true, CheckedAt: failureAt},
+		{ServerID: "b", Domain: "required.example", Required: true, Success: true, CheckedAt: failureAt},
+		{ServerID: "b", Domain: "optional.example", Success: true, CheckedAt: failureAt},
+	}
+	selected, ok = s.Select([]Candidate{a, b}, failedActive, failureAt)
+	if !ok || selected.Candidate.ServerID != "b" || !selected.SelectedAt.Equal(failureAt) {
+		t.Fatalf("failed required check on active A must immediately switch to healthy B, got %+v ok=%t", selected, ok)
+	}
+}
+
 func TestSelectorTreatsRequiredChecksAsHardGate(t *testing.T) {
 	now := time.Now().UTC()
 	a := candidate("a", "192.0.2.1", now)
