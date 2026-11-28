@@ -42,6 +42,9 @@ func (r *Runtime) triggerActiveDoHOnTransportFailure() {
 // activeDoHDNSResponse forwards the original A/AAAA query through the healthy
 // DoH endpoint selected by ActiveDoHSelector and returns its DNS response.
 func (r *Runtime) activeDoHDNSResponse(query []byte, snapshot *Snapshot) []byte {
+	if snapshot != nil && snapshot.cfg.SmartDNSEnabled {
+		return r.smartDNSActiveIPResponse(query, snapshot)
+	}
 	if snapshot == nil || r.activeDoHSelector == nil {
 		return r.activeDoHDNSResponseUncoalesced(query, snapshot)
 	}
