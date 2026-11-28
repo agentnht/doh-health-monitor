@@ -12,7 +12,7 @@ import (
 const DefaultEndpointMaxAge = 6 * time.Hour
 
 type Candidate struct {
-	// Type is doh (default for existing candidates) or system.
+	// Type is doh (default for existing candidates).
 	Type             string
 	ServerID         string
 	URL              string
@@ -299,9 +299,7 @@ func normalizeCandidate(raw Candidate, now time.Time, maxAge time.Duration) (Can
 		c.ResolvedAt.IsZero() || c.ResolvedAt.After(now) || !now.Before(c.ResolvedAt.Add(maxAge)) {
 		return Candidate{}, false
 	}
-	if c.Type == "system" {
-		c.URL, c.Hostname, c.IPv4, c.IPv6 = "", "", nil, nil
-	} else if c.Type == "doh" {
+	if c.Type == "doh" {
 		if c.URL == "" || c.Hostname == "" {
 			return Candidate{}, false
 		}

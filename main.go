@@ -268,6 +268,9 @@ type Status struct {
 	DoHForwardP95MS   uint64                        `json:"doh_forward_p95_ms"`
 	DoHForwardSamples uint64                        `json:"doh_forward_samples"`
 	Failures          uint64                        `json:"failures"`
+	ActiveUDP         int64                         `json:"active_udp"`
+	UDPQueueDepth     int64                         `json:"udp_queue_depth"`
+	UDPDropped        uint64                        `json:"udp_dropped"`
 }
 type CacheStatus struct {
 	Enabled    bool `json:"enabled"`

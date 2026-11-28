@@ -381,32 +381,13 @@ func TestLatencyOnlySwitchIgnoresInsignificantAdvantage(t *testing.T) {
 	}
 }
 
-func TestSelectorAcceptsSystemDNSCandidateWithoutBootstrapAddresses(t *testing.T) {
-	now := time.Now().UTC()
-	s := NewSelector(DefaultPolicy())
-	system := Candidate{
-		Type: "system", ServerID: "system-dns", ResolvedAt: now,
-	}
-	selected, ok := s.Select([]Candidate{system}, results("system-dns", len(ControlDomains()), now), now)
-	if !ok {
-		t.Fatal("expected system DNS candidate to be selectable")
-	}
-	if selected.Candidate.Type != "system" || selected.Candidate.ServerID != "system-dns" {
-		t.Fatalf("unexpected selected system DNS candidate: %+v", selected.Candidate)
-	}
-	if selected.Candidate.URL != "" || selected.Candidate.Hostname != "" ||
-		len(selected.Candidate.IPv4)+len(selected.Candidate.IPv6) != 0 {
-		t.Fatalf("system DNS candidate must not fabricate a DoH endpoint: %+v", selected.Candidate)
-	}
-}
-
 func TestSelectorRejectsUnknownCandidateType(t *testing.T) {
 	now := time.Now().UTC()
 	candidate := Candidate{
-		Type: "unsupported", ServerID: "bad", ResolvedAt: now,
+		Type: "system", ServerID: "bad", ResolvedAt: now,
 	}
 	if selected, ok := NewSelector(DefaultPolicy()).Select(
-		[]Candidate{candidate}, results("bad", len(ControlDomains()), now), now,
+		[]Candidate{candidate}, results("bad", len(testDomains), now), now,
 	); ok {
 		t.Fatalf("unsupported candidate type must not be selected: %+v", selected)
 	}
