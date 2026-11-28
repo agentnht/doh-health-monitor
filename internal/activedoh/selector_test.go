@@ -474,7 +474,6 @@ func TestSelectorTreatsRequiredChecksAsHardGate(t *testing.T) {
 	}
 }
 
-
 func TestHealthyFallbackCandidatesOnlyReturnsVerifiedAlternates(t *testing.T) {
 	now := time.Now().UTC()
 	s := NewSelector(DefaultPolicy())
