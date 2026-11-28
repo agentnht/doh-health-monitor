@@ -384,13 +384,6 @@ func parseDoHProviders(data []byte) ([]DoHProvider, error) {
 		}
 		id = strings.ToLower(id)
 		if seen[id] {
-				return nil, fmt.Errorf("line %d: duplicate provider ID %q", lineNumber+1, id)
-			}
-			seen[id] = true
-			providers = append(providers, DoHProvider{ID: id, System: true})
-			continue
-		}
-		if seen[id] {
 			return nil, fmt.Errorf("line %d: duplicate provider ID %q", lineNumber+1, id)
 		}
 		parsed, err := url.Parse(endpoint)
