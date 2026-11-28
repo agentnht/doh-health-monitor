@@ -289,22 +289,21 @@ func TestActiveDoHCandidatesRejectMalformedAndNonPublicAddresses(t *testing.T) {
 	}
 }
 
-
 func TestRunActiveDoHSelectionCanChooseSystemDNS(t *testing.T) {
 	now := time.Now().UTC()
 	system := &UpstreamRuntime{
-		cfg: Upstream{ID: systemDNSUpstreamID, Type: "system"},
+		cfg:       Upstream{ID: systemDNSUpstreamID, Type: "system"},
 		systemDNS: &systemDNSResolver{},
 	}
 	doh := &UpstreamRuntime{
-		cfg: Upstream{ID: "slower-doh", URL: "https://resolver.example.test/dns-query"},
+		cfg:       Upstream{ID: "slower-doh", URL: "https://resolver.example.test/dns-query"},
 		bootstrap: &bootstrapResolver{host: "resolver.example.test", ips: []string{"1.1.1.1"}, refreshed: now, refreshFor: time.Hour},
 	}
 	snapshot := &Snapshot{
 		activeDoHGeneration: 19,
 		upstreams: map[string]*UpstreamRuntime{
 			systemDNSUpstreamID: system,
-			"slower-doh": doh,
+			"slower-doh":        doh,
 		},
 	}
 	runtime := &Runtime{activeDoHSelector: activedoh.NewSelector(activedoh.DefaultPolicy())}
