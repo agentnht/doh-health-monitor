@@ -33,8 +33,6 @@ const (
 var webUIAdminMu sync.Mutex
 
 type webUIEditableConfig struct {
-	DNSMode                string             `json:"dns_mode"`
-	ResolverUpstreams      []ResolverUpstream `json:"resolver_upstreams"`
 	DNSListenUDP           string             `json:"dns_listen_udp"`
 	DNSListenTCP           string             `json:"dns_listen_tcp"`
 	HTTPListen             string             `json:"http_listen"`
@@ -398,7 +396,6 @@ func readWebUIConfig(dataDir string) (webUIEditableConfig, error) {
 
 func editableWebUIConfig(config Config) webUIEditableConfig {
 	return webUIEditableConfig{
-		DNSMode: config.DNSMode, ResolverUpstreams: append([]ResolverUpstream(nil), config.ResolverUpstreams...),
 		DNSListenUDP: config.DNSListenUDP, DNSListenTCP: config.DNSListenTCP, HTTPListen: config.HTTPListen,
 		ReloadSecs: config.ReloadSecs, DNSQueryTimeoutSeconds: config.DNSQueryTimeoutSeconds,
 		DoHTimeoutSeconds: config.DoHTimeoutSeconds, DNSMaxConcurrent: config.DNSMaxConcurrent,
@@ -435,12 +432,6 @@ func saveWebUIConfig(dataDir string, view webUIEditableConfig) (bool, error) {
 		config.DNSListenTCP != view.DNSListenTCP ||
 		config.HTTPListen != view.HTTPListen ||
 		config.DNSMaxConcurrent != view.DNSMaxConcurrent
-	if strings.TrimSpace(view.DNSMode) != "" {
-		config.DNSMode = strings.TrimSpace(view.DNSMode)
-	}
-	if view.ResolverUpstreams != nil {
-		config.ResolverUpstreams = append([]ResolverUpstream(nil), view.ResolverUpstreams...)
-	}
 	config.DNSListenUDP = strings.TrimSpace(view.DNSListenUDP)
 	config.DNSListenTCP = strings.TrimSpace(view.DNSListenTCP)
 	config.HTTPListen = strings.TrimSpace(view.HTTPListen)

@@ -85,8 +85,6 @@ func TestWebUIConfigAPIUpdatesValidatedSettingsAndDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.Health.TimeoutSeconds = 9
-	view.DNSMode = "resolver"
-	view.ResolverUpstreams = []ResolverUpstream{{ID: "primary", Name: "Primary", Type: "udp", Address: "9.9.9.9"}}
 	body, err := json.Marshal(view)
 	if err != nil {
 		t.Fatal(err)
@@ -102,34 +100,16 @@ func TestWebUIConfigAPIUpdatesValidatedSettingsAndDefaults(t *testing.T) {
 	if config.Health.TimeoutSeconds != 9 {
 		t.Fatalf("saved health timeout=%d, want 9", config.Health.TimeoutSeconds)
 	}
-	if config.DNSMode != "resolver" || len(config.ResolverUpstreams) != 1 || config.ResolverUpstreams[0].ID != "primary" {
-		t.Fatalf("DNS mode/upstreams not saved through Web UI: mode=%s upstreams=%+v", config.DNSMode, config.ResolverUpstreams)
+	if config.DNSMode != "endpoint_ip" || len(config.ResolverUpstreams) != 0 {
+		t.Fatalf("removed DNS mode 2 should remain disabled: mode=%s upstreams=%+v", config.DNSMode, config.ResolverUpstreams)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "config.json.bak")); err != nil {
 		t.Fatalf("Web UI config save did not create backup: %v", err)
 	}
 
-	// A client predating dns_mode/resolver_upstreams must not reset newer fields.
-	legacyPayload := map[string]json.RawMessage{}
-	if err := json.Unmarshal(body, &legacyPayload); err != nil {
-		t.Fatal(err)
-	}
-	delete(legacyPayload, "dns_mode")
-	delete(legacyPayload, "resolver_upstreams")
-	legacyBody, err := json.Marshal(legacyPayload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacySave := newAuthenticatedWebUIRequest(t, handler, http.MethodPost, "/api/v1/config", legacyBody)
-	if legacySave.Code != http.StatusOK {
-		t.Fatalf("legacy config POST status=%d body=%s", legacySave.Code, legacySave.Body.String())
-	}
-	config, err = loadConfigNoCreate(filepath.Join(dir, "config.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if config.DNSMode != "resolver" || len(config.ResolverUpstreams) != 1 || config.ResolverUpstreams[0].ID != "primary" {
-		t.Fatalf("legacy Web UI client unexpectedly reset DNS settings: mode=%s upstreams=%+v", config.DNSMode, config.ResolverUpstreams)
+	// The removed mode-2 settings are not part of the editable Web UI schema.
+	if strings.Contains(get.Body.String(), "resolver_upstreams") || strings.Contains(get.Body.String(), "dns_mode") {
+		t.Fatal("removed DNS mode 2 leaked into editable Web UI config")
 	}
 
 	reset := newAuthenticatedWebUIRequest(t, handler, http.MethodPost, "/api/v1/config/defaults", []byte(`{"section":"health"}`))

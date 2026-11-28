@@ -3,11 +3,9 @@ package main
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"net"
 	"runtime/debug"
-	"sort"
 	"strings"
 	"time"
 
@@ -216,22 +214,8 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 	}
 	cancel()
 	if queryErr != nil {
-		// Only transport-level failures justify an early selector cycle.
-		// DNS policy responses (SERVFAIL/REFUSED) are returned to the client and
-		// must not amplify into repeated provider-wide health probes.
-		var forwardErr *activeDoHForwardError
-		if errors.As(queryErr, &forwardErr) && forwardErr.transportOnly {
-			r.triggerActiveDoHOnTransportFailure()
-			// Preserve the v2.2 gateway's request-level fallback: after a
-			// transport failure, try a small number of other configured DoH
-			// endpoints before returning stale data or SERVFAIL. This path is
-			// only used by ordinary mode 1; SmartDNS never forwards client QNAMEs.
-			if fallback := r.activeDoHFastFallback(query, snapshot, selection.Candidate.ServerID, dohTimeout); len(fallback) > 0 &&
-				r.activeDoHConfigMatches(snapshot) &&
-				r.activeDoHSelector.Generation() == selection.Generation {
-				return fallback
-			}
-		}
+		// A failed request does not change the selected upstream. The selector
+		// retains its current choice until the next scheduled health-check cycle.
 		if cacheConfig.Enabled {
 			if stale, found := r.cacheGetStale(staleKey, packetID(query), cacheConfig.StaleTTL); found {
 				r.cacheHits.Add(1)
@@ -279,101 +263,6 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 		}
 	}
 	return response
-}
-
-const (
-	activeDoHFastFallbackMaxCandidates = 3
-	activeDoHFastFallbackTimeout       = 3 * time.Second
-)
-
-// activeDoHFastFallback tries other configured DoH endpoints after a transport
-// failure on the selected endpoint. It does not alter selector state or cache
-// the alternate answer under the selected endpoint's generation.
-func (r *Runtime) activeDoHFastFallback(query []byte, snapshot *Snapshot, failedServerID string, dohTimeout time.Duration) []byte {
-	if snapshot == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), activeDoHFastFallbackTimeout*time.Duration(activeDoHFastFallbackMaxCandidates))
-	defer cancel()
-
-	ids := make([]string, 0, len(snapshot.upstreams))
-	for id := range snapshot.upstreams {
-		if id != failedServerID {
-			ids = append(ids, id)
-		}
-	}
-	sort.Strings(ids)
-
-	attempted := 0
-	for _, id := range ids {
-		if attempted >= activeDoHFastFallbackMaxCandidates || ctx.Err() != nil {
-			break
-		}
-		upstream := snapshot.upstreams[id]
-		if upstream == nil {
-			continue
-		}
-		if upstream.systemDNS != nil {
-			attempted++
-			candidate := activedoh.Candidate{
-				Type:             "system",
-				ServerID:         id,
-				ResolvedAt:       time.Now().UTC(),
-				ConfigGeneration: snapshot.activeDoHGeneration,
-			}
-			attemptCtx, attemptCancel := context.WithTimeout(ctx, activeDoHFastFallbackTimeout)
-			response, forwardErr := r.forwardActiveDoHSystemDNS(attemptCtx, snapshot, candidate, query)
-			attemptCancel()
-			if forwardErr == nil {
-				logLine("WARN", "ACTIVE_DOH request-level fallback succeeded failed_server=%s fallback_server=%s", failedServerID, id)
-				return response
-			}
-			continue
-		}
-		if upstream.bootstrap == nil || strings.TrimSpace(upstream.cfg.URL) == "" {
-			continue
-		}
-		lookupCtx, lookupCancel := context.WithTimeout(ctx, activeDoHBootstrapTimeout)
-		ips, err := upstream.bootstrap.addresses(lookupCtx, false)
-		lookupCancel()
-		if err != nil || len(ips) == 0 {
-			continue
-		}
-		status := upstream.bootstrap.status()
-		candidate := activedoh.Candidate{
-			ServerID: id, URL: upstream.cfg.URL, Hostname: status.Hostname,
-			ResolvedAt: status.ResolvedAt, ConfigGeneration: snapshot.activeDoHGeneration,
-		}
-		for _, raw := range ips {
-			ip := net.ParseIP(raw)
-			if !isPublicDoHIP(ip) {
-				continue
-			}
-			if v4 := ip.To4(); v4 != nil {
-				candidate.IPv4 = append(candidate.IPv4, v4.String())
-			} else if v6 := ip.To16(); v6 != nil {
-				candidate.IPv6 = append(candidate.IPv6, v6.String())
-			}
-		}
-		if len(candidate.IPv4)+len(candidate.IPv6) == 0 {
-			continue
-		}
-		attempted++
-		attemptCtx, attemptCancel := context.WithTimeout(ctx, activeDoHFastFallbackTimeout)
-		timeout := dohTimeout
-		if timeout <= 0 || timeout > activeDoHFastFallbackTimeout {
-			timeout = activeDoHFastFallbackTimeout
-		}
-		response, forwardErr := sendActiveDoHWithClientFactoryAndMetrics(
-			attemptCtx, candidate, query, timeout, r.pinnedDoHHTTPClient, &activeDoHForwardMetrics{},
-		)
-		attemptCancel()
-		if forwardErr == nil && activeDoHResponseQualityError(response) == nil {
-			logLine("WARN", "ACTIVE_DOH request-level fallback succeeded failed_server=%s fallback_server=%s", failedServerID, id)
-			return response
-		}
-	}
-	return nil
 }
 
 func emptyNoErrorDNSResponse(query []byte) []byte {

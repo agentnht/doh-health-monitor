@@ -643,7 +643,7 @@ func defaultConfig() Config {
 		Cache:              CacheConfig{Enabled: true, MinTTL: 5, MaxTTL: 300, NegativeTTL: 15, StaleTTL: 1800, MaxEntries: 8192, MaxBytes: defaultCacheMaxBytes},
 		DNSMode:            "endpoint_ip",
 		SmartDNSEnabled:    false,
-		ResolverUpstreams:  []ResolverUpstream{{ID: "system", Name: "System resolver (OS)", Type: "system"}},
+
 		LocalHosts:         map[string]LocalHost{},
 		BootstrapResolvers: []string{"1.1.1.1", "8.8.8.8"},
 		Upstreams: []Upstream{
@@ -725,15 +725,10 @@ func ensureSystemDNSFirst(c Config) (Config, error) {
 }
 
 func normalizeDNSConfig(c Config) Config {
-	if strings.TrimSpace(c.DNSMode) == "" {
-		c.DNSMode = "endpoint_ip"
-	}
-	if c.ResolverUpstreams == nil {
-		// Configurations created before resolver_upstreams existed inherit the
-		// documented default. An explicit empty JSON array remains empty and
-		// therefore means that mode 2 has no configured upstream.
-		c.ResolverUpstreams = []ResolverUpstream{{ID: "system", Name: "System resolver (OS)", Type: "system"}}
-	}
+	// Mode 2 is removed. Legacy fields remain decodable for old installations,
+	// but are discarded on normalization and the next config write.
+	c.DNSMode = "endpoint_ip"
+	c.ResolverUpstreams = nil
 	return c
 }
 
@@ -823,15 +818,6 @@ func normalizeCacheConfig(c Config) Config {
 }
 
 func validateConfig(c Config) error {
-	if c.DNSMode != "endpoint_ip" && c.DNSMode != "resolver" {
-		return fmt.Errorf("dns_mode must be endpoint_ip or resolver, got %q", c.DNSMode)
-	}
-	if c.DNSMode == "resolver" && len(c.ResolverUpstreams) == 0 {
-		return errors.New("resolver mode requires at least one resolver_upstreams entry")
-	}
-	if err := validateResolverUpstreams(c.ResolverUpstreams); err != nil {
-		return err
-	}
 	if !validListen(c.DNSListenUDP) || !validListen(c.DNSListenTCP) || !validListen(c.HTTPListen) {
 		return errors.New("dns_listen_udp, dns_listen_tcp and http_listen must be host:port")
 	}
@@ -1016,45 +1002,6 @@ func normalizeDomain(s string) string {
 }
 func buildSnapshot(c Config, dohURLs map[string]string) (*Snapshot, error) {
 	s := &Snapshot{cfg: c, upstreams: map[string]*UpstreamRuntime{}, groups: map[string]Group{}, localHosts: map[string]LocalHost{}, loadedAt: time.Now().UTC()}
-	resolverBootstrap := c.BootstrapResolvers
-	if len(resolverBootstrap) == 0 {
-		resolverBootstrap = defaultBootstrapResolvers()
-	}
-	for _, configured := range c.ResolverUpstreams {
-		runtimeResolver := &ResolverRuntime{cfg: configured}
-		switch configured.Type {
-		case "system":
-			runtimeResolver.systemDNS = &systemDNSResolver{
-				resolvConfPath:    systemResolvConfPath,
-				listenerAddresses: []string{c.DNSListenUDP, c.DNSListenTCP},
-			}
-		case "udp", "tcp":
-			address, err := normalizeResolverAddress(configured.Address)
-			if err != nil {
-				return nil, fmt.Errorf("resolver %s: %w", configured.ID, err)
-			}
-			runtimeResolver.address = address
-		case "doh":
-			upstream := Upstream{
-				ID: configured.ID, Name: configured.Name, Type: "doh",
-				URL:          strings.TrimSpace(configured.URL),
-				BootstrapIPs: append([]string(nil), configured.BootstrapIPs...),
-			}
-			client, bootstrap, err := newDoHClient(upstream, resolverBootstrap, time.Duration(c.DoHTimeoutSeconds)*time.Second)
-			if err != nil {
-				return nil, fmt.Errorf("build mode-2 DoH resolver %s: %w", configured.ID, err)
-			}
-			runtimeResolver.upstream = &UpstreamRuntime{cfg: upstream, client: client, bootstrap: bootstrap}
-		}
-		s.resolverUpstreams = append(s.resolverUpstreams, runtimeResolver)
-	}
-	s.resolverGeneration = configGeneration(struct {
-		Mode       string
-		Resolvers  []ResolverUpstream
-		Bootstrap  []string
-		Cache      CacheConfig
-		LocalHosts map[string]LocalHost
-	}{c.DNSMode, c.ResolverUpstreams, c.BootstrapResolvers, c.Cache, c.LocalHosts})
 	s.activeDoHGeneration = configGeneration(struct {
 		Mode       string
 		Upstreams  []Upstream
@@ -1908,9 +1855,6 @@ func (r *Runtime) handleDNS(packet []byte) []byte {
 		if response, matched := localHostsResponse(packet, normalizeDomain(name), qtype, s.localHosts); matched {
 			return response
 		}
-	}
-	if s.cfg.DNSMode == "resolver" {
-		return r.resolverDNSResponse(packet, s)
 	}
 	return r.activeDoHDNSResponse(packet, s)
 }
@@ -3058,9 +3002,6 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 		if old.activeDoHGeneration != ns.activeDoHGeneration {
 			r.clearActiveDoHCache()
 		}
-		if old.resolverGeneration != ns.resolverGeneration {
-			r.clearResolverCache()
-		}
 		r.sourceHashes = sources.Checksums
 		r.lastRejectedSourceHash = ""
 		r.mu.Lock()
@@ -3256,7 +3197,7 @@ func (r *Runtime) handleStatus(w http.ResponseWriter, req *http.Request) {
 	out := Status{
 		ID: envOr("LUCX_PLUGIN_ID", pluginID), Version: envOr("LUCX_PLUGIN_VERSION", pluginVersion),
 		StartedAt: startedAt, UpdatedAt: time.Now().UTC(), DNSUDP: s.cfg.DNSListenUDP,
-		DNSTCP: s.cfg.DNSListenTCP, DNSMode: s.cfg.DNSMode, HTTP: s.cfg.HTTPListen,
+		DNSTCP: s.cfg.DNSListenTCP, DNSMode: "endpoint_ip", HTTP: s.cfg.HTTPListen,
 		Cache:  CacheStatus{Enabled: s.cfg.Cache.Enabled, Entries: cacheEntries, MaxEntries: s.cfg.Cache.MaxEntries, Bytes: cacheBytes, MaxBytes: s.cfg.Cache.MaxBytes},
 		Groups: map[string]GroupStatus{}, DoHBootstrap: map[string]DoHBootstrapStatus{},
 		ActiveDoH: r.activeDoHStatus(),
