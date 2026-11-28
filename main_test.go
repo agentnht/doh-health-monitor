@@ -1896,3 +1896,12 @@ func TestBootstrapAddressesRetriesWhenNoCachedOrFallbackIPsExist(t *testing.T) {
 		t.Fatalf("lookup was not retried correctly: called=%t ips=%v", called, ips)
 	}
 }
+
+
+func TestRemovedDNSMode2IsMigratedToTheSingleActiveDoHMode(t *testing.T) {
+	legacy := Config{DNSMode: "resolver", ResolverUpstreams: []ResolverUpstream{{ID: "legacy", Type: "system"}}}
+	got := normalizeDNSConfig(legacy)
+	if got.DNSMode != "endpoint_ip" || got.ResolverUpstreams != nil {
+		t.Fatalf("legacy config was not migrated: mode=%q upstreams=%+v", got.DNSMode, got.ResolverUpstreams)
+	}
+}

@@ -38,7 +38,7 @@ The plugin performs the same active-server discovery/health-selection role but e
 - Server candidates and check domains are editable lists with bundled initial entries.
 - No fixed compiled-in server/domain allowlist may constrain the configured lists.
 - Adding, disabling, editing, or removing entries changes the next selection cycle without requiring a source-code change.
-- Mode 2 (`resolver_upstreams`) remains independent and retains ordinary upstream DNS forwarding semantics.
+- DNS mode 2 and the independent `resolver_upstreams` path are removed; all requests delivered to the plugin use ActiveDoH mode 1.
 
 ## Compatibility invariants
 
