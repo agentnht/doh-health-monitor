@@ -1,6 +1,5 @@
 # id;url
 # The provider ID is stable; endpoint hostname can change.
-system-dns;
 geohide-eu;https://eu.geohide.ru/dns-query
 dagami;https://dns.dagami.ru/dns-query
 comss-one;https://dns.comss.one/dns-query

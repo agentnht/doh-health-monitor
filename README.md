@@ -332,7 +332,7 @@ Web UI по-прежнему запускается отдельно из SSH-м
 - `panelApi` grant не запрашивается и admin credential панели не используется. Плагин не изменяет Xray-конфигурацию; Geosite DNS policy настраивается оператором вручную.
 - Listener-ы по умолчанию привязаны только к `127.0.0.1`; другие значения допускаются только как IP loopback literal (`127.0.0.1`, `::1` и т.п.), не `0.0.0.0` и не hostname.
 - Bootstrap IP DoH endpoint-ов фильтруются: частные, loopback, link-local, multicast, documentation и прочие non-global адреса не используются.
-- `/status` не раскрывает filesystem path каталога конфигурации, системный список DNS и ошибки чтения resolv.conf; URL выбранного DoH endpoint-а публикуется только как origin без path/query.
+- `/status` не раскрывает filesystem path каталога конфигурации и внутренние сведения о DNS; URL выбранного DoH endpoint-а публикуется только как origin без path/query.
 
 [↑ К меню](#навигация-по-readme)
 
@@ -415,9 +415,9 @@ Web UI создаёт `local-hosts.txt.bak` с правами `0600` перед 
 
 Обычный health monitor продолжает собирать DNS/HTTP/OIDC результаты по группам `config.json`. Он показывает состояние upstream-ов и не является тем же механизмом, что ActiveDoHSelector.
 
-В обычном режиме `endpoint_ip` ActiveDoHSelector в обоих режимах использует все уникальные включённые домены из `tst-domen.txt` и все включённые upstream-кандидаты из `doh-servers.txt`; системный DNS VPS является обычным peer-кандидатом только при явном наличии в этом списке. Для каждого кандидата DNS-проверки идут через соответствующий резолвер, а HTTPS/TLS probes — напрямую к полученным IP с hostname/SNI/Host контрольного домена и проверкой сертификата.
+В обычном режиме `endpoint_ip` ActiveDoHSelector в обоих режимах использует все уникальные включённые домены из `tst-domen.txt` и все включённые upstream-кандидаты из `doh-servers.txt`; каждый кандидат является DoH endpoint-ом. Для каждого кандидата DNS-проверки идут через этот DoH endpoint, а HTTPS/TLS probes — напрямую к полученным IP с hostname/SNI/Host контрольного домена и проверкой сертификата.
 
-Selector использует freshness, score, failure grace cycles, minimum hold и switch cooldown для снижения flapping. Любая проверка `required=1`, завершившаяся ошибкой, исключает upstream целиком. В SmartDNS конкретный IP допускается только если этот же адрес прошёл каждую обязательную проверку; дополнительные проверки влияют на score, задержка — на tie-break. Если выбран системный DNS, фоновые DNS-проверки выполняются через `/etc/resolv.conf`.
+Selector использует freshness, score, failure grace cycles, minimum hold и switch cooldown для снижения flapping. Любая проверка `required=1`, завершившаяся ошибкой, исключает upstream целиком. В SmartDNS конкретный IP допускается только если этот же адрес прошёл каждую обязательную проверку; дополнительные проверки влияют на score, задержка — на tie-break.
 
 Настройки `health.interval_seconds`, `failure_threshold` и `success_threshold` относятся к существующему health monitor и не заменяют политику ActiveDoHSelector. DNS-запрос не запускает внеочередную проверку и не переключает выбранный upstream; смена выбора происходит в периодическом цикле health-check.
 
@@ -452,7 +452,7 @@ Selector использует freshness, score, failure grace cycles, minimum ho
 
 ### 5.4 DoH endpoints и bootstrap
 
-`doh-servers.txt` содержит настроенные upstream-ы и DoH URL в формате `стабильный_ID;HTTPS_URL`. Эти DoH URL используются существующей health-monitor моделью и как DoH-кандидаты ActiveDoHSelector. Системный DNS VPS не участвует в обычном mode 1; он становится peer-кандидатом только при включённом SmartDNS и наличии в конфигурации upstream-ов.
+`doh-servers.txt` содержит настроенные upstream-ы и DoH URL в формате `стабильный_ID;HTTPS_URL`. Эти DoH URL используются существующей health-monitor моделью и как кандидаты ActiveDoHSelector.
 
 Для каждой DoH hostname плагин получает bootstrap A/AAAA через независимые `bootstrap_resolvers` (по умолчанию `1.1.1.1` и `8.8.8.8`). Bootstrap IP нужны для соединения с DoH endpoint-ом; они не разрешают пользовательские QNAME.
 
@@ -460,7 +460,6 @@ Selector использует freshness, score, failure grace cycles, minimum ho
 
 ```text
 # id;url
-system-dns;
 geohide-eu;https://eu.geohide.ru/dns-query
 dagami;https://dns.dagami.ru/dns-query
 comss-one;https://dns.comss.one/dns-query
@@ -469,7 +468,7 @@ zapret;https://dns.zapret.moe/dns-query
 pereval;https://free.pereval.top/dns-query
 ```
 
-Новая установка по умолчанию включает `pereval` с URL `https://free.pereval.top/dns-query`. Порядок строк по-прежнему влияет на существующие upstream groups. ActiveDoHSelector выбирает лучший DoH endpoint или системный DNS VPS по результатам контрольных DNS/HTTPS/TLS probes и своей anti-flap политике; `system-dns` — полноценный кандидат, а не только fallback.
+Новая установка по умолчанию включает `pereval` с URL `https://free.pereval.top/dns-query`. Порядок строк по-прежнему влияет на существующие upstream groups. ActiveDoHSelector выбирает лучший DoH endpoint по результатам контрольных DNS/HTTPS/TLS probes и своей anti-flap политике.
 
 Старый URL-only `doh-servers.txt` и hostname-based IDs поддерживают предусмотренную в проекте миграцию. Изменения конфигурации проходят валидацию и применяются через runtime snapshot.
 
@@ -708,7 +707,7 @@ dig +tcp @127.0.0.1 -p 5355 example.com A +time=5 +tries=1
 | `address already in use` | Порт UDP/TCP 5355 или HTTP 18765 занят; выберите свободные loopback порты в config и обновите outbound/manifest health target соответственно |
 | Ошибка разбора `doh-servers.txt` | Проверьте формат `ID;https://host/dns-query`, уникальность ID и HTTPS URL |
 | Ошибка разбора `tst-domen.txt` | Проверьте шесть полей в строке, qtypes, флаги 0/1 и HTTP URL |
-| `all upstreams failed` | Проверьте nameserver-ы из `/etc/resolv.conf` по UDP/TCP 53, `bootstrap_resolvers`, HTTPS egress VPS, резервные `bootstrap_ips` (если заданы), URL/путь DoH, TLS и доступность провайдера |
+| `all upstreams failed` | Проверьте `bootstrap_resolvers`, HTTPS egress VPS, резервные `bootstrap_ips` (если заданы), URL/путь DoH, TLS и доступность провайдера |
 | HTTP `401/403` на контрольном URL | Может быть блокировка/авторизация; задайте правильный `expected_status` или `required:false`, если это не индикатор полного отказа |
 | `/healthz` OK, но DNS не отвечает | Смотрите `/status`, `plugin.log`, занят ли порт, совпадает ли `rewritePort` Xray с `dns_listen_udp/tcp` |
 | DNS через Xray возвращает пустой ответ для TXT/MX/HTTPS | Для QTYPE вне A/AAAA `NOERROR`/NODATA ожидаем. Проверьте catch-all `hijack` и совместимость конкретной встроенной версии Xray; если проблема с A/AAAA, проверьте Geosite rule и rewrite target `127.0.0.1:5355`. |

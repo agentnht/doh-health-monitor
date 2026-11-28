@@ -323,7 +323,6 @@
     body.replaceChildren();
     sourceState[kind].forEach((row, index) => {
       const tr = document.createElement("tr");
-      if (kind === "doh" && row.system) tr.classList.add("source-system");
       if (!row.editable) {
         const td = document.createElement("td");
         td.colSpan = kind === "doh" ? 4 : kind === "checks" ? 8 : 5;
@@ -345,22 +344,14 @@
 
       sourceFields[kind].forEach((fieldName, fieldIndex) => {
         const td = document.createElement("td");
-        if (kind === "doh" && row.system && fieldIndex === 1) {
-          const note = document.createElement("span");
-          note.className = "source-system-note";
-          note.textContent = "Системные DNS VPS из /etc/resolv.conf";
-          td.append(note);
-        } else {
-          const input = document.createElement("input");
-          input.type = "text";
-          input.value = row.fields[fieldIndex] || "";
-          input.placeholder = fieldName;
-          input.setAttribute("aria-label", fieldName + ", строка " + (index + 1));
-          if (kind === "doh" && row.system) input.readOnly = true;
-          else input.addEventListener("input", () => { row.fields[fieldIndex] = input.value; });
-          if (!row.active) input.style.opacity = ".65";
-          td.append(input);
-        }
+        const input = document.createElement("input");
+        input.type = "text";
+        input.value = row.fields[fieldIndex] || "";
+        input.placeholder = fieldName;
+        input.setAttribute("aria-label", fieldName + ", строка " + (index + 1));
+        input.addEventListener("input", () => { row.fields[fieldIndex] = input.value; });
+        if (!row.active) input.style.opacity = ".65";
+        td.append(input);
         tr.append(td);
       });
 
