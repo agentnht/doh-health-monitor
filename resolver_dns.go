@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/binary"
 	"errors"
-	"strings"
 )
 
 func prepareDNSResponseForCache(response []byte, maxTTL uint32) bool {
