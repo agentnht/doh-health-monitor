@@ -196,29 +196,22 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 		return Selection{}, false
 	}
 
-	// Keep the current endpoint unless another candidate is materially faster at
-	// the same health score, or has a strictly better health score. Latency-only
-	// improvements still pass through the repeated-cycle and hold/cooldown gates.
-	latencyImprovement := bestScore == currentScore && latencyPreferred(s.latencyEWMA[bestID], s.latencyEWMA[currentID])
-	if bestID == currentID || (bestScore <= currentScore && !latencyImprovement) {
-		s.betterCandidate = ""
-		s.betterCandidateStreak = 0
+	// A healthy active endpoint is sticky: score or latency improvements on
+	// another candidate must never cause a proactive switch. Fail over only when
+	// the current endpoint fails a required check or has no successful checks.
+	if currentEligible && currentScore > 0 {
 		return s.refreshCurrent(currentCandidate, currentScore, checkCount, now), true
 	}
 
-	if s.betterCandidate == bestID {
-		s.betterCandidateStreak++
-	} else {
-		s.betterCandidate = bestID
-		s.betterCandidateStreak = 1
-	}
-
-	repeatedImprovement := s.betterCandidateStreak >= 2
-	if repeatedImprovement && s.canSwitch(now) {
+	// The active endpoint has failed its health gate. Switch immediately to the
+	// best remaining healthy candidate; if none exists, withdraw the selection.
+	s.betterCandidate = ""
+	s.betterCandidateStreak = 0
+	if bestID != "" && bestScore > 0 && bestID != currentID {
 		return s.setCurrent(eligible[bestID], bestScore, checkCount, now), true
 	}
-
-	return s.refreshCurrent(currentCandidate, currentScore, checkCount, now), true
+	s.clearCurrent()
+	return Selection{}, false
 }
 
 // Current returns a copy of the current selection only while its bootstrap-derived

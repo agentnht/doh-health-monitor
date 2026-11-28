@@ -109,7 +109,7 @@ func TestSelectorPrefersCurrentOnEqualScore(t *testing.T) {
 	}
 }
 
-func TestSelectorSwitchesAfterRepeatedImprovementAndHold(t *testing.T) {
+func TestSelectorDoesNotSwitchWhileCurrentPassesHealthChecks(t *testing.T) {
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 	s := NewSelector(DefaultPolicy())
 	a := candidate("a", "192.0.2.1", now)
@@ -128,11 +128,11 @@ func TestSelectorSwitchesAfterRepeatedImprovementAndHold(t *testing.T) {
 	second := first.Add(time.Minute)
 	probes = append(results("a", 5, second), results("b", 6, second)...)
 	selected, ok = s.Select([]Candidate{a, b}, probes, second)
-	if !ok || selected.Candidate.ServerID != "b" {
-		t.Fatalf("second improvement cycle should switch, got %+v", selected)
+	if !ok || selected.Candidate.ServerID != "a" {
+		t.Fatalf("healthy current server must remain active despite repeated improvement, got %+v", selected)
 	}
-	if selected.Generation != 2 {
-		t.Fatalf("generation = %d, want 2", selected.Generation)
+	if selected.Generation != 1 {
+		t.Fatalf("generation = %d, want unchanged generation 1", selected.Generation)
 	}
 }
 
@@ -328,7 +328,7 @@ func TestInitialSelectionUsesLowestEWMAForEqualHealthScore(t *testing.T) {
 	}
 }
 
-func TestLatencyOnlySwitchRequiresRepeatedImprovementAndAntiFlapGates(t *testing.T) {
+func TestLatencyImprovementNeverSwitchesHealthyCurrent(t *testing.T) {
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	s := NewSelector(DefaultPolicy())
 	a := candidate("a", "192.0.2.1", now)
@@ -359,8 +359,8 @@ func TestLatencyOnlySwitchRequiresRepeatedImprovementAndAntiFlapGates(t *testing
 		setSuccessfulProbeDuration(results("b", 5, second), 10*time.Millisecond)...,
 	)
 	selected, ok = s.Select([]Candidate{a, b}, probes, second)
-	if !ok || selected.Candidate.ServerID != "b" {
-		t.Fatalf("second sustained latency improvement should switch to B, got %+v", selected)
+	if !ok || selected.Candidate.ServerID != "a" {
+		t.Fatalf("latency advantage must not switch a healthy current server, got %+v", selected)
 	}
 }
 
