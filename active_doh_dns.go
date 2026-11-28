@@ -316,7 +316,8 @@ func (r *Runtime) activeDoHFastFallback(query []byte, snapshot *Snapshot, failed
 		if upstream.systemDNS != nil {
 			attempted++
 			candidate := activedoh.Candidate{
-				Type: "system", ServerID: id,
+				Type: "system",
+				ServerID: id,
 				ResolvedAt: time.Now().UTC(),
 				ConfigGeneration: snapshot.activeDoHGeneration,
 			}
