@@ -1245,7 +1245,7 @@ func TestFilterPublicDoHIPsRejectsNonPublicAddresses(t *testing.T) {
 	}
 }
 
-func TestHandleStatusDoesNotExposePrivatePathsOrSystemDNS(t *testing.T) {
+func TestHandleStatusDoesNotExposePrivatePaths(t *testing.T) {
 	cfg := defaultConfig()
 	snapshot := &Snapshot{cfg: cfg, groups: map[string]Group{}, upstreams: map[string]*UpstreamRuntime{}}
 	r := &Runtime{configPath: "/root/private/plugin/config.json", cache: map[string]cacheItem{}, statusToken: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}

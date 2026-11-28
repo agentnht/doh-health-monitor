@@ -256,8 +256,6 @@ type Status struct {
 	Groups            map[string]GroupStatus        `json:"groups"`
 	DoHBootstrap      map[string]DoHBootstrapStatus `json:"doh_bootstrap,omitempty"`
 	ActiveDoH         *ActiveDoHStatus              `json:"active_doh,omitempty"`
-	SystemDNSServers  []string                      `json:"system_dns_servers,omitempty"`
-	SystemDNSError    string                        `json:"system_dns_error,omitempty"`
 	GeminiAPI         string                        `json:"gemini_api"`
 	Queries           uint64                        `json:"queries"`
 	CacheHits         uint64                        `json:"cache_hits"`

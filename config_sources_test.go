@@ -221,7 +221,7 @@ func TestLocalHostsSourceChangesChecksumAndConfigGeneration(t *testing.T) {
 	}
 	cfg := defaultConfig()
 	cfg.LocalHosts = map[string]LocalHost{"legacy.example": {IPv4: []string{"192.0.2.10"}}}
-	providers, err := parseDoHProviders([]byte("system-dns;\ndagami;https://dns.dagami.ru/dns-query\n"))
+	providers, err := parseDoHProviders([]byte("dagami;https://dns.dagami.ru/dns-query\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestLocalHostsSourceChangesChecksumAndConfigGeneration(t *testing.T) {
 		Providers: providers, Checks: checks, LocalHosts: map[string]LocalHost{
 			"site.example": {IPv4: []string{"192.0.2.44"}},
 		},
-		DoHURLs: map[string]string{"dagami": "https://dns.dagami.ru/dns-query"}, SystemDNSEnabled: true,
+		DoHURLs: map[string]string{"dagami": "https://dns.dagami.ru/dns-query"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -390,7 +390,7 @@ func TestApplyConfigSourcesGeneratesOrderedUpstreamsAndPreservesRuntimeSettings(
 		t.Fatalf("generated upstream IDs = %v, want %v", gotIDs, wantIDs)
 	}
 	if generated.Upstreams[0].Name != "Dagami" || !reflect.DeepEqual(generated.Upstreams[0].BootstrapIPs, []string{"192.0.2.10"}) {
-		t.Fatalf("legacy Dagami metadata was not preserved: %+v", generated.Upstreams[1])
+		t.Fatalf("legacy Dagami metadata was not preserved: %+v", generated.Upstreams[0])
 	}
 	if !reflect.DeepEqual(generated.Groups[0].Upstreams, wantIDs) || len(generated.Groups[0].Checks) != 1 || !generated.Groups[0].Checks[0].VerifyOIDC {
 		t.Fatalf("generated Google group = %+v", generated.Groups[0])
