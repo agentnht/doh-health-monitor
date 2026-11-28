@@ -81,6 +81,9 @@ func (r *Runtime) activeDoHDNSResponse(query []byte, snapshot *Snapshot) []byte 
 }
 
 func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapshot) []byte {
+	if snapshot != nil && snapshot.cfg.SmartDNSEnabled {
+		return r.smartDNSActiveIPResponse(query, snapshot)
+	}
 	_, qtype, questionEnd, err := parseQuestion(query)
 	if err != nil || len(query) < 12 || binary.BigEndian.Uint16(query[4:6]) != 1 {
 		return formerrResponse(query)
@@ -235,10 +238,6 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 		selection.Candidate.ConfigGeneration != snapshot.activeDoHGeneration ||
 		r.activeDoHSelector.Generation() != selection.Generation {
 		return servfailResponse(query)
-	}
-
-	if snapshot.cfg.SmartDNSEnabled {
-		response = r.smartDNSSelectResponse(query, response)
 	}
 
 	if dnsRCode(response) == 2 && !dnsTruncated(response) {
