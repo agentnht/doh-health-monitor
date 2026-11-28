@@ -197,13 +197,11 @@ func saveDNSModeConfig(dataDir, mode string, resolvers []ResolverUpstream) (Conf
 		return Config{}, fmt.Errorf("existing config.json is invalid: %w", err)
 	}
 	mode = strings.TrimSpace(mode)
-	if mode != "endpoint_ip" && mode != "resolver" {
-		return Config{}, errors.New("dns_mode must be endpoint_ip or resolver")
+	if mode != "endpoint_ip" || len(resolvers) != 0 {
+		return Config{}, errors.New("only dns_mode=endpoint_ip is supported; configure upstreams in doh-servers.txt")
 	}
-	cfg.DNSMode = mode
-	if resolvers != nil {
-		cfg.ResolverUpstreams = append([]ResolverUpstream(nil), resolvers...)
-	}
+	cfg.DNSMode = "endpoint_ip"
+	cfg.ResolverUpstreams = nil
 	cfg = normalizeDNSConfig(cfg)
 	cfg = normalizeCacheConfig(cfg)
 	if err := validateConfig(cfg); err != nil {
@@ -257,52 +255,17 @@ func runDNSConfigCLIWithIO(args []string, dataDir string, reader *bufio.Reader, 
 		return errors.New("CLI input and output streams are required")
 	}
 	fmt.Fprintf(out, "Текущий DNS mode: %s\n", cfg.DNSMode)
-	fmt.Fprintln(out, "Выберите режим:")
-	fmt.Fprintln(out, "  1) endpoint_ip (режим по умолчанию)")
-	fmt.Fprintln(out, "  2) resolver")
-	fmt.Fprint(out, "Новый режим [1/2, Enter — отмена]: ")
+	fmt.Fprintln(out, "Поддерживается только режим 1: endpoint_ip.")
+	fmt.Fprintln(out, "Upstream-кандидаты и проверки редактируются в doh-servers.txt и tst-domen.txt.")
+	fmt.Fprint(out, "Сохранить режим 1? [y/N]: ")
 	choice, err := reader.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("read mode selection: %w", err)
+		return fmt.Errorf("read confirmation: %w", err)
 	}
-	switch strings.TrimSpace(choice) {
-	case "":
+	if !strings.EqualFold(strings.TrimSpace(choice), "y") && !strings.EqualFold(strings.TrimSpace(choice), "yes") {
 		fmt.Fprintln(out, "Изменения отменены.")
 		return nil
-	case "1":
-		cfg.DNSMode = "endpoint_ip"
-	case "2":
-		cfg.DNSMode = "resolver"
-	default:
-		return errors.New("выберите 1, 2 или Enter для отмены")
-	}
-
-	var resolvers []ResolverUpstream
-	if cfg.DNSMode == "resolver" {
-		encoded, _ := json.Marshal(cfg.ResolverUpstreams)
-		fmt.Fprintln(out, "Текущий resolver_upstreams (JSON, одна строка):")
-		fmt.Fprintln(out, string(encoded))
-		fmt.Fprintln(out, "Вставьте новый JSON-массив одной строкой или нажмите Enter, чтобы оставить текущий порядок и параметры.")
-		fmt.Fprint(out, "resolver_upstreams JSON [Enter — оставить]: ")
-		line, readErr := reader.ReadString('\n')
-		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			return fmt.Errorf("read resolver_upstreams: %w", readErr)
-		}
-		if strings.TrimSpace(line) != "" {
-			parsed, err := parseResolverUpstreamsJSON(line)
-			if err != nil {
-				return err
-			}
-			resolvers = parsed
-		} else {
-			resolvers = cfg.ResolverUpstreams
-		}
-	}
-	resolverCount := len(cfg.ResolverUpstreams)
-	if resolvers != nil {
-		resolverCount = len(resolvers)
-	}
-	fmt.Fprintf(out, "Будет сохранено: dns_mode=%s, resolver_upstreams=%d. Продолжить? [y/N]: ", cfg.DNSMode, resolverCount)
+}
 	confirm, err := reader.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("read confirmation: %w", err)
@@ -311,14 +274,11 @@ func runDNSConfigCLIWithIO(args []string, dataDir string, reader *bufio.Reader, 
 		fmt.Fprintln(out, "Изменения отменены.")
 		return nil
 	}
-	if resolvers == nil {
-		resolvers = cfg.ResolverUpstreams
-	}
-	saved, err := saveDNSModeConfig(dataDir, cfg.DNSMode, resolvers)
+	saved, err := saveDNSModeConfig(dataDir, "endpoint_ip", nil)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "[OK] Сохранено: dns_mode=%s, resolver_upstreams=%d\n", saved.DNSMode, len(saved.ResolverUpstreams))
+	fmt.Fprintf(out, "[OK] Сохранено: dns_mode=%s\n", saved.DNSMode)
 	fmt.Fprintln(out, "Создан config.json.bak. Демон применит изменения автоматически в течение 30 секунд.")
 	fmt.Fprintln(out, "Проверьте /status: last_reload обновится, last_error должен быть пустым.")
 	return nil

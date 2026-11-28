@@ -114,9 +114,8 @@ func TestInitializeConfigSourceFilesPreservesExistingUserFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantDoH := "# id;url\nsystem-dns;\ncustom;https://resolver.example.net/dns-query\n"
-	if string(gotDoH) != wantDoH || string(gotChecks) != checks {
-		t.Fatalf("existing user source files were not preserved with the system row migration: doh=%q checks=%q", gotDoH, gotChecks)
+		if string(gotDoH) != doh || string(gotChecks) != checks {
+		t.Fatalf("existing user source files must remain unchanged: doh=%q checks=%q", gotDoH, gotChecks)
 	}
 }
 

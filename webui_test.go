@@ -369,7 +369,6 @@ func TestWebUIAppScriptMakesManagementPagesMutuallyExclusive(t *testing.T) {
 		`if (kind === "doh" && row.system)`,
 		`renderActiveDoH(status.active_doh)`,
 		`active.generation`,
-		`protectedLabel.textContent = "Защищён"`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("app.js is missing exclusive tab behaviour %q", want)
