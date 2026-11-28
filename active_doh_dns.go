@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"net"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -353,3 +352,4 @@ func (r *Runtime) forwardActiveDoHSystemDNS(ctx context.Context, snapshot *Snaps
 	}
 	return response, nil
 }
+
