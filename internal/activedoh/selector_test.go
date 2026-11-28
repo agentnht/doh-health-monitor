@@ -205,7 +205,7 @@ func TestZeroScoreWithoutHealthyAlternativeWithdrawsImmediately(t *testing.T) {
 	}
 }
 
-func TestDuplicateAndUnknownProbeResultsDoNotInflateScore(t *testing.T) {
+func TestDuplicateProbeResultsCountEachConfiguredDomainOnce(t *testing.T) {
 	now := time.Now().UTC()
 	s := NewSelector(DefaultPolicy())
 	a := candidate("a", "192.0.2.1", now)
@@ -218,8 +218,8 @@ func TestDuplicateAndUnknownProbeResultsDoNotInflateScore(t *testing.T) {
 	if !ok {
 		t.Fatal("expected one successful control-domain probe to be sufficient")
 	}
-	if selected.Score != 1 {
-		t.Fatalf("score = %d, want 1", selected.Score)
+	if selected.Score != 2 || selected.CheckCount != 2 {
+		t.Fatalf("score/check count = %d/%d, want 2/2 (duplicate domain counted once)", selected.Score, selected.CheckCount)
 	}
 }
 
@@ -261,7 +261,7 @@ func TestSelectionCopiesCandidateAddresses(t *testing.T) {
 	}
 }
 
-func TestControlDomainScoreDoesNotExceedSeven(t *testing.T) {
+func TestSelectorScoresAllConfiguredDomains(t *testing.T) {
 	now := time.Now().UTC()
 	probes := results("a", 7, now)
 	for i := 0; i < 20; i++ {
@@ -274,8 +274,8 @@ func TestControlDomainScoreDoesNotExceedSeven(t *testing.T) {
 	}
 	s := NewSelector(DefaultPolicy())
 	selected, ok := s.Select([]Candidate{candidate("a", "192.0.2.1", now)}, probes, now)
-	if !ok || selected.Score != 7 {
-		t.Fatalf("score = %+v, want seven control checks", selected)
+	if !ok || selected.Score != 27 || selected.CheckCount != 27 {
+		t.Fatalf("score/check count = %+v, want all 27 configured domains", selected)
 	}
 }
 
@@ -364,7 +364,7 @@ func TestLatencyOnlySwitchRequiresRepeatedImprovementAndAntiFlapGates(t *testing
 	}
 }
 
-func TestLatencyEWMAIgnoresFailedAndUnknownProbes(t *testing.T) {
+func TestLatencyEWMAIgnoresFailedProbesAndIncludesEditableDomains(t *testing.T) {
 	now := time.Now().UTC()
 	s := NewSelector(DefaultPolicy())
 	probes := []ProbeResult{
@@ -375,8 +375,8 @@ func TestLatencyEWMAIgnoresFailedAndUnknownProbes(t *testing.T) {
 	s.mu.Lock()
 	s.updateLatencyEWMA(probes)
 	s.mu.Unlock()
-	if got := s.latencyEWMA["a"]; got != 100*time.Millisecond {
-		t.Fatalf("EWMA = %s, want 100ms from successful known probe only", got)
+	if got := s.latencyEWMA["a"]; got != 50*time.Millisecond+500*time.Microsecond {
+		t.Fatalf("EWMA = %s, want 50.5ms from both successful configured domains", got)
 	}
 }
 
