@@ -32,7 +32,7 @@ func TestActiveDoHResponseRejectsSelectionFromStaleConfigGeneration(t *testing.T
 		ConfigGeneration: 41,
 	}
 	var probes []activedoh.ProbeResult
-	for _, domain := range activedoh.ControlDomains() {
+	for _, domain := range activeDoHTestDomains {
 		probes = append(probes, activedoh.ProbeResult{
 			ServerID: "selected", Domain: domain, Success: true, CheckedAt: now,
 		})
@@ -81,8 +81,8 @@ func TestEndpointIPUnsupportedQTypesReturnNoErrorNodata(t *testing.T) {
 		ResolvedAt:       now,
 		ConfigGeneration: 41,
 	}
-	probes := make([]activedoh.ProbeResult, 0, len(activedoh.ControlDomains()))
-	for _, domain := range activedoh.ControlDomains() {
+	probes := make([]activedoh.ProbeResult, 0, len(activeDoHTestDomains))
+	for _, domain := range activeDoHTestDomains {
 		probes = append(probes, activedoh.ProbeResult{
 			ServerID: "selected", Domain: domain, Success: true, CheckedAt: now,
 		})

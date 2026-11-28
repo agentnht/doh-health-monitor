@@ -12,6 +12,8 @@ import (
 	"lucx-doh-health-monitor/internal/activedoh"
 )
 
+var activeDoHTestDomains = []string{"gemini.google.com", "notebook.google.com", "accounts.google.com"}
+
 func activeDoHTestFixture() (*Runtime, *Snapshot) {
 	now := time.Now()
 	bootstrap := &bootstrapResolver{
@@ -24,8 +26,8 @@ func activeDoHTestFixture() (*Runtime, *Snapshot) {
 		cfg:       Upstream{ID: "primary", URL: "https://resolver.example.test/dns-query"},
 		bootstrap: bootstrap,
 	}
-	checks := make([]Check, 0, len(activedoh.ControlDomains()))
-	for _, domain := range activedoh.ControlDomains() {
+	checks := make([]Check, 0, len(activeDoHTestDomains))
+	for _, domain := range activeDoHTestDomains {
 		checks = append(checks, Check{Domain: domain})
 	}
 	snapshot := &Snapshot{
@@ -179,7 +181,7 @@ func TestActiveDoHCandidatesFilterAndSortConfiguredUpstreams(t *testing.T) {
 }
 
 func TestActiveDoHChecksUseAllConfiguredDomains(t *testing.T) {
-	control := activedoh.ControlDomains()[0]
+	control := activeDoHTestDomains[0]
 	snapshot := &Snapshot{cfg: Config{SmartDNSEnabled: true}, groups: map[string]Group{
 		"z-later": {Checks: []Check{
 			{Domain: control, HTTPURL: "https://later.example.test/"},
@@ -238,11 +240,11 @@ func TestRunActiveDoHSelectionWithProbeSelectsHealthyCandidate(t *testing.T) {
 	if !runtime.runActiveDoHSelectionWithProbe(context.Background(), probe) {
 		t.Fatal("all successful control probes should produce a healthy selection")
 	}
-	if want := int32(len(activedoh.ControlDomains())); probeCalls.Load() != want {
+	if want := int32(len(activeDoHTestDomains)); probeCalls.Load() != want {
 		t.Fatalf("probe calls=%d, want one for each of %d control domains", probeCalls.Load(), want)
 	}
 	selection, ok := runtime.activeDoHSelector.Current(time.Now())
-	if !ok || selection.Candidate.ServerID != "primary" || selection.Score != len(activedoh.ControlDomains()) {
+	if !ok || selection.Candidate.ServerID != "primary" || selection.Score != len(activeDoHTestDomains) {
 		t.Fatalf("unexpected active selection: %+v, present=%t", selection, ok)
 	}
 }
