@@ -138,6 +138,7 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 		}
 	}
 	scores := scoreResults(results)
+	checkCount := countProbeDomains(results)
 	s.updateLatencyEWMA(results)
 	candidateIDs := make([]string, 0, len(eligible))
 	for id := range eligible {
@@ -169,7 +170,7 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 			s.clearCurrent()
 			return Selection{}, false
 		}
-		return s.setCurrent(eligible[bestID], bestScore, len(controlDomains), now), true
+		return s.setCurrent(eligible[bestID], bestScore, checkCount, now), true
 	}
 
 	currentCandidate := eligible[currentID]
@@ -181,7 +182,7 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 		s.betterCandidate = ""
 		s.betterCandidateStreak = 0
 		if bestID != "" && bestScore > 0 && bestID != currentID {
-			return s.setCurrent(eligible[bestID], bestScore, len(controlDomains), now), true
+			return s.setCurrent(eligible[bestID], bestScore, checkCount, now), true
 		}
 		s.clearCurrent()
 		return Selection{}, false
@@ -194,7 +195,7 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 	if bestID == currentID || (bestScore <= currentScore && !latencyImprovement) {
 		s.betterCandidate = ""
 		s.betterCandidateStreak = 0
-		return s.refreshCurrent(currentCandidate, currentScore, len(controlDomains), now), true
+		return s.refreshCurrent(currentCandidate, currentScore, checkCount, now), true
 	}
 
 	if s.betterCandidate == bestID {
@@ -206,10 +207,10 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 
 	repeatedImprovement := s.betterCandidateStreak >= 2
 	if repeatedImprovement && s.canSwitch(now) {
-		return s.setCurrent(eligible[bestID], bestScore, len(controlDomains), now), true
+		return s.setCurrent(eligible[bestID], bestScore, checkCount, now), true
 	}
 
-	return s.refreshCurrent(currentCandidate, currentScore, len(controlDomains), now), true
+	return s.refreshCurrent(currentCandidate, currentScore, checkCount, now), true
 }
 
 // Current returns a copy of the current selection only while its bootstrap-derived
@@ -371,7 +372,7 @@ func (s *Selector) updateLatencyEWMA(results []ProbeResult) {
 	for _, result := range results {
 		id := strings.TrimSpace(result.ServerID)
 		domain := normalizeHostname(result.Domain)
-		if id == "" || !isControlDomain(domain) {
+		if id == "" || domain == "" {
 			continue
 		}
 		byDomain := latest[id]
@@ -436,6 +437,16 @@ func latencyPreferred(candidate, current time.Duration) bool {
 	return improvement >= minimum
 }
 
+func countProbeDomains(results []ProbeResult) int {
+	domains := make(map[string]struct{})
+	for _, result := range results {
+		if domain := normalizeHostname(result.Domain); domain != "" {
+			domains[domain] = struct{}{}
+		}
+	}
+	return len(domains)
+}
+
 func scoreResults(results []ProbeResult) map[string]int {
 	latest := make(map[string]map[string]ProbeResult)
 	for _, result := range results {
@@ -465,15 +476,6 @@ func scoreResults(results []ProbeResult) map[string]int {
 		}
 	}
 	return scores
-}
-
-func isControlDomain(domain string) bool {
-	for _, known := range controlDomains {
-		if domain == known {
-			return true
-		}
-	}
-	return false
 }
 
 func sameEndpoint(a, b Candidate) bool {
