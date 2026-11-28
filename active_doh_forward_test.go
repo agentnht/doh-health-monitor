@@ -14,8 +14,6 @@ import (
 	"lucx-doh-health-monitor/internal/activedoh"
 )
 
-
-
 func activeDoHResponseWithRCode(query []byte, rcode uint16) []byte {
 	response := append([]byte(nil), query...)
 	if len(response) < 12 {
