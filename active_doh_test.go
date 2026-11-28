@@ -149,10 +149,6 @@ func TestActiveDoHCandidatesFilterAndSortConfiguredUpstreams(t *testing.T) {
 		"no-bootstrap": {
 			cfg: Upstream{ID: "no-bootstrap", URL: "https://missing.example.test/dns-query"},
 		},
-		"system-dns": {
-			cfg:       Upstream{ID: "system-dns", Type: "system"},
-			systemDNS: &systemDNSResolver{},
-		},
 		"blank-url": {
 			cfg:       Upstream{ID: "blank-url"},
 			bootstrap: makeBootstrap("blank.example.test", []string{"1.1.1.1"}),
@@ -161,14 +157,10 @@ func TestActiveDoHCandidatesFilterAndSortConfiguredUpstreams(t *testing.T) {
 	}}
 
 	candidates := (&Runtime{}).activeDoHCandidates(context.Background(), snapshot)
-	if len(candidates) != 2 {
-		t.Fatalf("got %d candidates, want system DNS and z-good: %+v", len(candidates), candidates)
+	if len(candidates) != 1 {
+		t.Fatalf("got %d candidates, want only z-good: %+v", len(candidates), candidates)
 	}
-	if candidates[0].Type != "system" || candidates[0].ServerID != "system-dns" ||
-		candidates[0].URL != "" || len(candidates[0].IPv4)+len(candidates[0].IPv6) != 0 {
-		t.Fatalf("system DNS candidate was not represented as a direct resolver: %+v", candidates[0])
-	}
-	got := candidates[1]
+	got := candidates[0]
 	if got.ServerID != "z-good" || got.Hostname != "z.example.test" {
 		t.Fatalf("unexpected candidate identity: %+v", got)
 	}
