@@ -132,7 +132,6 @@ func TestSmartDNSBestCandidateRejectsRequiredCheckFailure(t *testing.T) {
 	}
 }
 
-
 func TestSmartDNSActiveAddressIsIndependentOfClientQNAME(t *testing.T) {
 	for _, domain := range []string{"google.com", "chatgpt.com", "claude.ai"} {
 		query := makeDNSQuery(domain, 1)
@@ -174,7 +173,6 @@ func TestSmartDNSActiveAddressKeepsAddressFamiliesSeparate(t *testing.T) {
 		t.Fatalf("best IPv6=%q", got)
 	}
 }
-
 
 func TestSmartDNSActiveAddressStoresOnlyCurrentServerIP(t *testing.T) {
 	runtime := &Runtime{}
