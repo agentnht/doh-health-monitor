@@ -226,4 +226,3 @@ func TestRegressionTruncationKeepsOPT(t *testing.T) {
 }
 
 // ---- item 17: loop protection on the legacy system-DNS path -----------------
-

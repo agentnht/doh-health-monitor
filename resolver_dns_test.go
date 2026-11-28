@@ -32,5 +32,3 @@ func TestRRMeaningOfOPTIsNotARecordTTL(t *testing.T) {
 		t.Fatalf("answer TTL=%d, want 120", got)
 	}
 }
-
-
