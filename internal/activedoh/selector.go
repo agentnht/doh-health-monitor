@@ -43,12 +43,14 @@ type Candidate struct {
 }
 
 type ProbeResult struct {
-	ServerID  string
-	Domain    string
-	Success   bool
-	CheckedAt time.Time
-	Duration  time.Duration
-	Error     string
+	ServerID         string
+	Domain           string
+	Success          bool
+	CheckedAt        time.Time
+	Duration         time.Duration
+	Addresses        []string
+	AddressLatencies []time.Duration
+	Error            string
 }
 
 type Policy struct {
