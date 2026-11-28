@@ -275,12 +275,16 @@ func (r *Runtime) activeDoHCandidates(ctx context.Context, snapshot *Snapshot) [
 		// resolve the same configured check domains through resolv.conf; it has no DoH
 		// bootstrap hostname or pinned endpoint addresses.
 		if upstream.systemDNS != nil {
-			candidates = append(candidates, activedoh.Candidate{
-				Type:             "system",
-				ServerID:         id,
-				ResolvedAt:       time.Now().UTC(),
-				ConfigGeneration: snapshot.activeDoHGeneration,
-			})
+			// Preserve the v2.5.0 mode-1 candidate set by default. The VPS
+			// system resolver is an optional peer only in explicit SmartDNS mode.
+			if snapshot.cfg.SmartDNSEnabled {
+				candidates = append(candidates, activedoh.Candidate{
+					Type:             "system",
+					ServerID:         id,
+					ResolvedAt:       time.Now().UTC(),
+					ConfigGeneration: snapshot.activeDoHGeneration,
+				})
+			}
 			continue
 		}
 		if upstream.bootstrap == nil || strings.TrimSpace(upstream.cfg.URL) == "" {
@@ -327,6 +331,9 @@ func (r *Runtime) activeDoHCandidates(ctx context.Context, snapshot *Snapshot) [
 
 func activeDoHChecks(snapshot *Snapshot) map[string]Check {
 	out := make(map[string]Check)
+	if snapshot == nil {
+		return out
+	}
 	groupIDs := make([]string, 0, len(snapshot.groups))
 	for id := range snapshot.groups {
 		groupIDs = append(groupIDs, id)
@@ -344,6 +351,19 @@ func activeDoHChecks(snapshot *Snapshot) map[string]Check {
 			}
 		}
 	}
+	// The ordinary mode-1 selector retains the seven control domains used
+	// by the official v2.5.0 release. SmartDNS opts into the editable list.
+	if !snapshot.cfg.SmartDNSEnabled {
+		allowed := make(map[string]struct{})
+		for _, domain := range activedoh.ControlDomains() {
+			allowed[domain] = struct{}{}
+		}
+		for domain := range out {
+			if _, ok := allowed[domain]; !ok {
+				delete(out, domain)
+			}
+		}
+	}
 	return out
 }
 
@@ -351,6 +371,7 @@ func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJo
 	result = activedoh.ProbeResult{
 		ServerID:  job.serverID,
 		Domain:    job.domain,
+		Required:  job.check.Required,
 		CheckedAt: now,
 	}
 	started := time.Now()

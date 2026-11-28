@@ -46,6 +46,7 @@ type ProbeResult struct {
 	ServerID         string
 	Domain           string
 	Success          bool
+	Required         bool
 	CheckedAt        time.Time
 	Duration         time.Duration
 	Addresses        []string
@@ -140,6 +141,7 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 		}
 	}
 	scores := scoreResults(results)
+	requiredFailed := requiredCheckFailures(results)
 	checkCount := countProbeDomains(results)
 	s.updateLatencyEWMA(results)
 	candidateIDs := make([]string, 0, len(eligible))
@@ -150,6 +152,9 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 
 	bestID, bestScore := "", 0
 	for _, id := range candidateIDs {
+		if requiredFailed[id] {
+			continue
+		}
 		score := scores[id]
 		if score > bestScore || (score == bestScore && latencyLower(s.latencyEWMA[id], s.latencyEWMA[bestID])) {
 			bestID, bestScore = id, score
@@ -162,6 +167,7 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 	if s.current != nil {
 		currentID = s.current.Candidate.ServerID
 		_, currentEligible = eligible[currentID]
+		currentEligible = currentEligible && !requiredFailed[currentID]
 		currentScore = scores[currentID]
 	}
 
@@ -447,6 +453,39 @@ func countProbeDomains(results []ProbeResult) int {
 		}
 	}
 	return len(domains)
+}
+
+
+// requiredCheckFailures marks candidates unhealthy if any required check fails.
+func requiredCheckFailures(results []ProbeResult) map[string]bool {
+	latest := make(map[string]map[string]ProbeResult)
+	for _, result := range results {
+		id := strings.TrimSpace(result.ServerID)
+		domain := normalizeHostname(result.Domain)
+		if id == "" || domain == "" {
+			continue
+		}
+		byDomain := latest[id]
+		if byDomain == nil {
+			byDomain = make(map[string]ProbeResult)
+			latest[id] = byDomain
+		}
+		previous, exists := byDomain[domain]
+		if exists && previous.CheckedAt.After(result.CheckedAt) {
+			continue
+		}
+		byDomain[domain] = result
+	}
+	failed := make(map[string]bool)
+	for id, byDomain := range latest {
+		for _, result := range byDomain {
+			if result.Required && !result.Success {
+				failed[id] = true
+				break
+			}
+		}
+	}
+	return failed
 }
 
 func scoreResults(results []ProbeResult) map[string]int {

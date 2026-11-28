@@ -193,16 +193,38 @@ func (s *smartDNSActiveState) get(generation uint64) (smartDNSActiveAddress, boo
 }
 
 type smartDNSAddressScore struct {
-	ip      string
-	count   int
-	latency time.Duration
+	ip              string
+	optionalCount   int
+	successfulCount int
+	latency         time.Duration
 }
 
 func (r *Runtime) setSmartDNSActiveAddress(results []activedoh.ProbeResult, serverID string, generation uint64) {
 	scores := make(map[string]*smartDNSAddressScore)
+	requiredDomains := make(map[string]struct{})
+	requiredSuccess := make(map[string]map[string]struct{})
 	for _, result := range results {
-		if result.ServerID != serverID || !result.Success {
+		if result.ServerID != serverID {
 			continue
+		}
+		if result.Required {
+			requiredDomains[result.Domain] = struct{}{}
+		}
+		if !result.Success {
+			continue
+		}
+		if result.Required {
+			for _, raw := range result.Addresses {
+				ip := net.ParseIP(raw)
+				if !isPublicDoHIP(ip) {
+					continue
+				}
+				address := ip.String()
+				if requiredSuccess[address] == nil {
+					requiredSuccess[address] = make(map[string]struct{})
+				}
+				requiredSuccess[address][result.Domain] = struct{}{}
+			}
 		}
 		seen := make(map[string]bool)
 		for index, raw := range result.Addresses {
@@ -224,11 +246,19 @@ func (r *Runtime) setSmartDNSActiveAddress(results []activedoh.ProbeResult, serv
 				score = &smartDNSAddressScore{ip: address}
 				scores[address] = score
 			}
-			score.count++
+			if !result.Required {
+				score.optionalCount++
+			}
+			score.successfulCount++
 			score.latency += latency
 		}
 	}
 
+	for address := range scores {
+		if len(requiredDomains) > 0 && len(requiredSuccess[address]) != len(requiredDomains) {
+			delete(scores, address)
+		}
+	}
 	ipv4 := bestSmartDNSAddress(scores, true)
 	ipv6 := bestSmartDNSAddress(scores, false)
 	if ipv4 == "" && ipv6 == "" {
@@ -254,11 +284,11 @@ func bestSmartDNSAddress(scores map[string]*smartDNSAddressScore, wantIPv4 bool)
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
-		if a.count != b.count {
-			return a.count > b.count
+		if a.optionalCount != b.optionalCount {
+			return a.optionalCount > b.optionalCount
 		}
-		meanA := a.latency / time.Duration(maxInt(a.count, 1))
-		meanB := b.latency / time.Duration(maxInt(b.count, 1))
+		meanA := a.latency / time.Duration(maxInt(a.successfulCount, 1))
+		meanB := b.latency / time.Duration(maxInt(b.successfulCount, 1))
 		if meanA != meanB {
 			return meanA < meanB
 		}
