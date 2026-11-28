@@ -52,7 +52,7 @@ func activeDoHCNAMEAddressResponse(query []byte, cnameTTL, addressTTL uint32) []
 }
 
 func TestSendActiveDoHForwardsOriginalQueryAndReturnsRealAnswer(t *testing.T) {
-	query := activeDoHTestQueryWithEDNS("www.example.test", 1)
+	query := activeDoHTestQueryForName("www.example.test", 1, true)
 	var requestCount atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		requestCount.Add(1)
