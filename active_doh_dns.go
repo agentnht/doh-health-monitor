@@ -352,4 +352,3 @@ func (r *Runtime) forwardActiveDoHSystemDNS(ctx context.Context, snapshot *Snaps
 	}
 	return response, nil
 }
-
