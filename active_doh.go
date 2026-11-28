@@ -35,6 +35,7 @@ type activeDoHProbeJob struct {
 }
 
 type ActiveDoHStatus struct {
+	Type       string    `json:"type"`
 	ServerID   string    `json:"server_id"`
 	URL        string    `json:"-"` // DoH URLs may contain credentials or query-string secrets.
 	Hostname   string    `json:"hostname"`
@@ -245,7 +246,22 @@ func (r *Runtime) activeDoHCandidates(ctx context.Context, snapshot *Snapshot) [
 			return candidates
 		}
 		upstream := snapshot.upstreams[id]
-		if upstream == nil || upstream.systemDNS != nil || upstream.bootstrap == nil || strings.TrimSpace(upstream.cfg.URL) == "" {
+		if upstream == nil {
+			continue
+		}
+		// The VPS system resolver is a real mode-1 candidate. Its health probes
+		// resolve the same control domains through resolv.conf; it has no DoH
+		// bootstrap hostname or pinned endpoint addresses.
+		if upstream.systemDNS != nil {
+			candidates = append(candidates, activedoh.Candidate{
+				Type:             "system",
+				ServerID:         id,
+				ResolvedAt:       time.Now().UTC(),
+				ConfigGeneration: snapshot.activeDoHGeneration,
+			})
+			continue
+		}
+		if upstream.bootstrap == nil || strings.TrimSpace(upstream.cfg.URL) == "" {
 			continue
 		}
 
@@ -614,6 +630,7 @@ func (r *Runtime) activeDoHStatus() *ActiveDoHStatus {
 		return nil
 	}
 	return &ActiveDoHStatus{
+		Type:       selection.Candidate.Type,
 		ServerID:   selection.Candidate.ServerID,
 		URL:        statusSafeDoHURL(selection.Candidate.URL),
 		Hostname:   selection.Candidate.Hostname,
