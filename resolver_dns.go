@@ -56,8 +56,8 @@ func prepareDNSResponseForCache(response []byte, maxTTL uint32) bool {
 // noErrorResponseIsNODATA recognizes NOERROR responses that do not
 // contain the requested RR type in Answer, including responses with CNAME
 // records but no terminal A/AAAA. Such responses are cacheable only when
-// prepareMode2ResponseForCache can derive a valid negative TTL from SOA.
-func mode2NoErrorResponseIsNODATA(response []byte) (bool, error) {
+// prepareDNSResponseForCache can derive a valid negative TTL from SOA.
+func noErrorResponseIsNODATA(response []byte) (bool, error) {
 	if len(response) < 12 || binary.BigEndian.Uint16(response[4:6]) != 1 {
 		return false, errors.New("DNS response must contain exactly one question")
 	}
