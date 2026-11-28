@@ -9,9 +9,7 @@ import (
 	"time"
 )
 
-const (
-	DefaultEndpointMaxAge = 6 * time.Hour
-)
+const DefaultEndpointMaxAge = 6 * time.Hour
 
 var controlDomains = [...]string{
 	"chatgpt.com",
@@ -88,7 +86,7 @@ type Selector struct {
 	current    *Selection
 	generation uint64
 
-	latencyEWMA           map[string]time.Duration
+	latencyEWMA map[string]time.Duration
 }
 
 func NewSelector(policy Policy) *Selector {
