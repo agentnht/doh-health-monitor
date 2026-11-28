@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"testing"
 	"time"
@@ -248,4 +249,46 @@ func TestEndpointIPUnavailableSelectionReturnsSERVFAIL(t *testing.T) {
 				dnsRCode(response), dnsAnswerCount(response))
 		}
 	})
+}
+
+
+func TestActiveDoHForwardsClientQueryThroughSelectedSystemDNS(t *testing.T) {
+	query := makeDNSQuery("example.test", 1)
+	called := false
+	systemResolver := &systemDNSResolver{
+		queryFunc: func(_ context.Context, got []byte) ([]byte, error) {
+			called = true
+			if string(got) != string(query) {
+				t.Fatalf("system DNS received a different DNS query")
+			}
+			return smartDNSTestResponse(got, "203.0.113.8"), nil
+		},
+	}
+	snapshot := &Snapshot{
+		upstreams: map[string]*UpstreamRuntime{
+			systemDNSUpstreamID: {
+				cfg:       Upstream{ID: systemDNSUpstreamID, Type: "system"},
+				systemDNS: systemResolver,
+			},
+		},
+	}
+	runtime := &Runtime{}
+	response, err := runtime.forwardActiveDoHSystemDNS(
+		context.Background(), snapshot,
+		activedoh.Candidate{Type: "system", ServerID: systemDNSUpstreamID},
+		query,
+	)
+	if err != nil {
+		t.Fatalf("forward through selected system DNS: %v", err)
+	}
+	if !called {
+		t.Fatal("selected system DNS resolver was not queried")
+	}
+	ips, err := parseActiveDoHAddressRecords(response, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ips) != 1 || ips[0] != "203.0.113.8" {
+		t.Fatalf("system DNS answer=%v, want 203.0.113.8", ips)
+	}
 }
