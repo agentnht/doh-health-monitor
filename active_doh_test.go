@@ -143,8 +143,7 @@ func TestActiveDoHCandidatesFilterAndSortConfiguredUpstreams(t *testing.T) {
 			cfg: Upstream{ID: "no-bootstrap", URL: "https://missing.example.test/dns-query"},
 		},
 		"system-dns": {
-			cfg:       Upstream{ID: "system-dns", URL: "https://system.example.test/dns-query"},
-			bootstrap: makeBootstrap("system.example.test", []string{"1.1.1.1"}),
+			cfg:       Upstream{ID: "system-dns", Type: "system"},
 			systemDNS: &systemDNSResolver{},
 		},
 		"blank-url": {
@@ -155,10 +154,14 @@ func TestActiveDoHCandidatesFilterAndSortConfiguredUpstreams(t *testing.T) {
 	}}
 
 	candidates := (&Runtime{}).activeDoHCandidates(context.Background(), snapshot)
-	if len(candidates) != 1 {
-		t.Fatalf("got %d candidates, want only z-good: %+v", len(candidates), candidates)
+	if len(candidates) != 2 {
+		t.Fatalf("got %d candidates, want system DNS and z-good: %+v", len(candidates), candidates)
 	}
-	got := candidates[0]
+	if candidates[0].Type != "system" || candidates[0].ServerID != "system-dns" ||
+		candidates[0].URL != "" || len(candidates[0].IPv4)+len(candidates[0].IPv6) != 0 {
+		t.Fatalf("system DNS candidate was not represented as a direct resolver: %+v", candidates[0])
+	}
+	got := candidates[1]
 	if got.ServerID != "z-good" || got.Hostname != "z.example.test" {
 		t.Fatalf("unexpected candidate identity: %+v", got)
 	}
@@ -283,5 +286,44 @@ func TestActiveDoHCandidatesRejectMalformedAndNonPublicAddresses(t *testing.T) {
 	}}
 	if got := (&Runtime{}).activeDoHCandidates(context.Background(), snapshot); len(got) != 0 {
 		t.Fatalf("private or malformed bootstrap addresses must not become candidates: %+v", got)
+	}
+}
+
+
+func TestRunActiveDoHSelectionCanChooseSystemDNS(t *testing.T) {
+	now := time.Now().UTC()
+	system := &UpstreamRuntime{
+		cfg: Upstream{ID: systemDNSUpstreamID, Type: "system"},
+		systemDNS: &systemDNSResolver{},
+	}
+	doh := &UpstreamRuntime{
+		cfg: Upstream{ID: "slower-doh", URL: "https://resolver.example.test/dns-query"},
+		bootstrap: &bootstrapResolver{host: "resolver.example.test", ips: []string{"1.1.1.1"}, refreshed: now, refreshFor: time.Hour},
+	}
+	snapshot := &Snapshot{
+		activeDoHGeneration: 19,
+		upstreams: map[string]*UpstreamRuntime{
+			systemDNSUpstreamID: system,
+			"slower-doh": doh,
+		},
+	}
+	runtime := &Runtime{activeDoHSelector: activedoh.NewSelector(activedoh.DefaultPolicy())}
+	runtime.snapshot.Store(snapshot)
+	probe := func(_ context.Context, job activeDoHProbeJob, checked time.Time) activedoh.ProbeResult {
+		latency := 20 * time.Millisecond
+		if job.serverID == systemDNSUpstreamID {
+			latency = 5 * time.Millisecond
+		}
+		return activedoh.ProbeResult{
+			ServerID: job.serverID, Domain: job.domain, Success: true,
+			CheckedAt: checked, Duration: latency,
+		}
+	}
+	if !runtime.runActiveDoHSelectionWithProbe(context.Background(), probe) {
+		t.Fatal("healthy system DNS and DoH candidates should produce a selection")
+	}
+	selected, ok := runtime.activeDoHSelector.Current(time.Now())
+	if !ok || selected.Candidate.Type != "system" || selected.Candidate.ServerID != systemDNSUpstreamID {
+		t.Fatalf("system DNS should win on lower latency; selection=%+v present=%t", selected, ok)
 	}
 }
