@@ -359,7 +359,7 @@ Web UI по-прежнему запускается отдельно из SSH-м
 
 | Значение | Поведение |
 |---|---|
-| `endpoint_ip` (default) | ActiveDoHSelector выбирает лучший DoH endpoint или системный DNS VPS по всем уникальным доменам из `tst-domen.txt`. Если выбран системный DNS, запросы клиента идут через `/etc/resolv.conf`; если выбран DoH — через HTTPS к выбранному endpoint-у. Исходный A/AAAA запрос отправляется этому endpoint-у; клиент получает DNS-ответ запрошенного домена. Bootstrap IP используется только для соединения с DoH. |
+| `endpoint_ip` (default) | ActiveDoHSelector выбирает лучший DoH endpoint или системный DNS VPS по всем уникальным доменам из `tst-domen.txt`. Если выбран системный DNS, запросы клиента идут через `/etc/resolv.conf`; если выбран DoH — через HTTPS к выбранному endpoint-у. Исходный A/AAAA запрос отправляется выбранному upstream-у; клиент получает DNS-ответ запрошенного домена. Bootstrap IP используется только для соединения с DoH. |
 | `resolver` | Плагин разрешает исходное QNAME через список `resolver_upstreams` в заданном порядке. Это обычный DNS resolve запрошенного имени. |
 
 Пример настройки режима 2:
@@ -671,7 +671,7 @@ unset status_token
 - `failure_streak` / `success_streak`;
 - `checks` — DNS/HTTP результаты отдельных контрольных точек;
 - `last_error`, `check_duration_ms` — длительность всего цикла проверок данного upstream, а не время одного DNS-запроса;
-- `active_doh` — выбранный endpoint режима `endpoint_ip`, его IP, freshness, score, generation и сглаженная длительность health probe (`latency_ms`); `queries`, `cache_hits`, `failures` — счётчики DNS работы;
+- `active_doh` — выбранный кандидат режима `endpoint_ip` (тип/ID); для DoH также отображаются IP/hostname, для system DNS эти поля пусты. Freshness, score, generation и сглаженная длительность health probe (`latency_ms`) общие для обоих типов. `queries`, `cache_hits`, `failures` — счётчики DNS работы;
 - `dns_coalesced`, `stale_cache_hits`, `bootstrap_extra_attempts`, `hedge_wins`, `dns_quality_rejections` — счётчики механизмов устойчивости: объединённые запросы, stale-ответы, дополнительные bootstrap-попытки, победы параллельной попытки и отклонённые непригодные DNS-ответы.
 - `active_udp`, `udp_queue_depth`, `udp_dropped`, `active_tcp`, `tcp_rejected` — текущая нагрузка и отказы при переполнении ограниченных очередей/соединений;
 - `goroutines`, `heap_alloc_bytes`, `heap_inuse_bytes`, `heap_sys_bytes` — показатели runtime Go;
