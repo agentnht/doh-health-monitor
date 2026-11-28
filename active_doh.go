@@ -157,10 +157,24 @@ func (r *Runtime) runActiveDoHSelectionWithProbe(parent context.Context, probeAc
 	}
 
 	checks := activeDoHChecks(s)
+	domains := make([]string, 0, len(checks))
+	for domain := range checks {
+		domains = append(domains, domain)
+	}
+	sort.Strings(domains)
+	if len(domains) == 0 {
+		previousGeneration := r.activeDoHSelector.Generation()
+		_, _ = r.activeDoHSelector.Select(nil, nil, now)
+		if r.activeDoHSelector.Generation() != previousGeneration {
+			r.clearActiveDoHCache()
+		}
+		logLine("WARN", "ACTIVE_DOH no configured check domains are available")
+		return false
+	}
 	jobs := make(chan activeDoHProbeJob)
-	resultsCh := make(chan activedoh.ProbeResult, len(candidates)*len(activedoh.ControlDomains()))
+	jobCount := len(candidates) * len(domains)
+	resultsCh := make(chan activedoh.ProbeResult, jobCount)
 	workerCount := activeDoHProbeWorkers
-	jobCount := len(candidates) * len(activedoh.ControlDomains())
 	if workerCount > jobCount {
 		workerCount = jobCount
 	}
@@ -184,7 +198,7 @@ sendJobs:
 		if upstream == nil {
 			continue
 		}
-		for _, domain := range activedoh.ControlDomains() {
+		for _, domain := range domains {
 			check := checks[domain]
 			check.Domain = domain
 			select {
@@ -304,7 +318,7 @@ func (r *Runtime) activeDoHCandidates(ctx context.Context, snapshot *Snapshot) [
 }
 
 func activeDoHChecks(snapshot *Snapshot) map[string]Check {
-	out := make(map[string]Check, len(activedoh.ControlDomains()))
+	out := make(map[string]Check)
 	groupIDs := make([]string, 0, len(snapshot.groups))
 	for id := range snapshot.groups {
 		groupIDs = append(groupIDs, id)
@@ -317,13 +331,8 @@ func activeDoHChecks(snapshot *Snapshot) map[string]Check {
 			if domain == "" {
 				continue
 			}
-			for _, control := range activedoh.ControlDomains() {
-				if domain == control {
-					if _, exists := out[control]; !exists {
-						out[control] = check
-					}
-					break
-				}
+			if _, exists := out[domain]; !exists {
+				out[domain] = check
 			}
 		}
 	}
