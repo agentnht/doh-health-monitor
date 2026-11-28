@@ -2374,6 +2374,9 @@ func readSystemDNSServers(path string) ([]string, error) {
 }
 
 func (r *systemDNSResolver) query(ctx context.Context, packet []byte) ([]byte, error) {
+	if r != nil && r.queryFunc != nil {
+		return r.queryFunc(ctx, packet)
+	}
 	path := r.resolvConfPath
 	if path == "" {
 		path = systemResolvConfPath
