@@ -163,6 +163,7 @@ type UpstreamRuntime struct {
 type systemDNSResolver struct {
 	resolvConfPath    string
 	listenerAddresses []string
+	queryFunc         func(context.Context, []byte) ([]byte, error)
 }
 
 type bootstrapResolver struct {
