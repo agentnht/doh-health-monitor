@@ -439,7 +439,9 @@ func TestRequiredCheckFailureRequiresConfirmationAndMinimumHold(t *testing.T) {
 	}
 
 	confirmedAt := now.Add(DefaultMinimumHold + time.Minute)
-	for i := range failedActive { failedActive[i].CheckedAt = confirmedAt }
+	for i := range failedActive {
+		failedActive[i].CheckedAt = confirmedAt
+	}
 	selected, ok = s.Select([]Candidate{a, b}, failedActive, confirmedAt)
 	if !ok || selected.Candidate.ServerID != "b" || !selected.SelectedAt.Equal(confirmedAt) {
 		t.Fatalf("second confirmed required-check failure after minimum hold must switch to B, got %+v ok=%t", selected, ok)
@@ -469,7 +471,9 @@ func TestSwitchCooldownProtectsNewActiveEndpoint(t *testing.T) {
 		t.Fatalf("first failure must retain A: %+v ok=%t", selected, ok)
 	}
 	confirmed := firstFailure.Add(time.Minute)
-	for i := range failedA { failedA[i].CheckedAt = confirmed }
+	for i := range failedA {
+		failedA[i].CheckedAt = confirmed
+	}
 	if selected, ok := s.Select([]Candidate{a, b}, failedA, confirmed); !ok || selected.Candidate.ServerID != "b" {
 		t.Fatalf("confirmed failure should switch to B: %+v ok=%t", selected, ok)
 	}
@@ -485,7 +489,9 @@ func TestSwitchCooldownProtectsNewActiveEndpoint(t *testing.T) {
 		t.Fatalf("first B failure during cooldown must retain B: %+v ok=%t", selected, ok)
 	}
 	cooldownFailure = confirmed.Add(2 * time.Minute)
-	for i := range failedB { failedB[i].CheckedAt = cooldownFailure }
+	for i := range failedB {
+		failedB[i].CheckedAt = cooldownFailure
+	}
 	if selected, ok := s.Select([]Candidate{a, b}, failedB, cooldownFailure); !ok || selected.Candidate.ServerID != "b" {
 		t.Fatalf("confirmed B failure during cooldown must retain B: %+v ok=%t", selected, ok)
 	}
