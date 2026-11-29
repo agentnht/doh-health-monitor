@@ -236,10 +236,12 @@ func runDNSConfigCLIWithIO(args []string, dataDir string, reader *bufio.Reader, 
 	if reader == nil || out == nil {
 		return errors.New("CLI input and output streams are required")
 	}
-	fmt.Fprintf(out, "Текущий DNS mode: %s\n", cfg.DNSMode)
-	fmt.Fprintln(out, "Поддерживается только режим 1: endpoint_ip.")
-	fmt.Fprintln(out, "Upstream-кандидаты и проверки редактируются в doh-servers.txt и tst-domen.txt.")
-	fmt.Fprint(out, "Сохранить режим 1? [y/N]: ")
+	fmt.Fprintf(out, "Текущий DNS mode в config.json: %s\n", cfg.DNSMode)
+	fmt.Fprintln(out, "Плагин работает только в режиме endpoint_ip (ActiveDoH).")
+	fmt.Fprintln(out, "Эта команда НЕ выбирает и НЕ переключает активный DoH-сервер.")
+	fmt.Fprintln(out, "Она только записывает dns_mode=endpoint_ip в config.json и удаляет устаревшие resolver_upstreams, если они остались от старой версии.")
+	fmt.Fprintln(out, "Активный endpoint выбирается автоматически через ActiveDoHSelector из doh-servers.txt; проверки берутся из tst-domen.txt.")
+	fmt.Fprint(out, "Подтвердить и сохранить эти настройки config.json? [y/N]: ")
 	choice, err := reader.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("read confirmation: %w", err)
@@ -252,7 +254,7 @@ func runDNSConfigCLIWithIO(args []string, dataDir string, reader *bufio.Reader, 
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "[OK] Сохранено: dns_mode=%s\n", saved.DNSMode)
+	fmt.Fprintf(out, "[OK] Режим DNS подтверждён: dns_mode=%s\n", saved.DNSMode)
 	fmt.Fprintln(out, "Создан config.json.bak. Демон применит изменения автоматически в течение 30 секунд.")
 	fmt.Fprintln(out, "Проверьте /status: last_reload обновится, last_error должен быть пустым.")
 	return nil
