@@ -41,7 +41,7 @@ func TestActiveDoHStaleCacheSurvivesSelectionWithdrawal(t *testing.T) {
 		},
 	}
 	snapshot := &Snapshot{
-		cfg:                 Config{DNSMode: "endpoint_ip", Cache: CacheConfig{Enabled: true, StaleTTL: 60}},
+		cfg:                 Config{Cache: CacheConfig{Enabled: true, StaleTTL: 60}},
 		activeDoHGeneration: 41,
 	}
 	runtime.snapshot.Store(snapshot)
