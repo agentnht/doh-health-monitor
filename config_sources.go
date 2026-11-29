@@ -234,7 +234,6 @@ func normalizeLocalHostEntry(rawHost string, entry LocalHost) (string, LocalHost
 	return host, normalized, nil
 }
 
-
 func parseDoHProviders(data []byte) ([]DoHProvider, error) {
 	if len(data) == 0 {
 		return nil, errors.New("file is empty; keep the header comment even when no DoH providers are configured")
