@@ -39,7 +39,7 @@ func writeConfigWithoutStaleTTL(t *testing.T, path string, explicitZero bool) {
 	}
 }
 
-func TestStaleTTLDefaultAppliesToStartupAndHotReload(t *testing.T) {
+func TestOmittedStaleTTLIsNotBackfilledOnStartupAndHotReload(t *testing.T) {
 	for _, load := range []struct {
 		name string
 		fn   func(string) (Config, error)
@@ -54,8 +54,8 @@ func TestStaleTTLDefaultAppliesToStartupAndHotReload(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Cache.StaleTTL != 1800 {
-				t.Fatalf("missing stale_ttl_seconds loaded as %d, want 1800", cfg.Cache.StaleTTL)
+			if cfg.Cache.StaleTTL != 0 {
+				t.Fatalf("omitted stale_ttl_seconds loaded as %d, want 0 (no migration/default backfill)", cfg.Cache.StaleTTL)
 			}
 			writeConfigWithoutStaleTTL(t, path, true)
 			cfg, err = load.fn(path)
