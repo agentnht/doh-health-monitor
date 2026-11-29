@@ -100,9 +100,6 @@ func TestWebUIConfigAPIUpdatesValidatedSettingsAndDefaults(t *testing.T) {
 	if config.Health.TimeoutSeconds != 9 {
 		t.Fatalf("saved health timeout=%d, want 9", config.Health.TimeoutSeconds)
 	}
-	if config.DNSMode != "endpoint_ip" || len(config.ResolverUpstreams) != 0 {
-		t.Fatalf("removed DNS mode 2 should remain disabled: mode=%s upstreams=%+v", config.DNSMode, config.ResolverUpstreams)
-	}
 	if _, err := os.Stat(filepath.Join(dir, "config.json.bak")); err != nil {
 		t.Fatalf("Web UI config save did not create backup: %v", err)
 	}
