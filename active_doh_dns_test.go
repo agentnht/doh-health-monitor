@@ -96,7 +96,6 @@ func TestEndpointIPUnsupportedQTypesReturnNoErrorNodata(t *testing.T) {
 
 	snapshot := &Snapshot{
 		cfg: Config{
-			DNSMode: "endpoint_ip",
 			Cache: CacheConfig{
 				Enabled: true, MaxEntries: 64, MaxBytes: 1 << 20, MaxTTL: 300,
 			},
