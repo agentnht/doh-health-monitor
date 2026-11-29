@@ -26,9 +26,11 @@ for invalid in "" "WEB_UI_READY port=41237" "WEB_UI_READY port=0 token=AAAAAAAAA
 done
 pass "readiness protocol, one-time token and port range validated"
 menu_output="$(show_menu)"
-grep -Fq '3) Подтвердить режим DNS (endpoint_ip)' <<<"$menu_output" || fail_test "single DNS mode menu entry"
-grep -Fq '3) run_dns_config' "$SCRIPT_DIR/plugin-management.sh" || fail_test "DNS mode menu dispatch"
-pass "DNS mode menu entry is connected to the CLI action"
+if grep -Fq 'DNS mode' <<<"$menu_output" || grep -Fq 'run_dns_config' "$SCRIPT_DIR/plugin-management.sh"; then
+  fail_test "removed DNS mode confirmation action is still exposed"
+fi
+grep -Fq '3) Управление через LucX-UI API и автозапуск' <<<"$menu_output" || fail_test "main menu was not renumbered"
+pass "legacy DNS mode confirmation action is absent"
 
 # Simulate systemd unit states so the menu selects the active process manager.
 MOCK_PANEL_LOAD="loaded"
