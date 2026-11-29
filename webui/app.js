@@ -120,7 +120,7 @@
         help.className = "help-tip";
         help.tabIndex = 0;
         help.setAttribute("role", "img");
-        help.setAttribute("aria-label", "Справка: " + label);
+        help.setAttribute("aria-label", "Справка: " + helpText);
         help.dataset.tooltip = helpText;
         help.textContent = "?";
         name.append(document.createTextNode(" "), help);
