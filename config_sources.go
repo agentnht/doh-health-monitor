@@ -618,7 +618,6 @@ func applyConfigSources(base Config, sources ConfigSources) (Config, error) {
 	group.Upstreams = ordered
 	group.Checks = append([]Check(nil), sources.Checks...)
 	base.Groups = []Group{group}
-	base = normalizeCacheConfig(base)
 	if err := validateConfig(base); err != nil {
 		return Config{}, fmt.Errorf("generated config validation failed: %w", err)
 	}
