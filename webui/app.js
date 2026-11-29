@@ -110,11 +110,21 @@
   function renderActiveDoH(active) {
     const root = $("active-doh");
     root.replaceChildren();
-    const addMetric = (label, value) => {
+    const addMetric = (label, value, helpText) => {
       const row = document.createElement("div");
       row.className = "metric";
       const name = document.createElement("span");
       name.textContent = label;
+      if (helpText) {
+        const help = document.createElement("span");
+        help.className = "help-tip";
+        help.tabIndex = 0;
+        help.setAttribute("role", "img");
+        help.setAttribute("aria-label", "Справка: " + label);
+        help.dataset.tooltip = helpText;
+        help.textContent = "?";
+        name.append(document.createTextNode(" "), help);
+      }
       const detail = document.createElement("strong");
       detail.textContent = value == null || value === "" ? "—" : String(value);
       row.append(name, detail);
@@ -132,7 +142,8 @@
     addMetric("EWMA probe latency", active.latency_ms > 0 ? number(active.latency_ms) + " ms" : "—");
     addMetric("Generation", number(active.generation));
     addMetric("Выбран", when(active.selected_at));
-    addMetric("Актуален до", when(active.fresh_until));
+    addMetric("Актуален до", when(active.fresh_until),
+      "Это срок актуальности текущего набора bootstrap IP: время разрешения hostname плюс максимальный возраст endpoint (по умолчанию 6 часов). Это не таймер, до которого сервер гарантированно останется активным, и не запланированная дата переключения. После истечения срока адреса считаются устаревшими; selector должен получить и проверить актуальные данные.");
   }
 
   async function loadStatus() {
