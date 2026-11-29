@@ -9,12 +9,10 @@ import (
 	"time"
 )
 
-const (
-	DefaultEndpointMaxAge = 6 * time.Hour
-	DefaultMinimumHold = 10 * time.Minute
-	DefaultSwitchCooldown = 10 * time.Minute
-	RequiredFailureConfirmCycles = 2
-)
+const DefaultEndpointMaxAge = 6 * time.Hour
+const DefaultMinimumHold = 10 * time.Minute
+const DefaultSwitchCooldown = 10 * time.Minute
+const RequiredFailureConfirmCycles = 2
 
 type Candidate struct {
 	// Type is doh (default for existing candidates).
@@ -52,7 +50,9 @@ func DefaultPolicy() Policy {
 
 func normalizePolicy(p Policy) Policy {
 	d := DefaultPolicy()
-	if p.EndpointMaxAge <= 0 { p.EndpointMaxAge = d.EndpointMaxAge }
+	if p.EndpointMaxAge <= 0 {
+		p.EndpointMaxAge = d.EndpointMaxAge
+	}
 	if p.MinimumHold <= 0 {
 		p.MinimumHold = d.MinimumHold
 	}
