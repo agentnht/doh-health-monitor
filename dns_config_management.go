@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,7 +15,7 @@ import (
 // config.json.lock file coordinates independent daemon, CLI and Web UI processes.
 var dnsConfigWriteMu sync.Mutex
 
-// acquireDNSConfigFileLock coordinates independent daemon, CLI and Web UI
+// acquireDNSConfigFileLock coordinates independent daemon and Web UI
 // processes. The lock file is stable and is never renamed with config.json.
 func acquireDNSConfigFileLock(dataDir string) (func(), error) {
 	dataDir = strings.TrimSpace(dataDir)
@@ -68,7 +66,7 @@ func acquireDNSConfigFileLock(dataDir string) (func(), error) {
 	}, nil
 }
 
-// writeConfigWithBackup is shared by CLI and Web UI for all config.json writes.
+// writeConfigWithBackup is shared by Web UI for config.json writes.
 func writeConfigWithBackup(path string, cfg Config) error {
 	original, err := readRegularPluginFileNoFollow(path, 2<<20)
 	if err != nil {
@@ -164,98 +162,3 @@ func validateChangedListenerBinds(requested, current Config) error {
 	return nil
 }
 
-// saveDNSModeConfig is the single write path used by the CLI and Web UI.
-// It validates the complete resulting config before creating a backup or
-// replacing config.json. The daemon applies the atomic replacement by hot reload.
-func saveDNSModeConfig(dataDir, mode string, resolvers []ResolverUpstream) (Config, error) {
-	dnsConfigWriteMu.Lock()
-	defer dnsConfigWriteMu.Unlock()
-	root, err := filepath.Abs(strings.TrimSpace(dataDir))
-	if err != nil || strings.TrimSpace(dataDir) == "" {
-		return Config{}, errors.New("plugin data directory is not configured")
-	}
-	info, err := os.Lstat(root)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return Config{}, errors.New("plugin data directory must be an existing real directory")
-	}
-	releaseFileLock, err := acquireDNSConfigFileLock(root)
-	if err != nil {
-		return Config{}, err
-	}
-	defer releaseFileLock()
-	path := filepath.Join(root, "config.json")
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return Config{}, fmt.Errorf("inspect config.json: %w", err)
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() || fi.Size() > webUIAdminMaxFile {
-		return Config{}, errors.New("config.json must be a regular non-symlink file within the size limit")
-	}
-	cfg, err := loadConfigNoCreate(path)
-	if err != nil {
-		return Config{}, fmt.Errorf("existing config.json is invalid: %w", err)
-	}
-	mode = strings.TrimSpace(mode)
-	if mode != "endpoint_ip" || len(resolvers) != 0 {
-		return Config{}, errors.New("only dns_mode=endpoint_ip is supported; configure upstreams in doh-servers.txt")
-	}
-	cfg.DNSMode = "endpoint_ip"
-	cfg.ResolverUpstreams = nil
-	cfg = normalizeDNSConfig(cfg)
-	cfg = normalizeCacheConfig(cfg)
-	if err := validateConfig(cfg); err != nil {
-		return Config{}, fmt.Errorf("DNS configuration validation failed: %w", err)
-	}
-	cfg, err = prepareConfigForRuntime(root, cfg)
-	if err != nil {
-		return Config{}, err
-	}
-	if err := writeConfigWithBackup(path, cfg); err != nil {
-		return Config{}, err
-	}
-	return cfg, nil
-}
-
-func runDNSConfigCLI(args []string) error {
-	return runDNSConfigCLIWithIO(args, os.Getenv("LUCX_PLUGIN_DATA"), bufio.NewReader(os.Stdin), os.Stdout)
-}
-
-func runDNSConfigCLIWithIO(args []string, dataDir string, reader *bufio.Reader, out io.Writer) error {
-	if len(args) != 0 {
-		return errors.New("usage: doh-health-monitor config")
-	}
-	dataDir = strings.TrimSpace(dataDir)
-	if dataDir == "" {
-		return errors.New("LUCX_PLUGIN_DATA is required")
-	}
-	path := filepath.Join(dataDir, "config.json")
-	cfg, err := loadConfigNoCreate(path)
-	if err != nil {
-		return fmt.Errorf("load config.json: %w", err)
-	}
-	if reader == nil || out == nil {
-		return errors.New("CLI input and output streams are required")
-	}
-	fmt.Fprintf(out, "Текущий DNS mode в config.json: %s\n", cfg.DNSMode)
-	fmt.Fprintln(out, "Плагин работает только в режиме endpoint_ip (ActiveDoH).")
-	fmt.Fprintln(out, "Эта команда НЕ выбирает и НЕ переключает активный DoH-сервер.")
-	fmt.Fprintln(out, "Она только записывает dns_mode=endpoint_ip в config.json и удаляет устаревшие resolver_upstreams, если они остались от старой версии.")
-	fmt.Fprintln(out, "Активный endpoint выбирается автоматически через ActiveDoHSelector из doh-servers.txt; проверки берутся из tst-domen.txt.")
-	fmt.Fprint(out, "Подтвердить и сохранить эти настройки config.json? [y/N]: ")
-	choice, err := reader.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("read confirmation: %w", err)
-	}
-	if !strings.EqualFold(strings.TrimSpace(choice), "y") && !strings.EqualFold(strings.TrimSpace(choice), "yes") {
-		fmt.Fprintln(out, "Изменения отменены.")
-		return nil
-	}
-	saved, err := saveDNSModeConfig(dataDir, "endpoint_ip", nil)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(out, "[OK] Режим DNS подтверждён: dns_mode=%s\n", saved.DNSMode)
-	fmt.Fprintln(out, "Создан config.json.bak. Демон применит изменения автоматически в течение 30 секунд.")
-	fmt.Fprintln(out, "Проверьте /status: last_reload обновится, last_error должен быть пустым.")
-	return nil
-}
