@@ -448,7 +448,6 @@ func TestRequiredCheckFailureRequiresConfirmationAndMinimumHold(t *testing.T) {
 	}
 }
 
-
 func TestSwitchCooldownProtectsNewActiveEndpoint(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	s := NewSelector(DefaultPolicy())
