@@ -42,7 +42,6 @@ func newActiveDoHStaleFixture(t *testing.T) (*Runtime, *Snapshot, []byte) {
 	}
 	snapshot := &Snapshot{
 		cfg: Config{
-			DNSMode: "endpoint_ip",
 			Cache: CacheConfig{
 				Enabled: true, MaxEntries: 32, MaxBytes: 4096, MaxTTL: 300,
 				NegativeTTL: 15, StaleTTL: 60,
