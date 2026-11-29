@@ -116,14 +116,13 @@ func TestInitializeConfigSourceFilesPreservesExistingUserFiles(t *testing.T) {
 	}
 }
 
-func TestInitializeConfigSourceFilesMigratesLegacyLocalHosts(t *testing.T) {
+func TestInitializeConfigSourceFilesDoesNotMigrateLegacyLocalHosts(t *testing.T) {
 	dir := t.TempDir()
-	legacy := defaultConfig()
-	legacy.LocalHosts = map[string]LocalHost{
-		"LOCAL.example.": {IPv4: []string{"192.0.2.20"}, IPv6: []string{"2001:db8::20"}},
-		"z.internal":     {IPv4: []string{"192.0.2.21"}},
+	oldConfig := defaultConfig()
+	oldConfig.LocalHosts = map[string]LocalHost{
+		"local.example": {IPv4: []string{"192.0.2.20"}},
 	}
-	if err := writeConfigAtomic(filepath.Join(dir, "config.json"), legacy); err != nil {
+	if err := writeConfigAtomic(filepath.Join(dir, "config.json"), oldConfig); err != nil {
 		t.Fatal(err)
 	}
 	if err := initializeConfigSourceFiles(dir); err != nil {
@@ -133,29 +132,15 @@ func TestInitializeConfigSourceFilesMigratesLegacyLocalHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := localHostsSourceHeader + "\nlocal.example;192.0.2.20;2001:db8::20\nz.internal;192.0.2.21;\n"
-	if string(data) != want {
-		t.Fatalf("migrated local hosts = %q, want %q", data, want)
-	}
-	parsed, err := parseLocalHostsFile(data)
+	embedded, err := embeddedConfigSources.ReadFile("defaults/local-hosts.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(parsed) != 2 || parsed["local.example"].IPv4[0] != "192.0.2.20" {
-		t.Fatalf("migrated local hosts not parsed: %+v", parsed)
+	if string(data) != string(embedded) {
+		t.Fatalf("local-hosts.txt should start from embedded defaults, not old config.json: got %q want %q", data, embedded)
 	}
-	if err := os.WriteFile(filepath.Join(dir, localHostsSourceFile), []byte(localHostsSourceHeader+"\ncustom.example;192.0.2.30;\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := initializeConfigSourceFiles(dir); err != nil {
-		t.Fatal(err)
-	}
-	preserved, err := os.ReadFile(filepath.Join(dir, localHostsSourceFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(preserved), "custom.example;192.0.2.30;") {
-		t.Fatalf("existing local-hosts.txt was overwritten during initialization: %s", preserved)
+	if strings.Contains(string(data), "local.example") {
+		t.Fatalf("local_hosts from old config.json was migrated unexpectedly: %s", data)
 	}
 }
 
@@ -265,25 +250,25 @@ func TestInitializeConfigSourceFilesDoesNotInjectSystemDNS(t *testing.T) {
 	}
 }
 
-func TestMigrateLegacyDoHListUsesStableIDsAndPreservesURLs(t *testing.T) {
-	legacy := []byte("# old URL-only format\nhttps://eu.geohide.ru/dns-query\nhttps://doh.dagami.ru/dns-query\nhttps://custom.example.net/resolve\n")
-	got, changed, err := migrateLegacyDoHList(legacy)
+func TestInitializeConfigSourceFilesDoesNotMigrateURLOnlyDoHList(t *testing.T) {
+	dir := t.TempDir()
+	legacy := []byte("# old URL-only format\nhttps://eu.geohide.ru/dns-query\nhttps://doh.dagami.ru/dns-query\n")
+	path := filepath.Join(dir, "doh-servers.txt")
+	if err := os.WriteFile(path, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeConfigSourceFiles(dir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !changed {
-		t.Fatal("legacy list was not marked as migrated")
+	if !reflect.DeepEqual(got, legacy) {
+		t.Fatalf("legacy URL-only file was rewritten: got %q want unchanged %q", got, legacy)
 	}
-	want := "# id;url — provider IDs remain stable when endpoint hostnames change\ngeohide-eu;https://eu.geohide.ru/dns-query\ndagami;https://doh.dagami.ru/dns-query\nprovider-custom-example-net;https://custom.example.net/resolve\n"
-	if string(got) != want {
-		t.Fatalf("migrated contents:\n%s\nwant:\n%s", got, want)
-	}
-}
-
-func TestMigrateLegacyDoHListRejectsMixedFormats(t *testing.T) {
-	legacy := []byte("https://doh.dagami.ru/dns-query\ndagami;https://dns.dagami.ru/dns-query\n")
-	if _, _, err := migrateLegacyDoHList(legacy); err == nil {
-		t.Fatal("expected mixed old and new formats to be rejected")
+	if _, err := readConfigSources(path, filepath.Join(dir, "tst-domen.txt")); err == nil {
+		t.Fatal("legacy URL-only list should be rejected; use the documented id;url format")
 	}
 }
 
@@ -362,22 +347,13 @@ func TestParseHealthChecksRejectsInvalidFields(t *testing.T) {
 
 func TestApplyConfigSourcesGeneratesOrderedUpstreamsAndPreservesRuntimeSettings(t *testing.T) {
 	cfg := defaultConfig()
-	// Simulate an old config.json with hostname-based provider IDs.
 	for i := range cfg.Upstreams {
 		if cfg.Upstreams[i].ID == "dagami" {
-			cfg.Upstreams[i].ID = "doh.dagami.ru"
 			cfg.Upstreams[i].BootstrapIPs = []string{"192.0.2.10"}
 		}
 	}
-	for i, id := range cfg.Groups[0].Upstreams {
-		if id == "dagami" {
-			cfg.Groups[0].Upstreams[i] = "doh.dagami.ru"
-		}
-	}
 	cfg.Cache.MaxEntries = 321
-	cfg.LocalHosts = map[string]LocalHost{"internal.example": {IPv4: []string{"192.0.2.20"}}}
 	cfg.GeminiAPI.Enabled = true
-	cfg.Integration = true
 
 	providers, err := parseDoHProviders([]byte("dagami;https://dns.dagami.ru/dns-query\nextra;https://extra.example.net/dns-query\n"))
 	if err != nil {
@@ -404,12 +380,12 @@ func TestApplyConfigSourcesGeneratesOrderedUpstreamsAndPreservesRuntimeSettings(
 		t.Fatalf("generated upstream IDs = %v, want %v", gotIDs, wantIDs)
 	}
 	if generated.Upstreams[0].Name != "Dagami" || !reflect.DeepEqual(generated.Upstreams[0].BootstrapIPs, []string{"192.0.2.10"}) {
-		t.Fatalf("legacy Dagami metadata was not preserved: %+v", generated.Upstreams[0])
+		t.Fatalf("matching Dagami metadata was not preserved: %+v", generated.Upstreams[0])
 	}
 	if !reflect.DeepEqual(generated.Groups[0].Upstreams, wantIDs) || len(generated.Groups[0].Checks) != 1 || !generated.Groups[0].Checks[0].VerifyOIDC {
 		t.Fatalf("generated Google group = %+v", generated.Groups[0])
 	}
-	if generated.Cache.MaxEntries != 321 || len(generated.LocalHosts) != 1 || !generated.GeminiAPI.Enabled || !generated.Integration {
+	if generated.Cache.MaxEntries != 321 || len(generated.LocalHosts) != 1 || !generated.GeminiAPI.Enabled {
 		t.Fatal("non-managed config settings were not preserved")
 	}
 }
