@@ -877,12 +877,6 @@ stop_web_ui() {
   fi
 }
 
-run_dns_config() {
-  printf '\nПодтверждение режима работы DNS-плагина...\n'
-  printf 'Эта операция не выбирает и не переключает активный DoH-сервер. Xray routing, firewall и TProxy не затрагиваются.\n'
-  LUCX_PLUGIN_DATA="$PLUGIN_DATA_DIR" "$PLUGIN_BIN" config
-}
-
 run_web_ui() {
   local ready remote_port bootstrap_token server_address tunnel_user tunnel_command read_status extra
   printf 'Запуск отдельного процесса Web UI...\n'
@@ -953,8 +947,7 @@ show_menu() {
   printf '\nDoH Health Monitor 2.5.0 — управление\n'
   printf '%s\n' '  1) Проверить plugin и утверждённый Xray Geosite DNS path (read-only)'
   printf '%s\n' '  2) Запустить Web UI через SSH-туннель'
-  printf '%s\n' '  3) Подтвердить режим DNS (endpoint_ip)'
-  printf '%s\n' '  4) Управление через LucX-UI API и автозапуск'
+  printf '%s\n' '  3) Управление через LucX-UI API и автозапуск'
   printf '%s\n' '  0) Выход'
   printf '%s\n' '  Примечание: Xray DNS policy задаётся вручную по doc/GEOSITE-DNS-ROUTING-DESIGN.md.'
   printf 'Выберите действие: '
@@ -983,8 +976,7 @@ main() {
     case "$choice" in
       1) run_check || printf '[WARN] Диагностика завершилась с ошибками.\n' >&2 ;;
       2) run_web_ui || printf '[WARN] Не удалось запустить Web UI.\n' >&2 ;;
-      3) run_dns_config || printf '[WARN] DNS-конфигурация не изменена.\n' >&2 ;;
-      4) manage_panel_api_autostart || printf '[WARN] Управление LucX-UI API завершилось с ошибкой.\n' >&2 ;;
+      3) manage_panel_api_autostart || printf '[WARN] Управление LucX-UI API завершилось с ошибкой.\n' >&2 ;;
       0) printf 'Выход.\n'; break ;;
       *) printf 'Неизвестный пункт меню.\n' ;;
     esac
