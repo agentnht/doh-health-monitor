@@ -11,7 +11,7 @@ func TestWriteConfigWithBackupRejectsBackupSymlink(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
 	target := filepath.Join(dir, "target")
-	if err := os.WriteFile(path, []byte(`{"dns_mode":"endpoint_ip"}`), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"old_config":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(target, []byte("must stay unchanged"), 0600); err != nil {
