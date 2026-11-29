@@ -26,7 +26,7 @@ for invalid in "" "WEB_UI_READY port=41237" "WEB_UI_READY port=0 token=AAAAAAAAA
 done
 pass "readiness protocol, one-time token and port range validated"
 menu_output="$(show_menu)"
-grep -Fq '3) Переключить DNS mode / настроить resolver upstreams' <<<"$menu_output" || fail_test "DNS mode menu entry"
+grep -Fq '3) Подтвердить DNS mode 1 (endpoint_ip)' <<<"$menu_output" || fail_test "single DNS mode menu entry"
 grep -Fq '3) run_dns_config' "$SCRIPT_DIR/plugin-management.sh" || fail_test "DNS mode menu dispatch"
 pass "DNS mode menu entry is connected to the CLI action"
 
