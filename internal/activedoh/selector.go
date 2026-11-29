@@ -9,7 +9,12 @@ import (
 	"time"
 )
 
-const DefaultEndpointMaxAge = 6 * time.Hour
+const (
+	DefaultEndpointMaxAge = 6 * time.Hour
+	DefaultMinimumHold = 10 * time.Minute
+	DefaultSwitchCooldown = 10 * time.Minute
+	RequiredFailureConfirmCycles = 2
+)
 
 type Candidate struct {
 	// Type is doh (default for existing candidates).
@@ -37,17 +42,19 @@ type ProbeResult struct {
 
 type Policy struct {
 	EndpointMaxAge time.Duration
+	MinimumHold time.Duration
+	SwitchCooldown time.Duration
 }
 
 func DefaultPolicy() Policy {
-	return Policy{EndpointMaxAge: DefaultEndpointMaxAge}
+	return Policy{EndpointMaxAge: DefaultEndpointMaxAge, MinimumHold: DefaultMinimumHold, SwitchCooldown: DefaultSwitchCooldown}
 }
 
 func normalizePolicy(p Policy) Policy {
 	d := DefaultPolicy()
-	if p.EndpointMaxAge <= 0 {
-		p.EndpointMaxAge = d.EndpointMaxAge
-	}
+	if p.EndpointMaxAge <= 0 { p.EndpointMaxAge = d.EndpointMaxAge }
+	if p.MinimumHold <= 0 { p.MinimumHold = d.MinimumHold }
+	if p.SwitchCooldown <= 0 { p.SwitchCooldown = d.SwitchCooldown }
 	return p
 }
 
@@ -70,6 +77,9 @@ type Selector struct {
 
 	current    *Selection
 	generation uint64
+	activeSince time.Time
+	lastSwitch time.Time
+	requiredFailureStreak int
 
 	latencyEWMA       map[string]time.Duration
 	healthyCandidates []Candidate
@@ -144,18 +154,20 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 	}
 
 	currentID := ""
-	currentEligible := false
+	currentPresent := false
 	currentScore := 0
+	currentRequiredFailed := false
 	if s.current != nil {
 		currentID = s.current.Candidate.ServerID
-		_, currentEligible = eligible[currentID]
-		currentEligible = currentEligible && !requiredFailed[currentID]
+		_, currentPresent = eligible[currentID]
 		currentScore = scores[currentID]
+		currentRequiredFailed = requiredFailed[currentID]
 	}
 
-	// No currently selected endpoint (or its bootstrap data is stale): select the best
-	// healthy candidate immediately. Do not pick the first configured server as a fallback.
-	if s.current == nil || !currentEligible {
+	// A missing/expired endpoint or a complete loss of all probe successes is
+	// an emergency: do not wait for anti-flap timers before failing over.
+	if s.current == nil || !currentPresent || currentScore == 0 {
+		s.requiredFailureStreak = 0
 		if bestID == "" || bestScore == 0 {
 			s.clearCurrent()
 			return Selection{}, false
@@ -164,30 +176,27 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 	}
 
 	currentCandidate := eligible[currentID]
-	if currentScore == 0 {
-		// A zero score is a hard health failure. Do not retain an endpoint
-		// that failed every configured check.
-		if bestID != "" && bestScore > 0 && bestID != currentID {
-			return s.setCurrent(eligible[bestID], bestScore, checkCount, now), true
+	if currentRequiredFailed {
+		s.requiredFailureStreak++
+		confirmed := s.requiredFailureStreak >= RequiredFailureConfirmCycles
+		minimumHoldElapsed := now.Sub(s.activeSince) >= s.policy.MinimumHold
+		cooldownElapsed := s.lastSwitch.IsZero() || now.Sub(s.lastSwitch) >= s.policy.SwitchCooldown
+		if confirmed && minimumHoldElapsed && cooldownElapsed {
+			if bestID != "" && bestScore > 0 && bestID != currentID {
+				return s.setCurrent(eligible[bestID], bestScore, checkCount, now), true
+			}
+			s.clearCurrent()
+			return Selection{}, false
 		}
-		s.clearCurrent()
-		return Selection{}, false
-	}
-
-	// A healthy active endpoint is sticky: score or latency improvements on
-	// another candidate must never cause a proactive switch. Fail over only when
-	// the current endpoint fails a required check or has no successful checks.
-	if currentEligible && currentScore > 0 {
+		// One transient required-check failure, or a confirmed failure during
+		// the hold/cooldown window, must not flap the global active endpoint.
 		return s.refreshCurrent(currentCandidate, currentScore, checkCount, now), true
 	}
 
-	// The active endpoint has failed its health gate. Switch immediately to the
-	// best remaining healthy candidate; if none exists, withdraw the selection.
-	if bestID != "" && bestScore > 0 && bestID != currentID {
-		return s.setCurrent(eligible[bestID], bestScore, checkCount, now), true
-	}
-	s.clearCurrent()
-	return Selection{}, false
+	s.requiredFailureStreak = 0
+	// Healthy current endpoint is sticky: score and latency improvements on
+	// other candidates never cause a proactive switch.
+	return s.refreshCurrent(currentCandidate, currentScore, checkCount, now), true;
 }
 
 // Current returns a copy of the current selection only while its bootstrap-derived
@@ -252,6 +261,9 @@ func (s *Selector) setCurrent(candidate Candidate, score, checkCount int, now ti
 	changed := s.current == nil || !sameEndpoint(s.current.Candidate, candidate)
 	if changed {
 		s.generation++
+		s.activeSince = now
+		if s.current != nil { s.lastSwitch = now }
+		s.requiredFailureStreak = 0
 	}
 	selectedAt := now
 	if !changed && s.current != nil {
