@@ -72,82 +72,10 @@ func initializeConfigSourceFiles(dataDir string) error {
 		logLine("INFO", "CONFIG_SOURCE_CREATED file=%s source=embedded_default", name)
 	}
 
-	// Older installations stored URL-only entries. Convert them once to the
-	// stable ID;URL format without changing endpoints or their order.
-	dohPath := filepath.Join(dataDir, "doh-servers.txt")
-	raw, err := readRegularPluginFileNoFollow(dohPath, 2<<20)
-	if err != nil {
-		return fmt.Errorf("read doh-servers.txt: %w", err)
-	}
-	migrated, changed, err := migrateLegacyDoHList(raw)
-	if err != nil {
-		return fmt.Errorf("migrate legacy doh-servers.txt: %w", err)
-	}
-	if changed {
-		if err := writeAtomicFile(dohPath, migrated, 0600); err != nil {
-			return fmt.Errorf("write migrated doh-servers.txt: %w", err)
-		}
-		logLine("INFO", "CONFIG_SOURCE_MIGRATED file=doh-servers.txt format=id;url")
-		raw = migrated
-	}
 	if err := initializeLocalHostsSourceFile(dataDir); err != nil {
 		return fmt.Errorf("initialize %s: %w", localHostsSourceFile, err)
 	}
 	return nil
-}
-
-func migrateLegacyDoHList(data []byte) ([]byte, bool, error) {
-	lines := strings.Split(string(data), "\n")
-	var entries []DoHProvider
-	hasLegacy := false
-	hasNewFormat := false
-	for lineNumber, raw := range lines {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.Contains(line, ";") {
-			hasNewFormat = true
-			continue
-		}
-		hasLegacy = true
-		parsed, err := url.Parse(line)
-		if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
-			return nil, false, fmt.Errorf("line %d: expected an HTTPS DoH URL", lineNumber+1)
-		}
-		entries = append(entries, DoHProvider{ID: legacyProviderID(parsed.Hostname()), URL: line})
-	}
-	if !hasLegacy {
-		return data, false, nil
-	}
-	if hasNewFormat {
-		return nil, false, errors.New("file mixes legacy URL-only and id;url entries")
-	}
-	var out strings.Builder
-	out.WriteString("# id;url — provider IDs remain stable when endpoint hostnames change\n")
-	for _, entry := range entries {
-		fmt.Fprintf(&out, "%s;%s\n", entry.ID, entry.URL)
-	}
-	return []byte(out.String()), true, nil
-}
-
-func legacyProviderID(host string) string {
-	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	known := map[string]string{
-		"eu.geohide.ru":     "geohide-eu",
-		"doh.dagami.ru":     "dagami",
-		"dns.dagami.ru":     "dagami",
-		"dns.comss.one":     "comss-one",
-		"dns.bezmezhau.com": "bezmezhau",
-		"dns.zapret.moe":    "zapret",
-	}
-	if id, ok := known[host]; ok {
-		return id
-	}
-	if !strings.Contains(host, ".") {
-		return host
-	}
-	return "provider-" + strings.ReplaceAll(host, ".", "-")
 }
 
 func readConfigSources(dohPath, checksPath string, localHostsPaths ...string) (ConfigSources, error) {
@@ -211,48 +139,17 @@ func initializeLocalHostsSourceFile(dataDir string) error {
 		return err
 	}
 
-	legacyHosts := map[string]LocalHost{}
-	configPath := filepath.Join(dataDir, "config.json")
-	if info, err := os.Lstat(configPath); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > webUIAdminMaxFile {
-			return errors.New("legacy config.json must be a regular non-symlink file within the size limit")
-		}
-		data, err := readRegularPluginFileNoFollow(configPath, webUIAdminMaxFile)
-		if err != nil {
-			return fmt.Errorf("read legacy config.json: %w", err)
-		}
-		var legacy struct {
-			LocalHosts map[string]LocalHost `json:"local_hosts"`
-		}
-		if err := json.Unmarshal(data, &legacy); err != nil {
-			return fmt.Errorf("decode legacy local_hosts from config.json: %w", err)
-		}
-		legacyHosts = legacy.LocalHosts
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect legacy config.json: %w", err)
-	}
-
-	var data []byte
-	var err error
-	if len(legacyHosts) == 0 {
-		data, err = fs.ReadFile(embeddedConfigSources, "defaults/local-hosts.txt")
-	} else {
-		data, err = encodeLocalHostsFile(legacyHosts)
-	}
+	data, err := fs.ReadFile(embeddedConfigSources, "defaults/local-hosts.txt")
 	if err != nil {
-		return fmt.Errorf("prepare migrated local hosts: %w", err)
+		return fmt.Errorf("read embedded local-hosts.txt: %w", err)
 	}
 	if _, err := parseLocalHostsFile(data); err != nil {
-		return fmt.Errorf("validate migrated local hosts: %w", err)
+		return fmt.Errorf("validate embedded local-hosts.txt: %w", err)
 	}
 	if err := writeAtomicFile(path, data, 0600); err != nil {
 		return fmt.Errorf("create local-hosts.txt: %w", err)
 	}
-	if len(legacyHosts) > 0 {
-		logLine("INFO", "CONFIG_SOURCE_MIGRATED file=local-hosts.txt entries=%d", len(legacyHosts))
-	} else {
-		logLine("INFO", "CONFIG_SOURCE_CREATED file=local-hosts.txt source=embedded_default")
-	}
+	logLine("INFO", "CONFIG_SOURCE_CREATED file=local-hosts.txt source=embedded_default")
 	return nil
 }
 
@@ -578,14 +475,7 @@ func applyConfigSources(base Config, sources ConfigSources) (Config, error) {
 
 	existing := make(map[string]Upstream, len(base.Upstreams))
 	for _, upstream := range base.Upstreams {
-		if upstream.ID == "system-dns" || upstream.Type == "system" {
-			continue
-		}
-		key := upstream.ID
-		if strings.Contains(key, ".") {
-			key = legacyProviderID(key)
-		}
-		existing[key] = upstream
+		existing[upstream.ID] = upstream
 	}
 	upstreams := make([]Upstream, 0, len(sources.Providers))
 	ordered := make([]string, 0, len(sources.Providers))
