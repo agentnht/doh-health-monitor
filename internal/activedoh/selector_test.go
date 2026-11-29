@@ -410,7 +410,7 @@ func TestSelectorScoresEditableDomainsOutsideLegacyControlSet(t *testing.T) {
 	}
 }
 
-func TestRequiredCheckFailureOnCurrentTriggersImmediateFailover(t *testing.T) {
+func TestRequiredCheckFailureRequiresConfirmationAndMinimumHold(t *testing.T) {
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	s := NewSelector(DefaultPolicy())
 	a := candidate("a", "192.0.2.1", now)
@@ -434,8 +434,15 @@ func TestRequiredCheckFailureOnCurrentTriggersImmediateFailover(t *testing.T) {
 		{ServerID: "b", Domain: "optional.example", Success: true, CheckedAt: failureAt},
 	}
 	selected, ok = s.Select([]Candidate{a, b}, failedActive, failureAt)
-	if !ok || selected.Candidate.ServerID != "b" || !selected.SelectedAt.Equal(failureAt) {
-		t.Fatalf("failed required check on active A must immediately switch to healthy B, got %+v ok=%t", selected, ok)
+	if !ok || selected.Candidate.ServerID != "a" {
+		t.Fatalf("one transient required-check failure must retain A, got %+v ok=%t", selected, ok)
+	}
+
+	confirmedAt := now.Add(DefaultMinimumHold + time.Minute)
+	for i := range failedActive { failedActive[i].CheckedAt = confirmedAt }
+	selected, ok = s.Select([]Candidate{a, b}, failedActive, confirmedAt)
+	if !ok || selected.Candidate.ServerID != "b" || !selected.SelectedAt.Equal(confirmedAt) {
+		t.Fatalf("second confirmed required-check failure after minimum hold must switch to B, got %+v ok=%t", selected, ok)
 	}
 }
 
