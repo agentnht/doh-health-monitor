@@ -1,7 +1,7 @@
 # Утверждённый проект: Geosite DNS routing и режимы DoH
 
 **Дата последнего обновления:** 2026-11-21  
-**Статус:** release acceptance версии 2.3.0 завершён; PR #11 подготовлен к слиянию. Этот документ — нормативный источник архитектуры и проверок. Конфигурация Xray в §4.4 описывает целевую ручную схему. На VPS 2026-11-21 выполнены клиентские path-level smoke tests через sing-box → AWG → VPS TProxy для Geosite-направляемого `habr.com` и обычного `example.com`, ActiveDoH failover, resolver mode и CLI/Web UI DNS mode management. Точный внутренний Xray rule-decision trace не снимался. Runtime-проверки вкладки Local hosts и SSH tunnel под non-root исключены из согласованного release acceptance scope.  
+**Статус:** разделы 1–7 описывают действующую архитектуру Geosite DNS и единственный режим ActiveDoH. Разделы 8–10 — исторический журнал предыдущей реализации 2.3.0 и её приёмки; описанные там `resolver`, `resolver_upstreams` и старое CLI/Web UI управление DNS mode удалены и не являются частью текущей версии. Для обновления используйте clean uninstall/reinstall по README, сохранив вручную только `doh-servers.txt` и `tst-domen.txt`.  
 **База ветки:** `main`, commit `b32d4263dbb43c5162860c0def0e990aac6e6541`.
 
 ## 1. Цель и принятое решение
@@ -364,7 +364,7 @@ Fallback в двух режимах имеет разную семантику. 
 
 Именно второе правило приводит пакет в DNS outbound. Geosite сопоставляется уже после этого, внутри `dns-out.settings.rules`; доменное Geosite-правило в обычном `routing.rules` для данной схемы не требуется.
 
-**6. Встроенный DNS Xray и upstream Quad9.** В `dns.servers` настроен только upstream `https://9.9.9.9/dns-query` с tag `quad`. Он обслуживает catch-all ветку `hijack`. Он не является plugin listener и не является `resolver_upstreams` режима `resolver` самого плагина. Loopback DNS server `127.0.0.1:5355` в `dns.servers` для утверждённой схемы не нужен: Geosite DNS-запросы поступают в плагин через DNS outbound rewrite target.
+**6. Встроенный DNS Xray и upstream Quad9.** В `dns.servers` настроен только upstream `https://9.9.9.9/dns-query` с tag `quad`. Он обслуживает catch-all ветку `hijack`. Он относится только к встроенному DNS Xray и не является кандидатом или fallback для plugin ActiveDoH. Loopback DNS server `127.0.0.1:5355` в `dns.servers` для утверждённой схемы не нужен: Geosite DNS-запросы поступают в плагин через DNS outbound rewrite target.
 
 **7. DNS cache и QTYPE.** Путь Geosite `direct` передаёт пакет listener-у плагина, поэтому для него применяется кэш самого плагина. Параметры `dns.disableCache` и кэш встроенного DNS относятся к ветке `hijack`. Плагин обслуживает A/AAAA; другие QTYPE, попавшие в Geosite direct, получают от плагина `NOERROR`/NODATA без SOA. Встроенный Xray DNS hijack также не является универсальным relay для всех типов: проверенная документация Xray указывает поддержку A/AAAA, а прочие QTYPE могут завершаться пустым ответом с RCODE 0. Поведение фактически встроенной сборки следует подтвердить тестом.
 
@@ -446,7 +446,7 @@ Geosite matching расположен на стороне Xray, внутри `dn
 
 Старая конфигурационная схема не поддерживается. Неизвестные/удалённые поля, в том числе `dns_mode`, `resolver_upstreams`, `integration`, `domains` и `fake_dns`, не переносятся и приводят к отказу при чтении старого `config.json`. Для обновления используйте uninstall/reinstall и вручную перенесите только `doh-servers.txt` и `tst-domen.txt` согласно README.
 
-## 8. Текущий статус реализации и порядок работы
+## 8. Исторический журнал реализации версии 2.3.0 (не текущая спецификация)
 
 ### Реализовано в feature/geosite-dns-routing / PR #11
 
@@ -476,7 +476,7 @@ Geosite matching расположен на стороне Xray, внутри `dn
 
 Эти клиентские проверки считаются выполненными и не требуют повтора. Ограничение сохраняется: точный внутренний Xray Geosite matcher/rule-decision trace не снимался, а само наличие строки category в JSON или asset не является таким trace. Позднее read-only состояние на установленном VPS checker подтвердил как **9 OK, 0 WARN, 0 FAIL**; он обнаружил `action: direct` с `domain: ["geosite:category-ai-chat-!cn"]`, но намеренно не оценивает внутреннее решение matcher-а.
 
-## 9. Acceptance этапа 3 — CLI и Web UI management smoke test — PASS (2026-11-21)
+## 9. Исторический acceptance этапа 3 — CLI и Web UI DNS mode management (2026-11-21; удалён)
 
 Клиентский DNS path через sing-box → AWG → VPS TProxy для `habr.com` и `example.com`, ActiveDoH failover и runtime smoke test самого режима `resolver` выполнены ранее и не повторялись в этом этапе. Здесь проверялись именно новые средства управления режимами.
 
@@ -510,7 +510,7 @@ Runtime-проверки вкладки Local hosts и SSH tunnel под non-roo
 
 Полноценная DNSSEC validation плагином не заявляется.
 
-## 10. Ограничения и границы изменений
+## 10. Исторические ограничения версии 2.3.0 (архивная запись)
 
 - Приёмочный scope версии 2.3.0 завершён: CLI/Web UI DNS mode management, клиентские path-level smoke tests, ActiveDoH failover и resolver mode проверены на VPS. Runtime-проверки вкладки Local hosts и SSH tunnel под non-root/SUDO_USER сознательно исключены из release acceptance по решению владельца проекта.
 - Не добавлять внутренний Geosite matcher в плагин: Geosite matching остаётся ответственностью Xray.
