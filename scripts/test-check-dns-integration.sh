@@ -132,12 +132,12 @@ grep -Fq "Активный DoH server: active-test (doh.example.net), score=6/7"
 grep -Fq "Active endpoint IPv4: 192.0.2.10" "$OUTPUT"
 grep -Fq "Active endpoint IPv6: 2001:db8::10" "$OUTPUT"
 
-cat >"$TMP_DIR/status-mode2.json" <<'JSON'
+cat >"$TMP_DIR/status-removed-mode.json" <<'JSON'
 {"dns_mode":"resolver"}
 JSON
-export MOCK_STATUS_JSON="$TMP_DIR/status-mode2.json"
-expect_pass "resolver mode status is reported"
-grep -Fq "Текущий DNS mode: resolver (режим 2)" "$OUTPUT"
+export MOCK_STATUS_JSON="$TMP_DIR/status-removed-mode.json"
+expect_pass "removed resolver mode is reported as unsupported"
+grep -Fq "Текущий DNS mode не распознан: resolver" "$OUTPUT"
 export MOCK_STATUS_JSON="$TMP_DIR/status-mode1.json"
 
 write_approved_config
