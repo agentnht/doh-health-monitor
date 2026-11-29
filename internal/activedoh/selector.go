@@ -200,7 +200,7 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 	s.requiredFailureStreak = 0
 	// Healthy current endpoint is sticky: score and latency improvements on
 	// other candidates never cause a proactive switch.
-	return s.refreshCurrent(currentCandidate, currentScore, checkCount, now), true;
+	return s.refreshCurrent(currentCandidate, currentScore, checkCount, now), true
 }
 
 // Current returns a copy of the current selection only while its bootstrap-derived
@@ -266,7 +266,9 @@ func (s *Selector) setCurrent(candidate Candidate, score, checkCount int, now ti
 	if changed {
 		s.generation++
 		s.activeSince = now
-		if s.current != nil { s.lastSwitch = now }
+		if s.current != nil {
+			s.lastSwitch = now
+		}
 		s.requiredFailureStreak = 0
 	}
 	selectedAt := now
