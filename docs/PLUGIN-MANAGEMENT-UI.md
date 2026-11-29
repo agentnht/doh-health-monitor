@@ -1,6 +1,6 @@
 # Plugin management UI
 
-**Status:** Implemented management interface for DoH Health Monitor 2.3.0 (release candidate).
+**Status:** Current management interface for DoH Health Monitor 2.5.0.
 
 ## Purpose and scope
 
@@ -19,16 +19,11 @@ The installed menu is:
 bash /usr/local/x-ui/bin/plugins/doh-health-monitor/scripts/plugin-management.sh
 ```
 
-On first launch from the installed package, it creates `/usr/local/bin/dhm` only when that path is unused. It never overwrites an existing file or a symlink that points elsewhere. A GitHub bootstrap invocation remains available:
-
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/agentnht/doh-health-monitor/feature/geosite-dns-routing/scripts/plugin-management.sh)
-```
-
-The menu requires root and offers:
+On first launch from the installed package, it creates `/usr/local/bin/dhm` only when that path is unused. It never overwrites an existing file or a symlink that points elsewhere. The menu requires root and offers:
 
 - **Check:** Go-side read-only plugin preflight plus the packaged read-only Xray DNS structure checker.
 - **Web:** start the temporary Web UI process and print an SSH local-forward command.
+- **LucX-UI API and autostart (menu option 3):** start/stop/restart the managed plugin and enable/disable its panel autostart helper.
 - **Exit.**
 
 Legacy Xray `integrate` and `remove` operations are intentionally disabled for this DNS design. The menu must not reintroduce these actions or download a mutable checker script and execute it as root. The checker shipped in the ZIP is used directly.
