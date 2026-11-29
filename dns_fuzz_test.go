@@ -45,8 +45,7 @@ func FuzzHandleDNSInput(f *testing.F) {
 		}
 		r.snapshot.Store(&Snapshot{
 			cfg: Config{
-				DNSMode: "resolver",
-				Cache:   CacheConfig{Enabled: true, MaxEntries: 16, MaxBytes: 4096, StaleTTL: 60},
+				Cache: CacheConfig{Enabled: true, MaxEntries: 16, MaxBytes: 4096, StaleTTL: 60},
 			},
 		})
 		response := r.handleDNS(packet)
