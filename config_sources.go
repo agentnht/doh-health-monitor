@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -235,31 +234,6 @@ func normalizeLocalHostEntry(rawHost string, entry LocalHost) (string, LocalHost
 	return host, normalized, nil
 }
 
-func encodeLocalHostsFile(hosts map[string]LocalHost) ([]byte, error) {
-	if len(hosts) > maxLocalHostEntries {
-		return nil, fmt.Errorf("more than %d host entries", maxLocalHostEntries)
-	}
-	keys := make([]string, 0, len(hosts))
-	for host := range hosts {
-		keys = append(keys, host)
-	}
-	sort.Strings(keys)
-	var out strings.Builder
-	out.WriteString(localHostsSourceHeader + "\n")
-	seen := make(map[string]bool, len(hosts))
-	for _, rawHost := range keys {
-		host, entry, err := normalizeLocalHostEntry(rawHost, hosts[rawHost])
-		if err != nil {
-			return nil, fmt.Errorf("local_hosts %q: %w", rawHost, err)
-		}
-		if seen[host] {
-			return nil, fmt.Errorf("duplicate local_hosts hostname after normalization: %q", rawHost)
-		}
-		seen[host] = true
-		fmt.Fprintf(&out, "%s;%s;%s\n", host, strings.Join(entry.IPv4, ","), strings.Join(entry.IPv6, ","))
-	}
-	return []byte(out.String()), nil
-}
 
 func parseDoHProviders(data []byte) ([]DoHProvider, error) {
 	if len(data) == 0 {
