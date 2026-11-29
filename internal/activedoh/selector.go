@@ -42,7 +42,7 @@ type ProbeResult struct {
 
 type Policy struct {
 	EndpointMaxAge time.Duration
-	MinimumHold time.Duration
+	MinimumHold    time.Duration
 	SwitchCooldown time.Duration
 }
 
@@ -53,8 +53,12 @@ func DefaultPolicy() Policy {
 func normalizePolicy(p Policy) Policy {
 	d := DefaultPolicy()
 	if p.EndpointMaxAge <= 0 { p.EndpointMaxAge = d.EndpointMaxAge }
-	if p.MinimumHold <= 0 { p.MinimumHold = d.MinimumHold }
-	if p.SwitchCooldown <= 0 { p.SwitchCooldown = d.SwitchCooldown }
+	if p.MinimumHold <= 0 {
+		p.MinimumHold = d.MinimumHold
+	}
+	if p.SwitchCooldown <= 0 {
+		p.SwitchCooldown = d.SwitchCooldown
+	}
 	return p
 }
 
@@ -77,8 +81,8 @@ type Selector struct {
 
 	current    *Selection
 	generation uint64
-	activeSince time.Time
-	lastSwitch time.Time
+	activeSince           time.Time
+	lastSwitch            time.Time
 	requiredFailureStreak int
 
 	latencyEWMA       map[string]time.Duration
