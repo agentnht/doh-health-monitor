@@ -161,4 +161,3 @@ func validateChangedListenerBinds(requested, current Config) error {
 	}
 	return nil
 }
-
