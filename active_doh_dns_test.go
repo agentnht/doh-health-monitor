@@ -223,7 +223,7 @@ func TestEndpointIPUnsupportedQTypesReturnNoErrorNodata(t *testing.T) {
 func TestEndpointIPUnavailableSelectionReturnsSERVFAIL(t *testing.T) {
 	query := activeDoHTestQuery(1, false)
 	snapshot := &Snapshot{
-		cfg:                 Config{DNSMode: "endpoint_ip", Cache: CacheConfig{Enabled: false}},
+		cfg:                 Config{Cache: CacheConfig{Enabled: false}},
 		activeDoHGeneration: 7,
 	}
 	t.Run("missing selector", func(t *testing.T) {
