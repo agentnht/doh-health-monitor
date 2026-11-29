@@ -8,10 +8,10 @@ The plugin's answer is the **single IP address of the currently selected active 
 
 ## Selection
 
-1. Read the enabled DoH candidates from the editable mode-1 server list. The VPS system resolver is a peer candidate in either mode only when its entry is explicitly present and enabled in `doh-servers.txt`.
-2. Read all enabled health-check domains from the editable `tst-domen.txt`. The shipped entries are initial defaults only, not a compiled-in allowlist; both modes use the current file contents without a built-in domain filter.
+1. Read the enabled DoH candidates from the editable mode-1 server list. Only explicit HTTPS DoH endpoints in the current `id;url` format are eligible; system DNS is never a candidate or fallback.
+2. Read all enabled health-check domains from the editable `tst-domen.txt`. The shipped entries are initial defaults only, not a compiled-in allowlist; the selector uses the current file contents without a built-in domain filter.
 3. For each candidate server, resolve the configured check domains through that candidate. Probe the returned public IPs using HTTPS/TLS with the checked domain as SNI/HTTP Host and normal certificate validation. Probes use the VPS ordinary/default network route, not Xray, VLESS, or Reality.
-4. A candidate fails if any `required=1` domain check fails. For the global SmartDNS address, the same exact IP must pass every required domain; `required=0` checks contribute to the optional score and mean latency breaks ties. The selector then applies its health and anti-flap policy.
+4. A candidate fails if any `required=1` domain check fails. For the global SmartDNS address, the same exact IP must pass every required domain; `required=0` checks contribute to the optional score and mean latency breaks ties. The selector then applies its health and anti-flap policy. A clean install is required when upgrading from a pre-ActiveDoH configuration; legacy config fields and source-file formats are not migrated.
 5. Persist/expose only the active server selection and its address(es). Do not persist a `QNAME -> IP` mapping and do not write `/etc/hosts`.
 
 ## DNS request handling
@@ -19,7 +19,7 @@ The plugin's answer is the **single IP address of the currently selected active 
 For every DNS query that the panel routes to the plugin in mode 1:
 
 - Do not use the requested QNAME to choose a destination address.
-- Do not forward the original query to the selected DoH/system resolver to obtain the client's answer.
+- Do not forward the original query to the selected DoH endpoint to obtain the client's answer.
 - Return the address of the current active server as the DNS A/AAAA answer, according to the selected server address family.
 - The same active server address is returned for different QNAMEs routed to the plugin. For example, if the active server address is `1.1.1.1`, queries for `google.com A`, `chatgpt.com A`, and `claude.ai A` all receive `1.1.1.1`.
 - When the selector changes the active server, subsequent client queries return the new active address. Cache entries must not cause an old active address to survive a selection-generation change.
@@ -44,5 +44,4 @@ The plugin performs the same active-server discovery/health-selection role but e
 
 - SmartDNS behavior is opt-in unless explicitly enabled by configuration.
 - With SmartDNS disabled, ordinary DNS answer behavior remains QNAME-specific forwarding through the selected upstream; its candidate and health-check inputs are the current editable lists.
-- Mode 2 remains unchanged.
 - Xray configuration, Geosite rules, routing, firewall, and system `/etc/hosts` remain untouched.
