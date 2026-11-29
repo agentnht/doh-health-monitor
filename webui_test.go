@@ -59,7 +59,10 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 		`class="metric-list"`,
 		`<h2>DNS listeners</h2>`,
 		`<h2>Запросы и ресурсы</h2>`,
-		`<h2>Upstream-группы</h2>`,
+		`<h2 class="heading-with-help"><span>Upstream-группы</span>`,
+		`class="help-tip"`,
+		`data-tooltip="Здесь показаны результаты health-проверок upstream.`,
+		`data-tooltip="Это глобальный endpoint, выбранный ActiveDoHSelector`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("dashboard is missing expected layout element %q", want)
@@ -69,7 +72,7 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 		t.Fatal("TCP listener must appear below UDP listener")
 	}
 	if !(strings.Index(page, `<h2>DNS listeners</h2>`) < strings.Index(page, `<h2>Запросы и ресурсы</h2>`) &&
-		strings.Index(page, `<h2>Запросы и ресурсы</h2>`) < strings.Index(page, `<h2>Upstream-группы</h2>`)) {
+		strings.Index(page, `<h2>Запросы и ресурсы</h2>`) < strings.Index(page, `<h2 class="heading-with-help"><span>Upstream-группы</span>`)) {
 		t.Fatal("dashboard sections must be ordered: DNS listeners, resources, upstream groups")
 	}
 
