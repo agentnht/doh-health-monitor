@@ -49,10 +49,8 @@ const (
 
 type Config struct {
 	LocalHosts             map[string]LocalHost `json:"local_hosts"`
-	DNSMode                string               `json:"dns_mode"`
 	SmartDNSEnabled        bool                 `json:"smartdns_enabled,omitempty"`
 	IPv6Enabled            bool                 `json:"ipv6_enabled,omitempty"`
-	ResolverUpstreams      []ResolverUpstream   `json:"resolver_upstreams,omitempty"`
 	DNSListenUDP           string               `json:"dns_listen_udp"`
 	DNSListenTCP           string               `json:"dns_listen_tcp"`
 	HTTPListen             string               `json:"http_listen"`
@@ -66,9 +64,6 @@ type Config struct {
 	BootstrapResolvers     []string             `json:"bootstrap_resolvers,omitempty"`
 	Groups                 []Group              `json:"groups"`
 	GeminiAPI              GeminiAPIConfig      `json:"gemini_api"`
-	// Integration is retained only to decode older config.json files. It no longer
-	// controls Xray configuration or enables panel mutation operations.
-	Integration bool `json:"integration"`
 }
 type LocalHost struct {
 	IPv4 []string `json:"ipv4"`
@@ -97,20 +92,8 @@ type Upstream struct {
 	BootstrapIPs []string `json:"bootstrap_ips"`
 }
 
-type ResolverUpstream struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name,omitempty"`
-	Type         string   `json:"type"`
-	Address      string   `json:"address,omitempty"`
-	URL          string   `json:"url,omitempty"`
-	BootstrapIPs []string `json:"bootstrap_ips,omitempty"`
-}
-
 type Group struct {
-	ID string `json:"id"`
-	// Deprecated legacy fields are accepted for config compatibility and ignored.
-	FakeDNS   bool     `json:"fake_dns,omitempty"`
-	Domains   []string `json:"domains,omitempty"`
+	ID        string   `json:"id"`
 	Upstreams []string `json:"upstreams"`
 	Checks    []Check  `json:"checks,omitempty"`
 }
@@ -382,13 +365,6 @@ func main() {
 			}
 			return
 		}
-		if action == "config" {
-			if err := runDNSConfigCLI(os.Args[2:]); err != nil {
-				logLine("ERROR", "CONFIG: %v", err)
-				os.Exit(1)
-			}
-			return
-		}
 		if action == "check" {
 			logger := lucxReadOnlyCheckLogger{}
 			if err := plugincheck.RunCommand(os.Args[1:], logger); err != nil {
@@ -409,7 +385,7 @@ func main() {
 			logLine("INFO", "HEALTHCHECK ok")
 			return
 		}
-		logLine("ERROR", "CLI supports only read-only check, healthcheck, web and config; Xray Geosite DNS policy must be configured manually")
+		logLine("ERROR", "CLI supports only read-only check, healthcheck and web; Xray Geosite DNS policy must be configured manually")
 		os.Exit(2)
 	}
 	dataDir := strings.TrimSpace(os.Getenv("LUCX_PLUGIN_DATA"))
@@ -597,18 +573,11 @@ func loadConfig(path string) (Config, error) {
 		return Config{}, e
 	}
 	var c Config
-	c.Cache.StaleTTL = defaultConfig().Cache.StaleTTL
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if e = dec.Decode(&c); e != nil {
 		return Config{}, fmt.Errorf("decode config: %w", e)
 	}
-	c, e = normalizeConfigGroups(c)
-	if e != nil {
-		return Config{}, e
-	}
-	c = normalizeDNSConfig(c)
-	c = normalizeCacheConfig(c)
 	if e = validateConfig(c); e != nil {
 		return Config{}, e
 	}
@@ -620,7 +589,6 @@ func defaultConfig() Config {
 		DNSQueryTimeoutSeconds: 15, DoHTimeoutSeconds: 10, DNSMaxConcurrent: 256,
 		Health:          HealthConfig{IntervalSeconds: 25 * 60, TimeoutSeconds: 5, FailureThreshold: 1, SuccessThreshold: 1},
 		Cache:           CacheConfig{Enabled: true, MinTTL: 5, MaxTTL: 300, NegativeTTL: 15, StaleTTL: 1800, MaxEntries: 8192, MaxBytes: defaultCacheMaxBytes},
-		DNSMode:         "endpoint_ip",
 		SmartDNSEnabled: false,
 		IPv6Enabled:     false,
 
@@ -646,43 +614,6 @@ func defaultConfig() Config {
 	}
 	return c
 }
-func normalizeConfigGroups(c Config) (Config, error) {
-	// Older installations may still have multiple groups. Keep only the Google
-	// suitability profile; the DNS gateway never routes by queried domain.
-	for _, g := range c.Groups {
-		if g.ID == "google" {
-			c.Groups = []Group{g}
-			upstreams := c.Upstreams[:0]
-			for _, upstream := range c.Upstreams {
-				if upstream.ID == "system-dns" || upstream.Type == "system" {
-					continue
-				}
-				upstreams = append(upstreams, upstream)
-			}
-			c.Upstreams = upstreams
-			for i := range c.Groups {
-				ids := c.Groups[i].Upstreams[:0]
-				for _, id := range c.Groups[i].Upstreams {
-					if id != "system-dns" {
-						ids = append(ids, id)
-					}
-				}
-				c.Groups[i].Upstreams = ids
-			}
-			return c, nil
-		}
-	}
-	return Config{}, errors.New("configuration has no group with id 'google'")
-}
-
-func normalizeDNSConfig(c Config) Config {
-	// Mode 2 is removed. Legacy fields remain decodable for old installations,
-	// but are discarded on normalization and the next config write.
-	c.DNSMode = "endpoint_ip"
-	c.ResolverUpstreams = nil
-	return c
-}
-
 func configGeneration(value any) uint64 {
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -690,14 +621,6 @@ func configGeneration(value any) uint64 {
 	}
 	sum := sha256.Sum256(encoded)
 	return binary.BigEndian.Uint64(sum[:8])
-}
-
-func normalizeCacheConfig(c Config) Config {
-	// Older config files predate max_bytes; give them a bounded default.
-	if c.Cache.MaxBytes == 0 {
-		c.Cache.MaxBytes = defaultCacheMaxBytes
-	}
-	return c
 }
 
 func validateConfig(c Config) error {
@@ -867,13 +790,12 @@ func normalizeDomain(s string) string {
 func buildSnapshot(c Config, dohURLs map[string]string) (*Snapshot, error) {
 	s := &Snapshot{cfg: c, upstreams: map[string]*UpstreamRuntime{}, groups: map[string]Group{}, localHosts: map[string]LocalHost{}, loadedAt: time.Now().UTC()}
 	s.activeDoHGeneration = configGeneration(struct {
-		Mode       string
 		Upstreams  []Upstream
 		DoHURLs    map[string]string
 		Bootstrap  []string
 		Cache      CacheConfig
 		LocalHosts map[string]LocalHost
-	}{c.DNSMode, c.Upstreams, dohURLs, c.BootstrapResolvers, c.Cache, c.LocalHosts})
+	}{c.Upstreams, dohURLs, c.BootstrapResolvers, c.Cache, c.LocalHosts})
 	for host, entry := range c.LocalHosts {
 		s.localHosts[normalizeDomain(host)] = entry
 	}
@@ -2768,18 +2690,11 @@ func loadConfigNoCreate(path string) (Config, error) {
 		return Config{}, e
 	}
 	var c Config
-	c.Cache.StaleTTL = defaultConfig().Cache.StaleTTL
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
 	if e = d.Decode(&c); e != nil {
 		return Config{}, e
 	}
-	c, e = normalizeConfigGroups(c)
-	if e != nil {
-		return Config{}, e
-	}
-	c = normalizeDNSConfig(c)
-	c = normalizeCacheConfig(c)
 	if e = validateConfig(c); e != nil {
 		return Config{}, e
 	}
