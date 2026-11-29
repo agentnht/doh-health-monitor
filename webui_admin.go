@@ -442,7 +442,6 @@ func saveWebUIConfig(dataDir string, view webUIEditableConfig) (bool, error) {
 	config.Cache = view.Cache
 	config.BootstrapResolvers = append([]string(nil), view.BootstrapResolvers...)
 	config.GeminiAPI = view.GeminiAPI
-	config = normalizeCacheConfig(config)
 	if err := validateConfig(config); err != nil {
 		return false, fmt.Errorf("config validation failed: %w", err)
 	}
@@ -493,7 +492,7 @@ func resetWebUIConfigSection(dataDir, section string) (bool, error) {
 	default:
 		return false, errors.New("default section must be health, cache or bootstrap_resolvers")
 	}
-	if err := validateConfig(normalizeCacheConfig(config)); err != nil {
+	if err := validateConfig(config); err != nil {
 		return false, fmt.Errorf("default values failed config validation: %w", err)
 	}
 	if err := writeConfigWithBackup(filepath.Join(root, "config.json"), config); err != nil {
