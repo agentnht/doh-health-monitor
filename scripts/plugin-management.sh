@@ -878,8 +878,8 @@ stop_web_ui() {
 }
 
 run_dns_config() {
-  printf '\nПроверка и подтверждение DNS mode 1 (endpoint_ip)...\n'
-  printf 'Поддерживается только режим 1. Upstream-кандидаты задаются в doh-servers.txt, проверки — в tst-domen.txt.\n'
+  printf '\nПодтверждение режима работы DNS-плагина...\n'
+  printf 'Эта операция не выбирает и не переключает активный DoH-сервер. Xray routing, firewall и TProxy не затрагиваются.\n'
   LUCX_PLUGIN_DATA="$PLUGIN_DATA_DIR" "$PLUGIN_BIN" config
 }
 
@@ -953,7 +953,7 @@ show_menu() {
   printf '\nDoH Health Monitor 2.5.0 — управление\n'
   printf '%s\n' '  1) Проверить plugin и утверждённый Xray Geosite DNS path (read-only)'
   printf '%s\n' '  2) Запустить Web UI через SSH-туннель'
-  printf '%s\n' '  3) Подтвердить DNS mode 1 (endpoint_ip)'
+  printf '%s\n' '  3) Подтвердить режим DNS (endpoint_ip)'
   printf '%s\n' '  4) Управление через LucX-UI API и автозапуск'
   printf '%s\n' '  0) Выход'
   printf '%s\n' '  Примечание: Xray DNS policy задаётся вручную по doc/GEOSITE-DNS-ROUTING-DESIGN.md.'
