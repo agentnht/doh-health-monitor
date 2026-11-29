@@ -32,7 +32,7 @@ func TestActiveDoHFreshCacheHitBypassesSingleflight(t *testing.T) {
 	query := activeDoHTestQuery(1, false)
 	snapshot := &Snapshot{
 		cfg: Config{
-			Cache:   CacheConfig{Enabled: true, MaxEntries: 8, MaxBytes: 4096, MaxTTL: 300},
+			Cache: CacheConfig{Enabled: true, MaxEntries: 8, MaxBytes: 4096, MaxTTL: 300},
 		},
 		activeDoHGeneration: 23,
 	}
