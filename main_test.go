@@ -225,29 +225,6 @@ func TestDefaultConfigContainsOnlyDoHUpstreamsAndExpectedChecks(t *testing.T) {
 	}
 }
 
-func TestNormalizeConfigDropsLegacySystemDNS(t *testing.T) {
-	cfg := defaultConfig()
-	cfg.Upstreams = append([]Upstream{{ID: "system-dns", Name: "legacy", Type: "system"}}, cfg.Upstreams...)
-	cfg.Groups[0].Upstreams = append([]string{"system-dns"}, cfg.Groups[0].Upstreams...)
-	normalized, err := normalizeConfigGroups(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, upstream := range normalized.Upstreams {
-		if upstream.ID == "system-dns" || upstream.Type == "system" {
-			t.Fatalf("legacy system DNS upstream survived normalization: %+v", upstream)
-		}
-	}
-	for _, id := range normalized.Groups[0].Upstreams {
-		if id == "system-dns" {
-			t.Fatal("legacy system DNS remained in the Google group")
-		}
-	}
-	if err := validateConfig(normalized); err != nil {
-		t.Fatalf("normalized DoH-only config does not validate: %v", err)
-	}
-}
-
 func TestCacheRejectsZeroEntryLimitWhenEnabled(t *testing.T) {
 	c := defaultConfig()
 	c.Cache.MaxEntries = 0
@@ -566,19 +543,6 @@ func TestGeminiRegionBlockDetection(t *testing.T) {
 		if geminiRegionBlocked(body) {
 			t.Errorf("unexpected regional restriction detected in %q", body)
 		}
-	}
-}
-
-func TestNormalizeConfigKeepsOnlyGoogleProfile(t *testing.T) {
-	c := defaultConfig()
-	google := c.Groups[0]
-	c.Groups = append([]Group{{ID: "default", Upstreams: append([]string(nil), google.Upstreams...)}}, google)
-	normalized, err := normalizeConfigGroups(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(normalized.Groups) != 1 || normalized.Groups[0].ID != "google" {
-		t.Fatalf("normalized groups = %+v, want only google", normalized.Groups)
 	}
 }
 
@@ -1576,5 +1540,85 @@ func TestRemovedDNSMode2IsMigratedToTheSingleActiveDoHMode(t *testing.T) {
 	got := normalizeDNSConfig(legacy)
 	if got.DNSMode != "endpoint_ip" || got.ResolverUpstreams != nil {
 		t.Fatalf("legacy config was not migrated: mode=%q upstreams=%+v", got.DNSMode, got.ResolverUpstreams)
+	}
+}
+
+
+func TestLoadConfigNoCreateRejectsRemovedLegacyFields(t *testing.T) {
+	legacyFields := []struct {
+		name  string
+		field string
+		value json.RawMessage
+	}{
+		{name: "dns_mode", field: "dns_mode", value: json.RawMessage(`"resolver"`)},
+		{name: "resolver_upstreams", field: "resolver_upstreams", value: json.RawMessage(`[]`)},
+		{name: "integration", field: "integration", value: json.RawMessage(`false`)},
+	}
+
+	for _, testCase := range legacyFields {
+		t.Run(testCase.name, func(t *testing.T) {
+			data, err := json.Marshal(defaultConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var config map[string]json.RawMessage
+			if err := json.Unmarshal(data, &config); err != nil {
+				t.Fatal(err)
+			}
+			config[testCase.field] = testCase.value
+			data, err = json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := loadConfigNoCreate(path); err == nil {
+				t.Fatalf("legacy field %q was silently accepted; old config must not be migrated", testCase.field)
+			}
+		})
+	}
+
+	for _, testCase := range []struct {
+		name  string
+		field string
+		value json.RawMessage
+	}{
+		{name: "fake_dns", field: "fake_dns", value: json.RawMessage(`true`)},
+		{name: "domains", field: "domains", value: json.RawMessage(`["example.com"]`)},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			data, err := json.Marshal(defaultConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var config map[string]json.RawMessage
+			if err := json.Unmarshal(data, &config); err != nil {
+				t.Fatal(err)
+			}
+			var groups []map[string]json.RawMessage
+			if err := json.Unmarshal(config["groups"], &groups); err != nil {
+				t.Fatal(err)
+			}
+			groups[0][testCase.field] = testCase.value
+			config["groups"], err = json.Marshal(groups)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err = json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := loadConfigNoCreate(path); err == nil {
+				t.Fatalf("legacy group field %q was silently accepted", testCase.field)
+			}
+		})
 	}
 }
