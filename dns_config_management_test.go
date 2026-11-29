@@ -79,8 +79,18 @@ func TestRunDNSConfigCLIOnlyOffersMode1(t *testing.T) {
 	if cfg.DNSMode != "endpoint_ip" || len(cfg.ResolverUpstreams) != 0 {
 		t.Fatalf("CLI persisted removed mode or legacy upstreams: mode=%s upstreams=%+v", cfg.DNSMode, cfg.ResolverUpstreams)
 	}
-	if !strings.Contains(output.String(), "[OK] Сохранено: dns_mode=endpoint_ip") ||
-		strings.Contains(output.String(), "2) resolver") || strings.Contains(output.String(), "resolver_upstreams JSON") {
+	for _, want := range []string{
+		"[OK] Режим DNS подтверждён: dns_mode=endpoint_ip",
+		"НЕ выбирает и НЕ переключает активный DoH-сервер",
+		"ActiveDoHSelector",
+		"doh-servers.txt",
+		"tst-domen.txt",
+	} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("DNS CLI output is missing clarification %q: %s", want, output.String())
+		}
+	}
+	if strings.Contains(output.String(), "2) resolver") || strings.Contains(output.String(), "resolver_upstreams JSON") {
 		t.Fatalf("CLI still exposes removed mode 2: %s", output.String())
 	}
 	if _, err := os.Stat(filepath.Join(dir, "config.json.bak")); err != nil {
