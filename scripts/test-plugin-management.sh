@@ -124,8 +124,8 @@ unset -f curl
 pass "panel API Host override is sent while the TCP URL stays on loopback"
 pass "panel API response, status, token and webDomain parsers handle valid and rejected input"
 
-grep -Fq '4) Управление через LucX-UI API и автозапуск' <<<"$menu_output" || fail_test "panel API menu entry"
-grep -Fq '4) manage_panel_api_autostart' "$SCRIPT_DIR/plugin-management.sh" || fail_test "panel API menu dispatch"
+grep -Fq '3) Управление через LucX-UI API и автозапуск' <<<"$menu_output" || fail_test "panel API menu entry"
+grep -Fq '3) manage_panel_api_autostart' "$SCRIPT_DIR/plugin-management.sh" || fail_test "panel API menu dispatch"
 grep -Fq '7) Настроить webDomain (Host) для API панели' "$SCRIPT_DIR/plugin-management.sh" || fail_test "panel webDomain submenu entry"
 grep -Fq '7) configure_panel_api_host' "$SCRIPT_DIR/plugin-management.sh" || fail_test "panel webDomain submenu dispatch"
 pass "panel API lifecycle, autostart and webDomain configuration are reachable from plugin-management menu"
