@@ -86,7 +86,7 @@ func TestRegressionNonPublicOnlyEndpointReportsReason(t *testing.T) {
 
 func TestRegressionHandleDNSDropsResponsesAndRejectsOpcodes(t *testing.T) {
 	runtime := &Runtime{dnsSem: make(chan struct{}, 4)}
-	runtime.snapshot.Store(&Snapshot{cfg: Config{DNSMode: "resolver", DNSQueryTimeoutSeconds: 1}})
+	runtime.snapshot.Store(&Snapshot{cfg: Config{DNSQueryTimeoutSeconds: 1}})
 	query := makeDNSQuery("example.com", 1)
 	flags := binary.BigEndian.Uint16(query[2:4])
 
@@ -104,7 +104,7 @@ func TestRegressionHandleDNSDropsResponsesAndRejectsOpcodes(t *testing.T) {
 
 func TestRegressionUDPNeverSendsDatagramForResponsePackets(t *testing.T) {
 	runtime := &Runtime{dnsSem: make(chan struct{}, 4)}
-	runtime.snapshot.Store(&Snapshot{cfg: Config{DNSMode: "resolver", DNSQueryTimeoutSeconds: 1, DNSMaxConcurrent: 4}})
+	runtime.snapshot.Store(&Snapshot{cfg: Config{DNSQueryTimeoutSeconds: 1, DNSMaxConcurrent: 4}})
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
 	if err != nil {
 		t.Fatal(err)
