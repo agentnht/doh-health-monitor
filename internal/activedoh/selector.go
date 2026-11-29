@@ -79,8 +79,8 @@ type Selector struct {
 
 	policy Policy
 
-	current    *Selection
-	generation uint64
+	current               *Selection
+	generation            uint64
 	activeSince           time.Time
 	lastSwitch            time.Time
 	requiredFailureStreak int
