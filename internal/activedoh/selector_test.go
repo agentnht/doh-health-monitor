@@ -446,6 +446,51 @@ func TestRequiredCheckFailureRequiresConfirmationAndMinimumHold(t *testing.T) {
 	}
 }
 
+
+func TestSwitchCooldownProtectsNewActiveEndpoint(t *testing.T) {
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	s := NewSelector(DefaultPolicy())
+	a := candidate("a", "192.0.2.1", now)
+	b := candidate("b", "192.0.2.2", now)
+	initial := []ProbeResult{
+		{ServerID: "a", Domain: "required.example", Required: true, Success: true, CheckedAt: now},
+		{ServerID: "b", Domain: "required.example", Required: true, Success: true, CheckedAt: now},
+	}
+	if selected, ok := s.Select([]Candidate{a, b}, initial, now); !ok || selected.Candidate.ServerID != "a" {
+		t.Fatalf("initial selection failed: %+v ok=%t", selected, ok)
+	}
+
+	firstFailure := now.Add(DefaultMinimumHold + time.Minute)
+	failedA := []ProbeResult{
+		{ServerID: "a", Domain: "required.example", Required: true, Success: false, CheckedAt: firstFailure},
+		{ServerID: "b", Domain: "required.example", Required: true, Success: true, CheckedAt: firstFailure},
+	}
+	if selected, ok := s.Select([]Candidate{a, b}, failedA, firstFailure); !ok || selected.Candidate.ServerID != "a" {
+		t.Fatalf("first failure must retain A: %+v ok=%t", selected, ok)
+	}
+	confirmed := firstFailure.Add(time.Minute)
+	for i := range failedA { failedA[i].CheckedAt = confirmed }
+	if selected, ok := s.Select([]Candidate{a, b}, failedA, confirmed); !ok || selected.Candidate.ServerID != "b" {
+		t.Fatalf("confirmed failure should switch to B: %+v ok=%t", selected, ok)
+	}
+
+	// B has now become active. Even two required failures cannot trigger
+	// another switch until the post-switch cooldown expires.
+	cooldownFailure := confirmed.Add(time.Minute)
+	failedB := []ProbeResult{
+		{ServerID: "a", Domain: "required.example", Required: true, Success: true, CheckedAt: cooldownFailure},
+		{ServerID: "b", Domain: "required.example", Required: true, Success: false, CheckedAt: cooldownFailure},
+	}
+	if selected, ok := s.Select([]Candidate{a, b}, failedB, cooldownFailure); !ok || selected.Candidate.ServerID != "b" {
+		t.Fatalf("first B failure during cooldown must retain B: %+v ok=%t", selected, ok)
+	}
+	cooldownFailure = confirmed.Add(2 * time.Minute)
+	for i := range failedB { failedB[i].CheckedAt = cooldownFailure }
+	if selected, ok := s.Select([]Candidate{a, b}, failedB, cooldownFailure); !ok || selected.Candidate.ServerID != "b" {
+		t.Fatalf("confirmed B failure during cooldown must retain B: %+v ok=%t", selected, ok)
+	}
+}
+
 func TestSelectorTreatsRequiredChecksAsHardGate(t *testing.T) {
 	now := time.Now().UTC()
 	a := candidate("a", "192.0.2.1", now)
