@@ -97,9 +97,7 @@ func TestWebUIConfigCannotEnableSmartDNSWithoutARequiredCheck(t *testing.T) {
 	dir := newTestWebUIData(t)
 	handler := newWebUIHandlerWithDataDir("http://127.0.0.1:18765/status", "test-session", dir)
 	var optionalOnly strings.Builder
-	optionalOnly.WriteString("claude.ai;A,AAAA;0;;;0
-chatgpt.com;A,AAAA;0;;;0
-")
+	optionalOnly.WriteString("claude.ai;A,AAAA;0;;;0\nchatgpt.com;A,AAAA;0;;;0\n")
 	if err := os.WriteFile(filepath.Join(dir, "tst-domen.txt"), []byte(optionalOnly.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
