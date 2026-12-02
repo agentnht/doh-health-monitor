@@ -565,11 +565,11 @@ accounts.google.com;A,AAAA;1;https://accounts.google.com/.well-known/openid-conf
 
 ## 6. Подключение к панели / Xray
 
-**Нормативная схема и полный пример JSON приведены в [doc/GEOSITE-DNS-ROUTING-DESIGN.md, §4.4](doc/GEOSITE-DNS-ROUTING-DESIGN.md).**
+Архитектура DNS-потока показана на схеме в [разделе 2](#2-схема-работы). Единственный режим ActiveDoH и поведение SmartDNS описаны в [разделе 5.1.1](#511-единственный-режим-dns-activedoh-и-smartdns); детали проверки общего IP и гистерезиса приведены в [`docs/SMARTDNS-MODE1-SPEC.md`](docs/SMARTDNS-MODE1-SPEC.md). Xray JSON настраивается оператором вручную с учётом версии Xray, встроенной в LucX-UI.
 
 Для утверждённой схемы DNS path такой:
 
-1. Клиентский WireGuard/TProxy inbound передаёт DNS-трафик в Xray. В примере конфигурации из §4.4 пользовательский inbound не показан; inbound `api` на `127.0.0.1:62789` относится к Xray API панели и не заменяет клиентский inbound. Клиентский path-level smoke test через sing-box → AWG → VPS TProxy уже выполнен для `habr.com` и `example.com`; наблюдения и ограничения доказанного приведены в design doc §8.
+1. Клиентский WireGuard/TProxy inbound передаёт DNS-трафик в Xray. Inbound `api` на `127.0.0.1:62789` относится к Xray API панели и не заменяет клиентский inbound. Убедитесь, что DNS-трафик реального клиентского inbound-а попадает в routing rule для `dns-out`; после настройки проверьте A/AAAA через фактический клиентский маршрут.
 2. Routing rule `network: tcp,udp`, `port: 53` направляет DNS-пакеты в outbound `dns-out`. Это правило стоит до общего `geoip:private` block.
 3. В `dns-out.settings.rules` правило с `action: direct` и непустым `domain` направляет совпавшие QNAME на rewrite target `127.0.0.1:5355`. Значения `domain` определяются политикой оператора; `geosite:habr` в design doc — пример, а не жёстко зашитое требование checker-а.
 4. `rewriteNetwork: udp` задаёт UDP на локальном участке Xray DNS outbound → plugin listener. Это отдельный участок, не внешний транспорт WireGuard/TProxy.
@@ -590,7 +590,7 @@ accounts.google.com;A,AAAA;1;https://accounts.google.com/.well-known/openid-conf
 - отсутствие plugin listener в `dns.servers`;
 - текущий режим из Status API и ID/hostname/IP/score выбранного DoH-кандидата. URL endpoint-а не выводится.
 
-Checker не изменяет конфигурацию. Он остаётся структурной проверкой и сам по себе не доказывает наличие категории в реально загруженном Geosite asset или точное внутреннее решение Xray matcher-а. Клиентские path-level smoke tests через sing-box → AWG → VPS TProxy уже выполнены для `habr.com` и `example.com`; результаты и границы доказанного приведены в [design doc §8](doc/GEOSITE-DNS-ROUTING-DESIGN.md).
+Checker не изменяет конфигурацию. Он остаётся структурной проверкой и сам по себе не доказывает наличие категории в реально загруженном Geosite asset или точное внутреннее решение Xray matcher-а. Для подтверждения полного пользовательского пути отдельно выполните A/AAAA smoke test с клиента через установленный Xray, используя домен, который должен совпасть с вашей Geosite policy.
 
 [↑ К меню](#навигация-по-readme)
 
