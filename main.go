@@ -3325,7 +3325,6 @@ func findOPTRecord(response []byte) []byte {
 	return nil
 }
 
-
 // cleanInstallHint tells an operator what to do when an old file is rejected.
 const cleanInstallHint = "this version does not migrate older configurations; reinstall cleanly as described in README section 10 (clean install)"
 

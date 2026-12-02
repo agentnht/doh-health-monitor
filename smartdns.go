@@ -259,7 +259,7 @@ func bestSmartDNSAddress(scores map[string]*smartDNSAddressScore, wantIPv4 bool)
 			return a.optionalCount > b.optionalCount
 		}
 		meanA := a.latency / time.Duration(max(a.successfulCount, 1))
-		meanB := b.latency / time.Duration(maxInt(b.successfulCount, 1))
+		meanB := b.latency / time.Duration(max(b.successfulCount, 1))
 		if meanA != meanB {
 			return meanA < meanB
 		}
@@ -322,7 +322,6 @@ func smartDNSAddressDNSResponse(query []byte, questionEnd int, qtype uint16, raw
 	}
 	return appendMinimalResponseOPT(response, query)
 }
-
 
 // smartDNSCurrentAddress is the one place that decides whether SmartDNS has an
 // address to serve right now; both the DNS handler and /status use it.

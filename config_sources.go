@@ -540,7 +540,6 @@ func writeAtomicFile(path string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
-
 // requireRequiredCheckForSmartDNS: SmartDNS answers every routed domain with one
 // address. Only required checks prove that the address serves anything, so with
 // none configured an address verified for a single optional domain could be
