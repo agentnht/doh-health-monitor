@@ -239,6 +239,7 @@ type Status struct {
 	Groups            map[string]GroupStatus        `json:"groups"`
 	DoHBootstrap      map[string]DoHBootstrapStatus `json:"doh_bootstrap,omitempty"`
 	ActiveDoH         *ActiveDoHStatus              `json:"active_doh,omitempty"`
+	SmartDNS          SmartDNSStatus                `json:"smartdns"`
 	GeminiAPI         string                        `json:"gemini_api"`
 	Queries           uint64                        `json:"queries"`
 	CacheHits         uint64                        `json:"cache_hits"`
@@ -312,10 +313,11 @@ type Runtime struct {
 	lastRejectedSourceHash string
 	healthCheckTrigger     chan struct{}
 	activeDoHTrigger       chan struct{}
-	activeDoHTriggerLast   atomic.Int64
 	activeDoHSelector      *activedoh.Selector
 	activeDoHForwarder     func(context.Context, activedoh.Candidate, []byte, time.Duration, *activeDoHForwardMetrics) ([]byte, error)
 	smartDNSActive         smartDNSActiveState
+	smartDNSCycle          smartDNSCycleMemory
+	activeDoHIPVerifier    func(context.Context, Check, string, string) (time.Duration, error)
 	statusToken            string
 	snapshot               atomic.Pointer[Snapshot]
 	mu                     sync.RWMutex
@@ -576,7 +578,7 @@ func loadConfig(path string) (Config, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if e = dec.Decode(&c); e != nil {
-		return Config{}, fmt.Errorf("decode config: %w", e)
+		return Config{}, fmt.Errorf("decode config: %w", explainLegacyConfigError(e))
 	}
 	if e = validateConfig(c); e != nil {
 		return Config{}, e
@@ -2525,6 +2527,9 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 			ns.configMod = fi.ModTime()
 		}
 		r.snapshot.Store(ns)
+		if !old.cfg.SmartDNSEnabled && ns.cfg.SmartDNSEnabled {
+			go r.primeSmartDNSFromLastCycle(ns)
+		}
 		ticker.Reset(configReloadInterval(ns.cfg))
 		r.initHealth(ns)
 		if old.activeDoHGeneration != ns.activeDoHGeneration {
@@ -2693,7 +2698,7 @@ func loadConfigNoCreate(path string) (Config, error) {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
 	if e = d.Decode(&c); e != nil {
-		return Config{}, e
+		return Config{}, explainLegacyConfigError(e)
 	}
 	if e = validateConfig(c); e != nil {
 		return Config{}, e
@@ -2722,6 +2727,7 @@ func (r *Runtime) handleStatus(w http.ResponseWriter, req *http.Request) {
 		Cache:  CacheStatus{Enabled: s.cfg.Cache.Enabled, Entries: cacheEntries, MaxEntries: s.cfg.Cache.MaxEntries, Bytes: cacheBytes, MaxBytes: s.cfg.Cache.MaxBytes},
 		Groups: map[string]GroupStatus{}, DoHBootstrap: map[string]DoHBootstrapStatus{},
 		ActiveDoH: r.activeDoHStatus(),
+		SmartDNS:  r.smartDNSStatus(s),
 		Queries:   r.queries.Load(), CacheHits: r.cacheHits.Load(),
 
 		DNSCoalesced: r.resilience.dnsCoalesced.Load(), StaleCacheHits: r.resilience.staleCacheHits.Load(),
@@ -3317,4 +3323,17 @@ func findOPTRecord(response []byte) []byte {
 		}
 	}
 	return nil
+}
+
+
+// cleanInstallHint tells an operator what to do when an old file is rejected.
+const cleanInstallHint = "this version does not migrate older configurations; reinstall cleanly as described in README section 10 (clean install)"
+
+// explainLegacyConfigError adds an actionable hint to strict-schema errors, which
+// otherwise only say that a field is unknown. The original error stays wrapped.
+func explainLegacyConfigError(err error) error {
+	if err == nil || !strings.Contains(err.Error(), "unknown field") {
+		return err
+	}
+	return fmt.Errorf("%w (config.json looks like it was written by an older, incompatible version: %s)", err, cleanInstallHint)
 }

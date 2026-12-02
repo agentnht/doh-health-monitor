@@ -107,29 +107,31 @@
     }
   }
 
+  function appendMetric(root, label, value, helpText) {
+    const row = document.createElement("div");
+    row.className = "metric";
+    const name = document.createElement("span");
+    name.textContent = label;
+    if (helpText) {
+      const help = document.createElement("span");
+      help.className = "help-tip";
+      help.tabIndex = 0;
+      help.setAttribute("role", "img");
+      help.setAttribute("aria-label", "Справка: " + helpText);
+      help.dataset.tooltip = helpText;
+      help.textContent = "?";
+      name.append(document.createTextNode(" "), help);
+    }
+    const detail = document.createElement("strong");
+    detail.textContent = value == null || value === "" ? "—" : String(value);
+    row.append(name, detail);
+    root.append(row);
+  }
+
   function renderActiveDoH(active) {
     const root = $("active-doh");
     root.replaceChildren();
-    const addMetric = (label, value, helpText) => {
-      const row = document.createElement("div");
-      row.className = "metric";
-      const name = document.createElement("span");
-      name.textContent = label;
-      if (helpText) {
-        const help = document.createElement("span");
-        help.className = "help-tip";
-        help.tabIndex = 0;
-        help.setAttribute("role", "img");
-        help.setAttribute("aria-label", "Справка: " + helpText);
-        help.dataset.tooltip = helpText;
-        help.textContent = "?";
-        name.append(document.createTextNode(" "), help);
-      }
-      const detail = document.createElement("strong");
-      detail.textContent = value == null || value === "" ? "—" : String(value);
-      row.append(name, detail);
-      root.append(row);
-    };
+    const addMetric = (label, value, helpText) => appendMetric(root, label, value, helpText);
     if (!active) {
       addMetric("Состояние", "Нет актуального выбранного endpoint");
       return;
@@ -144,6 +146,28 @@
     addMetric("Выбран", when(active.selected_at));
     addMetric("Актуален до", when(active.fresh_until),
       "Это срок актуальности текущего набора bootstrap IP: время разрешения hostname плюс максимальный возраст endpoint (по умолчанию 6 часов). Это не таймер, до которого сервер гарантированно останется активным, и не запланированная дата переключения. После истечения срока адреса считаются устаревшими; selector должен получить и проверить актуальные данные.");
+  }
+
+  function renderSmartDNS(smart) {
+    const root = $("smartdns");
+    root.replaceChildren();
+    const addMetric = (label, value, helpText) => appendMetric(root, label, value, helpText);
+    if (!smart || !smart.enabled) {
+      addMetric("Состояние", "Выключен");
+      return;
+    }
+    if (!smart.active) {
+      addMetric("Состояние", "Нет адреса: клиенты получают SERVFAIL",
+        "Включён SmartDNS, но нет выбранного endpoint или ни один адрес не прошёл все обязательные проверки. Пока выбор не восстановится, A/AAAA-запросы получают SERVFAIL.");
+      return;
+    }
+    addMetric("Состояние", smart.last_known_good ? "Последний известный адрес" : "Активен",
+      "«Последний известный адрес» означает, что свежий цикл проб не нашёл адрес, прошедший все обязательные проверки; прежний адрес отдаётся, пока селектор не принял решение (не дольше 30 минут).");
+    addMetric("IPv4", smart.ipv4);
+    addMetric("IPv6", smart.ipv6 || (smart.ipv6_enabled ? "нет подходящего" : "выключен"));
+    addMetric("Активен с", when(smart.since));
+    addMetric("Проверен", when(smart.updated_at) + " (" + number(smart.age_seconds) + " с назад)");
+    addMetric("TTL ответа", number(smart.answer_ttl_seconds) + " с");
   }
 
   async function loadStatus() {
@@ -174,6 +198,7 @@
       text("gemini", status.gemini_api);
       text("updated", when(status.updated_at));
       renderActiveDoH(status.active_doh);
+      renderSmartDNS(status.smartdns);
       renderGroups(status.groups);
       $("error").textContent = "";
     } catch (error) {
@@ -234,6 +259,8 @@
     addConfigField(general, "DNS query timeout (сек.)", "dns_query_timeout_seconds", config.dns_query_timeout_seconds, "number");
     addConfigField(general, "DoH timeout (сек.)", "doh_timeout_seconds", config.doh_timeout_seconds, "number");
     addConfigField(general, "DNS max concurrent", "dns_max_concurrent", config.dns_max_concurrent, "number");
+    addConfigField(general, "SmartDNS: отвечать глобальным IP выбранного сервера", "smartdns_enabled", config.smartdns_enabled, "checkbox");
+    addConfigField(general, "IPv6: отвечать на AAAA (SmartDNS)", "ipv6_enabled", config.ipv6_enabled, "checkbox");
 
     const health = $("config-health");
     addConfigField(health, "Interval (сек.)", "health.interval_seconds", config.health.interval_seconds, "number");

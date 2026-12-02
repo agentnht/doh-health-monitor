@@ -44,6 +44,9 @@ type webUIEditableConfig struct {
 	Cache                  CacheConfig     `json:"cache"`
 	BootstrapResolvers     []string        `json:"bootstrap_resolvers"`
 	GeminiAPI              GeminiAPIConfig `json:"gemini_api"`
+	// Pointers: a client that omits these fields must not switch SmartDNS off.
+	SmartDNSEnabled *bool `json:"smartdns_enabled,omitempty"`
+	IPv6Enabled     *bool `json:"ipv6_enabled,omitempty"`
 }
 
 type webUISourceRow struct {
@@ -394,7 +397,9 @@ func readWebUIConfig(dataDir string) (webUIEditableConfig, error) {
 }
 
 func editableWebUIConfig(config Config) webUIEditableConfig {
+	smartDNS, ipv6 := config.SmartDNSEnabled, config.IPv6Enabled
 	return webUIEditableConfig{
+		SmartDNSEnabled: &smartDNS, IPv6Enabled: &ipv6,
 		DNSListenUDP: config.DNSListenUDP, DNSListenTCP: config.DNSListenTCP, HTTPListen: config.HTTPListen,
 		ReloadSecs: config.ReloadSecs, DNSQueryTimeoutSeconds: config.DNSQueryTimeoutSeconds,
 		DoHTimeoutSeconds: config.DoHTimeoutSeconds, DNSMaxConcurrent: config.DNSMaxConcurrent,
@@ -434,6 +439,12 @@ func saveWebUIConfig(dataDir string, view webUIEditableConfig) (bool, error) {
 	config.DNSListenUDP = strings.TrimSpace(view.DNSListenUDP)
 	config.DNSListenTCP = strings.TrimSpace(view.DNSListenTCP)
 	config.HTTPListen = strings.TrimSpace(view.HTTPListen)
+	if view.SmartDNSEnabled != nil {
+		config.SmartDNSEnabled = *view.SmartDNSEnabled
+	}
+	if view.IPv6Enabled != nil {
+		config.IPv6Enabled = *view.IPv6Enabled
+	}
 	config.ReloadSecs = view.ReloadSecs
 	config.DNSQueryTimeoutSeconds = view.DNSQueryTimeoutSeconds
 	config.DoHTimeoutSeconds = view.DoHTimeoutSeconds
@@ -645,8 +656,16 @@ func saveWebUISources(dataDir string, update webUISourceUpdate) error {
 			return errors.New("at least one upstream must remain enabled in doh-servers.txt")
 		}
 	case "checks":
-		if _, err := parseHealthChecks(data); err != nil {
+		checks, err := parseHealthChecks(data)
+		if err != nil {
 			return fmt.Errorf("tst-domen.txt validation failed: %w", err)
+		}
+		if configPath, _, pathErr := webUIDataFile(dataDir, "config.json", webUIAdminMaxFile); pathErr == nil {
+			if config, cfgErr := loadConfigNoCreate(configPath); cfgErr == nil && config.SmartDNSEnabled {
+				if err := requireRequiredCheckForSmartDNS(checks); err != nil {
+					return fmt.Errorf("tst-domen.txt validation failed: %w", err)
+				}
+			}
 		}
 	case "hosts":
 		if _, err := parseLocalHostsFile(data); err != nil {

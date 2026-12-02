@@ -62,6 +62,7 @@ type webUIStatus struct {
 	HTTP             string                      `json:"http"`
 	Cache            CacheStatus                 `json:"cache"`
 	ActiveDoH        *ActiveDoHStatus            `json:"active_doh,omitempty"`
+	SmartDNS         SmartDNSStatus              `json:"smartdns"`
 	Groups           map[string]webUIGroupStatus `json:"groups"`
 	GeminiAPI        string                      `json:"gemini_api"`
 	Queries          uint64                      `json:"queries"`
@@ -77,21 +78,6 @@ type webUIStatus struct {
 	UDPDropped       uint64                      `json:"udp_dropped"`
 	ActiveTCP        int64                       `json:"active_tcp"`
 	TCPRejected      uint64                      `json:"tcp_rejected"`
-}
-
-func webUIHandler() http.Handler {
-	token := make([]byte, 32)
-	if _, err := rand.Read(token); err != nil {
-		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "Web UI session initialization failed", http.StatusInternalServerError)
-		})
-	}
-	value := base64.RawURLEncoding.EncodeToString(token)
-	return newWebUIHandlerWithBootstrap("http://127.0.0.1:18765/status", value, value, strings.TrimSpace(os.Getenv("LUCX_PLUGIN_DATA")))
-}
-
-func newWebUIHandlerWithDataDir(statusURL, sessionToken, dataDir string) http.Handler {
-	return newWebUIHandlerWithBootstrap(statusURL, sessionToken, sessionToken, dataDir)
 }
 
 func newWebUIHandlerWithBootstrap(statusURL, sessionToken, bootstrapToken, dataDir string) http.Handler {
@@ -290,7 +276,7 @@ func fetchWebUIStatus(ctx context.Context, statusURL, dataDir string) (webUIStat
 	}
 	out := webUIStatus{
 		ID: raw.ID, Version: raw.Version, StartedAt: raw.StartedAt, UpdatedAt: raw.UpdatedAt,
-		DNSUDP: raw.DNSUDP, DNSTCP: raw.DNSTCP, DNSMode: raw.DNSMode, HTTP: raw.HTTP, Cache: raw.Cache, ActiveDoH: raw.ActiveDoH,
+		DNSUDP: raw.DNSUDP, DNSTCP: raw.DNSTCP, DNSMode: raw.DNSMode, HTTP: raw.HTTP, Cache: raw.Cache, ActiveDoH: raw.ActiveDoH, SmartDNS: raw.SmartDNS,
 		Groups: map[string]webUIGroupStatus{}, GeminiAPI: raw.GeminiAPI,
 		Queries: raw.Queries, CacheHits: raw.CacheHits,
 

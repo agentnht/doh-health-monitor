@@ -28,6 +28,10 @@ const (
 	maxLocalHostIPsPerFamily = 16
 )
 
+// legacySystemDNSProviderID was a reserved row in doh-servers.txt before the
+// system resolver was removed as a candidate.
+const legacySystemDNSProviderID = "system-dns"
+
 type DoHProvider struct {
 	ID  string
 	URL string
@@ -255,6 +259,9 @@ func parseDoHProviders(data []byte) ([]DoHProvider, error) {
 			return nil, fmt.Errorf("line %d: invalid provider ID %q", lineNumber+1, id)
 		}
 		id = strings.ToLower(id)
+		if id == legacySystemDNSProviderID {
+			return nil, fmt.Errorf("line %d: %q is no longer supported because system DNS is not an ActiveDoH candidate; delete this row (%s)", lineNumber+1, id, cleanInstallHint)
+		}
 		if seen[id] {
 			return nil, fmt.Errorf("line %d: duplicate provider ID %q", lineNumber+1, id)
 		}
@@ -480,6 +487,11 @@ func applyConfigSources(base Config, sources ConfigSources) (Config, error) {
 	group := base.Groups[groupIndex]
 	group.Upstreams = ordered
 	group.Checks = append([]Check(nil), sources.Checks...)
+	if base.SmartDNSEnabled {
+		if err := requireRequiredCheckForSmartDNS(group.Checks); err != nil {
+			return Config{}, err
+		}
+	}
 	base.Groups = []Group{group}
 	if err := validateConfig(base); err != nil {
 		return Config{}, fmt.Errorf("generated config validation failed: %w", err)
@@ -526,4 +538,18 @@ func writeAtomicFile(path string, data []byte, mode os.FileMode) error {
 		_ = d.Close()
 	}
 	return nil
+}
+
+
+// requireRequiredCheckForSmartDNS: SmartDNS answers every routed domain with one
+// address. Only required checks prove that the address serves anything, so with
+// none configured an address verified for a single optional domain could be
+// handed out for all of them.
+func requireRequiredCheckForSmartDNS(checks []Check) error {
+	for _, check := range checks {
+		if check.Required {
+			return nil
+		}
+	}
+	return errors.New("smartdns_enabled requires at least one required=1 row in tst-domen.txt: the global address is only verified against required checks")
 }

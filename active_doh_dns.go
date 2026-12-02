@@ -13,31 +13,6 @@ import (
 
 const activeDoHMaxCacheTTL = 300 * time.Second
 
-const activeDoHTriggerMinInterval = 30 * time.Second
-
-// triggerActiveDoHOnTransportFailure coalesces DNS-triggered selector runs.
-// Query-scoped DNS results such as SERVFAIL/REFUSED must not trigger probes.
-func (r *Runtime) triggerActiveDoHOnTransportFailure() {
-	if r == nil || r.activeDoHTrigger == nil {
-		return
-	}
-	now := time.Now()
-	for {
-		previous := r.activeDoHTriggerLast.Load()
-		if previous != 0 && now.Sub(time.Unix(0, previous)) < activeDoHTriggerMinInterval {
-			return
-		}
-		if !r.activeDoHTriggerLast.CompareAndSwap(previous, now.UnixNano()) {
-			continue
-		}
-		select {
-		case r.activeDoHTrigger <- struct{}{}:
-		default:
-		}
-		return
-	}
-}
-
 // activeDoHDNSResponse forwards the original A/AAAA query through the healthy
 // DoH endpoint selected by ActiveDoHSelector and returns its DNS response.
 func (r *Runtime) activeDoHDNSResponse(query []byte, snapshot *Snapshot) []byte {

@@ -1,149 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
-	"fmt"
 	"net"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
 	"lucx-doh-health-monitor/internal/activedoh"
 )
-
-type smartDNSProbeResult struct {
-	ip             string
-	latency        time.Duration
-	optionalScore  int
-	successful     int
-	requiredFailed bool
-}
-
-func smartDNSConfiguredChecks(snapshot *Snapshot) []Check {
-	if snapshot == nil {
-		return nil
-	}
-	groupIDs := make([]string, 0, len(snapshot.groups))
-	for id := range snapshot.groups {
-		groupIDs = append(groupIDs, id)
-	}
-	sort.Strings(groupIDs)
-	seen := make(map[string]bool)
-	var checks []Check
-	for _, groupID := range groupIDs {
-		for _, check := range snapshot.groups[groupID].Checks {
-			domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(check.Domain)), ".")
-			if domain == "" || seen[domain] {
-				continue
-			}
-			check.Domain = domain
-			seen[domain] = true
-			checks = append(checks, check)
-		}
-	}
-	return checks
-}
-
-func smartDNSBestCandidate(results map[string]*smartDNSProbeResult) *smartDNSProbeResult {
-	var best *smartDNSProbeResult
-	for _, candidate := range results {
-		if candidate == nil || candidate.requiredFailed {
-			continue
-		}
-		if best == nil || candidate.optionalScore > best.optionalScore ||
-			(candidate.optionalScore == best.optionalScore && smartDNSCandidateFaster(candidate, best)) {
-			best = candidate
-		}
-	}
-	return best
-}
-
-// smartDNSCandidateFaster compares mean latency across successful checks.
-// An IP with no successful checks has no measurable latency and loses a tie
-// to one with successful checks; lexical IP order makes all-failed ties stable.
-func smartDNSCandidateFaster(candidate, current *smartDNSProbeResult) bool {
-	if candidate.successful == 0 {
-		return current.successful == 0 && candidate.ip < current.ip
-	}
-	if current.successful == 0 {
-		return true
-	}
-	candidateMean := candidate.latency / time.Duration(candidate.successful)
-	currentMean := current.latency / time.Duration(current.successful)
-	if candidateMean == currentMean {
-		return candidate.ip < current.ip
-	}
-	return candidateMean < currentMean
-}
-
-// smartDNSKeepAddress preserves the question, CNAME chain, authority and
-// additional sections while retaining only the selected A/AAAA RR in the
-// answer section. All offsets are validated before any response is returned.
-func smartDNSKeepAddress(packet []byte, qtype uint16, selected string) ([]byte, error) {
-	if len(packet) < 12 || (qtype != 1 && qtype != 28) {
-		return nil, fmt.Errorf("invalid DNS packet or qtype")
-	}
-	selectedIP := net.ParseIP(selected)
-	if qtype == 1 {
-		selectedIP = selectedIP.To4()
-	} else {
-		selectedIP = selectedIP.To16()
-		if selectedIP != nil && selectedIP.To4() != nil {
-			return nil, fmt.Errorf("selected address family does not match qtype")
-		}
-	}
-	if selectedIP == nil {
-		return nil, fmt.Errorf("invalid selected IP")
-	}
-	_, _, offset, err := parseQuestion(packet)
-	if err != nil || offset > len(packet) {
-		return nil, fmt.Errorf("invalid DNS question")
-	}
-	out := append([]byte(nil), packet...)
-	counts := [3]int{
-		int(binary.BigEndian.Uint16(packet[6:8])),
-		int(binary.BigEndian.Uint16(packet[8:10])),
-		int(binary.BigEndian.Uint16(packet[10:12])),
-	}
-	found := false
-	for section, count := range counts {
-		for i := 0; i < count; i++ {
-			_, next, nameErr := decodeName(packet, offset)
-			if nameErr != nil || next+10 > len(packet) {
-				return nil, fmt.Errorf("malformed DNS RR")
-			}
-			typ := binary.BigEndian.Uint16(packet[next : next+2])
-			class := binary.BigEndian.Uint16(packet[next+2 : next+4])
-			rdlen := int(binary.BigEndian.Uint16(packet[next+8 : next+10]))
-			end := next + 10 + rdlen
-			if end > len(packet) {
-				return nil, fmt.Errorf("truncated DNS RDATA")
-			}
-			if section == 0 && typ == 46 && rdlen >= 2 && binary.BigEndian.Uint16(packet[next+10:next+12]) == qtype {
-				return nil, fmt.Errorf("DNSSEC RRSIG covers rewritten RRset")
-			}
-			if section == 0 && typ == qtype && class == 1 {
-				expected := net.IPv4len
-				if qtype == 28 {
-					expected = net.IPv6len
-				}
-				if rdlen == expected {
-					copy(out[next+10:end], selectedIP)
-					found = true
-				}
-			}
-			offset = end
-		}
-	}
-	if offset != len(packet) {
-		return nil, fmt.Errorf("unexpected trailing DNS bytes")
-	}
-	if !found {
-		return nil, fmt.Errorf("selected address record not found")
-	}
-	return out, nil
-}
 
 // activeDoHCacheKey isolates raw DoH answers from SmartDNS-selected answers.
 func activeDoHCacheKey(query []byte, snapshot *Snapshot) string {
@@ -156,11 +22,44 @@ func activeDoHCacheKey(query []byte, snapshot *Snapshot) string {
 
 const smartDNSActiveAnswerTTL = 60
 
+// smartDNSLastKnownGoodMaxAge bounds how long the previous global address keeps
+// being served after probes stop producing a usable one for the SAME selection.
+// The selector's own confirmation, hold and cooldown rules decide when the
+// selection itself is withdrawn; until then a single bad cycle (one flaky
+// required probe) must not turn every routed domain into SERVFAIL.
+const smartDNSLastKnownGoodMaxAge = 30 * time.Minute
+
+// Address hysteresis. The selector already protects the active SERVER with hold,
+// cooldown and confirmation; the global ADDRESS needs the same protection,
+// otherwise 2-3 ms of probe noise between equivalent CDN addresses changes the
+// answer for every routed domain on every cycle. An address that still passes
+// every required check stays active unless another one is decisively better in
+// smartDNSAddressConfirmCycles consecutive cycles.
+const (
+	smartDNSAddressSwitchRatio   = 0.75
+	smartDNSAddressSwitchMinGain = 25 * time.Millisecond
+	smartDNSAddressConfirmCycles = 2
+)
+
+type smartDNSChallenger struct {
+	ip     string
+	cycles int
+}
+
 type smartDNSActiveAddress struct {
 	IPv4       string
 	IPv6       string
 	Generation uint64
-	UpdatedAt  time.Time
+	// UpdatedAt is the last cycle in which this address passed every required check.
+	UpdatedAt time.Time
+	// Since is when the current IPv4/IPv6 pair became active.
+	Since time.Time
+	// LastKnownGood reports that the latest cycle produced no usable address and
+	// the previous one is being served until the selector decides.
+	LastKnownGood bool
+
+	challenger4 smartDNSChallenger
+	challenger6 smartDNSChallenger
 }
 
 type smartDNSActiveState struct {
@@ -173,6 +72,14 @@ func (s *smartDNSActiveState) set(value smartDNSActiveAddress) {
 	s.mu.Lock()
 	s.current = value
 	s.valid = value.IPv4 != "" || value.IPv6 != ""
+	s.mu.Unlock()
+}
+
+func (s *smartDNSActiveState) markLastKnownGood() {
+	s.mu.Lock()
+	if s.valid {
+		s.current.LastKnownGood = true
+	}
 	s.mu.Unlock()
 }
 
@@ -259,18 +166,82 @@ func (r *Runtime) setSmartDNSActiveAddress(results []activedoh.ProbeResult, serv
 			delete(scores, address)
 		}
 	}
-	ipv4 := bestSmartDNSAddress(scores, true)
-	ipv6 := bestSmartDNSAddress(scores, false)
+	previous, hadPrevious := r.smartDNSActive.get(generation)
+	ipv4, challenger4 := chooseSmartDNSAddress(previous.IPv4, hadPrevious, scores, true, previous.challenger4)
+	ipv6, challenger6 := chooseSmartDNSAddress(previous.IPv6, hadPrevious, scores, false, previous.challenger6)
 	if ipv4 == "" && ipv6 == "" {
+		if previous, ok := r.smartDNSActive.get(generation); ok && time.Since(previous.UpdatedAt) < smartDNSLastKnownGoodMaxAge {
+			r.smartDNSActive.markLastKnownGood()
+			logLine("WARN", "SMARTDNS resolver %s produced no address that passed every required check; keeping last known good ipv4=%s ipv6=%s age=%s",
+				serverID, previous.IPv4, previous.IPv6, time.Since(previous.UpdatedAt).Round(time.Second))
+			return
+		}
 		r.smartDNSActive.clear()
 		logLine("WARN", "SMARTDNS active resolver %s produced no working server IP; DNS answers will fail until the next successful probe", serverID)
 		return
 	}
+	now := time.Now().UTC()
+	unchanged := hadPrevious && ipv4 == previous.IPv4 && ipv6 == previous.IPv6
+	since := now
+	if unchanged {
+		since = previous.Since
+	}
 	r.smartDNSActive.set(smartDNSActiveAddress{
-		IPv4: ipv4, IPv6: ipv6, Generation: generation, UpdatedAt: time.Now().UTC(),
+		IPv4: ipv4, IPv6: ipv6, Generation: generation, UpdatedAt: now, Since: since,
+		challenger4: challenger4, challenger6: challenger6,
 	})
-	logLine("INFO", "SMARTDNS active server IP selected resolver=%s ipv4=%s ipv6=%s generation=%d",
-		serverID, ipv4, ipv6, generation)
+	switch {
+	case !unchanged:
+		logLine("INFO", "SMARTDNS active server IP selected resolver=%s ipv4=%s ipv6=%s generation=%d",
+			serverID, ipv4, ipv6, generation)
+	case challenger4.cycles > 0 || challenger6.cycles > 0:
+		logLine("INFO", "SMARTDNS keeping ipv4=%s ipv6=%s; better candidate ipv4=%s(%d/%d) ipv6=%s(%d/%d)",
+			ipv4, ipv6, challenger4.ip, challenger4.cycles, smartDNSAddressConfirmCycles,
+			challenger6.ip, challenger6.cycles, smartDNSAddressConfirmCycles)
+	}
+}
+
+// chooseSmartDNSAddress applies the hysteresis rules to one address family.
+func chooseSmartDNSAddress(previous string, hadPrevious bool, scores map[string]*smartDNSAddressScore, wantIPv4 bool, challenger smartDNSChallenger) (string, smartDNSChallenger) {
+	best := bestSmartDNSAddress(scores, wantIPv4)
+	if best == "" {
+		return "", smartDNSChallenger{}
+	}
+	if !hadPrevious || previous == "" {
+		return best, smartDNSChallenger{}
+	}
+	current := scores[previous]
+	if current == nil {
+		// The active address no longer passes every required check: replace it now.
+		return best, smartDNSChallenger{}
+	}
+	if best == previous || !smartDNSDecisivelyBetter(scores[best], current) {
+		return previous, smartDNSChallenger{}
+	}
+	if challenger.ip == best {
+		challenger.cycles++
+	} else {
+		challenger = smartDNSChallenger{ip: best, cycles: 1}
+	}
+	if challenger.cycles >= smartDNSAddressConfirmCycles {
+		return best, smartDNSChallenger{}
+	}
+	return previous, challenger
+}
+
+func smartDNSMeanLatency(score *smartDNSAddressScore) time.Duration {
+	return score.latency / time.Duration(max(score.successfulCount, 1))
+}
+
+// smartDNSDecisivelyBetter: more optional-check votes, or a clearly lower mean
+// latency (both relative and absolute, so noise between close addresses never counts).
+func smartDNSDecisivelyBetter(challenger, current *smartDNSAddressScore) bool {
+	if challenger.optionalCount != current.optionalCount {
+		return challenger.optionalCount > current.optionalCount
+	}
+	challengerMean, currentMean := smartDNSMeanLatency(challenger), smartDNSMeanLatency(current)
+	return float64(challengerMean) <= float64(currentMean)*smartDNSAddressSwitchRatio &&
+		currentMean-challengerMean >= smartDNSAddressSwitchMinGain
 }
 
 func bestSmartDNSAddress(scores map[string]*smartDNSAddressScore, wantIPv4 bool) string {
@@ -287,7 +258,7 @@ func bestSmartDNSAddress(scores map[string]*smartDNSAddressScore, wantIPv4 bool)
 		if a.optionalCount != b.optionalCount {
 			return a.optionalCount > b.optionalCount
 		}
-		meanA := a.latency / time.Duration(maxInt(a.successfulCount, 1))
+		meanA := a.latency / time.Duration(max(a.successfulCount, 1))
 		meanB := b.latency / time.Duration(maxInt(b.successfulCount, 1))
 		if meanA != meanB {
 			return meanA < meanB
@@ -298,13 +269,6 @@ func bestSmartDNSAddress(scores map[string]*smartDNSAddressScore, wantIPv4 bool)
 		return ""
 	}
 	return candidates[0].ip
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 // smartDNSActiveIPResponse ignores the client QNAME when choosing the answer.
@@ -324,16 +288,7 @@ func (r *Runtime) smartDNSActiveIPResponse(query []byte, snapshot *Snapshot) []b
 	if qtype == 28 && snapshot != nil && !snapshot.cfg.IPv6Enabled {
 		return emptyNoErrorDNSResponse(query)
 	}
-	current := r.currentSnapshot()
-	if snapshot == nil || current == nil || current.activeDoHGeneration != snapshot.activeDoHGeneration ||
-		!r.activeDoHConfigMatches(snapshot) || r.activeDoHSelector == nil {
-		return servfailResponse(query)
-	}
-	selection, ok := r.activeDoHSelector.Current(time.Now())
-	if !ok || selection.Candidate.ConfigGeneration != current.activeDoHGeneration {
-		return servfailResponse(query)
-	}
-	active, ok := r.smartDNSActive.get(selection.Generation)
+	active, ok := r.smartDNSCurrentAddress(snapshot)
 	if !ok {
 		return servfailResponse(query)
 	}
@@ -367,3 +322,156 @@ func smartDNSAddressDNSResponse(query []byte, questionEnd int, qtype uint16, raw
 	}
 	return appendMinimalResponseOPT(response, query)
 }
+
+
+// smartDNSCurrentAddress is the one place that decides whether SmartDNS has an
+// address to serve right now; both the DNS handler and /status use it.
+func (r *Runtime) smartDNSCurrentAddress(snapshot *Snapshot) (smartDNSActiveAddress, bool) {
+	current := r.currentSnapshot()
+	if snapshot == nil || current == nil || current.activeDoHGeneration != snapshot.activeDoHGeneration ||
+		!r.activeDoHConfigMatches(snapshot) || r.activeDoHSelector == nil {
+		return smartDNSActiveAddress{}, false
+	}
+	selection, ok := r.activeDoHSelector.Current(time.Now())
+	if !ok || selection.Candidate.ConfigGeneration != current.activeDoHGeneration {
+		return smartDNSActiveAddress{}, false
+	}
+	active, ok := r.smartDNSActive.get(selection.Generation)
+	if !ok {
+		return smartDNSActiveAddress{}, false
+	}
+	if active.LastKnownGood {
+		age := time.Since(active.UpdatedAt)
+		if age < 0 || age >= smartDNSLastKnownGoodMaxAge {
+			return smartDNSActiveAddress{}, false
+		}
+	}
+	return active, true
+}
+
+// SmartDNSStatus is what /status and the Web UI show about the global answer.
+type SmartDNSStatus struct {
+	Enabled       bool       `json:"enabled"`
+	IPv6Enabled   bool       `json:"ipv6_enabled"`
+	Active        bool       `json:"active"`
+	IPv4          string     `json:"ipv4,omitempty"`
+	IPv6          string     `json:"ipv6,omitempty"`
+	Generation    uint64     `json:"generation,omitempty"`
+	Since         *time.Time `json:"since,omitempty"`
+	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
+	AgeSeconds    int64      `json:"age_seconds,omitempty"`
+	LastKnownGood bool       `json:"last_known_good,omitempty"`
+	AnswerTTL     int        `json:"answer_ttl_seconds"`
+}
+
+func (r *Runtime) smartDNSStatus(snapshot *Snapshot) SmartDNSStatus {
+	status := SmartDNSStatus{AnswerTTL: smartDNSActiveAnswerTTL}
+	if snapshot == nil {
+		return status
+	}
+	status.Enabled = snapshot.cfg.SmartDNSEnabled
+	status.IPv6Enabled = snapshot.cfg.IPv6Enabled
+	if !status.Enabled {
+		return status
+	}
+	active, ok := r.smartDNSCurrentAddress(snapshot)
+	if !ok {
+		return status
+	}
+	status.Active = true
+	status.IPv4, status.IPv6, status.Generation = active.IPv4, active.IPv6, active.Generation
+	status.LastKnownGood = active.LastKnownGood
+	since, updated := active.Since, active.UpdatedAt
+	status.Since, status.UpdatedAt = &since, &updated
+	status.AgeSeconds = int64(time.Since(updated).Seconds())
+	return status
+}
+
+// smartDNSCycleMemory keeps the results of the latest selection cycle so that
+// enabling SmartDNS at runtime can publish an address immediately instead of
+// answering SERVFAIL until the next (possibly long) probe cycle finishes.
+type smartDNSCycleMemory struct {
+	mu         sync.Mutex
+	results    []activedoh.ProbeResult
+	serverID   string
+	generation uint64
+	priming    bool
+}
+
+func (m *smartDNSCycleMemory) store(results []activedoh.ProbeResult, serverID string, generation uint64) {
+	m.mu.Lock()
+	m.results = append([]activedoh.ProbeResult(nil), results...)
+	m.serverID, m.generation = serverID, generation
+	m.mu.Unlock()
+}
+
+func (m *smartDNSCycleMemory) load() ([]activedoh.ProbeResult, string, uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]activedoh.ProbeResult(nil), m.results...), m.serverID, m.generation
+}
+
+func (m *smartDNSCycleMemory) beginPrime() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.priming {
+		return false
+	}
+	m.priming = true
+	return true
+}
+
+func (m *smartDNSCycleMemory) endPrime() {
+	m.mu.Lock()
+	m.priming = false
+	m.mu.Unlock()
+}
+
+// primeSmartDNSFromLastCycle computes the global address from the latest cycle
+// when SmartDNS has just been switched on and the selection is unchanged.
+func (r *Runtime) primeSmartDNSFromLastCycle(snapshot *Snapshot) {
+	if r == nil || snapshot == nil || !snapshot.cfg.SmartDNSEnabled || r.activeDoHSelector == nil {
+		return
+	}
+	if !r.smartDNSCycle.beginPrime() {
+		return
+	}
+	defer r.smartDNSCycle.endPrime()
+	selection, ok := r.activeDoHSelector.Current(time.Now())
+	if !ok {
+		return
+	}
+	results, serverID, generation := r.smartDNSCycle.load()
+	if len(results) == 0 || serverID != selection.Candidate.ServerID || generation != selection.Generation {
+		return
+	}
+	if _, has := r.smartDNSActive.get(selection.Generation); has {
+		return
+	}
+	// The saved cycle may predate SmartDNS being enabled. In that case the
+	// normal selector cycle did not run the common-IP cross-probes. Re-run the
+	// bounded cross-probe for the still-selected server before publishing an
+	// address; otherwise a disjoint CDN answer set would leave DNS on SERVFAIL
+	// until the next complete health cycle.
+	checks := activeDoHChecks(snapshot)
+	primeCtx, cancel := context.WithTimeout(context.Background(), smartDNSPrimeMaxWait)
+	defer cancel()
+	results = r.crossProbeRequiredIPs(primeCtx, checks, results, []string{serverID}, smartDNSCommonIPRequirement(snapshot))
+	if primeCtx.Err() != nil {
+		return
+	}
+	current := r.currentSnapshot()
+	if current == nil || !current.cfg.SmartDNSEnabled || current.activeDoHGeneration != snapshot.activeDoHGeneration || !r.activeDoHConfigMatches(snapshot) {
+		return
+	}
+	selection, ok = r.activeDoHSelector.Current(time.Now())
+	if !ok || selection.Generation != generation || selection.Candidate.ServerID != serverID {
+		return
+	}
+	if _, has := r.smartDNSActive.get(selection.Generation); has {
+		return
+	}
+	r.setSmartDNSActiveAddress(results, serverID, generation)
+}
+
+const smartDNSPrimeMaxWait = 2 * time.Minute

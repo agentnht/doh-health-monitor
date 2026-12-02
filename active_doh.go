@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -218,9 +219,27 @@ sendJobs:
 	}
 
 	results := make([]activedoh.ProbeResult, 0, jobCount)
-	successes := 0
 	for result := range resultsCh {
 		results = append(results, result)
+	}
+	// SmartDNS serves one global address, so "every required check passed on
+	// some address" is not enough: one address must pass all of them.
+	if s.cfg.SmartDNSEnabled {
+		req := smartDNSCommonIPRequirement(s)
+		r.activeDoHSelector.SetCommonIPRequirement(req)
+		candidateIDs := make([]string, 0, len(candidates))
+		for _, candidate := range candidates {
+			candidateIDs = append(candidateIDs, candidate.ServerID)
+		}
+		results = r.crossProbeRequiredIPs(ctx, checks, results, candidateIDs, req)
+		if ctx.Err() != nil {
+			return true
+		}
+	} else {
+		r.activeDoHSelector.SetCommonIPRequirement(activedoh.CommonIPRequirement{})
+	}
+	successes := 0
+	for _, result := range results {
 		if result.Success {
 			successes++
 		}
@@ -239,6 +258,7 @@ sendJobs:
 		logLine("WARN", "ACTIVE_DOH no healthy endpoint selected candidates=%d successful_checks=%d", len(candidates), successes)
 		return false
 	}
+	r.smartDNSCycle.store(results, selected.Candidate.ServerID, selected.Generation)
 	if s.cfg.SmartDNSEnabled {
 		r.setSmartDNSActiveAddress(results, selected.Candidate.ServerID, selected.Generation)
 	} else {
@@ -360,6 +380,69 @@ func activeDoHChecks(snapshot *Snapshot) map[string]Check {
 	return out
 }
 
+// activeDoHProbeTarget returns the HTTPS URL and hostname used to verify one
+// website IP for a configured check.
+func activeDoHProbeTarget(check Check, domain string) (probeURL, host string, err error) {
+	probeURL = strings.TrimSpace(check.HTTPURL)
+	if probeURL == "" {
+		probeURL = "https://" + domain + "/"
+	}
+	parsed, parseErr := url.Parse(probeURL)
+	if parseErr != nil || !validActiveDoHProbeURL(parsed, domain) {
+		return "", "", errors.New("HTTP probe URL must be HTTPS on port 443 and use the checked hostname")
+	}
+	return probeURL, parsed.Hostname(), nil
+}
+
+// probeActiveDoHIPFunc is a seam so the acceptance rules can be tested without the network.
+var probeActiveDoHIPFunc = probeActiveDoHIP
+
+// verifyActiveDoHWebsiteIP applies the acceptance rules of one configured
+// check (status, Gemini region/redirect rules, OIDC issuer) to one website IP.
+func verifyActiveDoHWebsiteIP(ctx context.Context, check Check, domain, probeURL, host, ip string) error {
+	status, body, probeErr := probeActiveDoHIPFunc(ctx, probeURL, host, ip)
+	if probeErr != nil {
+		return probeErr
+	}
+	accepted := len(check.ExpectedStatus) == 0 && status >= 200 && status < 400
+	for _, expected := range check.ExpectedStatus {
+		if status == expected {
+			accepted = true
+			break
+		}
+	}
+	if strings.EqualFold(domain, "gemini.google.com") {
+		// probeActiveDoHIP already rejected redirects outside Google's allowed hosts.
+		accepted = status >= 200 && status < 400
+		if geminiRegionBlocked(body) {
+			return fmt.Errorf("gemini regional restriction detected")
+		}
+	}
+	if !accepted {
+		return fmt.Errorf("unexpected HTTP status %d", status)
+	}
+	if check.VerifyOIDC {
+		if err := verifyOIDCIssuer(body, probeURL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// verifyActiveDoHIP verifies one (domain, IP) pair; tests may inject a verifier.
+func (r *Runtime) verifyActiveDoHIP(ctx context.Context, check Check, domain, ip string) (time.Duration, error) {
+	if r != nil && r.activeDoHIPVerifier != nil {
+		return r.activeDoHIPVerifier(ctx, check, domain, ip)
+	}
+	probeURL, host, err := activeDoHProbeTarget(check, domain)
+	if err != nil {
+		return 0, err
+	}
+	started := time.Now()
+	err = verifyActiveDoHWebsiteIP(ctx, check, domain, probeURL, host, ip)
+	return time.Since(started), err
+}
+
 func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJob, now time.Time) (result activedoh.ProbeResult) {
 	result = activedoh.ProbeResult{
 		ServerID:  job.serverID,
@@ -416,47 +499,17 @@ func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJo
 		return result
 	}
 
-	probeURL := strings.TrimSpace(job.check.HTTPURL)
-	if probeURL == "" {
-		probeURL = "https://" + job.domain + "/"
-	}
-	parsed, err := url.Parse(probeURL)
-	if err != nil || !validActiveDoHProbeURL(parsed, job.domain) {
-		result.Error = "HTTP probe URL must be HTTPS on port 443 and use the checked hostname"
+	probeURL, probeHost, targetErr := activeDoHProbeTarget(job.check, job.domain)
+	if targetErr != nil {
+		result.Error = targetErr.Error()
 		return result
 	}
 
 	for _, ip := range websiteIPs {
 		ipStarted := time.Now()
-		status, body, probeErr := probeActiveDoHIP(ctx, probeURL, parsed.Hostname(), ip)
-		if probeErr != nil {
-			lastErr = probeErr
+		if verifyErr := verifyActiveDoHWebsiteIP(ctx, job.check, job.domain, probeURL, probeHost, ip); verifyErr != nil {
+			lastErr = verifyErr
 			continue
-		}
-		accepted := len(job.check.ExpectedStatus) == 0 && status >= 200 && status < 400
-		for _, expected := range job.check.ExpectedStatus {
-			if status == expected {
-				accepted = true
-				break
-			}
-		}
-		if strings.EqualFold(job.domain, "gemini.google.com") {
-			// probeActiveDoHIP already rejected redirects outside Google's allowed hosts.
-			accepted = status >= 200 && status < 400
-			if geminiRegionBlocked(body) {
-				lastErr = fmt.Errorf("gemini regional restriction detected")
-				continue
-			}
-		}
-		if !accepted {
-			lastErr = fmt.Errorf("unexpected HTTP status %d", status)
-			continue
-		}
-		if job.check.VerifyOIDC {
-			if err := verifyOIDCIssuer(body, probeURL); err != nil {
-				lastErr = err
-				continue
-			}
 		}
 		result.Success = true
 		result.Addresses = append(result.Addresses, ip)

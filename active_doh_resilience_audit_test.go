@@ -65,24 +65,6 @@ func TestActiveDoHStaleCacheSurvivesSelectionWithdrawal(t *testing.T) {
 	}
 }
 
-func TestActiveDoHTriggerDebouncesTransportFailures(t *testing.T) {
-	runtime := &Runtime{activeDoHTrigger: make(chan struct{}, 1)}
-	runtime.triggerActiveDoHOnTransportFailure()
-	if len(runtime.activeDoHTrigger) != 1 {
-		t.Fatal("first transport failure should trigger a selector cycle")
-	}
-	<-runtime.activeDoHTrigger
-	runtime.triggerActiveDoHOnTransportFailure()
-	if len(runtime.activeDoHTrigger) != 0 {
-		t.Fatal("second trigger inside debounce interval should be suppressed")
-	}
-	runtime.activeDoHTriggerLast.Store(time.Now().Add(-activeDoHTriggerMinInterval - time.Second).UnixNano())
-	runtime.triggerActiveDoHOnTransportFailure()
-	if len(runtime.activeDoHTrigger) != 1 {
-		t.Fatal("trigger should be allowed after debounce interval")
-	}
-}
-
 func TestSendActiveDoHReturnsSERVFAILAfterOneAlternateIP(t *testing.T) {
 	query := makeDNSQuery("policy.example.test", 1)
 	var requests atomic.Int32

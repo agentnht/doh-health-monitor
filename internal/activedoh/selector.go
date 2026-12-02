@@ -87,6 +87,28 @@ type Selector struct {
 
 	latencyEWMA       map[string]time.Duration
 	healthyCandidates []Candidate
+	commonIP          CommonIPRequirement
+}
+
+// CommonIPRequirement makes "one address passes every required check" part of
+// candidate health. SmartDNS hands out a single global address, so a server
+// whose required domains were verified only on disjoint address sets cannot
+// serve it and must not stay selected merely because each check passed alone.
+type CommonIPRequirement struct {
+	Enabled   bool
+	AllowIPv6 bool
+	// Usable filters addresses (for example "publicly routable"). Nil accepts any valid IP.
+	Usable func(net.IP) bool
+}
+
+// SetCommonIPRequirement configures the gate applied by the next Select call.
+func (s *Selector) SetCommonIPRequirement(req CommonIPRequirement) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.commonIP = req
+	s.mu.Unlock()
 }
 
 func NewSelector(policy Policy) *Selector {
@@ -122,6 +144,16 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 	}
 	scores := scoreResults(results)
 	requiredFailed := requiredCheckFailures(results)
+	if s.commonIP.Enabled {
+		for id := range eligible {
+			if requiredFailed[id] {
+				continue
+			}
+			if common, required, _ := CommonRequiredAddresses(results, id, s.commonIP); required > 0 && len(common) == 0 {
+				requiredFailed[id] = true
+			}
+		}
+	}
 	checkCount := countProbeDomains(results)
 	s.updateLatencyEWMA(results)
 	s.healthyCandidates = s.healthyCandidates[:0]
@@ -439,8 +471,8 @@ func countProbeDomains(results []ProbeResult) int {
 	return len(domains)
 }
 
-// requiredCheckFailures marks candidates unhealthy if any required check fails.
-func requiredCheckFailures(results []ProbeResult) map[string]bool {
+// latestResults keeps the newest result per (server, domain).
+func latestResults(results []ProbeResult) map[string]map[string]ProbeResult {
 	latest := make(map[string]map[string]ProbeResult)
 	for _, result := range results {
 		id := strings.TrimSpace(result.ServerID)
@@ -459,8 +491,13 @@ func requiredCheckFailures(results []ProbeResult) map[string]bool {
 		}
 		byDomain[domain] = result
 	}
+	return latest
+}
+
+// requiredCheckFailures marks candidates unhealthy if any required check fails.
+func requiredCheckFailures(results []ProbeResult) map[string]bool {
 	failed := make(map[string]bool)
-	for id, byDomain := range latest {
+	for id, byDomain := range latestResults(results) {
 		for _, result := range byDomain {
 			if result.Required && !result.Success {
 				failed[id] = true
@@ -469,6 +506,53 @@ func requiredCheckFailures(results []ProbeResult) map[string]bool {
 		}
 	}
 	return failed
+}
+
+// CommonRequiredAddresses returns the addresses verified by every required
+// check of one server in the newest results. requiredDomains is the number of
+// required checks seen; requiredFailed reports that at least one of them failed
+// (no addresses are returned then).
+func CommonRequiredAddresses(results []ProbeResult, serverID string, req CommonIPRequirement) (common []string, requiredDomains int, requiredFailed bool) {
+	byDomain := latestResults(results)[strings.TrimSpace(serverID)]
+	var intersection map[string]struct{}
+	for _, result := range byDomain {
+		if !result.Required {
+			continue
+		}
+		requiredDomains++
+		if !result.Success {
+			requiredFailed = true
+			continue
+		}
+		current := make(map[string]struct{}, len(result.Addresses))
+		for _, raw := range result.Addresses {
+			ip := net.ParseIP(strings.TrimSpace(raw))
+			if ip == nil || (ip.To4() == nil && !req.AllowIPv6) {
+				continue
+			}
+			if req.Usable != nil && !req.Usable(ip) {
+				continue
+			}
+			current[ip.String()] = struct{}{}
+		}
+		if intersection == nil {
+			intersection = current
+			continue
+		}
+		for address := range intersection {
+			if _, ok := current[address]; !ok {
+				delete(intersection, address)
+			}
+		}
+	}
+	if requiredFailed || requiredDomains == 0 {
+		return nil, requiredDomains, requiredFailed
+	}
+	for address := range intersection {
+		common = append(common, address)
+	}
+	sort.Strings(common)
+	return common, requiredDomains, false
 }
 
 func scoreResults(results []ProbeResult) map[string]int {
