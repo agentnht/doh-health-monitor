@@ -34,7 +34,7 @@ import (
 
 const (
 	pluginID             = "doh-health-monitor"
-	pluginVersion        = "2.5.0"
+	pluginVersion        = "3.0.0"
 	statusAPITokenFile   = "status-api.token"
 	maxDNSMessage        = 65535
 	maxHTTPBody          = 2 << 20
