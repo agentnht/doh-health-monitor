@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1080" viewBox="0 0 1440 1080" role="img" aria-labelledby="title desc">
+<title id="title">DoH Health Monitor 3.1.0 — Smart Hosts</title>
+<desc id="desc">Dynamic Smart Hosts source is refreshed and validated. On A queries manual hosts have priority, verified cache is served, otherwise public IPv4 candidates are tested with pinned HTTPS and successful results are cached. AAAA for listed names returns NODATA while enabled. Disabling the feature restores the previous DNS path.</desc>
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#071629"/><stop offset="1" stop-color="#102b45"/></linearGradient>
+  <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#112d48"/><stop offset="1" stop-color="#0b1d31"/></linearGradient>
+  <linearGradient id="blue" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#184f7b"/><stop offset="1" stop-color="#12314f"/></linearGradient>
+  <linearGradient id="teal" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0c756f"/><stop offset="1" stop-color="#124e68"/></linearGradient>
+  <linearGradient id="violet" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#49377d"/><stop offset="1" stop-color="#1e315a"/></linearGradient>
+  <pattern id="grid" width="42" height="42" patternUnits="userSpaceOnUse"><path d="M42 0H0V42" fill="none" stroke="#77b6dd" stroke-opacity=".06"/></pattern>
+  <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#63d9f2"/></marker>
+  <marker id="arrT" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#60e5ce"/></marker>
+  <marker id="arrV" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#bda8ff"/></marker>
+  <style>
+    .font{font-family:"DejaVu Sans",Arial,sans-serif}
+    .title{font-size:43px;font-weight:750;fill:#f4f9ff}
+    .sub{font-size:20px;fill:#a9c7df}
+    .section{font-size:19px;font-weight:700;fill:#8dddf5}
+    .h{font-size:19px;font-weight:700;fill:#f1f8ff}
+    .body{font-size:16px;fill:#c4d9e9}
+    .small{font-size:14px;fill:#b5cde0}
+    .tag{font-size:14px;font-weight:700;fill:#071a2b}
+    .box{stroke-width:2}
+  </style>
+</defs>
+<rect width="1440" height="1080" fill="url(#bg)"/>
+<rect width="1440" height="1080" fill="url(#grid)"/>
+<text class="font title" x="54" y="66">Smart Hosts · проверенные IPv4</text>
+<text class="font sub" x="56" y="103">v3.1.0 · динамический источник · проверка по требованию · безопасный fallback</text>
+<rect x="1190" y="36" width="195" height="48" rx="24" fill="#123c5d" stroke="#249dd3" stroke-width="2"/>
+<text class="font" x="1287" y="67" font-size="21" font-weight="750" fill="#7ce8ff" text-anchor="middle">smart_hosts_enabled</text>
+
+<!-- Source refresh pipeline -->
+<rect x="48" y="140" width="410" height="192" rx="20" fill="url(#blue)" stroke="#43a9df" class="box"/>
+<text class="font section" x="76" y="176">01 · Источник</text>
+<text class="font h" x="76" y="216">RussiaFancyLists · smart.hosts</text>
+<text class="font body" x="76" y="248">HTTPS download · ETag / HTTP 304</text>
+<text class="font body" x="76" y="278">Немедленно при включении, далее каждые 3 часа</text>
+<text class="font small" x="76" y="307">Плановые границы времени: UTC+3</text>
+
+<rect x="514" y="140" width="410" height="192" rx="20" fill="url(#teal)" stroke="#43d9c4" class="box"/>
+<text class="font section" x="542" y="176" fill="#8ff2df">02 · Проверка снимка</text>
+<text class="font h" x="542" y="216">Parse · normalize · validate</text>
+<text class="font body" x="542" y="248">Публичные IPv4 · валидные hostnames</text>
+<text class="font body" x="542" y="278">Ошибка → сохранить последнюю рабочую базу</text>
+<text class="font small" x="542" y="307">smart-hosts-source.txt · atomic write</text>
+<path d="M458 236H514" fill="none" stroke="#63d9f2" stroke-width="4" marker-end="url(#arr)"/>
+
+<rect x="980" y="140" width="410" height="192" rx="20" fill="url(#panel)" stroke="#4e85a8" class="box"/>
+<text class="font section" x="1008" y="176">03 · Управление</text>
+<text class="font h" x="1008" y="216">Функция независима от SmartDNS</text>
+<text class="font body" x="1008" y="248">По умолчанию выключена</text>
+<text class="font body" x="1008" y="278">Hot reload · listener restart не нужен</text>
+<text class="font small" x="1008" y="307">При OFF source/cache сохранены, но игнорируются</text>
+<path d="M924 236H980" fill="none" stroke="#63d9f2" stroke-width="4" marker-end="url(#arr)"/>
+
+<!-- DNS query split -->
+<rect x="48" y="382" width="1342" height="620" rx="22" fill="url(#panel)" stroke="#2b6b93" stroke-width="2"/>
+<text class="font section" x="78" y="424">04 · Обработка DNS-запроса при включённом Smart Hosts</text>
+<rect x="78" y="458" width="240" height="92" rx="16" fill="#143858" stroke="#4aa9d4" class="box"/>
+<text class="font h" x="198" y="495" text-anchor="middle">DNS A / AAAA</text>
+<text class="font body" x="198" y="526" text-anchor="middle">hostname запроса</text>
+<path d="M318 504H370" fill="none" stroke="#63d9f2" stroke-width="4" marker-end="url(#arr)"/>
+
+<!-- A path -->
+<rect x="370" y="458" width="440" height="80" rx="14" fill="url(#blue)" stroke="#43a9df" class="box"/>
+<text class="font h" x="590" y="492" text-anchor="middle">A · Есть точная запись local-hosts?</text>
+<text class="font small" x="590" y="518" text-anchor="middle">Ручной A/NODATA приоритетнее автоматически</text>
+<path d="M590 538V570" fill="none" stroke="#63d9f2" stroke-width="3" marker-end="url(#arr)"/>
+<rect x="370" y="578" width="440" height="70" rx="14" fill="#164f51" stroke="#48d8bf" class="box"/>
+<text class="font h" x="590" y="620" text-anchor="middle">Есть проверенная запись в cache?</text>
+<path d="M590 648V680" fill="none" stroke="#60e5ce" stroke-width="3" marker-end="url(#arrT)"/>
+<rect x="370" y="688" width="440" height="88" rx="14" fill="url(#teal)" stroke="#43d9c4" class="box"/>
+<text class="font h" x="590" y="723" text-anchor="middle">CACHE MISS · pinned HTTPS probes</text>
+<text class="font body" x="590" y="751" text-anchor="middle">IPv4-кандидаты параллельно · SNI / Host = hostname</text>
+<path d="M590 776V808" fill="none" stroke="#60e5ce" stroke-width="3" marker-end="url(#arrT)"/>
+<rect x="370" y="816" width="440" height="82" rx="14" fill="url(#violet)" stroke="#a891ff" class="box"/>
+<text class="font h" x="590" y="850" text-anchor="middle">Есть успешный IP за 750 мс?</text>
+<text class="font small" x="590" y="876" text-anchor="middle">Только verified IPv4 публикуются в DNS и cache</text>
+
+<!-- A outcomes -->
+<rect x="850" y="458" width="500" height="100" rx="16" fill="#0c5a56" stroke="#45e0bf" stroke-width="2"/>
+<text class="font h" x="1100" y="497" text-anchor="middle">Ручной / cached / verified A answer</text>
+<text class="font body" x="1100" y="529" text-anchor="middle">Вернуть подтверждённый IPv4 клиенту</text>
+<path d="M810 612H830V508H850" fill="none" stroke="#60e5ce" stroke-width="3" marker-end="url(#arrT)"/>
+<text class="font small" x="824" y="594" text-anchor="end" fill="#8ff2df">cache hit</text>
+<path d="M810 857H850" fill="none" stroke="#60e5ce" stroke-width="3" marker-end="url(#arrT)"/>
+<text class="font small" x="830" y="846" text-anchor="end" fill="#8ff2df">да</text>
+
+<rect x="850" y="602" width="500" height="120" rx="16" fill="#143651" stroke="#3f9bcc" class="box"/>
+<text class="font h" x="1100" y="642" text-anchor="middle">Нет подтверждённого адреса?</text>
+<text class="font body" x="1100" y="674" text-anchor="middle">Fallback на существующий ActiveDoH / SmartDNS</text>
+<text class="font small" x="1100" y="700" text-anchor="middle">Незавершённые проверки продолжаются в фоне</text>
+<path d="M810 857H830V662H850" fill="none" stroke="#bda8ff" stroke-width="3" marker-end="url(#arrV)"/>
+<text class="font small" x="828" y="790" text-anchor="end" fill="#c8b5ff">нет / ожидание истекло</text>
+
+<!-- AAAA path -->
+<rect x="850" y="766" width="500" height="100" rx="16" fill="url(#violet)" stroke="#a891ff" class="box"/>
+<text class="font h" x="1100" y="805" text-anchor="middle">AAAA · hostname есть в source / cache / local-hosts?</text>
+<text class="font body" x="1100" y="837" text-anchor="middle">Да → локальный NOERROR / NODATA</text>
+
+<!-- Notes / bounds -->
+<rect x="78" y="926" width="720" height="48" rx="12" fill="#12334d" stroke="#387ba2"/>
+<text class="font small" x="438" y="956" text-anchor="middle">32 probe workers · до 64 доменных операций · 9 s timeout на HTTPS-кандидат</text>
+<rect x="850" y="894" width="500" height="80" rx="14" fill="#153a55" stroke="#438caf" class="box"/>
+<text class="font body" x="1100" y="926" text-anchor="middle">Если имени нет в source/cache/local-hosts —</text>
+<text class="font body" x="1100" y="951" text-anchor="middle">прежний AAAA путь ActiveDoH / SmartDNS сохраняется</text>
+
+<text class="font small" x="54" y="1040">DoH Health Monitor · Linux amd64 · v3.1.0 · Smart Hosts does not alter ActiveDoH selection or manual hosts data</text>
+</svg>
