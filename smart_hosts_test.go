@@ -705,3 +705,37 @@ func TestSmartHostsPinnedHTTPSUsesCandidateIPAndOriginalTLSHost(t *testing.T) {
 		t.Fatal("TLS server did not observe the pinned candidate request")
 	}
 }
+
+
+func TestSmartHostsManualLocalAOverrideHasPriorityOverDynamicCache(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 manual.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error {
+		t.Fatal("cached dynamic answer should not trigger a new HTTPS probe")
+		return nil
+	})
+	manager.mu.Lock()
+	manager.cache = map[string][]string{"manual.example": {"8.8.8.8"}}
+	manager.mu.Unlock()
+
+	runtime := &Runtime{
+		dnsSem:     make(chan struct{}, 1),
+		smartHosts: manager,
+	}
+	runtime.snapshot.Store(&Snapshot{
+		cfg: Config{SmartHostsEnabled: true},
+		localHosts: map[string]LocalHost{
+			"manual.example": {IPv4: []string{"192.0.2.55"}},
+		},
+	})
+	response := runtime.handleDNS(makeDNSQuery("manual.example", 1))
+	addresses, err := parseARecords(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(addresses, []string{"192.0.2.55"}) {
+		t.Fatalf("manual local-hosts A answer=%v, want manual override [192.0.2.55]", addresses)
+	}
+}

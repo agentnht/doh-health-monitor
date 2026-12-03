@@ -25,7 +25,7 @@ const (
 	smartHostsCacheFile       = "smart-hosts-cache.txt"
 	smartHostsSourceURL       = "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts"
 	smartHostsFetchTimeout    = 20 * time.Second
-	smartHostsProbeTimeout    = 9 * time.Second
+	smartHostsProbeTimeout    = activeDoHProbeTimeout
 	smartHostsWaitBudget      = 750 * time.Millisecond
 	smartHostsNegativeTTL     = time.Minute
 	smartHostsMaxSourceBytes  = 8 << 20
