@@ -1299,7 +1299,6 @@ func runWebUIPluginPreflight(dataDir string) (string, error) {
 	return logger.String(), nil
 }
 
-
 // webUIReloadSeconds is the hot-reload interval the daemon really uses for a
 // configured reload_interval_seconds (invalid values fall back to the default).
 func webUIReloadSeconds(reloadSecs int) int {

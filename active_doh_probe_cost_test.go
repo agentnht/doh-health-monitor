@@ -41,13 +41,13 @@ func probeDNSAnswer(query []byte, ips ...string) []byte {
 }
 
 type probeFixture struct {
-	mu          sync.Mutex
-	qtypes      []uint16
-	probedIPs   []string
-	upstream    *UpstreamRuntime
-	runtime     *Runtime
-	dnsError    error
-	probeStatus func(ip string) (int, error)
+	mu		sync.Mutex
+	qtypes		[]uint16
+	probedIPs	[]string
+	upstream	*UpstreamRuntime
+	runtime		*Runtime
+	dnsError		error
+	probeStatus	func(ip string) (int, error)
 }
 
 // newProbeFixture serves the given A and AAAA answers and records every DNS
@@ -87,9 +87,9 @@ func newProbeFixture(t *testing.T, v4, v6 []string) *probeFixture {
 }
 
 func (f *probeFixture) probe(plan activeDoHProbePlan) (result struct {
-	Success   bool
-	Addresses []string
-	Error     string
+	Success		bool
+	Addresses	[]string
+	Error		string
 }) {
 	job := activeDoHProbeJob{serverID: "p", upstream: f.upstream, domain: "claude.ai", check: Check{Domain: "claude.ai"}, plan: plan}
 	r := f.runtime.probeActiveDoHDomain(context.Background(), job, time.Now())
@@ -99,10 +99,10 @@ func (f *probeFixture) probe(plan activeDoHProbePlan) (result struct {
 
 func TestActiveDoHProbePlanFollowsConfiguration(t *testing.T) {
 	cases := []struct {
-		name         string
-		smart, ipv6  bool
-		wantSkipIPv6 bool
-		wantFirst    bool
+		name		string
+		smart, ipv6	bool
+		wantSkipIPv6	bool
+		wantFirst	bool
 	}{
 		{"forwarding mode keeps AAAA lookups but stops at the first verified address", false, false, false, true},
 		{"forwarding mode, IPv6 switch irrelevant", false, true, false, true},
