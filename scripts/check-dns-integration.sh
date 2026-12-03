@@ -135,9 +135,9 @@ if jq -e '.smart_hosts | type == "object"' "$status_file" >/dev/null 2>&1; then
     active_probes="$(jq -r '.smart_hosts.active_probes // 0' "$status_file")"
     last_success="$(jq -r '.smart_hosts.last_success // empty' "$status_file")"
     last_error="$(jq -r '.smart_hosts.last_error // empty' "$status_file")"
-    printf "[OK]   Smart Hosts: включён; source=%s доменов/%s IPv4-кандидатов; verified cache=%s доменов/%s IPv4\\n" "$source_domains" "$source_candidates" "$cache_domains" "$cache_ipv4"
-    printf "[INFO]   Smart Hosts probes: success=%s failure=%s active_operations=%s active_probes=%s\\n" "$probe_successes" "$probe_failures" "$active_operations" "$active_probes"
-    [[ -z "$last_success" ]] || printf "[INFO]   Smart Hosts last_success: %s\\n" "$last_success"
+    pass "Smart Hosts: включён; source=${source_domains} доменов/${source_candidates} IPv4-кандидатов; verified cache=${cache_domains} доменов/${cache_ipv4} IPv4"
+    printf '  Smart Hosts probes: success=%s failure=%s active_operations=%s active_probes=%s\n' "$probe_successes" "$probe_failures" "$active_operations" "$active_probes"
+    [[ -z "$last_success" ]] || printf '  Smart Hosts last_success: %s\n' "$last_success"
     [[ -z "$last_error" ]] || warning "Последняя ошибка Smart Hosts: $last_error"
   else
     pass "Smart Hosts: выключен (динамический source/cache не используется)"
