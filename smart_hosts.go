@@ -21,22 +21,22 @@ import (
 )
 
 const (
-	smartHostsSourceFile      = "smart-hosts-source.txt"
-	smartHostsCacheFile       = "smart-hosts-cache.txt"
-	smartHostsSourceURL       = "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts"
-	smartHostsFetchTimeout    = 20 * time.Second
-	smartHostsProbeTimeout    = activeDoHProbeTimeout
+	smartHostsSourceFile             = "smart-hosts-source.txt"
+	smartHostsCacheFile              = "smart-hosts-cache.txt"
+	smartHostsSourceURL              = "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts"
+	smartHostsFetchTimeout           = 20 * time.Second
+	smartHostsProbeTimeout           = activeDoHProbeTimeout
 	smartHostsWaitBudget             = 750 * time.Millisecond
 	smartHostsSuccessRecheckInterval = 10 * time.Minute
 	smartHostsNegativeTTL            = time.Minute
-	smartHostsMaxSourceBytes  = 8 << 20
-	smartHostsMaxCacheBytes   = 4 << 20
-	smartHostsMaxDomains      = 100000
-	smartHostsMaxIPsPerDomain = 16
-	smartHostsMaxInFlight     = 64
-	smartHostsMaxProbeWorkers = 32
-	smartHostsMaxCacheDomains = 20000
-	smartHostsAnswerTTL       = 60
+	smartHostsMaxSourceBytes         = 8 << 20
+	smartHostsMaxCacheBytes          = 4 << 20
+	smartHostsMaxDomains             = 100000
+	smartHostsMaxIPsPerDomain        = 16
+	smartHostsMaxInFlight            = 64
+	smartHostsMaxProbeWorkers        = 32
+	smartHostsMaxCacheDomains        = 20000
+	smartHostsAnswerTTL              = 60
 )
 
 type smartHostsSource struct {
