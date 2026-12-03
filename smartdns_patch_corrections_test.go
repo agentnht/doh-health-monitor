@@ -11,7 +11,7 @@ import (
 	"lucx-doh-health-monitor/internal/activedoh"
 )
 
-func TestSmartDNSPrimeCrossProbesDisjointLastCycleResults(t *testing.T) {
+func TestSmartDNSPrimeUsesEndpointIPWithoutCrossProbingCheckDomains(t *testing.T) {
 	runtime, snapshot := sdFixture("primary")
 	snapshot.cfg.SmartDNSEnabled = false
 	var calls atomic.Int32
@@ -31,11 +31,11 @@ func TestSmartDNSPrimeCrossProbesDisjointLastCycleResults(t *testing.T) {
 	enabled.cfg.SmartDNSEnabled = true
 	runtime.snapshot.Store(&enabled)
 	runtime.primeSmartDNSFromLastCycle(&enabled)
-	if rcode, ip := sdAnswer(runtime, &enabled); rcode != 0 || (ip != "142.250.1.1" && ip != "142.250.2.2") {
+	if rcode, ip := sdAnswer(runtime, &enabled); rcode != 0 || ip != sdEndpointIPv4 {
 		t.Fatalf("primed address after cross-probe: rcode=%d ip=%s", rcode, ip)
 	}
-	if calls.Load() == 0 {
-		t.Fatal("runtime enable must cross-probe the disjoint required-domain answers before priming")
+	if calls.Load() != 0 {
+		t.Fatalf("priming must not cross-probe health-check website IPs; calls=%d", calls.Load())
 	}
 }
 
