@@ -300,7 +300,6 @@ func TestSmartHostsConfigDefaultsOffWhenFieldIsMissingAndWebUIEditRoundTrips(t *
 	}
 }
 
-
 func TestNextSmartHostsRefreshUsesFixedUTCPlusThreeBoundaries(t *testing.T) {
 	location := time.FixedZone("UTC+03:00", 3*60*60)
 	cases := []struct {
