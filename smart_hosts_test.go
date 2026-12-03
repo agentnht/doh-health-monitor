@@ -2,8 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -627,5 +633,76 @@ func TestSmartHostsStatusReportsCountsAndOmitsClientNamesAndPaths(t *testing.T) 
 	}
 	if strings.Contains(string(encoded), "private-client-name.example") || strings.Contains(string(encoded), manager.dataDir) {
 		t.Fatalf("Smart Hosts status leaked client names or local paths: %s", encoded)
+	}
+}
+
+
+func TestSmartHostsPinnedHTTPSUsesCandidateIPAndOriginalTLSHost(t *testing.T) {
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(now.UnixNano()),
+		DNSNames:              []string{"resolver.example"},
+		NotBefore:             now.Add(-time.Minute),
+		NotAfter:              now.Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, publicKey, privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(certificate)
+	serverCertificate := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: privateKey}
+	observed := make(chan [2]string, 1)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		observed <- [2]string{r.Host, r.TLS.ServerName}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{serverCertificate}}
+	server.StartTLS()
+	defer server.Close()
+
+	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := newPinnedHTTPClient("127.0.0.1", "resolver.example", 2*time.Second)
+	defer client.CloseIdleConnections()
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok || transport.TLSClientConfig == nil {
+		t.Fatal("pinned HTTPS client did not expose its TLS transport")
+	}
+	transport.TLSClientConfig.RootCAs = roots
+
+	request, err := http.NewRequest(http.MethodGet, "https://must-not-resolve.invalid:"+port+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Host = "resolver.example"
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("pinned request failed instead of connecting to candidate IP: %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("HTTPS response status=%d, want %d", response.StatusCode, http.StatusNoContent)
+	}
+	select {
+	case got := <-observed:
+		if got[0] != "resolver.example" || got[1] != "resolver.example" {
+			t.Fatalf("HTTP Host/SNI=%q/%q, want resolver.example/resolver.example", got[0], got[1])
+		}
+	case <-time.After(time.Second):
+		t.Fatal("TLS server did not observe the pinned candidate request")
 	}
 }
