@@ -144,7 +144,6 @@ func smartHostsSafeRefreshError(err error) string {
 	}
 }
 
-
 var (
 	smartHostsExcludedIPOnce sync.Once
 	smartHostsExcludedIPNets []*net.IPNet
