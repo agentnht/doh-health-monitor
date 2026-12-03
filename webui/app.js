@@ -267,10 +267,20 @@
 
   function renderConfig(config) {
     configState = config;
+    $("config-smart-hosts").replaceChildren();
     $("config-general").replaceChildren();
     $("config-health").replaceChildren();
     $("config-cache").replaceChildren();
     $("config-gemini").replaceChildren();
+
+    const smartHostsSettings = $("config-smart-hosts");
+    addConfigField(smartHostsSettings, "Включить Smart Hosts", "smart_hosts_enabled", config.smart_hosts_enabled, "checkbox");
+    const smartHostsToggle = smartHostsSettings.querySelector('input[data-path="smart_hosts_enabled"]');
+    const sourceURLInput = $("smart-hosts-source-url");
+    sourceURLInput.value = config.smart_hosts_source_url || "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts";
+    const syncSourceURLControl = () => { sourceURLInput.disabled = !smartHostsToggle.checked; };
+    smartHostsToggle.addEventListener("change", syncSourceURLControl);
+    syncSourceURLControl();
 
     const general = $("config-general");
     addConfigField(general, "DNS UDP listener", "dns_listen_udp", config.dns_listen_udp);
@@ -281,13 +291,6 @@
     addConfigField(general, "DoH timeout (сек.)", "doh_timeout_seconds", config.doh_timeout_seconds, "number");
     addConfigField(general, "DNS max concurrent", "dns_max_concurrent", config.dns_max_concurrent, "number");
     addConfigField(general, "SmartDNS: отвечать глобальным IP выбранного сервера", "smartdns_enabled", config.smartdns_enabled, "checkbox");
-    addConfigField(general, "Smart Hosts: динамический список проверенных IPv4", "smart_hosts_enabled", config.smart_hosts_enabled, "checkbox");
-    const smartHostsToggle = general.querySelector('input[data-path="smart_hosts_enabled"]');
-    const sourceURLInput = $("smart-hosts-source-url");
-    sourceURLInput.value = config.smart_hosts_source_url || "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts";
-    const syncSourceURLControl = () => { sourceURLInput.disabled = !smartHostsToggle.checked; };
-    smartHostsToggle.addEventListener("change", syncSourceURLControl);
-    syncSourceURLControl();
     addConfigField(general, "IPv6: отвечать на AAAA (SmartDNS)", "ipv6_enabled", config.ipv6_enabled, "checkbox");
 
     const health = $("config-health");
