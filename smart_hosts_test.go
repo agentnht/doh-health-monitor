@@ -339,7 +339,7 @@ func TestNextSmartHostsRefreshUsesFixedUTCPlusThreeBoundaries(t *testing.T) {
 }
 
 func TestSmartHostsRefresh304AndIdenticalSourcePreserveVerifiedCache(t *testing.T) {
-	rawSource := []byte("8.8.8.8 example.com\\n")
+	rawSource := []byte("8.8.8.8 example.com\n")
 	source, err := parseSmartHostsSource(rawSource)
 	if err != nil {
 		t.Fatal(err)
@@ -368,7 +368,7 @@ func TestSmartHostsRefresh304AndIdenticalSourcePreserveVerifiedCache(t *testing.
 			return
 		}
 		w.Header().Set("ETag", `"v2"`)
-		_, _ = w.Write([]byte("# formatting-only change\\n8.8.8.8 example.com\\n"))
+		_, _ = w.Write([]byte("# formatting-only change\n8.8.8.8 example.com\n"))
 	}))
 	defer server.Close()
 	manager.sourceURL = server.URL
@@ -403,7 +403,7 @@ func TestSmartHostsRefresh304AndIdenticalSourcePreserveVerifiedCache(t *testing.
 }
 
 func TestSmartHostsRefreshFailureRetainsSourceAndVerifiedCache(t *testing.T) {
-	rawSource := []byte("8.8.8.8 example.com\\n")
+	rawSource := []byte("8.8.8.8 example.com\n")
 	source, err := parseSmartHostsSource(rawSource)
 	if err != nil {
 		t.Fatal(err)
@@ -445,7 +445,7 @@ func TestSmartHostsRefreshFailureRetainsSourceAndVerifiedCache(t *testing.T) {
 
 func TestSmartHostsStartRestoresPersistedSourceAndCacheBeforeRefreshFailure(t *testing.T) {
 	dataDir := t.TempDir()
-	rawSource := []byte("8.8.8.8 restored.example\\n")
+	rawSource := []byte("8.8.8.8 restored.example\n")
 	source, err := parseSmartHostsSource(rawSource)
 	if err != nil {
 		t.Fatal(err)
@@ -492,8 +492,8 @@ func TestSmartHostsStartRestoresPersistedSourceAndCacheBeforeRefreshFailure(t *t
 
 func TestSmartHostsSourceUpdateRollsBackWhenCacheResetFails(t *testing.T) {
 	dataDir := t.TempDir()
-	oldRaw := []byte("8.8.8.8 old.example\\n")
-	newRaw := []byte("1.1.1.1 new.example\\n")
+	oldRaw := []byte("8.8.8.8 old.example\n")
+	newRaw := []byte("1.1.1.1 new.example\n")
 	oldSource, err := parseSmartHostsSource(oldRaw)
 	if err != nil {
 		t.Fatal(err)
@@ -538,7 +538,7 @@ func TestSmartHostsProbeSemaphoreBoundsConcurrentDomains(t *testing.T) {
 		hosts = append(hosts, host)
 		sourceText.WriteString("8.8.8.8 ")
 		sourceText.WriteString(host)
-		sourceText.WriteByte('\\n')
+		sourceText.WriteByte('\n')
 	}
 	source, err := parseSmartHostsSource([]byte(sourceText.String()))
 	if err != nil {
@@ -599,7 +599,7 @@ func TestSmartHostsProbeSemaphoreBoundsConcurrentDomains(t *testing.T) {
 }
 
 func TestSmartHostsStatusReportsCountsAndOmitsClientNamesAndPaths(t *testing.T) {
-	source, err := parseSmartHostsSource([]byte("8.8.8.8 private-client-name.example\\n"))
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 private-client-name.example\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
