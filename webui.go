@@ -277,7 +277,7 @@ func fetchWebUIStatus(ctx context.Context, statusURL, dataDir string) (webUIStat
 	}
 	out := webUIStatus{
 		ID: raw.ID, Version: raw.Version, StartedAt: raw.StartedAt, UpdatedAt: raw.UpdatedAt,
-		DNSUDP: raw.DNSUDP, DNSTCP: raw.DNSTCP, DNSMode: raw.DNSMode, HTTP: raw.HTTP, Cache: raw.Cache, ActiveDoH: raw.ActiveDoH, SmartDNS: raw.SmartDNS,
+		DNSUDP: raw.DNSUDP, DNSTCP: raw.DNSTCP, DNSMode: raw.DNSMode, HTTP: raw.HTTP, Cache: raw.Cache, ActiveDoH: raw.ActiveDoH, SmartDNS: raw.SmartDNS, SmartHosts: raw.SmartHosts,
 		Groups: map[string]webUIGroupStatus{}, GeminiAPI: raw.GeminiAPI,
 		Queries: raw.Queries, CacheHits: raw.CacheHits,
 

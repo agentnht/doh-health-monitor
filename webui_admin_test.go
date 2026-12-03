@@ -163,6 +163,17 @@ func TestWebUIConfigPersistsAndValidatesSmartHostsSourceURL(t *testing.T) {
 	if badSave.Code != http.StatusBadRequest {
 		t.Fatalf("non-HTTPS source URL status=%d body=%s", badSave.Code, badSave.Body.String())
 	}
+	view.SmartHostsSourceURL = "https://example.net/disabled-change.hosts"
+	disabled := false
+	view.SmartHostsEnabled = &disabled
+	body, err = json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockedSave := newAuthenticatedWebUIRequest(t, handler, http.MethodPost, "/api/v1/config", body)
+	if lockedSave.Code != http.StatusBadRequest {
+		t.Fatalf("source URL change while Smart Hosts is disabled status=%d body=%s", lockedSave.Code, lockedSave.Body.String())
+	}
 }
 
 func TestWebUISmartHostsCacheAPIIsAuthenticatedReadOnlyAndBounded(t *testing.T) {
