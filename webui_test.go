@@ -54,6 +54,10 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 		t.Fatalf("dashboard should have exactly two columns, got %d", got)
 	}
 	for _, want := range []string{
+		`class="dashboard-primary-card"`,
+		`id="active-doh"`,
+		`id="smartdns"`,
+		`id="smart-hosts"`,
 		`class="dashboard-column dashboard-overview"`,
 		`class="dashboard-column dashboard-upstreams"`,
 		`class="metric-list"`,
@@ -71,22 +75,26 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 	if strings.Index(page, `id="dns-udp"`) > strings.Index(page, `id="dns-tcp"`) {
 		t.Fatal("TCP listener must appear below UDP listener")
 	}
-	if !(strings.Index(page, `<h2>DNS listeners</h2>`) < strings.Index(page, `<h2>Запросы и ресурсы</h2>`) &&
+	if !(strings.Index(page, `<h2 class="heading-with-help"><span>Активный DoH endpoint</span>`) < strings.Index(page, `<h2 class="heading-with-help"><span>SmartDNS · глобальный адрес</span>`) &&
+		strings.Index(page, `<h2 class="heading-with-help"><span>SmartDNS · глобальный адрес</span>`) < strings.Index(page, `<h2>DNS listeners</h2>`) &&
+		strings.Index(page, `<h2>DNS listeners</h2>`) < strings.Index(page, `<h2>Запросы и ресурсы</h2>`) &&
 		strings.Index(page, `<h2>Запросы и ресурсы</h2>`) < strings.Index(page, `<h2 class="heading-with-help"><span>Upstream-группы</span>`)) {
-		t.Fatal("dashboard sections must be ordered: DNS listeners, resources, upstream groups")
+		t.Fatal("dashboard order must put active DoH and SmartDNS first, then listeners, resources and upstream groups")
 	}
 
-	if got := strings.Count(page, `aria-expanded="false"`); got != 6 {
-		t.Fatalf("all six section buttons must start collapsed, got %d collapsed buttons", got)
+	if got := strings.Count(page, `aria-expanded="false"`); got != 7 {
+		t.Fatalf("all seven section buttons must start collapsed, got %d collapsed buttons", got)
 	}
-	if got := strings.Count(page, `<section class="panel tab-page`); got != 6 {
+	if got := strings.Count(page, `<section class="panel tab-page`); got != 7 {
 		t.Fatalf("all section panels must start hidden; got %d", got)
 	}
-	if strings.Count(page, `class="tab-button"`) != 6 {
-		t.Fatal("expected six independent collapsible section buttons")
+	if strings.Count(page, `class="tab-button"`) != 7 {
+		t.Fatal("expected seven independent collapsible section buttons")
 	}
 	for _, want := range []string{
 		`data-page="hosts"`,
+		`data-page="smart-hosts-cache"`,
+		`data-page-panel="smart-hosts-cache"`,
 		`data-page-panel="hosts"`,
 		`id="hosts-rows"`,
 		`id="hosts-save"`,
