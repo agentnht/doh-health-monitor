@@ -706,7 +706,6 @@ func TestSmartHostsPinnedHTTPSUsesCandidateIPAndOriginalTLSHost(t *testing.T) {
 	}
 }
 
-
 func TestSmartHostsManualLocalAOverrideHasPriorityOverDynamicCache(t *testing.T) {
 	source, err := parseSmartHostsSource([]byte("8.8.8.8 manual.example\n"))
 	if err != nil {
