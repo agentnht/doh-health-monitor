@@ -160,7 +160,12 @@ func TestServeUDPAndReloadLoopKeepLiveListener(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(data) != 0 {
+		if file == smartHostsCacheFile {
+			expectedEmptyCache := serializeSmartHostsCache(map[string][]string{})
+			if string(data) != string(expectedEmptyCache) {
+				t.Fatalf("%s was not cleared after source change: %q", file, data)
+			}
+		} else if len(data) != 0 {
 			t.Fatalf("%s was not cleared after source change: %q", file, data)
 		}
 	}
