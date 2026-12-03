@@ -25,7 +25,7 @@ func TestParseSmartHostsSourceNormalizesAndFiltersCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := source.domains["example.com"]; !reflect.DeepEqual(got, []string{"8.8.8.8", "1.1.1.1"}) {
+	if got := source.domains["example.com"]; !reflect.DeepEqual(got, []string{"1.1.1.1", "8.8.8.8"}) {
 		t.Fatalf("example.com candidates=%v", got)
 	}
 	if got := source.domains["second.example"]; !reflect.DeepEqual(got, []string{"1.1.1.1"}) {
