@@ -10,61 +10,7 @@ import (
 	"time"
 )
 
-func TestSmartDNSDoesNotSelectServerWithoutCommonRequiredAddress(t *testing.T) {
-	runtime, snapshot := sdFixture("primary", "second")
-	var verified atomic.Int32
-	runtime.activeDoHIPVerifier = func(context.Context, Check, string, string) (time.Duration, error) {
-		verified.Add(1)
-		return 0, errors.New("address does not serve this domain")
-	}
-	var mu sync.Mutex
-	plans := map[string]sdPlan{
-		"primary": {dur: 20 * time.Millisecond, perDomain: map[string][]string{
-			"gemini.google.com": {"142.250.1.1"}, "notebook.google.com": {"142.250.2.2"}, "claude.ai": {"142.250.1.1"}}},
-		"second": sdGreen("142.250.3.3"),
-	}
-	plans["second"] = sdPlan{dur: 80 * time.Millisecond, perDomain: plans["second"].perDomain}
-	probe := sdProbe(plans, &mu)
-	for cycle := 1; cycle <= 3; cycle++ {
-		runtime.runActiveDoHSelectionWithProbe(context.Background(), probe)
-		selection, ok := runtime.activeDoHSelector.Current(time.Now())
-		rcode, ip := sdAnswer(runtime, snapshot)
-		if !ok || selection.Candidate.ServerID != "second" || rcode != 0 || ip != "142.250.3.3" {
-			t.Fatalf("cycle %d: selected=%q present=%v rcode=%d ip=%s, want server second with its common address",
-				cycle, selection.Candidate.ServerID, ok, rcode, ip)
-		}
-	}
-	if verified.Load() == 0 {
-		t.Fatal("cross-probe must have tried the missing (domain, address) pairs of the disjoint server")
-	}
-}
-
-func TestSmartDNSCrossProbeCreatesCommonAddressForDisjointAnswers(t *testing.T) {
-	runtime, snapshot := sdFixture("primary")
-	var calls atomic.Int32
-	var seenMu sync.Mutex
-	seen := map[string]bool{}
-	runtime.activeDoHIPVerifier = func(_ context.Context, _ Check, domain, ip string) (time.Duration, error) {
-		calls.Add(1)
-		seenMu.Lock()
-		seen[domain+"|"+ip] = true
-		seenMu.Unlock()
-		return 15 * time.Millisecond, nil // the edge serves both domains on both addresses
-	}
-	var mu sync.Mutex
-	plans := map[string]sdPlan{"primary": {dur: 40 * time.Millisecond, perDomain: map[string][]string{
-		"gemini.google.com": {"142.250.1.1"}, "notebook.google.com": {"142.250.2.2"}, "claude.ai": {"142.250.1.1"}}}}
-	runtime.runActiveDoHSelectionWithProbe(context.Background(), sdProbe(plans, &mu))
-	rcode, ip := sdAnswer(runtime, snapshot)
-	if rcode != 0 || (ip != "142.250.1.1" && ip != "142.250.2.2") {
-		t.Fatalf("rcode=%d ip=%s, want one of the cross-verified addresses", rcode, ip)
-	}
-	if calls.Load() != 2 || !seen["notebook.google.com|142.250.1.1"] || !seen["gemini.google.com|142.250.2.2"] {
-		t.Fatalf("cross-probe must verify exactly the two missing pairs, calls=%d seen=%v", calls.Load(), seen)
-	}
-}
-
-func TestSmartDNSCrossProbeIsSkippedWhenNotNeeded(t *testing.T) {
+func TestSmartDNSSelectionDoesNotCrossProbeWebsiteAddresses(t *testing.T) {
 	var calls atomic.Int32
 	verifier := func(context.Context, Check, string, string) (time.Duration, error) {
 		calls.Add(1)
@@ -84,7 +30,7 @@ func TestSmartDNSCrossProbeIsSkippedWhenNotNeeded(t *testing.T) {
 		"gemini.google.com": {"142.250.1.1"}, "notebook.google.com": {"142.250.2.2"}, "claude.ai": {"142.250.1.1"}}}}
 	runtime2.runActiveDoHSelectionWithProbe(context.Background(), sdProbe(plans2, &mu))
 	if _, ok := runtime2.activeDoHSelector.Current(time.Now()); !ok {
-		t.Fatal("outside SmartDNS the endpoint must still be selected: the common-address gate is SmartDNS-only")
+		t.Fatal("outside SmartDNS the endpoint must still be selected from its health checks")
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("cross-probe ran %d times when it was not needed", calls.Load())
