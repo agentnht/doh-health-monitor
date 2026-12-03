@@ -1,6 +1,6 @@
 # DoH DNS Proxy & Health Monitor для LucX-UI
 
-**Версия:** 3.1.0  
+**Версия:** 3.1.1  
 **Платформа:** Linux x86-64 (`amd64`), статический Go-бинарник  
 **Тип:** LucX-UI sidecar, `apiVersion: 1`  
 **Режим Gemini API:** необязательный, управляется параметром `gemini_api.enabled`
@@ -176,13 +176,13 @@ $LUCX_PLUGIN_DATA/gemini_api_key
 
 Для официального релиза публикуются ZIP, файл SHA-256 и GitHub artifact attestation (Sigstore). Проверяйте **оба** свойства: checksum подтверждает целостность скачанного файла, attestation — репозиторий и workflow, которые его собрали.
 
-**Тестовая сборка 3.1.0 для PR #42** распространяется отдельно как GitHub Actions artifact `doh-health-monitor-v3.1.0-test`. Скачайте artifact из последнего успешного CI run PR #42 и распакуйте его: внутри находятся `doh-health-monitor-v3.1.0-test.zip` и файл SHA-256. Перед установкой выполните `sha256sum -c doh-health-monitor-v3.1.0-test.zip.sha256`. Это тестовый CI-пакет без release attestation; он не является официальным релизом GitHub Releases.
+Официальный релиз `v3.1.1` публикуется в [GitHub Releases](https://github.com/agentnht/doh-health-monitor/releases/tag/v3.1.1): скачайте `doh-health-monitor-v3.1.1.zip` и соответствующий `.sha256`. Для установки используйте именно вложенный ZIP плагина из релиза, а не внешний ZIP-архив Actions.
 
-Для релиза `v3.1.0` после скачивания обоих файлов выполните:
+Проверка контрольной суммы и происхождения пакета:
 
 ```bash
-sha256sum -c doh-health-monitor-v3.1.0.zip.sha256
-gh attestation verify doh-health-monitor-v3.1.0.zip \
+sha256sum -c doh-health-monitor-v3.1.1.zip.sha256
+gh attestation verify doh-health-monitor-v3.1.1.zip \
   --repo agentnht/doh-health-monitor \
   --signer-workflow agentnht/doh-health-monitor/.github/workflows/release.yml
 ```
@@ -193,13 +193,13 @@ gh attestation verify doh-health-monitor-v3.1.0.zip \
 
 ## 4. Установка в LucX-UI
 
-### Обновление с v3.0.0 на v3.1.0
+### Обновление с v3.0.0 на v3.1.1
 
-Обновление с 3.0.0 на 3.1.0 поддерживает **установку поверх существующих данных**. Чистая установка не нужна: поле `smart_hosts_enabled` новое, но необязательное; если его нет в старом `config.json`, оно получает значение `false`. Настройки DNS, DoH-списки и пользовательские hosts-записи сохраняются.
+Обновление с 3.0.0 на 3.1.1 поддерживает **установку поверх существующих данных**. Чистая установка не нужна: поле `smart_hosts_enabled` новое, но необязательное; если его нет в старом `config.json`, оно получает значение `false`. Настройки DNS, DoH-списки и пользовательские hosts-записи сохраняются.
 
 1. До обновления сделайте резервную копию каталога данных плагина. Как минимум сохраните `config.json`, `doh-servers.txt`, `tst-domen.txt` и `local-hosts.txt`; отдельно сохраните `gemini_api_key`, если он используется.
-2. Остановите плагин через LucX-UI, установите тестовый ZIP 3.1.0 из GitHub Actions artifact и запустите плагин снова.
-3. Проверьте журнал: версия должна быть `3.1.0`, а старые listener-ы и настройки — загружаться без миграции. Если `smart_hosts_enabled` отсутствует, динамическая функция остаётся выключенной.
+2. Остановите плагин через LucX-UI, установите официальный ZIP `doh-health-monitor-v3.1.1.zip` из GitHub Releases и запустите плагин снова.
+3. Проверьте журнал: версия должна быть `3.1.1`, а старые listener-ы и настройки — загружаться без миграции. Если `smart_hosts_enabled` отсутствует, динамическая функция остаётся выключенной.
 4. Сначала проверьте штатную работу DNS с выключенным Smart Hosts. Затем включите **Smart Hosts: динамический список проверенных IPv4** в Web UI и сохраните конфигурацию. Hot reload включит функцию без перезапуска listener-ов; будет запущена немедленная загрузка источника.
 5. Убедитесь, что ручные записи `local-hosts.txt` остались на месте. Не копируйте source/cache Smart Hosts в этот файл и не редактируйте автоматически созданные файлы.
 
@@ -207,16 +207,16 @@ gh attestation verify doh-health-monitor-v3.1.0.zip \
 
 Для обновлений с версий **старше 3.0.0** остаются в силе правила clean install и несовместимых форматов из раздела 10.
 
-### Первичная установка и установка тестовой сборки
+### Первичная установка
 
-1. Для тестирования версии 3.1.0 скачайте artifact `doh-health-monitor-v3.1.0-test` из последнего CI run PR #42 (GitHub → Actions → CI); после распаковки artifact проверьте SHA-256 и устанавливайте вложенный `doh-health-monitor-v3.1.0-test.zip`. Официальный релизный ZIP будет доступен на GitHub Releases после публикации тега `v3.1.0`.
+1. Скачайте официальный `doh-health-monitor-v3.1.1.zip` со страницы [GitHub Releases v3.1.1](https://github.com/agentnht/doh-health-monitor/releases/tag/v3.1.1), проверьте SHA-256 и attestation по инструкции выше.
 2. В LucX-UI откройте менеджер плагинов и установите ZIP.
 3. Запустите плагин из панели.
 4. При первом запуске плагин создаст чистый `config.json`, а при отсутствии источников — `doh-servers.txt`, `tst-domen.txt` и `local-hosts.txt` из встроенных defaults. Автоматического переноса старых настроек и преобразования старых форматов нет. Файл DoH должен быть в формате `id;https-url`; URL-only список не поддерживается.
 5. Посмотрите журнал плагина. Нормальный старт содержит строки примерно такого вида:
 
 ```text
-level=INFO START id=doh-health-monitor version=3.1.0 arch=amd64 data=...
+level=INFO START id=doh-health-monitor version=3.1.1 arch=amd64 data=...
 level=INFO CONFIG loaded ... gemini_api=false
 level=INFO EVENT_SOCKET listening ...
 level=INFO READY DNS=127.0.0.1:5355/127.0.0.1:5355 HTTP=127.0.0.1:18765
@@ -251,7 +251,7 @@ dhm
 Не запускайте management script непосредственно через `curl | bash` или process substitution: такой путь не позволяет проверить целостность исполняемого файла до запуска. Для установки/обновления скачивайте опубликованный release ZIP и checksum, проверяйте архив и только затем устанавливайте его через штатный менеджер LucX-UI:
 
 ```bash
-version=3.1.0
+version=3.1.1
 asset="doh-health-monitor-v${version}.zip"
 base="https://github.com/agentnht/doh-health-monitor/releases/download/v${version}"
 curl -fSLO "$base/$asset"
@@ -366,7 +366,7 @@ Web UI по-прежнему запускается отдельно из SSH-м
 
 ### 5.1 `config.json`
 
-Это генерируемый рабочий файл. Плагин обновляет из текстовых источников `upstreams`, `groups[].upstreams`, `groups[].checks` и `local_hosts` (из `local-hosts.txt`); остальные настройки — DNS listeners, Bootstrap DNS, резервные IP, тайминги, пороги, кэш и Gemini API — сохраняются. Схема строгая: неизвестные и удалённые поля старого `config.json` не переносятся и приводят к ошибке чтения. Исключение для обновления 3.0.0 → 3.1.0: новое поле `smart_hosts_enabled` необязательно и по умолчанию равно `false`, поэтому конфигурацию можно сохранить без чистой установки. Для несовместимых конфигураций версий старше 3.0.0 используйте clean install по инструкции в разделе 10.
+Это генерируемый рабочий файл. Плагин обновляет из текстовых источников `upstreams`, `groups[].upstreams`, `groups[].checks` и `local_hosts` (из `local-hosts.txt`); остальные настройки — DNS listeners, Bootstrap DNS, резервные IP, тайминги, пороги, кэш и Gemini API — сохраняются. Схема строгая: неизвестные и удалённые поля старого `config.json` не переносятся и приводят к ошибке чтения. Исключение для обновления 3.0.0 → 3.1.1: новое поле `smart_hosts_enabled` необязательно и по умолчанию равно `false`, поэтому конфигурацию можно сохранить без чистой установки. Для несовместимых конфигураций версий старше 3.0.0 используйте clean install по инструкции в разделе 10.
 
 Образец `examples/config.example.json` доступен в GitHub-репозитории, но не входит в ZIP. При первом старте плагин создаёт реальный `config.json` из встроенного шаблона. Обычно достаточно редактировать созданный файл.
 
@@ -454,6 +454,10 @@ Web UI создаёт `local-hosts.txt.bak` с правами `0600` перед 
 #### Обновление источника
 
 При включении плагин немедленно загружает список по HTTPS, затем обновляет его по трёхчасовым границам UTC+3: 00:00, 03:00, 06:00 и далее. Поддерживается ETag / HTTP 304. Если источник недоступен, повреждён или превышает допустимый размер, последняя валидная сохранённая база и её кэш остаются рабочими. При изменении нормализованного списка очищается только автоматический verified cache; ручной `local-hosts.txt` не меняется.
+
+#### Периодическая перепроверка verified cache
+
+Независимо от обновления исходного списка каждый сохранённый адрес в `smart-hosts-cache.txt` повторно проверяется раз в час — в `HH:05 UTC`, начиная с `00:05 UTC`. Для каждой пары hostname/IP выполняется отдельная HTTPS-проверка с подключением, закреплённым за этим IPv4 и с исходными TLS SNI / HTTP Host. Адреса, переставшие проходить проверку, удаляются из кэша в памяти и на диске; все успешно перепроверенные адреса сохраняются. Это не очистка всего кэша по таймеру: актуальные записи не сбрасываются, а проверяются заново. При отменённой или неполной проверке предыдущий кэш сохраняется.
 
 Парсер объединяет повторяющиеся имена, нормализует регистр и завершающие точки и отбрасывает непубличные IPv4. IPv6 из удалённого источника не используется.
 
@@ -876,7 +880,7 @@ go test -race ./...
 go vet ./...
 ```
 
-**Автоматические проверки версии 3.1.0:**
+**Автоматические проверки версии 3.1.1:**
 - GitHub Actions CI: module tidy, shell/JavaScript syntax, management helper tests, DNS checker tests, `go vet ./...`, `go test -coverprofile=coverage.out ./...`, критический coverage gate (>60%), `go test -race ./...`, `staticcheck`, `govulncheck` и Linux amd64 package build.
 - Go sidecar не содержит встроенного panel mutation adapter или Xray planner; DNS-процессом управляет LucX-UI Plugin Manager. Root SSH-скрипт отдельно обращается к штатному Panel API, получая короткоживущий admin Bearer token через локальный CLI панели; токен удаляется или ротируется после операции. SQLite dependency в Go sidecar отсутствует.
 - Регрессионные тесты охватывают анонимный доступ к Web UI, одноразовый bootstrap token, listener validation, Gemini key path, DoH URL redaction, resolver SERVFAIL/cooldown, ActiveDoH hard-failure failover, EDNS-aware UDP truncation, DNS error packet shape, OIDC URL validation, reload interval, pending restart semantics, status redaction, bootstrap public-IP filtering, symlinked configuration sources, PID/lock lifecycle, stale PID recovery и HTTP health probe.

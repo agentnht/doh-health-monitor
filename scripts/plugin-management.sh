@@ -270,7 +270,7 @@ run_check() {
   elif [[ -n "$MANAGEMENT_SCRIPT_DIR" && -r "$MANAGEMENT_SCRIPT_DIR/check-dns-integration.sh" ]]; then
     checker_file="$MANAGEMENT_SCRIPT_DIR/check-dns-integration.sh"
   else
-    fail "В установленном ZIP отсутствует scripts/check-dns-integration.sh. Переустановите архив плагина 3.1.0."
+    fail "В установленном ZIP отсутствует scripts/check-dns-integration.sh. Переустановите архив плагина 3.1.1."
     return 1
   fi
 
@@ -944,7 +944,7 @@ run_web_ui() {
 }
 
 show_menu() {
-  printf '\nDoH Health Monitor 3.1.0 — управление\n'
+  printf '\nDoH Health Monitor 3.1.1 — управление\n'
   printf '%s\n' '  1) Проверить plugin и утверждённый Xray Geosite DNS path (read-only)'
   printf '%s\n' '  2) Web UI через SSH-туннель (SmartDNS / Smart Hosts / настройки)'
   printf '%s\n' '  3) Управление через LucX-UI API и автозапуск'
