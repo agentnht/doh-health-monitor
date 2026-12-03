@@ -61,6 +61,7 @@ type smartHostsOperation struct {
 type smartHostsManager struct {
 	mu               sync.RWMutex
 	dataDir          string
+	sourceURL        string
 	enabled          bool
 	generation       uint64
 	sourceGeneration uint64
@@ -81,6 +82,69 @@ type smartHostsManager struct {
 	probeFailures    uint64
 }
 
+// SmartHostsStatus exposes operational counters without disclosing local paths,
+// client query names, source URLs, or raw transport errors.
+type SmartHostsStatus struct {
+	Enabled              bool      `json:"enabled"`
+	LastSuccess          time.Time `json:"last_success,omitempty"`
+	LastAttempt          time.Time `json:"last_attempt,omitempty"`
+	LastError            string    `json:"last_error,omitempty"`
+	SourceSHA256         string    `json:"source_sha256,omitempty"`
+	SourceDomains        int       `json:"source_domains"`
+	SourceIPv4Candidates int       `json:"source_ipv4_candidates"`
+	CacheDomains         int       `json:"cache_domains"`
+	CacheIPv4            int       `json:"cache_ipv4"`
+	ProbeSuccesses       uint64    `json:"probe_successes"`
+	ProbeFailures        uint64    `json:"probe_failures"`
+	ActiveOperations     int       `json:"active_operations"`
+	ActiveProbes         int       `json:"active_probes"`
+}
+
+func (m *smartHostsManager) status() SmartHostsStatus {
+	if m == nil {
+		return SmartHostsStatus{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return SmartHostsStatus{
+		Enabled:              m.enabled,
+		LastSuccess:          m.lastSuccess,
+		LastAttempt:          m.lastAttempt,
+		LastError:            m.lastError,
+		SourceSHA256:         m.source.hash,
+		SourceDomains:        len(m.source.domains),
+		SourceIPv4Candidates: smartHostsCandidateCount(m.source),
+		CacheDomains:         len(m.cache),
+		CacheIPv4:            smartHostsCacheAddressCount(m.cache),
+		ProbeSuccesses:       m.probeSuccesses,
+		ProbeFailures:        m.probeFailures,
+		ActiveOperations:     len(m.operations),
+		ActiveProbes:         len(m.probeSem),
+	}
+}
+
+func smartHostsSafeRefreshError(err error) string {
+	if err == nil {
+		return ""
+	}
+	message := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), strings.Contains(message, "timeout"):
+		return "source request timed out"
+	case strings.Contains(message, "http "):
+		return "source returned an unsuccessful HTTP status"
+	case strings.Contains(message, "exceeds"):
+		return "source exceeds configured size limits"
+	case strings.Contains(message, "invalid"), strings.Contains(message, "hostname"), strings.Contains(message, "no valid"):
+		return "source validation failed"
+	case strings.Contains(message, "read source"):
+		return "source response could not be read"
+	default:
+		return "source request failed"
+	}
+}
+
+
 var (
 	smartHostsExcludedIPOnce sync.Once
 	smartHostsExcludedIPNets []*net.IPNet
@@ -89,6 +153,7 @@ var (
 func newSmartHostsManager(dataDir string) *smartHostsManager {
 	return &smartHostsManager{
 		dataDir:     dataDir,
+		sourceURL:   smartHostsSourceURL,
 		source:      smartHostsSource{domains: map[string][]string{}},
 		cache:       map[string][]string{},
 		operations:  map[string]*smartHostsOperation{},
@@ -216,15 +281,17 @@ func nextSmartHostsRefresh(now time.Time) time.Time {
 }
 
 func (m *smartHostsManager) refresh(ctx context.Context, generation uint64) {
-	m.mu.RLock()
+	m.mu.Lock()
 	if !m.enabled || m.generation != generation {
-		m.mu.RUnlock()
+		m.mu.Unlock()
 		return
 	}
+	m.lastAttempt = time.Now().UTC()
 	etag := m.etag
-	m.mu.RUnlock()
+	sourceURL := m.sourceURL
+	m.mu.Unlock()
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, smartHostsSourceURL, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceURL, nil)
 	if err != nil {
 		m.recordRefreshFailure(generation, err)
 		return
@@ -279,13 +346,13 @@ func (m *smartHostsManager) refresh(ctx context.Context, generation uint64) {
 }
 
 func (m *smartHostsManager) recordRefreshFailure(generation uint64, err error) {
+	safeError := smartHostsSafeRefreshError(err)
 	m.mu.Lock()
 	if m.enabled && m.generation == generation {
-		m.lastAttempt = time.Now().UTC()
-		m.lastError = err.Error()
+		m.lastError = safeError
 	}
 	m.mu.Unlock()
-	logLine("WARN", "SMART_HOSTS source refresh failed: %v", err)
+	logLine("WARN", "SMART_HOSTS source refresh failed: %s", safeError)
 }
 
 func (m *smartHostsManager) publishSource(ctx context.Context, generation uint64, parsed smartHostsSource, raw []byte, etag string) {
@@ -312,16 +379,16 @@ func (m *smartHostsManager) publishSource(ctx context.Context, generation uint64
 	previousSource, sourceErr := readRegularPluginFileNoFollow(sourcePath, smartHostsMaxSourceBytes)
 	sourceExists := sourceErr == nil
 	if sourceErr != nil && !errors.Is(sourceErr, os.ErrNotExist) {
-		m.lastError = "cannot read previous source before replacement: " + sourceErr.Error()
+		m.lastError = "previous source snapshot unavailable"
 		message := m.lastError
 		m.mu.Unlock()
 		logLine("WARN", "SMART_HOSTS source replacement skipped: %s", message)
 		return
 	}
 	if err := writeAtomicFile(sourcePath, raw, 0600); err != nil {
-		m.lastError = "cannot save source: " + err.Error()
+		m.lastError = "could not persist source snapshot"
 		m.mu.Unlock()
-		logLine("WARN", "SMART_HOSTS source replacement failed: %v", err)
+		logLine("WARN", "SMART_HOSTS source replacement failed: could not persist snapshot")
 		return
 	}
 	if err := writeAtomicFile(cachePath, serializeSmartHostsCache(map[string][]string{}), 0600); err != nil {
@@ -330,9 +397,9 @@ func (m *smartHostsManager) publishSource(ctx context.Context, generation uint64
 		} else {
 			_ = os.Remove(sourcePath)
 		}
-		m.lastError = "cannot clear verified cache after source change: " + err.Error()
+		m.lastError = "could not clear verified cache; source update rolled back"
 		m.mu.Unlock()
-		logLine("WARN", "SMART_HOSTS source update rolled back: %v", err)
+		logLine("WARN", "SMART_HOSTS source update rolled back: verified cache could not be cleared")
 		return
 	}
 
@@ -469,6 +536,11 @@ func (m *smartHostsManager) runOperation(ctx context.Context, host string, candi
 				}
 				return
 			}
+			m.mu.Lock()
+			if m.enabled && m.generation == lease.generation && m.sourceGeneration == lease.sourceGeneration {
+				m.probeSuccesses++
+			}
+			m.mu.Unlock()
 			if !m.persistVerifiedAddress(host, ip, lease, operation) {
 				return
 			}
@@ -528,13 +600,12 @@ func (m *smartHostsManager) persistVerifiedAddress(host, ip string, lease smartH
 	serialized := serializeSmartHostsCache(next)
 	if len(serialized) <= smartHostsMaxCacheBytes {
 		if err := writeAtomicFile(filepath.Join(m.dataDir, smartHostsCacheFile), serialized, 0600); err != nil {
-			logLine("WARN", "SMART_HOSTS verified cache write failed: %v", err)
+			logLine("WARN", "SMART_HOSTS verified cache write failed")
 		}
 	} else {
 		logLine("WARN", "SMART_HOSTS verified cache exceeds %d bytes; keeping the verified address in memory only", smartHostsMaxCacheBytes)
 	}
 	m.cache = next
-	m.probeSuccesses++
 	return true
 }
 
