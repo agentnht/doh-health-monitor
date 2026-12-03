@@ -222,7 +222,7 @@ level=INFO EVENT_SOCKET listening ...
 level=INFO READY DNS=127.0.0.1:5355/127.0.0.1:5355 HTTP=127.0.0.1:18765
 ```
 
-6. Запустите Web UI через SSH-меню и откройте его по адресу локального SSH-туннеля. В интерфейсе доступны редакторы поддерживаемых параметров `config.json`, `doh-servers.txt`, `tst-domen.txt` и `local-hosts.txt`.
+6. Запустите Web UI через SSH-меню и откройте его по адресу локального SSH-туннеля. В интерфейсе доступны переключатели SmartDNS / Smart Hosts, настройки и редакторы поддерживаемых параметров `config.json`, `doh-servers.txt`, `tst-domen.txt` и `local-hosts.txt`.
 
 [↑ К меню](#навигация-по-readme)
 
@@ -688,7 +688,8 @@ accounts.google.com;A,AAAA;1;https://accounts.google.com/.well-known/openid-conf
 - порядок port-53 rule перед `geoip:private` block, если такой block присутствует;
 - хотя бы одного upstream в `dns.servers` для встроенного DNS Xray;
 - отсутствие plugin listener в `dns.servers`;
-- текущий режим из Status API и ID/hostname/IP/score выбранного DoH-кандидата. URL endpoint-а не выводится.
+- текущий режим из Status API и ID/hostname/IP/score выбранного DoH-кандидата. URL endpoint-а не выводится;
+- состояние SmartDNS и агрегированные показатели Smart Hosts: source/cache counts, счётчики проб и безопасная категория последней ошибки. Имена доменов и локальные пути не раскрываются.
 
 Checker не изменяет конфигурацию. Он остаётся структурной проверкой и сам по себе не доказывает наличие категории в реально загруженном Geosite asset или точное внутреннее решение Xray matcher-а. Для подтверждения полного пользовательского пути отдельно выполните A/AAAA smoke test с клиента через установленный Xray, используя домен, который должен совпасть с вашей Geosite policy.
 
