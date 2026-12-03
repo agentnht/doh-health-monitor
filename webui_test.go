@@ -50,6 +50,12 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 	if got := strings.Count(page, `<section class="panel dashboard-panel">`); got != 1 {
 		t.Fatalf("dashboard should have exactly one combined data panel, got %d", got)
 	}
+	if got := strings.Count(page, `class="dashboard-primary-card"`); got != 3 {
+		t.Fatalf("dashboard should show three priority cards, got %d", got)
+	}
+	if !strings.Contains(page, `data-page="smart-hosts-cache">Открыть содержимое кэша</button>`) {
+		t.Fatal("Smart Hosts summary must link directly to its cache tab")
+	}
 	if got := strings.Count(page, `<section class="dashboard-column dashboard-`); got != 2 {
 		t.Fatalf("dashboard should have exactly two columns, got %d", got)
 	}
@@ -76,10 +82,11 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 		t.Fatal("TCP listener must appear below UDP listener")
 	}
 	if !(strings.Index(page, `<h2 class="heading-with-help"><span>Активный DoH endpoint</span>`) < strings.Index(page, `<h2 class="heading-with-help"><span>SmartDNS · глобальный адрес</span>`) &&
-		strings.Index(page, `<h2 class="heading-with-help"><span>SmartDNS · глобальный адрес</span>`) < strings.Index(page, `<h2>DNS listeners</h2>`) &&
-		strings.Index(page, `<h2>DNS listeners</h2>`) < strings.Index(page, `<h2>Запросы и ресурсы</h2>`) &&
-		strings.Index(page, `<h2>Запросы и ресурсы</h2>`) < strings.Index(page, `<h2 class="heading-with-help"><span>Upstream-группы</span>`)) {
-		t.Fatal("dashboard order must put active DoH and SmartDNS first, then listeners, resources and upstream groups")
+		strings.Index(page, `<h2 class="heading-with-help"><span>SmartDNS · глобальный адрес</span>`) < strings.Index(page, `<h2>Smart Hosts · IPv4-переопределения</h2>`) &&
+		strings.Index(page, `<h2>Smart Hosts · IPv4-переопределения</h2>`) < strings.Index(page, `<h2>DNS listeners</h2>`) &&
+		strings.Index(page, `<h2>DNS listeners</h2>`) < strings.Index(page, `<h2 class="heading-with-help"><span>Upstream-группы</span>`) &&
+		strings.Index(page, `<h2 class="heading-with-help"><span>Upstream-группы</span>`) < strings.Index(page, `<h2>Запросы и ресурсы</h2>`)) {
+		t.Fatal("dashboard order must put active DoH, SmartDNS and Smart Hosts first, then listeners, upstream groups and resource counters")
 	}
 
 	if got := strings.Count(page, `aria-expanded="false"`); got != 7 {
