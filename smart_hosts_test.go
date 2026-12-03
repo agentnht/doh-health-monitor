@@ -738,3 +738,168 @@ func TestSmartHostsManualLocalAOverrideHasPriorityOverDynamicCache(t *testing.T)
 		t.Fatalf("manual local-hosts A answer=%v, want manual override [192.0.2.55]", addresses)
 	}
 }
+
+func TestSmartHostsChangedSourceClearsOnlyAutoCacheAndPreservesManualHosts(t *testing.T) {
+	dataDir := t.TempDir()
+	oldRaw := []byte("8.8.8.8 old.example\n")
+	newRaw := []byte("1.1.1.1 new.example\n")
+	oldSource, err := parseSmartHostsSource(oldRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSource, err := parseSmartHostsSource(newRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, oldSource, func(context.Context, string, string) error { return nil })
+	manager.dataDir = dataDir
+	manager.cache = map[string][]string{"old.example": {"8.8.8.8"}}
+
+	sourcePath := filepath.Join(dataDir, smartHostsSourceFile)
+	cachePath := filepath.Join(dataDir, smartHostsCacheFile)
+	manualHostsPath := filepath.Join(dataDir, "local-hosts.txt")
+	manualHostsBefore := []byte("# custom records\nmanual.example;192.0.2.25;\n")
+	if err := writeAtomicFile(sourcePath, oldRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicFile(cachePath, serializeSmartHostsCache(manager.cache), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manualHostsPath, manualHostsBefore, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	previousGeneration := manager.sourceGeneration
+	manager.publishSource(manager.ctx, manager.generation, newSource, newRaw, `"v2"`)
+
+	savedSource, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(savedSource, newRaw) {
+		t.Fatalf("new source snapshot=%q, want %q", savedSource, newRaw)
+	}
+	savedCache, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(savedCache) != "# hostname;ipv4[,ipv4...]\n" {
+		t.Fatalf("verified cache was not reset atomically: %q", savedCache)
+	}
+	manualHostsAfter, err := os.ReadFile(manualHostsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(manualHostsAfter, manualHostsBefore) {
+		t.Fatalf("manual local-hosts file changed: before=%q after=%q", manualHostsBefore, manualHostsAfter)
+	}
+	status := manager.status()
+	if status.SourceSHA256 != newSource.hash || status.SourceDomains != 1 || status.CacheDomains != 0 || status.CacheIPv4 != 0 {
+		t.Fatalf("source/cache state after successful update: %+v", status)
+	}
+	if manager.sourceGeneration != previousGeneration+1 {
+		t.Fatalf("source generation=%d, want %d", manager.sourceGeneration, previousGeneration+1)
+	}
+}
+
+func TestSmartHostsMalformedFetchedSourcePreservesPersistedSnapshots(t *testing.T) {
+	dataDir := t.TempDir()
+	rawSource := []byte("8.8.8.8 previous.example\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	manager.dataDir = dataDir
+	manager.cache = map[string][]string{"previous.example": {"8.8.8.8"}}
+	sourcePath := filepath.Join(dataDir, smartHostsSourceFile)
+	cachePath := filepath.Join(dataDir, smartHostsCacheFile)
+	cacheBefore := serializeSmartHostsCache(manager.cache)
+	if err := writeAtomicFile(sourcePath, rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicFile(cachePath, cacheBefore, 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("ETag", `"broken"`)
+		_, _ = w.Write([]byte("not-an-ip invalid.example\n"))
+	}))
+	defer server.Close()
+	manager.sourceURL = server.URL
+
+	manager.refresh(manager.ctx, manager.generation)
+	status := manager.status()
+	if status.SourceSHA256 != source.hash || status.LastError != "source validation failed" {
+		t.Fatalf("malformed source changed in-memory source or diagnostics: %+v", status)
+	}
+	savedSource, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(savedSource, rawSource) {
+		t.Fatalf("malformed source replaced persisted snapshot: %q", savedSource)
+	}
+	savedCache, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(savedCache, cacheBefore) {
+		t.Fatalf("malformed source changed verified cache: before=%q after=%q", cacheBefore, savedCache)
+	}
+}
+
+func TestSmartHostsDisabledDoesNotFetchOrAnswerFromSavedDynamicFiles(t *testing.T) {
+	dataDir := t.TempDir()
+	rawSource := []byte("8.8.8.8 disabled.example\n")
+	sourcePath := filepath.Join(dataDir, smartHostsSourceFile)
+	cachePath := filepath.Join(dataDir, smartHostsCacheFile)
+	cacheBefore := []byte("# hostname;ipv4[,ipv4...]\ndisabled.example;8.8.8.8\n")
+	if err := writeAtomicFile(sourcePath, rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicFile(cachePath, cacheBefore, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	requestSeen := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requestSeen <- struct{}{}
+		_, _ = w.Write(rawSource)
+	}))
+	defer server.Close()
+	manager := newSmartHostsManager(dataDir)
+	manager.sourceURL = server.URL
+	manager.setEnabled(false)
+
+	if _, _, ok := manager.resolveA("disabled.example"); ok {
+		t.Fatal("disabled Smart Hosts returned an address from the saved cache")
+	}
+	if _, matched := manager.aaaaResponse(makeDNSQuery("disabled.example", 28), "disabled.example", nil); matched {
+		t.Fatal("disabled Smart Hosts suppressed AAAA from the saved source")
+	}
+	status := manager.status()
+	if status.Enabled || !status.LastAttempt.IsZero() || status.SourceDomains != 0 || status.CacheIPv4 != 0 || status.ActiveOperations != 0 || status.ActiveProbes != 0 {
+		t.Fatalf("disabled manager has active or loaded state: %+v", status)
+	}
+	select {
+	case <-requestSeen:
+		t.Fatal("disabled Smart Hosts unexpectedly fetched the remote source")
+	default:
+	}
+	for _, item := range []struct {
+		path string
+		want []byte
+	}{
+		{sourcePath, rawSource},
+		{cachePath, cacheBefore},
+	} {
+		got, err := os.ReadFile(item.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, item.want) {
+			t.Fatalf("disabled Smart Hosts modified saved file %q", item.path)
+		}
+	}
+}
