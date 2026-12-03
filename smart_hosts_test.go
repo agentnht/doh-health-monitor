@@ -611,7 +611,7 @@ func TestSmartHostsStatusReportsCountsAndOmitsClientNamesAndPaths(t *testing.T) 
 	manager.lastError = "source validation failed"
 	manager.probeSuccesses = 3
 	manager.probeFailures = 2
-	manager.operations["internal.example"] = &smartHostsOperation{}
+	manager.operations["internal.example"] = &smartHostsOperation{cancel: func() {}}
 	manager.probeSem <- struct{}{}
 	manager.mu.Unlock()
 
