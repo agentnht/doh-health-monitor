@@ -1,7 +1,7 @@
 # План: динамическая база Smart Hosts и кэш проверенных IPv4
 
 **Статус:** проектное описание; реализация в этом PR не выполняется.  
-**Зависимость:** PR #41, ветка `feature/smartdns-proxy-ip-selection`.  
+**Основа:** ActiveDoH / SmartDNS из PR #41 уже влита в `main` (merge commit `f9533dbfce6abd3e02ddd1336866d8c7feddefc8`).  
 **Ветка этого PR:** `feature/smart-hosts-auto-cache`.
 
 ## 1. Цель
