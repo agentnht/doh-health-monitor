@@ -19,16 +19,6 @@ const (
 	smartDNSCrossProbeMaxPairs = 48
 )
 
-// smartDNSCommonIPRequirement is the single definition of "usable global
-// address" shared by the selector gate, the cross-probe and the address picker.
-func smartDNSCommonIPRequirement(snapshot *Snapshot) activedoh.CommonIPRequirement {
-	return activedoh.CommonIPRequirement{
-		Enabled:   true,
-		AllowIPv6: snapshot != nil && snapshot.cfg.IPv6Enabled,
-		Usable:    isPublicDoHIP,
-	}
-}
-
 type smartDNSCrossProbePair struct {
 	resultIndex int
 	domain      string

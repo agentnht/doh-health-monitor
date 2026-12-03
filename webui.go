@@ -63,6 +63,7 @@ type webUIStatus struct {
 	Cache            CacheStatus                 `json:"cache"`
 	ActiveDoH        *ActiveDoHStatus            `json:"active_doh,omitempty"`
 	SmartDNS         SmartDNSStatus              `json:"smartdns"`
+	SmartHosts       SmartHostsStatus            `json:"smart_hosts"`
 	Groups           map[string]webUIGroupStatus `json:"groups"`
 	GeminiAPI        string                      `json:"gemini_api"`
 	Queries          uint64                      `json:"queries"`
@@ -154,7 +155,7 @@ func newWebUIHandlerWithBootstrap(statusURL, sessionToken, bootstrapToken, dataD
 			w.WriteHeader(http.StatusOK)
 			_ = json.NewEncoder(w).Encode(status)
 		case "/api/v1/config", "/api/v1/config/defaults", "/api/v1/sources",
-			"/api/v1/gemini-key", "/api/v1/logs",
+			"/api/v1/smart-hosts-cache", "/api/v1/gemini-key", "/api/v1/logs",
 			"/api/v1/tests/run", "/api/v1/integration":
 			if !webUIRequestAuthorized(r, sessionToken) {
 				http.Error(w, "authentication required", http.StatusUnauthorized)
@@ -276,7 +277,7 @@ func fetchWebUIStatus(ctx context.Context, statusURL, dataDir string) (webUIStat
 	}
 	out := webUIStatus{
 		ID: raw.ID, Version: raw.Version, StartedAt: raw.StartedAt, UpdatedAt: raw.UpdatedAt,
-		DNSUDP: raw.DNSUDP, DNSTCP: raw.DNSTCP, DNSMode: raw.DNSMode, HTTP: raw.HTTP, Cache: raw.Cache, ActiveDoH: raw.ActiveDoH, SmartDNS: raw.SmartDNS,
+		DNSUDP: raw.DNSUDP, DNSTCP: raw.DNSTCP, DNSMode: raw.DNSMode, HTTP: raw.HTTP, Cache: raw.Cache, ActiveDoH: raw.ActiveDoH, SmartDNS: raw.SmartDNS, SmartHosts: raw.SmartHosts,
 		Groups: map[string]webUIGroupStatus{}, GeminiAPI: raw.GeminiAPI,
 		Queries: raw.Queries, CacheHits: raw.CacheHits,
 

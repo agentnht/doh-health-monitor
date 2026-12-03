@@ -50,10 +50,22 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 	if got := strings.Count(page, `<section class="panel dashboard-panel">`); got != 1 {
 		t.Fatalf("dashboard should have exactly one combined data panel, got %d", got)
 	}
+	if got := strings.Count(page, `class="dashboard-primary-card"`); got != 3 {
+		t.Fatalf("dashboard should show three priority cards, got %d", got)
+	}
+	if !strings.Contains(page, `data-page="smart-hosts-cache">Открыть содержимое кэша</button>`) {
+		t.Fatal("Smart Hosts summary must link directly to its cache tab")
+	}
 	if got := strings.Count(page, `<section class="dashboard-column dashboard-`); got != 2 {
 		t.Fatalf("dashboard should have exactly two columns, got %d", got)
 	}
 	for _, want := range []string{
+		`class="dashboard-primary-card"`,
+		`id="active-doh"`,
+		`id="smartdns"`,
+		`id="smart-hosts"`,
+		`id="config-smart-hosts"`,
+		`id="smart-hosts-source-url"`,
 		`class="dashboard-column dashboard-overview"`,
 		`class="dashboard-column dashboard-upstreams"`,
 		`class="metric-list"`,
@@ -71,22 +83,28 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 	if strings.Index(page, `id="dns-udp"`) > strings.Index(page, `id="dns-tcp"`) {
 		t.Fatal("TCP listener must appear below UDP listener")
 	}
-	if !(strings.Index(page, `<h2>DNS listeners</h2>`) < strings.Index(page, `<h2>Запросы и ресурсы</h2>`) &&
-		strings.Index(page, `<h2>Запросы и ресурсы</h2>`) < strings.Index(page, `<h2 class="heading-with-help"><span>Upstream-группы</span>`)) {
-		t.Fatal("dashboard sections must be ordered: DNS listeners, resources, upstream groups")
+	if !(strings.Index(page, `<h2 class="heading-with-help"><span>Активный DoH endpoint</span>`) < strings.Index(page, `<h2 class="heading-with-help"><span>SmartDNS · глобальный адрес</span>`) &&
+		strings.Index(page, `<h2 class="heading-with-help"><span>SmartDNS · глобальный адрес</span>`) < strings.Index(page, `<h2>Smart Hosts · IPv4-переопределения</h2>`) &&
+		strings.Index(page, `<h2>Smart Hosts · IPv4-переопределения</h2>`) < strings.Index(page, `<h2>DNS listeners</h2>`) &&
+		strings.Index(page, `<h2>DNS listeners</h2>`) < strings.Index(page, `<h2 class="heading-with-help"><span>Upstream-группы</span>`) &&
+		strings.Index(page, `<h2 class="heading-with-help"><span>Upstream-группы</span>`) < strings.Index(page, `<h2>Запросы и ресурсы</h2>`)) {
+		t.Fatal("dashboard order must put active DoH, SmartDNS and Smart Hosts first, then listeners, upstream groups and resource counters")
 	}
 
-	if got := strings.Count(page, `aria-expanded="false"`); got != 6 {
-		t.Fatalf("all six section buttons must start collapsed, got %d collapsed buttons", got)
+	if got := strings.Count(page, `aria-expanded="false"`); got != 7 {
+		t.Fatalf("all seven section buttons must start collapsed, got %d collapsed buttons", got)
 	}
-	if got := strings.Count(page, `<section class="panel tab-page`); got != 6 {
+	if got := strings.Count(page, `<section class="panel tab-page`); got != 7 {
 		t.Fatalf("all section panels must start hidden; got %d", got)
 	}
-	if strings.Count(page, `class="tab-button"`) != 6 {
-		t.Fatal("expected six independent collapsible section buttons")
+	if strings.Count(page, `class="tab-button"`) != 7 {
+		t.Fatal("expected seven independent collapsible section buttons")
 	}
 	for _, want := range []string{
 		`data-page="hosts"`,
+		`data-page="smart-hosts-cache"`,
+		`data-page="config">Настроить источник</button>`,
+		`data-page-panel="smart-hosts-cache"`,
 		`data-page-panel="hosts"`,
 		`id="hosts-rows"`,
 		`id="hosts-save"`,
@@ -371,6 +389,8 @@ func TestWebUIAppScriptMakesManagementPagesMutuallyExclusive(t *testing.T) {
 		`button.setAttribute("aria-expanded", String(selected))`,
 		`renderActiveDoH(status.active_doh)`,
 		`active.generation`,
+		`sourceURLInput.disabled = !smartHostsToggle.checked`,
+		`smartHostsToggle.addEventListener("change", syncSourceURLControl)`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("app.js is missing exclusive tab behaviour %q", want)

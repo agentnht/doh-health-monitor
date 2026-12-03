@@ -175,6 +175,21 @@
     addMetric("TTL ответа", number(smart.answer_ttl_seconds) + " с");
   }
 
+  function renderSmartHosts(smart) {
+    const root = $("smart-hosts");
+    root.replaceChildren();
+    const addMetric = (label, value) => appendMetric(root, label, value);
+    if (!smart || !smart.enabled) { addMetric("Состояние", "Выключен"); return; }
+    addMetric("Состояние", smart.last_error ? "Работает с предупреждением" : "Активен");
+    addMetric("Домены источника", number(smart.source_domains));
+    addMetric("IPv4-кандидаты", number(smart.source_ipv4_candidates));
+    addMetric("Кэшированные домены", number(smart.cache_domains));
+    addMetric("Проверенные IPv4", number(smart.cache_ipv4));
+    addMetric("Успешные / неуспешные пробы", number(smart.probe_successes) + " / " + number(smart.probe_failures));
+    addMetric("Последнее обновление", when(smart.last_success));
+    if (smart.last_error) addMetric("Последняя ошибка", smart.last_error);
+  }
+
   async function loadStatus() {
     $("refresh").disabled = true;
     text("updated", "Загрузка…");
@@ -204,6 +219,7 @@
       text("updated", when(status.updated_at));
       renderActiveDoH(status.active_doh);
       renderSmartDNS(status.smartdns);
+      renderSmartHosts(status.smart_hosts);
       renderGroups(status.groups);
       $("error").textContent = "";
     } catch (error) {
@@ -251,10 +267,20 @@
 
   function renderConfig(config) {
     configState = config;
+    $("config-smart-hosts").replaceChildren();
     $("config-general").replaceChildren();
     $("config-health").replaceChildren();
     $("config-cache").replaceChildren();
     $("config-gemini").replaceChildren();
+
+    const smartHostsSettings = $("config-smart-hosts");
+    addConfigField(smartHostsSettings, "Включить Smart Hosts", "smart_hosts_enabled", config.smart_hosts_enabled, "checkbox");
+    const smartHostsToggle = smartHostsSettings.querySelector('input[data-path="smart_hosts_enabled"]');
+    const sourceURLInput = $("smart-hosts-source-url");
+    sourceURLInput.value = config.smart_hosts_source_url || "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts";
+    const syncSourceURLControl = () => { sourceURLInput.disabled = !smartHostsToggle.checked; };
+    smartHostsToggle.addEventListener("change", syncSourceURLControl);
+    syncSourceURLControl();
 
     const general = $("config-general");
     addConfigField(general, "DNS UDP listener", "dns_listen_udp", config.dns_listen_udp);
@@ -328,11 +354,14 @@
     button.disabled = true;
     notice("config-note", "Сохранение…", false);
     try {
-      const result = await api("/api/v1/config", { method: "POST", body: JSON.stringify(collectConfig()) });
+      const nextConfig = collectConfig();
+      const sourceURLChanged = configState && nextConfig.smart_hosts_source_url !== configState.smart_hosts_source_url;
+      const result = await api("/api/v1/config", { method: "POST", body: JSON.stringify(nextConfig) });
       renderConfig(result.config);
-      const message = result.restart_required
+      let message = result.restart_required
         ? "Сохранено с резервной копией config.json.bak. Изменение listener/dns_max_concurrent вступит в силу после перезапуска плагина."
         : "Конфигурация сохранена с резервной копией config.json.bak. Новые значения будут применены hot reload " + reloadHint(result) + ".";
+      if (sourceURLChanged) message += " Источник Smart Hosts изменён: прежний source/cache очищен, новая база будет загружена сразу после применения настройки.";
       notice("config-note", message, true);
     } catch (error) {
       notice("config-note", error.message, false);
@@ -532,6 +561,24 @@
     }
   }
 
+  async function loadSmartHostsCache() {
+    const button = $("refresh-smart-hosts-cache");
+    const output = $("smart-hosts-cache");
+    button.disabled = true;
+    output.textContent = "Загрузка smart-hosts-cache.txt…";
+    try {
+      const result = await api("/api/v1/smart-hosts-cache");
+      const content = result.content || "";
+      output.textContent = content || (result.available ? "Кэш пока пуст." : "Файл ещё не создан. Он появится после подтверждения первого IPv4-адреса.");
+      text("smart-hosts-cache-meta", (result.available ? "Файл доступен" : "Файл ещё не создан") + " · Записей: " + number(result.entries) + " · Размер: " + number(result.bytes) + " байт");
+    } catch (error) {
+      output.textContent = "Не удалось прочитать кэш: " + error.message;
+      text("smart-hosts-cache-meta", "Ошибка чтения");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function setPageOpen(name, open) {
     const panels = Array.from(document.querySelectorAll("[data-page-panel]"));
     const targetPanels = panels.filter(panel => panel.dataset.pagePanel === name);
@@ -552,6 +599,9 @@
     });
     if (shouldOpen && name === "logs") {
       loadLogs();
+    }
+    if (shouldOpen && name === "smart-hosts-cache") {
+      loadSmartHostsCache();
     }
     if (shouldOpen && name === "hosts") {
       loadSources().catch(error => notice("hosts-note", error.message, false));
@@ -610,6 +660,7 @@
   $("hosts-save").addEventListener("click", () => saveSources("hosts"));
   $("run-tests").addEventListener("click", runTests);
   $("refresh-logs").addEventListener("click", loadLogs);
+  $("refresh-smart-hosts-cache").addEventListener("click", loadSmartHostsCache);
   document.querySelectorAll("[data-page]").forEach(button => {
     button.addEventListener("click", () => activatePage(button.dataset.page));
   });

@@ -13,19 +13,22 @@ func TestSmartDNSKeepsLastKnownGoodAddressAfterTransientRequiredFailure(t *testi
 	plans := map[string]sdPlan{"primary": sdGreen("142.250.1.1")}
 	probe := sdProbe(plans, &mu)
 	runtime.runActiveDoHSelectionWithProbe(context.Background(), probe)
-	if rcode, ip := sdAnswer(runtime, snapshot); rcode != 0 || ip != "142.250.1.1" {
+	if rcode, ip := sdAnswer(runtime, snapshot); rcode != 0 || ip != sdEndpointIPv4 {
 		t.Fatalf("healthy cycle: rcode=%d ip=%s", rcode, ip)
 	}
 
+	bootstrap := snapshot.upstreams["primary"].bootstrap
+	bootstrap.mu.Lock()
+	bootstrap.lastProbe = []DoHIPProbeStatus{{IP: sdEndpointIPv4, Result: "error"}}
+	bootstrap.mu.Unlock()
 	mu.Lock()
-	plans["primary"] = sdPlan{dur: 50 * time.Millisecond, perDomain: map[string][]string{
-		"gemini.google.com": nil, "notebook.google.com": {"142.250.1.1"}, "claude.ai": {"142.250.1.1"}}}
+	plans["primary"] = sdGreen(sdEndpointIPv4)
 	mu.Unlock()
 	runtime.runActiveDoHSelectionWithProbe(context.Background(), probe)
 	if _, ok := runtime.activeDoHSelector.Current(time.Now()); !ok {
 		t.Fatal("precondition: the selector must keep the endpoint after one required failure")
 	}
-	if rcode, ip := sdAnswer(runtime, snapshot); rcode != 0 || ip != "142.250.1.1" {
+	if rcode, ip := sdAnswer(runtime, snapshot); rcode != 0 || ip != sdEndpointIPv4 {
 		t.Fatalf("one transient required failure: rcode=%d ip=%s, want the last known good address", rcode, ip)
 	}
 }
@@ -37,10 +40,12 @@ func TestSmartDNSLastKnownGoodExpiresAndWithdrawalClearsImmediately(t *testing.T
 	probe := sdProbe(plans, &mu)
 	runtime.runActiveDoHSelectionWithProbe(context.Background(), probe)
 
-	failing := sdPlan{dur: 50 * time.Millisecond, perDomain: map[string][]string{
-		"gemini.google.com": nil, "notebook.google.com": {"142.250.1.1"}, "claude.ai": {"142.250.1.1"}}}
+	bootstrap := snapshot.upstreams["primary"].bootstrap
+	bootstrap.mu.Lock()
+	bootstrap.lastProbe = []DoHIPProbeStatus{{IP: sdEndpointIPv4, Result: "error"}}
+	bootstrap.mu.Unlock()
 	mu.Lock()
-	plans["primary"] = failing
+	plans["primary"] = sdGreen(sdEndpointIPv4)
 	mu.Unlock()
 
 	// Age the stored address beyond the bound: the next failing cycle must stop serving it.

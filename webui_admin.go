@@ -45,8 +45,10 @@ type webUIEditableConfig struct {
 	BootstrapResolvers     []string        `json:"bootstrap_resolvers"`
 	GeminiAPI              GeminiAPIConfig `json:"gemini_api"`
 	// Pointers: a client that omits these fields must not switch SmartDNS off.
-	SmartDNSEnabled *bool `json:"smartdns_enabled,omitempty"`
-	IPv6Enabled     *bool `json:"ipv6_enabled,omitempty"`
+	SmartDNSEnabled     *bool  `json:"smartdns_enabled,omitempty"`
+	SmartHostsEnabled   *bool  `json:"smart_hosts_enabled,omitempty"`
+	SmartHostsSourceURL string `json:"smart_hosts_source_url"`
+	IPv6Enabled         *bool  `json:"ipv6_enabled,omitempty"`
 }
 
 type webUISourceRow struct {
@@ -173,7 +175,7 @@ func webUIDataFile(dataDir, name string, maxBytes int64) (string, []byte, error)
 		return "", nil, err
 	}
 	switch name {
-	case "config.json", "doh-servers.txt", "tst-domen.txt", localHostsSourceFile:
+	case "config.json", "doh-servers.txt", "tst-domen.txt", localHostsSourceFile, smartHostsCacheFile:
 	default:
 		return "", nil, errors.New("unsupported management file")
 	}
@@ -302,6 +304,17 @@ func webUIAdminAPI(w http.ResponseWriter, r *http.Request, path, dataDir string)
 		default:
 			methodNotAllowed(w, "GET, POST")
 		}
+	case "/api/v1/smart-hosts-cache":
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, "GET")
+			return
+		}
+		cache, err := readWebUISmartHostsCache(dataDir)
+		if err != nil {
+			writeWebUIError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeWebUIJSON(w, http.StatusOK, cache)
 	case "/api/v1/gemini-key":
 		if r.Method != http.MethodPost {
 			methodNotAllowed(w, "POST")
@@ -398,15 +411,16 @@ func readWebUIConfig(dataDir string) (webUIEditableConfig, error) {
 }
 
 func editableWebUIConfig(config Config) webUIEditableConfig {
-	smartDNS, ipv6 := config.SmartDNSEnabled, config.IPv6Enabled
+	smartDNS, smartHosts, ipv6 := config.SmartDNSEnabled, config.SmartHostsEnabled, config.IPv6Enabled
 	return webUIEditableConfig{
-		SmartDNSEnabled: &smartDNS, IPv6Enabled: &ipv6,
+		SmartDNSEnabled: &smartDNS, SmartHostsEnabled: &smartHosts, IPv6Enabled: &ipv6,
 		DNSListenUDP: config.DNSListenUDP, DNSListenTCP: config.DNSListenTCP, HTTPListen: config.HTTPListen,
 		ReloadSecs: config.ReloadSecs, DNSQueryTimeoutSeconds: config.DNSQueryTimeoutSeconds,
 		DoHTimeoutSeconds: config.DoHTimeoutSeconds, DNSMaxConcurrent: config.DNSMaxConcurrent,
 		Health: config.Health, Cache: config.Cache,
-		BootstrapResolvers: append([]string(nil), config.BootstrapResolvers...),
-		GeminiAPI:          config.GeminiAPI,
+		BootstrapResolvers:  append([]string(nil), config.BootstrapResolvers...),
+		GeminiAPI:           config.GeminiAPI,
+		SmartHostsSourceURL: config.SmartHostsSourceURL,
 	}
 }
 
@@ -443,8 +457,15 @@ func saveWebUIConfig(dataDir string, view webUIEditableConfig) (bool, error) {
 	if view.SmartDNSEnabled != nil {
 		config.SmartDNSEnabled = *view.SmartDNSEnabled
 	}
+	if view.SmartHostsEnabled != nil {
+		config.SmartHostsEnabled = *view.SmartHostsEnabled
+	}
 	if view.IPv6Enabled != nil {
 		config.IPv6Enabled = *view.IPv6Enabled
+	}
+	config.SmartHostsSourceURL = view.SmartHostsSourceURL
+	if !config.SmartHostsEnabled && config.SmartHostsSourceURL != currentConfig.SmartHostsSourceURL {
+		return false, errors.New("enable Smart Hosts before changing its source URL")
 	}
 	config.ReloadSecs = view.ReloadSecs
 	config.DNSQueryTimeoutSeconds = view.DNSQueryTimeoutSeconds
@@ -454,6 +475,7 @@ func saveWebUIConfig(dataDir string, view webUIEditableConfig) (bool, error) {
 	config.Cache = view.Cache
 	config.BootstrapResolvers = append([]string(nil), view.BootstrapResolvers...)
 	config.GeminiAPI = view.GeminiAPI
+	config = normalizeConfigDefaults(config)
 	if err := validateConfig(config); err != nil {
 		return false, fmt.Errorf("config validation failed: %w", err)
 	}
@@ -511,6 +533,25 @@ func resetWebUIConfigSection(dataDir, section string) (bool, error) {
 		return false, err
 	}
 	return false, nil
+}
+
+func readWebUISmartHostsCache(dataDir string) (map[string]any, error) {
+	_, data, err := webUIDataFile(dataDir, smartHostsCacheFile, smartHostsMaxCacheBytes)
+	available := true
+	if errors.Is(err, os.ErrNotExist) {
+		data = nil
+		available = false
+	} else if err != nil {
+		return nil, err
+	}
+	entries := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") {
+			entries++
+		}
+	}
+	return map[string]any{"available": available, "content": string(data), "bytes": len(data), "entries": entries}, nil
 }
 
 func readWebUISources(dataDir string) (webUISourcesResponse, error) {

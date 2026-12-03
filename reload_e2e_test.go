@@ -49,6 +49,13 @@ func TestServeUDPAndReloadLoopKeepLiveListener(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := writeAtomicFile(filepath.Join(dataDir, smartHostsSourceFile), []byte("8.8.8.8 old.example\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicFile(filepath.Join(dataDir, smartHostsCacheFile), []byte("# hostname;ipv4[,ipv4...]\nold.example;8.8.8.8\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	runtime := &Runtime{
 		dataDir:            dataDir,
 		configPath:         configPath,
@@ -62,6 +69,7 @@ func TestServeUDPAndReloadLoopKeepLiveListener(t *testing.T) {
 		active:             make(map[string]string),
 		cache:              make(map[string]cacheItem),
 		lastGemini:         make(map[string]time.Time),
+		smartHosts:         newSmartHostsManager(dataDir, cfg.SmartHostsSourceURL),
 	}
 	runtime.snapshot.Store(snapshot)
 	runtime.initHealth(snapshot)
@@ -108,6 +116,7 @@ func TestServeUDPAndReloadLoopKeepLiveListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	reloadedConfig.Health.TimeoutSeconds++
+	reloadedConfig.SmartHostsSourceURL = "https://example.net/custom/smart.hosts"
 	if err := writeConfigAtomic(configPath, reloadedConfig); err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +138,36 @@ func TestServeUDPAndReloadLoopKeepLiveListener(t *testing.T) {
 	if current == nil || len(current.localHosts["beta.test"].IPv4) != 1 ||
 		current.cfg.Health.TimeoutSeconds != reloadedConfig.Health.TimeoutSeconds {
 		t.Fatalf("reload did not apply config and local hosts: snapshot=%+v", current)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.smartHosts.mu.RLock()
+		updatedURL := runtime.smartHosts.sourceURL
+		runtime.smartHosts.mu.RUnlock()
+		if updatedURL == reloadedConfig.SmartHostsSourceURL {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	runtime.smartHosts.mu.RLock()
+	updatedURL := runtime.smartHosts.sourceURL
+	runtime.smartHosts.mu.RUnlock()
+	if updatedURL != reloadedConfig.SmartHostsSourceURL {
+		t.Fatalf("Smart Hosts source URL after config reload=%q, want %q", updatedURL, reloadedConfig.SmartHostsSourceURL)
+	}
+	for _, file := range []string{smartHostsSourceFile, smartHostsCacheFile} {
+		data, err := os.ReadFile(filepath.Join(dataDir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file == smartHostsCacheFile {
+			expectedEmptyCache := serializeSmartHostsCache(map[string][]string{})
+			if string(data) != string(expectedEmptyCache) {
+				t.Fatalf("%s was not cleared after source change: %q", file, data)
+			}
+		} else if len(data) != 0 {
+			t.Fatalf("%s was not cleared after source change: %q", file, data)
+		}
 	}
 
 	// The same UDP socket remains bound throughout the atomic snapshot reload.

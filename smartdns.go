@@ -1,10 +1,10 @@
 package main
 
 import (
-	"context"
 	"encoding/binary"
 	"net"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -271,6 +271,114 @@ func bestSmartDNSAddress(scores map[string]*smartDNSAddressScore, wantIPv4 bool)
 	return candidates[0].ip
 }
 
+// smartDNSBootstrapIPForFamily returns the IP of the DoH endpoint itself.
+// Prefer the selected bootstrap IP when its pinned HTTPS probe passed; otherwise
+// choose the fastest successful endpoint probe in the requested family. Raw
+// resolved addresses are used only before any endpoint probe results exist.
+func smartDNSBootstrapIPForFamily(selectedIP string, probes []DoHIPProbeStatus, resolvedIPs []string, wantIPv4 bool) string {
+	parse := func(raw string) string {
+		ip := net.ParseIP(strings.TrimSpace(raw))
+		if !isPublicDoHIP(ip) || (ip.To4() != nil) != wantIPv4 {
+			return ""
+		}
+		return ip.String()
+	}
+	if selected := parse(selectedIP); selected != "" {
+		if len(probes) == 0 {
+			return selected
+		}
+		for _, probe := range probes {
+			if probe.Result == "ok" && parse(probe.IP) == selected {
+				return selected
+			}
+		}
+	}
+	bestIP := ""
+	bestLatency := int64(^uint64(0) >> 1)
+	for _, probe := range probes {
+		if probe.Result != "ok" {
+			continue
+		}
+		ip := parse(probe.IP)
+		if ip == "" {
+			continue
+		}
+		if bestIP == "" || probe.ResponseMS < bestLatency ||
+			(probe.ResponseMS == bestLatency && ip < bestIP) {
+			bestIP, bestLatency = ip, probe.ResponseMS
+		}
+	}
+	if bestIP != "" {
+		return bestIP
+	}
+	if len(probes) == 0 {
+		for _, raw := range resolvedIPs {
+			if ip := parse(raw); ip != "" {
+				return ip
+			}
+		}
+	}
+	return ""
+}
+
+// smartDNSActiveDoHEndpointIPs reads only the selected upstream bootstrap state.
+// Addresses returned for health-check websites must never become DNS answers.
+func smartDNSActiveDoHEndpointIPs(snapshot *Snapshot, candidate activedoh.Candidate) (string, string) {
+	if snapshot == nil {
+		return "", ""
+	}
+	upstream := snapshot.upstreams[candidate.ServerID]
+	if upstream == nil || upstream.bootstrap == nil {
+		return "", ""
+	}
+	bootstrap := upstream.bootstrap.status()
+	resolved := append([]string(nil), candidate.IPv4...)
+	resolved = append(resolved, candidate.IPv6...)
+	if len(resolved) == 0 {
+		resolved = append(resolved, bootstrap.ResolvedIPs...)
+	}
+	ipv4 := smartDNSBootstrapIPForFamily(bootstrap.SelectedIP, bootstrap.LastProbe, resolved, true)
+	ipv6 := ""
+	if snapshot.cfg.IPv6Enabled {
+		ipv6 = smartDNSBootstrapIPForFamily(bootstrap.SelectedIP, bootstrap.LastProbe, resolved, false)
+	}
+	return ipv4, ipv6
+}
+
+func (r *Runtime) setSmartDNSActiveDoHEndpointAddress(snapshot *Snapshot, candidate activedoh.Candidate, generation uint64) {
+	if r == nil || snapshot == nil || !snapshot.cfg.SmartDNSEnabled ||
+		candidate.ServerID == "" || candidate.ConfigGeneration != snapshot.activeDoHGeneration ||
+		!r.activeDoHConfigMatches(snapshot) {
+		return
+	}
+	ipv4, ipv6 := smartDNSActiveDoHEndpointIPs(snapshot, candidate)
+	previous, hadPrevious := r.smartDNSActive.get(generation)
+	if ipv4 == "" && ipv6 == "" {
+		if hadPrevious {
+			age := time.Since(previous.UpdatedAt)
+			if age >= 0 && age < smartDNSLastKnownGoodMaxAge {
+				r.smartDNSActive.markLastKnownGood()
+				logLine("WARN", "SMARTDNS resolver %s has no verified endpoint IP; keeping last known good address age=%s",
+					candidate.ServerID, age.Round(time.Second))
+				return
+			}
+		}
+		r.smartDNSActive.clear()
+		logLine("WARN", "SMARTDNS resolver %s has no verified endpoint IP; DNS answers will fail until the next successful bootstrap probe", candidate.ServerID)
+		return
+	}
+	now := time.Now().UTC()
+	since := now
+	if hadPrevious && ipv4 == previous.IPv4 && ipv6 == previous.IPv6 {
+		since = previous.Since
+	}
+	r.smartDNSActive.set(smartDNSActiveAddress{
+		IPv4: ipv4, IPv6: ipv6, Generation: generation, UpdatedAt: now, Since: since,
+	})
+	logLine("INFO", "SMARTDNS active DoH endpoint IP selected resolver=%s ipv4=%s ipv6=%s generation=%d",
+		candidate.ServerID, ipv4, ipv6, generation)
+}
+
 // smartDNSActiveIPResponse ignores the client QNAME when choosing the answer.
 // The panel's existing rules decide which names reach this listener; the plugin
 // only returns the current globally selected server address.
@@ -426,8 +534,8 @@ func (m *smartDNSCycleMemory) endPrime() {
 	m.mu.Unlock()
 }
 
-// primeSmartDNSFromLastCycle computes the global address from the latest cycle
-// when SmartDNS has just been switched on and the selection is unchanged.
+// primeSmartDNSFromLastCycle publishes the selected endpoint bootstrap IP
+// immediately when SmartDNS is enabled from a completed ActiveDoH cycle.
 func (r *Runtime) primeSmartDNSFromLastCycle(snapshot *Snapshot) {
 	if r == nil || snapshot == nil || !snapshot.cfg.SmartDNSEnabled || r.activeDoHSelector == nil {
 		return
@@ -436,41 +544,29 @@ func (r *Runtime) primeSmartDNSFromLastCycle(snapshot *Snapshot) {
 		return
 	}
 	defer r.smartDNSCycle.endPrime()
-	selection, ok := r.activeDoHSelector.Current(time.Now())
-	if !ok {
-		return
-	}
 	results, serverID, generation := r.smartDNSCycle.load()
-	if len(results) == 0 || serverID != selection.Candidate.ServerID || generation != selection.Generation {
+	if len(results) == 0 {
 		return
 	}
-	if _, has := r.smartDNSActive.get(selection.Generation); has {
+	selection, ok := r.activeDoHSelector.Current(time.Now())
+	if !ok || selection.Candidate.ServerID != serverID || selection.Generation != generation {
 		return
 	}
-	// The saved cycle may predate SmartDNS being enabled. In that case the
-	// normal selector cycle did not run the common-IP cross-probes. Re-run the
-	// bounded cross-probe for the still-selected server before publishing an
-	// address; otherwise a disjoint CDN answer set would leave DNS on SERVFAIL
-	// until the next complete health cycle.
-	checks := activeDoHChecks(snapshot)
-	primeCtx, cancel := context.WithTimeout(context.Background(), smartDNSPrimeMaxWait)
-	defer cancel()
-	results = r.crossProbeRequiredIPs(primeCtx, checks, results, []string{serverID}, smartDNSCommonIPRequirement(snapshot))
-	if primeCtx.Err() != nil {
+	if _, has := r.smartDNSActive.get(generation); has {
 		return
 	}
 	current := r.currentSnapshot()
-	if current == nil || !current.cfg.SmartDNSEnabled || current.activeDoHGeneration != snapshot.activeDoHGeneration || !r.activeDoHConfigMatches(snapshot) {
+	if current == nil || !current.cfg.SmartDNSEnabled ||
+		current.activeDoHGeneration != snapshot.activeDoHGeneration ||
+		!r.activeDoHConfigMatches(snapshot) {
 		return
 	}
 	selection, ok = r.activeDoHSelector.Current(time.Now())
 	if !ok || selection.Generation != generation || selection.Candidate.ServerID != serverID {
 		return
 	}
-	if _, has := r.smartDNSActive.get(selection.Generation); has {
+	if _, has := r.smartDNSActive.get(generation); has {
 		return
 	}
-	r.setSmartDNSActiveAddress(results, serverID, generation)
+	r.setSmartDNSActiveDoHEndpointAddress(snapshot, selection.Candidate, generation)
 }
-
-const smartDNSPrimeMaxWait = 2 * time.Minute

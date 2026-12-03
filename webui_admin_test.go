@@ -122,6 +122,91 @@ func TestWebUIConfigAPIUpdatesValidatedSettingsAndDefaults(t *testing.T) {
 	}
 }
 
+func TestWebUIConfigPersistsAndValidatesSmartHostsSourceURL(t *testing.T) {
+	dir := newTestWebUIData(t)
+	handler := newWebUIHandlerWithDataDir("http://127.0.0.1:18765/status", "test-session", dir)
+	get := newAuthenticatedWebUIRequest(t, handler, http.MethodGet, "/api/v1/config", nil)
+	if get.Code != http.StatusOK {
+		t.Fatalf("GET config status=%d body=%s", get.Code, get.Body.String())
+	}
+	var view webUIEditableConfig
+	if err := json.Unmarshal(get.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.SmartHostsSourceURL != smartHostsSourceURL {
+		t.Fatalf("default source URL=%q, want %q", view.SmartHostsSourceURL, smartHostsSourceURL)
+	}
+	view.SmartHostsSourceURL = "https://example.net/custom/smart.hosts"
+	enabled := true
+	view.SmartHostsEnabled = &enabled
+	body, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := newAuthenticatedWebUIRequest(t, handler, http.MethodPost, "/api/v1/config", body)
+	if save.Code != http.StatusOK {
+		t.Fatalf("POST config status=%d body=%s", save.Code, save.Body.String())
+	}
+	config, err := loadConfigNoCreate(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.SmartHostsSourceURL != view.SmartHostsSourceURL || !config.SmartHostsEnabled {
+		t.Fatalf("saved source settings mismatch: URL=%q enabled=%t", config.SmartHostsSourceURL, config.SmartHostsEnabled)
+	}
+	view.SmartHostsSourceURL = "http://example.net/hosts"
+	body, err = json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badSave := newAuthenticatedWebUIRequest(t, handler, http.MethodPost, "/api/v1/config", body)
+	if badSave.Code != http.StatusBadRequest {
+		t.Fatalf("non-HTTPS source URL status=%d body=%s", badSave.Code, badSave.Body.String())
+	}
+	view.SmartHostsSourceURL = "https://example.net/disabled-change.hosts"
+	disabled := false
+	view.SmartHostsEnabled = &disabled
+	body, err = json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockedSave := newAuthenticatedWebUIRequest(t, handler, http.MethodPost, "/api/v1/config", body)
+	if lockedSave.Code != http.StatusBadRequest {
+		t.Fatalf("source URL change while Smart Hosts is disabled status=%d body=%s", lockedSave.Code, lockedSave.Body.String())
+	}
+}
+
+func TestWebUISmartHostsCacheAPIIsAuthenticatedReadOnlyAndBounded(t *testing.T) {
+	dir := newTestWebUIData(t)
+	content := "# hostname;ipv4[,ipv4...]\nexample.com;8.8.8.8,1.1.1.1\nsecond.example;9.9.9.9\n"
+	if err := os.WriteFile(filepath.Join(dir, smartHostsCacheFile), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	handler := newWebUIHandlerWithDataDir("http://127.0.0.1:18765/status", "test-session", dir)
+	unauthorized := httptest.NewRequest(http.MethodGet, "/api/v1/smart-hosts-cache", nil)
+	unauthorized.Host = "127.0.0.1:19876"
+	unauthorizedRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(unauthorizedRecorder, unauthorized)
+	if unauthorizedRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated cache status=%d", unauthorizedRecorder.Code)
+	}
+	get := newAuthenticatedWebUIRequest(t, handler, http.MethodGet, "/api/v1/smart-hosts-cache", nil)
+	if get.Code != http.StatusOK {
+		t.Fatalf("GET cache status=%d body=%s", get.Code, get.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(get.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["available"] != true || payload["content"] != content || payload["bytes"] != float64(len(content)) || payload["entries"] != float64(2) {
+		t.Fatalf("cache payload mismatch: %+v", payload)
+	}
+	post := newAuthenticatedWebUIRequest(t, handler, http.MethodPost, "/api/v1/smart-hosts-cache", []byte("{}"))
+	if post.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST cache status=%d, want method not allowed", post.Code)
+	}
+}
+
 func TestWebUILocalHostsEditorAPIValidatesBacksUpAndPreservesComments(t *testing.T) {
 	dir := newTestWebUIData(t)
 	handler := newWebUIHandlerWithDataDir("http://127.0.0.1:18765/status", "test-session", dir)
