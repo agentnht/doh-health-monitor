@@ -386,6 +386,8 @@ func TestWebUIAppScriptMakesManagementPagesMutuallyExclusive(t *testing.T) {
 		`button.setAttribute("aria-expanded", String(selected))`,
 		`renderActiveDoH(status.active_doh)`,
 		`active.generation`,
+		`sourceURLInput.disabled = !smartHostsToggle.checked`,
+		`smartHostsToggle.addEventListener("change", syncSourceURLControl)`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("app.js is missing exclusive tab behaviour %q", want)
