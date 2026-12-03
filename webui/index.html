@@ -69,6 +69,8 @@
     label.check-field { display: flex; align-items: center; gap: .45rem; color: #cbd5e1; font-size: .8rem; padding: .48rem 0; }
     .field-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .7rem; }
     .config-block { border-top: 1px solid #374151; margin-top: .9rem; padding-top: .75rem; }
+    .config-block.smart-hosts-config { border: 1px solid #475569; border-radius: .7rem; padding: .85rem; background: #182333; }
+    .source-url-field { margin-top: .65rem; }
     .section-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .8rem; }
     .header-controls { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .65rem; margin-top: .75rem; }
     .refresh-group { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
@@ -181,6 +183,7 @@
           </div>
           <div class="dashboard-card-actions">
             <button class="secondary small" type="button" data-page="smart-hosts-cache">Открыть содержимое кэша</button>
+            <button class="secondary small" type="button" data-page="config">Настроить источник</button>
           </div>
         </section>
       </div>
@@ -233,17 +236,18 @@
 
     <section class="panel tab-page" data-page-panel="config" hidden>
       <h2>Конфигурация config.json</h2>
-      <p class="muted">Изменения проверяются перед сохранением. Параметры listener и dns_max_concurrent требуют перезапуска плагина.</p>
+      <p class="muted">Вверху — основные переключатели Smart Hosts и его источник. Изменения проверяются перед сохранением. Параметры listener и dns_max_concurrent требуют перезапуска плагина.</p>
+      <div class="config-block smart-hosts-config">
+        <h3>Smart Hosts · IPv4-переопределения</h3>
+        <p class="muted">При включении загружается список IPv4-переопределений, а найденные кандидаты проверяются по HTTPS. URL можно редактировать только при включённом Smart Hosts. После смены источника прежние source/cache очищаются, новая база загружается сразу. Разрешены только HTTPS-ссылки.</p>
+        <div class="field-grid" id="config-smart-hosts"></div>
+        <label class="field source-url-field" for="smart-hosts-source-url">Источник IPv4-переопределений · HTTPS URL
+          <input id="smart-hosts-source-url" type="url" inputmode="url" data-path="smart_hosts_source_url" spellcheck="false" autocomplete="url" placeholder="https://raw.githubusercontent.com/…">
+        </label>
+      </div>
       <div class="config-block">
         <h3>Слушатели и общие параметры</h3>
         <div class="field-grid" id="config-general"></div>
-      </div>
-      <div class="config-block">
-        <h3>Источник Smart Hosts</h3>
-        <p class="muted">URL источника IPv4-переопределений. Поле доступно только при включённом Smart Hosts. При смене URL предыдущие source/cache очищаются, новая база запрашивается сразу. Принимаются только HTTPS-ссылки.</p>
-        <label class="field" for="smart-hosts-source-url">Источник IPv4-переопределений · HTTPS URL
-          <input id="smart-hosts-source-url" type="url" inputmode="url" data-path="smart_hosts_source_url" spellcheck="false" autocomplete="url" placeholder="https://raw.githubusercontent.com/…">
-        </label>
       </div>
       <div class="config-block">
         <h3>DNS</h3>
