@@ -97,7 +97,7 @@ func TestStatusEndpointExposesSmartDNSSection(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if !decoded.SmartDNS.Enabled || !decoded.SmartDNS.Active || decoded.SmartDNS.IPv4 != "142.250.1.1" {
+	if !decoded.SmartDNS.Enabled || !decoded.SmartDNS.Active || decoded.SmartDNS.IPv4 != sdEndpointIPv4 {
 		t.Fatalf("smartdns section: %+v", decoded.SmartDNS)
 	}
 	if decoded.DNSMode != "endpoint_ip" {
@@ -128,7 +128,7 @@ func TestWebUIStatusPassesSmartDNSSectionThrough(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if !decoded.SmartDNS.Active || decoded.SmartDNS.IPv4 != "142.250.1.1" || !decoded.SmartDNS.LastKnownGood || decoded.SmartDNS.AgeSeconds != 42 {
+	if !decoded.SmartDNS.Active || decoded.SmartDNS.IPv4 != sdEndpointIPv4 || !decoded.SmartDNS.LastKnownGood || decoded.SmartDNS.AgeSeconds != 42 {
 		t.Fatalf("smartdns section was not passed through: %+v (%s)", decoded.SmartDNS, response.Body.String())
 	}
 }
