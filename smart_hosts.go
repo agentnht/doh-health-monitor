@@ -190,10 +190,10 @@ func (m *smartHostsManager) start() {
 		if parsed, parseErr := parseSmartHostsSource(data); parseErr == nil {
 			source = parsed
 		} else {
-			logLine("WARN", "SMART_HOSTS saved source rejected: %v", parseErr)
+			logLine("WARN", "SMART_HOSTS saved source rejected: %s", smartHostsSafeRefreshError(parseErr))
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		logLine("WARN", "SMART_HOSTS saved source unavailable: %v", err)
+		logLine("WARN", "SMART_HOSTS saved source unavailable: read failed")
 	}
 
 	cache := map[string][]string{}
@@ -202,10 +202,10 @@ func (m *smartHostsManager) start() {
 		if parsed, parseErr := parseSmartHostsCache(data, source); parseErr == nil {
 			cache = parsed
 		} else {
-			logLine("WARN", "SMART_HOSTS saved cache rejected: %v", parseErr)
+			logLine("WARN", "SMART_HOSTS saved cache rejected: validation failed")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		logLine("WARN", "SMART_HOSTS saved cache unavailable: %v", err)
+		logLine("WARN", "SMART_HOSTS saved cache unavailable: read failed")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -600,6 +600,7 @@ func (m *smartHostsManager) persistVerifiedAddress(host, ip string, lease smartH
 	serialized := serializeSmartHostsCache(next)
 	if len(serialized) <= smartHostsMaxCacheBytes {
 		if err := writeAtomicFile(filepath.Join(m.dataDir, smartHostsCacheFile), serialized, 0600); err != nil {
+			m.lastError = "could not persist verified cache"
 			logLine("WARN", "SMART_HOSTS verified cache write failed")
 		}
 	} else {
