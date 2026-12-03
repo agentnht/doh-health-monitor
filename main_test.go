@@ -86,28 +86,6 @@ func TestValidateDNSResponseMatchesFullQuestion(t *testing.T) {
 	})
 }
 
-func TestUpstreamCooldownSkipsFailedEndpointsAndRecovers(t *testing.T) {
-	now := time.Now()
-	r := &Runtime{upstreamCooldown: map[string]time.Time{"bad": now.Add(upstreamFailureCooldown)}}
-	got := r.upstreamsToAttempt([]string{"bad", "healthy"}, now)
-	if strings.Join(got, ",") != "healthy" {
-		t.Fatalf("attempt order = %v, want only healthy upstream", got)
-	}
-	got = r.upstreamsToAttempt([]string{"bad", "healthy"}, now.Add(upstreamFailureCooldown+time.Second))
-	if strings.Join(got, ",") != "bad,healthy" {
-		t.Fatalf("expired cooldown attempt order = %v, want [bad healthy]", got)
-	}
-}
-
-func TestUpstreamCooldownProbesOnlyEarliestWhenAllCooling(t *testing.T) {
-	now := time.Now()
-	r := &Runtime{upstreamCooldown: map[string]time.Time{"later": now.Add(20 * time.Second), "first": now.Add(5 * time.Second)}}
-	got := r.upstreamsToAttempt([]string{"later", "first"}, now)
-	if len(got) != 1 || got[0] != "first" {
-		t.Fatalf("attempt order = %v, want earliest-expiring upstream only", got)
-	}
-}
-
 func TestSelectAlternateIPExcludesFailedAddress(t *testing.T) {
 	now := time.Now()
 	b := &bootstrapResolver{
@@ -190,53 +168,6 @@ func TestTimevalNanoseconds(t *testing.T) {
 	}
 }
 
-func TestConfigCanDisableSystemDNSWithoutNormalizerReaddingIt(t *testing.T) {
-	cfg := defaultConfig()
-	upstreams := make([]Upstream, 0, len(cfg.Upstreams)-1)
-	for _, upstream := range cfg.Upstreams {
-		if upstream.ID != systemDNSUpstreamID {
-			upstreams = append(upstreams, upstream)
-		}
-	}
-	cfg.Upstreams = upstreams
-	groupUpstreams := make([]string, 0, len(cfg.Groups[0].Upstreams)-1)
-	for _, id := range cfg.Groups[0].Upstreams {
-		if id != systemDNSUpstreamID {
-			groupUpstreams = append(groupUpstreams, id)
-		}
-	}
-	cfg.Groups[0].Upstreams = groupUpstreams
-
-	normalized, err := normalizeConfigGroups(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, upstream := range normalized.Upstreams {
-		if upstream.ID == systemDNSUpstreamID {
-			t.Fatal("normalizer re-added disabled system-dns")
-		}
-	}
-	for _, id := range normalized.Groups[0].Upstreams {
-		if id == systemDNSUpstreamID {
-			t.Fatal("normalizer re-added system-dns to the group")
-		}
-	}
-	if err := validateConfig(normalized); err != nil {
-		t.Fatalf("configuration without system DNS should validate: %v", err)
-	}
-	urls := map[string]string{}
-	for _, upstream := range normalized.Upstreams {
-		urls[upstream.ID] = "https://resolver.example/dns-query"
-	}
-	snapshot, err := buildSnapshot(normalized, urls)
-	if err != nil {
-		t.Fatalf("build snapshot without system DNS: %v", err)
-	}
-	if _, exists := snapshot.upstreams[systemDNSUpstreamID]; exists {
-		t.Fatal("snapshot recreated disabled system-dns")
-	}
-}
-
 func TestDefaultConfigValid(t *testing.T) {
 	c := defaultConfig()
 	if err := validateConfig(c); err != nil {
@@ -250,6 +181,47 @@ func TestDefaultConfigValid(t *testing.T) {
 	}
 	if c.Health.FailureThreshold != 1 {
 		t.Fatalf("failure threshold=%d, want one failed check", c.Health.FailureThreshold)
+	}
+}
+
+func TestDefaultConfigContainsOnlyDoHUpstreamsAndExpectedChecks(t *testing.T) {
+	cfg := defaultConfig()
+	wantIDs := []string{"geohide-eu", "dagami", "comss-one", "bezmezhau", "zapret", "pereval"}
+	gotIDs := make([]string, 0, len(cfg.Upstreams))
+	for _, upstream := range cfg.Upstreams {
+		gotIDs = append(gotIDs, upstream.ID)
+		if upstream.Type == "system" {
+			t.Fatalf("default config contains system upstream: %+v", upstream)
+		}
+	}
+	if !reflect.DeepEqual(gotIDs, wantIDs) {
+		t.Fatalf("default upstream IDs = %v, want %v", gotIDs, wantIDs)
+	}
+	if len(cfg.Groups) != 1 || cfg.Groups[0].ID != "google" {
+		t.Fatalf("default groups = %+v, want only Google", cfg.Groups)
+	}
+	if !reflect.DeepEqual(cfg.Groups[0].Upstreams, wantIDs) {
+		t.Fatalf("default Google upstreams = %v, want %v", cfg.Groups[0].Upstreams, wantIDs)
+	}
+	if len(cfg.Groups[0].Checks) != 9 {
+		t.Fatalf("Google checks = %d, want 9", len(cfg.Groups[0].Checks))
+	}
+	requiredChecks := map[string]string{
+		"gemini.google.com":   "https://gemini.google.com/",
+		"notebook.google.com": "https://notebook.google.com/",
+		"accounts.google.com": "https://accounts.google.com/.well-known/openid-configuration",
+	}
+	for domain, wantURL := range requiredChecks {
+		found := false
+		for _, check := range cfg.Groups[0].Checks {
+			if check.Domain == domain && check.HTTPURL == wantURL && check.Required {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing required HTTP check for %s at %s", domain, wantURL)
+		}
 	}
 }
 
@@ -571,331 +543,6 @@ func TestGeminiRegionBlockDetection(t *testing.T) {
 		if geminiRegionBlocked(body) {
 			t.Errorf("unexpected regional restriction detected in %q", body)
 		}
-	}
-}
-
-func TestDefaultConfigUsesSystemDNSFirstAndDoHProviders(t *testing.T) {
-	want := []string{
-		systemDNSUpstreamID,
-		"geohide-eu",
-		"dagami",
-		"comss-one",
-		"bezmezhau",
-		"zapret",
-		"pereval",
-	}
-	c := defaultConfig()
-	got := make([]string, 0, len(c.Upstreams))
-	for _, u := range c.Upstreams {
-		got = append(got, u.ID)
-	}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("default upstreams = %v, want %v", got, want)
-	}
-	if c.Upstreams[0].Type != "system" {
-		t.Fatalf("first upstream type = %q, want system", c.Upstreams[0].Type)
-	}
-	if len(c.Groups) != 1 || c.Groups[0].ID != "google" {
-		t.Fatalf("default config groups = %+v, want only google", c.Groups)
-	}
-	google := c.Groups[0]
-	for _, upstream := range google.Upstreams {
-		if !containsString(want, upstream) {
-			t.Errorf("unexpected Google upstream %q", upstream)
-		}
-	}
-	if strings.Join(google.Upstreams, ",") != strings.Join(want, ",") {
-		t.Errorf("Google upstreams = %v, want %v", google.Upstreams, want)
-	}
-	if len(google.Checks) != 9 {
-		t.Fatalf("Google checks = %d, want 9", len(google.Checks))
-	}
-	var geminiCheck, notebookCheck, accountsCheck *Check
-	for i := range google.Checks {
-		switch google.Checks[i].Domain {
-		case "gemini.google.com":
-			geminiCheck = &google.Checks[i]
-		case "notebook.google.com":
-			notebookCheck = &google.Checks[i]
-		case "accounts.google.com":
-			accountsCheck = &google.Checks[i]
-		}
-	}
-	if geminiCheck == nil || geminiCheck.HTTPURL != "https://gemini.google.com/" || !geminiCheck.Required {
-		t.Errorf("Gemini check = %+v; want required HTTP check for Gemini homepage", geminiCheck)
-	}
-	if notebookCheck == nil || notebookCheck.HTTPURL != "https://notebook.google.com/" || !notebookCheck.Required || !reflect.DeepEqual(notebookCheck.QTypes, []uint16{1, 28}) || !reflect.DeepEqual(notebookCheck.ExpectedStatus, []int{200}) {
-		t.Errorf("Notebook check = %+v; want required A/AAAA and HTTP 200 check", notebookCheck)
-	}
-	if accountsCheck == nil || accountsCheck.HTTPURL != "https://accounts.google.com/.well-known/openid-configuration" || !accountsCheck.Required || !accountsCheck.VerifyOIDC {
-		t.Errorf("Accounts check = %+v; want required OIDC discovery check", accountsCheck)
-	}
-}
-
-func TestNormalizeConfigDoesNotReAddDisabledSystemDNS(t *testing.T) {
-	c := defaultConfig()
-	filtered := c.Upstreams[:0]
-	for _, upstream := range c.Upstreams {
-		if upstream.ID != systemDNSUpstreamID {
-			filtered = append(filtered, upstream)
-		}
-	}
-	c.Upstreams = filtered
-	group := c.Groups[0]
-	group.Upstreams = group.Upstreams[1:]
-	c.Groups[0] = group
-
-	normalized, err := normalizeConfigGroups(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(normalized.Upstreams) != len(c.Upstreams) {
-		t.Fatalf("upstream count = %d, want unchanged count %d", len(normalized.Upstreams), len(c.Upstreams))
-	}
-	for _, upstream := range normalized.Upstreams {
-		if upstream.ID == systemDNSUpstreamID {
-			t.Fatal("normalizer re-added disabled system-dns")
-		}
-	}
-	for _, id := range normalized.Groups[0].Upstreams {
-		if id == systemDNSUpstreamID {
-			t.Fatal("normalizer re-added disabled system-dns to the Google group")
-		}
-	}
-}
-
-func TestNormalizeConfigMovesExistingSystemDNSFirst(t *testing.T) {
-	c := defaultConfig()
-	c.Upstreams[0], c.Upstreams[1] = c.Upstreams[1], c.Upstreams[0]
-	c.Groups[0].Upstreams[0], c.Groups[0].Upstreams[1] = c.Groups[0].Upstreams[1], c.Groups[0].Upstreams[0]
-
-	normalized, err := normalizeConfigGroups(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if normalized.Upstreams[0].ID != systemDNSUpstreamID || normalized.Groups[0].Upstreams[0] != systemDNSUpstreamID {
-		t.Fatalf("system DNS was not moved to first priority: upstreams=%v group=%v", normalized.Upstreams, normalized.Groups[0].Upstreams)
-	}
-}
-
-func TestBuildSnapshotIncludesSystemDNSWithoutDoHURL(t *testing.T) {
-	c := defaultConfig()
-	urls := map[string]string{
-		"geohide-eu": "https://eu.geohide.ru/dns-query",
-		"dagami":     "https://dns.dagami.ru/dns-query",
-		"comss-one":  "https://dns.comss.one/dns-query",
-		"bezmezhau":  "https://dns.bezmezhau.com/dns-query",
-		"zapret":     "https://dns.zapret.moe/dns-query",
-		"pereval":    "https://free.pereval.top/dns-query",
-	}
-	snapshot, err := buildSnapshot(c, urls)
-	if err != nil {
-		t.Fatal(err)
-	}
-	system := snapshot.upstreams[systemDNSUpstreamID]
-	if system == nil || system.systemDNS == nil {
-		t.Fatal("system DNS runtime was not created")
-	}
-	if system.client != nil || system.bootstrap != nil {
-		t.Fatal("system DNS must not use a DoH HTTP client or bootstrap resolver")
-	}
-	for _, id := range []string{"geohide-eu", "dagami", "comss-one", "bezmezhau", "zapret", "pereval"} {
-		if u := snapshot.upstreams[id]; u == nil || u.client == nil || u.bootstrap == nil {
-			t.Errorf("DoH runtime %s was not built", id)
-		}
-	}
-}
-
-func TestBuildSnapshotRejectsDoHURLForSystemDNS(t *testing.T) {
-	c := defaultConfig()
-	urls := map[string]string{systemDNSUpstreamID: "https://system-dns/dns-query"}
-	if _, err := buildSnapshot(c, urls); err == nil {
-		t.Fatal("expected system DNS URL in doh-servers.txt to be rejected")
-	}
-}
-
-func TestParseSystemDNSServersPreservesOrderAndDeduplicates(t *testing.T) {
-	got := parseSystemDNSServers("# resolv.conf\nnameserver 8.8.8.8\nnameserver 2001:4860:4860::8888\nnameserver 8.8.8.8 # duplicate\nsearch example.test\n")
-	want := []string{"8.8.8.8", "2001:4860:4860::8888"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("system DNS servers = %v, want %v", got, want)
-	}
-}
-
-func TestReadSystemDNSServersRejectsEmptyResolverList(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "resolv.conf")
-	if err := os.WriteFile(path, []byte("search example.test\nnameserver not-an-ip\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readSystemDNSServers(path); err == nil {
-		t.Fatal("expected invalid resolver file to be rejected")
-	}
-}
-
-func TestExchangeSystemDNSUDP(t *testing.T) {
-	server, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer server.Close()
-	done := make(chan error, 1)
-	go func() {
-		buf := make([]byte, maxDNSMessage)
-		n, addr, readErr := server.ReadFromUDP(buf)
-		if readErr != nil {
-			done <- readErr
-			return
-		}
-		_, writeErr := server.WriteToUDP(testAResponse(buf[:n], 45), addr)
-		done <- writeErr
-	}()
-
-	query := makeDNSQuery("system.example", 1)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	response, err := exchangeSystemDNS(ctx, server.LocalAddr().String(), query)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dnsRCode(response) != 0 || dnsAnswerCount(response) != 1 {
-		t.Fatalf("unexpected system DNS response: rcode=%d answers=%d", dnsRCode(response), dnsAnswerCount(response))
-	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestExchangeSystemDNSTCPFallbackWhenUDPTruncated(t *testing.T) {
-	tcpListener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tcpListener.Close()
-	port := tcpListener.Addr().(*net.TCPAddr).Port
-	udpServer, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer udpServer.Close()
-
-	udpDone := make(chan error, 1)
-	go func() {
-		buf := make([]byte, maxDNSMessage)
-		n, addr, readErr := udpServer.ReadFromUDP(buf)
-		if readErr != nil {
-			udpDone <- readErr
-			return
-		}
-		truncated := testAResponse(buf[:n], 45)
-		flags := binary.BigEndian.Uint16(truncated[2:4]) | 0x0200
-		binary.BigEndian.PutUint16(truncated[2:4], flags)
-		_, writeErr := udpServer.WriteToUDP(truncated, addr)
-		udpDone <- writeErr
-	}()
-
-	tcpDone := make(chan error, 1)
-	go func() {
-		conn, acceptErr := tcpListener.Accept()
-		if acceptErr != nil {
-			tcpDone <- acceptErr
-			return
-		}
-		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-		var header [2]byte
-		if _, readErr := io.ReadFull(conn, header[:]); readErr != nil {
-			tcpDone <- readErr
-			return
-		}
-		length := int(binary.BigEndian.Uint16(header[:]))
-		query := make([]byte, length)
-		if _, readErr := io.ReadFull(conn, query); readErr != nil {
-			tcpDone <- readErr
-			return
-		}
-		response := testAResponse(query, 45)
-		frame := make([]byte, len(response)+2)
-		binary.BigEndian.PutUint16(frame[:2], uint16(len(response)))
-		copy(frame[2:], response)
-		_, writeErr := conn.Write(frame)
-		tcpDone <- writeErr
-	}()
-
-	query := makeDNSQuery("large-system-response.example", 1)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	response, err := exchangeSystemDNS(ctx, net.JoinHostPort("127.0.0.1", fmt.Sprint(port)), query)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dnsTruncated(response) || dnsAnswerCount(response) != 1 {
-		t.Fatalf("TCP fallback response is still truncated or empty: truncated=%t answers=%d", dnsTruncated(response), dnsAnswerCount(response))
-	}
-	if err := <-udpDone; err != nil {
-		t.Fatal(err)
-	}
-	if err := <-tcpDone; err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestNormalizeConfigKeepsOnlyGoogleProfile(t *testing.T) {
-	c := defaultConfig()
-	google := c.Groups[0]
-	c.Groups = append([]Group{{ID: "default", Upstreams: append([]string(nil), google.Upstreams...)}}, google)
-	normalized, err := normalizeConfigGroups(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(normalized.Groups) != 1 || normalized.Groups[0].ID != "google" {
-		t.Fatalf("normalized groups = %+v, want only google", normalized.Groups)
-	}
-}
-
-func TestResolverGatewaySendsArbitraryQNAMEThroughConfiguredDoH(t *testing.T) {
-	var gotName string
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		body, err := io.ReadAll(req.Body)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		gotName, _, _, err = parseQuestion(body)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		w.Header().Set("Content-Type", "application/dns-message")
-		_, _ = w.Write(testAResponse(body, 45))
-	}))
-	defer srv.Close()
-
-	query := makeDNSQuery("completely-unrelated.example", 1)
-	const id = "selected-google-doh"
-	upstream := &UpstreamRuntime{
-		cfg:    Upstream{ID: id, URL: srv.URL},
-		client: srv.Client(),
-	}
-	snapshot := &Snapshot{
-		cfg: Config{DNSMode: "resolver", DNSQueryTimeoutSeconds: 3, DoHTimeoutSeconds: 3},
-		resolverUpstreams: []*ResolverRuntime{{
-			cfg:      ResolverUpstream{ID: id, Type: "doh", URL: srv.URL},
-			upstream: upstream,
-		}},
-	}
-
-	response, selected, err := (&Runtime{}).queryResolverUpstreams(context.Background(), snapshot, query)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if selected != id {
-		t.Fatalf("selected upstream = %q", selected)
-	}
-	if gotName != "completely-unrelated.example" {
-		t.Fatalf("DoH received QNAME %q; want arbitrary QNAME unchanged", gotName)
-	}
-	if dnsRCode(response) != 0 || dnsAnswerCount(response) != 1 {
-		t.Fatalf("unexpected DNS response rcode=%d answers=%d", dnsRCode(response), dnsAnswerCount(response))
 	}
 }
 
@@ -1401,15 +1048,6 @@ func TestLocalHostsRejectsDuplicateNormalizedNames(t *testing.T) {
 	}
 }
 
-func containsString(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
-}
-
 func TestErrorResponsePreservesOnlyQuestionAndValidHeader(t *testing.T) {
 	query := makeDNSQuery("example.com", 1)
 	questionEnd := len(query)
@@ -1557,7 +1195,7 @@ func TestFilterPublicDoHIPsRejectsNonPublicAddresses(t *testing.T) {
 	}
 }
 
-func TestHandleStatusDoesNotExposePrivatePathsOrSystemDNS(t *testing.T) {
+func TestHandleStatusDoesNotExposePrivatePaths(t *testing.T) {
 	cfg := defaultConfig()
 	snapshot := &Snapshot{cfg: cfg, groups: map[string]Group{}, upstreams: map[string]*UpstreamRuntime{}}
 	r := &Runtime{configPath: "/root/private/plugin/config.json", cache: map[string]cacheItem{}, statusToken: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
@@ -1894,5 +1532,84 @@ func TestBootstrapAddressesRetriesWhenNoCachedOrFallbackIPsExist(t *testing.T) {
 	}
 	if !called || len(ips) != 1 || ips[0] != "8.8.8.8" {
 		t.Fatalf("lookup was not retried correctly: called=%t ips=%v", called, ips)
+	}
+}
+
+func TestLoadConfigNoCreateRejectsRemovedLegacyFields(t *testing.T) {
+	legacyFields := []struct {
+		name  string
+		field string
+		value json.RawMessage
+	}{
+		{name: "dns_mode", field: "dns_mode", value: json.RawMessage(`"resolver"`)},
+		{name: "resolver_upstreams", field: "resolver_upstreams", value: json.RawMessage(`[]`)},
+		{name: "integration", field: "integration", value: json.RawMessage(`false`)},
+	}
+
+	for _, testCase := range legacyFields {
+		t.Run(testCase.name, func(t *testing.T) {
+			data, err := json.Marshal(defaultConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var config map[string]json.RawMessage
+			if err := json.Unmarshal(data, &config); err != nil {
+				t.Fatal(err)
+			}
+			config[testCase.field] = testCase.value
+			data, err = json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := loadConfigNoCreate(path); err == nil {
+				t.Fatalf("legacy field %q was silently accepted; old config must not be migrated", testCase.field)
+			}
+		})
+	}
+
+	for _, testCase := range []struct {
+		name  string
+		field string
+		value json.RawMessage
+	}{
+		{name: "fake_dns", field: "fake_dns", value: json.RawMessage(`true`)},
+		{name: "domains", field: "domains", value: json.RawMessage(`["example.com"]`)},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			data, err := json.Marshal(defaultConfig())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var config map[string]json.RawMessage
+			if err := json.Unmarshal(data, &config); err != nil {
+				t.Fatal(err)
+			}
+			var groups []map[string]json.RawMessage
+			if err := json.Unmarshal(config["groups"], &groups); err != nil {
+				t.Fatal(err)
+			}
+			groups[0][testCase.field] = testCase.value
+			config["groups"], err = json.Marshal(groups)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err = json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := loadConfigNoCreate(path); err == nil {
+				t.Fatalf("legacy group field %q was silently accepted", testCase.field)
+			}
+		})
 	}
 }

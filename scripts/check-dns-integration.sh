@@ -92,9 +92,6 @@ if status_api_request "$status_file" &&
         warning "DNS mode 1 активен, но актуальный DoH endpoint пока не выбран"
       fi
       ;;
-    resolver)
-      pass "Текущий DNS mode: resolver (режим 2)"
-      ;;
     *)
       warning "Текущий DNS mode не распознан: $dns_mode"
       ;;

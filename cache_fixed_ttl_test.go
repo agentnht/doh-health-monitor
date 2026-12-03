@@ -7,7 +7,7 @@ import (
 
 func TestCachePutFixedTTLBoundsTransientSERVFAIL(t *testing.T) {
 	query := makeDNSQuery("temporary.example.test", 1)
-	response := mode2ResponseWithRCode(query, 2)
+	response := activeDoHResponseWithRCode(query, 2)
 	r := &Runtime{cache: make(map[string]cacheItem)}
 	config := CacheConfig{Enabled: true, NegativeTTL: 15, MaxEntries: 16, MaxBytes: 4096}
 	r.cachePutFixedTTL("servfail:test", response, time.Duration(config.NegativeTTL)*time.Second, 5*time.Second, config)
@@ -28,7 +28,7 @@ func TestCachePutFixedTTLBoundsTransientSERVFAIL(t *testing.T) {
 
 func TestCachePutFixedTTLHonorsDisabledAndBounds(t *testing.T) {
 	query := makeDNSQuery("temporary.example.test", 1)
-	response := mode2ResponseWithRCode(query, 2)
+	response := activeDoHResponseWithRCode(query, 2)
 	r := &Runtime{cache: make(map[string]cacheItem)}
 	config := CacheConfig{Enabled: true, NegativeTTL: 0, MaxEntries: 16, MaxBytes: 4096}
 	r.cachePutFixedTTL("disabled", response, 2*time.Second, 5*time.Second, config)

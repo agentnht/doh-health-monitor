@@ -1,231 +1,11 @@
 package main
 
 import (
-	"context"
 	"encoding/binary"
 	"errors"
-	"fmt"
-	"net"
-	"strconv"
-	"strings"
-	"time"
 )
 
-const (
-	mode2MaxCacheTTL          = 300 * time.Second
-	mode2ResolverAttemptLimit = 5 * time.Second
-)
-
-func (r *Runtime) resolverDNSResponse(query []byte, snapshot *Snapshot) []byte {
-	if snapshot == nil {
-		return r.resolverDNSResponseUncoalesced(query, snapshot)
-	}
-	// Keep the hot cache-hit path out of singleflight. The uncoalesced path
-	// repeats this lookup to cover a response populated between the fast check
-	// and the leader starting its upstream operation.
-	if snapshot.cfg.Cache.Enabled && len(query) >= 12 &&
-		binary.BigEndian.Uint16(query[4:6]) == 1 {
-		_, qtype, questionEnd, err := parseQuestion(query)
-		if err == nil && questionEnd >= 2 && questionEnd <= len(query) &&
-			binary.BigEndian.Uint16(query[questionEnd-2:questionEnd]) == 1 &&
-			(qtype == 1 || qtype == 28) {
-			key := fmt.Sprintf("mode2:%d:%s", snapshot.resolverGeneration, cacheKey(query))
-			if cached, found := r.cacheGet(key, packetID(query), snapshot.cfg.Cache.StaleTTL); found {
-				r.cacheHits.Add(1)
-				return cached
-			}
-		}
-	}
-	key := fmt.Sprintf("mode2-flight:%d:%s", snapshot.resolverGeneration, cacheKey(query))
-	return r.coalesceDNSResponse(key, query, func() []byte {
-		return r.resolverDNSResponseUncoalesced(query, snapshot)
-	})
-}
-
-func (r *Runtime) resolverDNSResponseUncoalesced(query []byte, snapshot *Snapshot) []byte {
-	if snapshot == nil || len(query) < 12 || binary.BigEndian.Uint16(query[4:6]) != 1 {
-		return formerrResponse(query)
-	}
-	_, qtype, questionEnd, err := parseQuestion(query)
-	if err != nil || questionEnd < 2 || questionEnd > len(query) {
-		return formerrResponse(query)
-	}
-	if binary.BigEndian.Uint16(query[questionEnd-2:questionEnd]) != 1 || (qtype != 1 && qtype != 28) {
-		return emptyNoErrorDNSResponse(query)
-	}
-
-	key := fmt.Sprintf("mode2:%d:%s", snapshot.resolverGeneration, cacheKey(query))
-	if snapshot.cfg.Cache.Enabled {
-		if cached, found := r.cacheGet(key, packetID(query), snapshot.cfg.Cache.StaleTTL); found {
-			r.cacheHits.Add(1)
-			return cached
-		}
-	}
-
-	totalTimeout := 15 * time.Second
-	if snapshot.cfg.DNSQueryTimeoutSeconds > 0 {
-		totalTimeout = time.Duration(snapshot.cfg.DNSQueryTimeoutSeconds) * time.Second
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), totalTimeout)
-	response, _, queryErr := r.queryResolverUpstreams(ctx, snapshot, query)
-	cancel()
-	if queryErr != nil {
-		if snapshot.cfg.Cache.Enabled {
-			if stale, found := r.cacheGetStale(key, packetID(query), snapshot.cfg.Cache.StaleTTL); found {
-				r.cacheHits.Add(1)
-				return stale
-			}
-		}
-		r.failures.Add(1)
-		return servfailResponse(query)
-	}
-
-	maxTTL := mode2MaxCacheTTL
-	if snapshot.cfg.Cache.MaxTTL > 0 && time.Duration(snapshot.cfg.Cache.MaxTTL)*time.Second < maxTTL {
-		maxTTL = time.Duration(snapshot.cfg.Cache.MaxTTL) * time.Second
-	}
-	cacheResponse := append([]byte(nil), response...)
-	cacheable := prepareMode2ResponseForCache(cacheResponse, uint32(maxTTL/time.Second))
-	current := r.currentSnapshot()
-	if cacheable && snapshot.cfg.Cache.Enabled && current != nil &&
-		current.cfg.DNSMode == "resolver" &&
-		current.resolverGeneration == snapshot.resolverGeneration {
-		cacheConfig := snapshot.cfg.Cache
-		cacheConfig.MinTTL = 0
-		cacheConfig.NegativeTTL = 0
-		cacheConfig.MaxTTL = int(maxTTL / time.Second)
-		r.cachePut(key, cacheResponse, cacheConfig)
-	}
-	return response
-}
-
-func (r *Runtime) queryResolverUpstreams(ctx context.Context, snapshot *Snapshot, query []byte) ([]byte, string, error) {
-	if snapshot == nil {
-		return nil, "", errors.New("mode-2 DNS snapshot is unavailable")
-	}
-	if len(snapshot.resolverUpstreams) == 0 {
-		return nil, "", errors.New("mode-2 resolver list is empty")
-	}
-
-	resolverByID := make(map[string]*ResolverRuntime, len(snapshot.resolverUpstreams))
-	order := make([]string, 0, len(snapshot.resolverUpstreams))
-	for _, resolver := range snapshot.resolverUpstreams {
-		if resolver == nil {
-			continue
-		}
-		id := strings.TrimSpace(resolver.cfg.ID)
-		if id == "" {
-			continue
-		}
-		if _, exists := resolverByID[id]; exists {
-			continue
-		}
-		resolverByID[id] = resolver
-		order = append(order, id)
-	}
-	if len(order) == 0 {
-		return nil, "", errors.New("mode-2 resolver list has no usable upstreams")
-	}
-
-	// Reuse the shared upstream cooldown. If all resolvers are cooling down,
-	// upstreamsToAttempt probes only the resolver whose cooldown expires first.
-	attemptOrder := r.upstreamsToAttempt(order, time.Now())
-	failures := make([]string, 0, len(attemptOrder))
-	for _, id := range attemptOrder {
-		resolver := resolverByID[id]
-		if resolver == nil {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			failures = append(failures, err.Error())
-			break
-		}
-
-		attemptTimeout := mode2ResolverAttemptLimit
-		if snapshot.cfg.DNSQueryTimeoutSeconds > 0 {
-			total := time.Duration(snapshot.cfg.DNSQueryTimeoutSeconds) * time.Second
-			if total < attemptTimeout {
-				attemptTimeout = total
-			}
-		}
-		if resolver.cfg.Type == "doh" && snapshot.cfg.DoHTimeoutSeconds > 0 {
-			dohTimeout := time.Duration(snapshot.cfg.DoHTimeoutSeconds) * time.Second
-			if dohTimeout < attemptTimeout {
-				attemptTimeout = dohTimeout
-			}
-		}
-
-		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
-		response, err := queryMode2Upstream(attemptCtx, resolver, query)
-		cancel()
-		// A SERVFAIL/REFUSED/truncated answer is specific to this QNAME (lame
-		// delegation, broken DNSSEC, attacker-controlled zone). It must let this
-		// one query fall through to the next upstream, but it must NOT put the
-		// upstream into cooldown, otherwise any external domain can force all
-		// subsequent traffic onto the fallback resolver. Only transport errors
-		// and timeouts prove the upstream itself is unavailable.
-		softFailure := false
-		if err == nil {
-			switch dnsRCode(response) {
-			case 2:
-				err, softFailure = errors.New("upstream returned SERVFAIL"), true
-			case 5:
-				err, softFailure = errors.New("upstream returned REFUSED"), true
-			default:
-				if dnsTruncated(response) {
-					err, softFailure = errors.New("upstream response remains truncated after transport retry"), true
-				} else {
-					r.markUpstreamSuccess(id)
-					return response, id, nil
-				}
-			}
-		}
-		if !softFailure {
-			r.markUpstreamFailure(id, time.Now())
-		}
-		failures = append(failures, id+": "+err.Error())
-	}
-	return nil, "", fmt.Errorf("all mode-2 resolver upstreams failed: %s", strings.Join(failures, "; "))
-}
-
-func queryMode2Upstream(ctx context.Context, resolver *ResolverRuntime, query []byte) ([]byte, error) {
-	if resolver == nil {
-		return nil, errors.New("nil mode-2 resolver")
-	}
-	switch resolver.cfg.Type {
-	case "system":
-		if resolver.systemDNS == nil {
-			return nil, errors.New("system resolver runtime is unavailable")
-		}
-		return resolver.systemDNS.query(ctx, query)
-	case "udp":
-		if resolver.address == "" {
-			return nil, errors.New("UDP resolver address is empty")
-		}
-		return exchangeSystemDNS(ctx, resolver.address, query)
-	case "tcp":
-		if resolver.address == "" {
-			return nil, errors.New("TCP resolver address is empty")
-		}
-		response, err := exchangeSystemDNSNetwork(ctx, resolver.address, "tcp", query)
-		if err != nil {
-			return nil, err
-		}
-		if err := validateSystemDNSResponse(query, response); err != nil {
-			return nil, err
-		}
-		return response, nil
-	case "doh":
-		if resolver.upstream == nil {
-			return nil, errors.New("DoH resolver runtime is unavailable")
-		}
-		return sendDoH(ctx, resolver.upstream, query)
-	default:
-		return nil, fmt.Errorf("unsupported resolver type %q", resolver.cfg.Type)
-	}
-}
-
-func prepareMode2ResponseForCache(response []byte, maxTTL uint32) bool {
+func prepareDNSResponseForCache(response []byte, maxTTL uint32) bool {
 	if len(response) < 12 || maxTTL == 0 {
 		return false
 	}
@@ -237,7 +17,7 @@ func prepareMode2ResponseForCache(response []byte, maxTTL uint32) bool {
 	negative := rcode == 3
 	if rcode == 0 {
 		var err error
-		negative, err = mode2NoErrorResponseIsNODATA(response)
+		negative, err = noErrorResponseIsNODATA(response)
 		if err != nil {
 			return false
 		}
@@ -271,13 +51,13 @@ func prepareMode2ResponseForCache(response []byte, maxTTL uint32) bool {
 	return ok && ttl > 0
 }
 
-// mode2NoErrorResponseIsNODATA recognizes NOERROR responses that do not
+// noErrorResponseIsNODATA recognizes NOERROR responses that do not
 // contain the requested RR type in Answer, including responses with CNAME
 // records but no terminal A/AAAA. Such responses are cacheable only when
-// prepareMode2ResponseForCache can derive a valid negative TTL from SOA.
-func mode2NoErrorResponseIsNODATA(response []byte) (bool, error) {
+// prepareDNSResponseForCache can derive a valid negative TTL from SOA.
+func noErrorResponseIsNODATA(response []byte) (bool, error) {
 	if len(response) < 12 || binary.BigEndian.Uint16(response[4:6]) != 1 {
-		return false, errors.New("mode-2 DNS response must contain exactly one question")
+		return false, errors.New("DNS response must contain exactly one question")
 	}
 	_, qtype, _, err := parseQuestion(response)
 	if err != nil {
@@ -390,56 +170,4 @@ func setSOARRTTLs(packet []byte, ttl uint32) bool {
 		}
 	}
 	return found
-}
-
-func (r *Runtime) clearResolverCache() {
-	r.cacheMu.Lock()
-	defer r.cacheMu.Unlock()
-	for key, item := range r.cache {
-		if strings.HasPrefix(key, "mode2:") {
-			delete(r.cache, key)
-			r.cacheBytes -= item.size
-		}
-	}
-	if r.cacheBytes < 0 {
-		r.cacheBytes = 0
-	}
-	maxEntries := 8192
-	if snapshot := r.currentSnapshot(); snapshot != nil && snapshot.cfg.Cache.MaxEntries > 0 {
-		maxEntries = snapshot.cfg.Cache.MaxEntries
-	}
-	r.compactCacheOrderLocked(maxEntries)
-}
-
-func (r *systemDNSResolver) pointsBackToPluginListener(server string) bool {
-	host, _, _ := strings.Cut(strings.TrimSpace(server), "%")
-	serverIP := net.ParseIP(host)
-	if serverIP == nil {
-		return false
-	}
-	for _, raw := range r.listenerAddresses {
-		listenerHost, listenerPort, err := net.SplitHostPort(strings.TrimSpace(raw))
-		if err != nil {
-			continue
-		}
-		port, err := strconv.Atoi(listenerPort)
-		if err != nil || port != 53 {
-			continue
-		}
-		listenerHost = strings.Trim(listenerHost, "[]")
-		if listenerHost == "" {
-			return true
-		}
-		if strings.EqualFold(listenerHost, "localhost") {
-			if serverIP.IsLoopback() {
-				return true
-			}
-			continue
-		}
-		listenerIP := net.ParseIP(listenerHost)
-		if listenerIP != nil && (listenerIP.IsUnspecified() || listenerIP.Equal(serverIP)) {
-			return true
-		}
-	}
-	return false
 }

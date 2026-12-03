@@ -270,7 +270,7 @@ run_check() {
   elif [[ -n "$MANAGEMENT_SCRIPT_DIR" && -r "$MANAGEMENT_SCRIPT_DIR/check-dns-integration.sh" ]]; then
     checker_file="$MANAGEMENT_SCRIPT_DIR/check-dns-integration.sh"
   else
-    fail "В установленном ZIP отсутствует scripts/check-dns-integration.sh. Переустановите архив плагина 2.5.0."
+    fail "В установленном ZIP отсутствует scripts/check-dns-integration.sh. Переустановите архив плагина 3.0.0."
     return 1
   fi
 
@@ -877,12 +877,6 @@ stop_web_ui() {
   fi
 }
 
-run_dns_config() {
-  printf '\nНастройка DNS mode плагина...\n'
-  printf 'Будет изменён только config.json; Xray routing, firewall и TProxy не затрагиваются.\n'
-  LUCX_PLUGIN_DATA="$PLUGIN_DATA_DIR" "$PLUGIN_BIN" config
-}
-
 run_web_ui() {
   local ready remote_port bootstrap_token server_address tunnel_user tunnel_command read_status extra
   printf 'Запуск отдельного процесса Web UI...\n'
@@ -950,13 +944,12 @@ run_web_ui() {
 }
 
 show_menu() {
-  printf '\nDoH Health Monitor 2.5.0 — управление\n'
+  printf '\nDoH Health Monitor 3.0.0 — управление\n'
   printf '%s\n' '  1) Проверить plugin и утверждённый Xray Geosite DNS path (read-only)'
   printf '%s\n' '  2) Запустить Web UI через SSH-туннель'
-  printf '%s\n' '  3) Переключить DNS mode / настроить resolver upstreams'
-  printf '%s\n' '  4) Управление через LucX-UI API и автозапуск'
+  printf '%s\n' '  3) Управление через LucX-UI API и автозапуск'
   printf '%s\n' '  0) Выход'
-  printf '%s\n' '  Примечание: Xray DNS policy задаётся вручную по doc/GEOSITE-DNS-ROUTING-DESIGN.md.'
+  printf '%s\n' '  Примечание: Xray DNS policy и Geosite rules настраиваются вручную; подробности см. в README, разделы 2 и 6.'
   printf 'Выберите действие: '
 }
 
@@ -983,8 +976,7 @@ main() {
     case "$choice" in
       1) run_check || printf '[WARN] Диагностика завершилась с ошибками.\n' >&2 ;;
       2) run_web_ui || printf '[WARN] Не удалось запустить Web UI.\n' >&2 ;;
-      3) run_dns_config || printf '[WARN] DNS-конфигурация не изменена.\n' >&2 ;;
-      4) manage_panel_api_autostart || printf '[WARN] Управление LucX-UI API завершилось с ошибкой.\n' >&2 ;;
+      3) manage_panel_api_autostart || printf '[WARN] Управление LucX-UI API завершилось с ошибкой.\n' >&2 ;;
       0) printf 'Выход.\n'; break ;;
       *) printf 'Неизвестный пункт меню.\n' ;;
     esac

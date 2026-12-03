@@ -20,8 +20,8 @@ func TestActiveDoHStaleCacheSurvivesSelectionWithdrawal(t *testing.T) {
 		ServerID: "selected", URL: "https://doh.example/dns-query", Hostname: "doh.example",
 		IPv4: []string{"1.1.1.1"}, ResolvedAt: now, ConfigGeneration: 41,
 	}
-	probes := make([]activedoh.ProbeResult, 0, len(activedoh.ControlDomains()))
-	for _, domain := range activedoh.ControlDomains() {
+	probes := make([]activedoh.ProbeResult, 0, len(activeDoHTestDomains))
+	for _, domain := range activeDoHTestDomains {
 		probes = append(probes, activedoh.ProbeResult{ServerID: "selected", Domain: domain, Success: true, CheckedAt: now})
 	}
 	if _, ok := selector.Select([]activedoh.Candidate{candidate}, probes, now); !ok {
@@ -41,7 +41,7 @@ func TestActiveDoHStaleCacheSurvivesSelectionWithdrawal(t *testing.T) {
 		},
 	}
 	snapshot := &Snapshot{
-		cfg:                 Config{DNSMode: "endpoint_ip", Cache: CacheConfig{Enabled: true, StaleTTL: 60}},
+		cfg:                 Config{Cache: CacheConfig{Enabled: true, StaleTTL: 60}},
 		activeDoHGeneration: 41,
 	}
 	runtime.snapshot.Store(snapshot)
@@ -65,31 +65,13 @@ func TestActiveDoHStaleCacheSurvivesSelectionWithdrawal(t *testing.T) {
 	}
 }
 
-func TestActiveDoHTriggerDebouncesTransportFailures(t *testing.T) {
-	runtime := &Runtime{activeDoHTrigger: make(chan struct{}, 1)}
-	runtime.triggerActiveDoHOnTransportFailure()
-	if len(runtime.activeDoHTrigger) != 1 {
-		t.Fatal("first transport failure should trigger a selector cycle")
-	}
-	<-runtime.activeDoHTrigger
-	runtime.triggerActiveDoHOnTransportFailure()
-	if len(runtime.activeDoHTrigger) != 0 {
-		t.Fatal("second trigger inside debounce interval should be suppressed")
-	}
-	runtime.activeDoHTriggerLast.Store(time.Now().Add(-activeDoHTriggerMinInterval - time.Second).UnixNano())
-	runtime.triggerActiveDoHOnTransportFailure()
-	if len(runtime.activeDoHTrigger) != 1 {
-		t.Fatal("trigger should be allowed after debounce interval")
-	}
-}
-
 func TestSendActiveDoHReturnsSERVFAILAfterOneAlternateIP(t *testing.T) {
 	query := makeDNSQuery("policy.example.test", 1)
 	var requests atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		requests.Add(1)
 		w.Header().Set("Content-Type", "application/dns-message")
-		_, _ = w.Write(mode2ResponseWithRCode(query, 2))
+		_, _ = w.Write(activeDoHResponseWithRCode(query, 2))
 	}))
 	defer server.Close()
 

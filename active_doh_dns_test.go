@@ -9,7 +9,11 @@ import (
 )
 
 func activeDoHTestQuery(qtype uint16, withEDNS bool) []byte {
-	query := makeDNSQuery("geosite.example", qtype)
+	return activeDoHTestQueryForName("geosite.example", qtype, withEDNS)
+}
+
+func activeDoHTestQueryForName(name string, qtype uint16, withEDNS bool) []byte {
+	query := makeDNSQuery(name, qtype)
 	if withEDNS {
 		binary.BigEndian.PutUint16(query[10:12], 1)
 		// UDP payload 1232, EDNS version 0, DO=1, no request options.
@@ -31,7 +35,7 @@ func TestActiveDoHResponseRejectsSelectionFromStaleConfigGeneration(t *testing.T
 		ConfigGeneration: 41,
 	}
 	var probes []activedoh.ProbeResult
-	for _, domain := range activedoh.ControlDomains() {
+	for _, domain := range activeDoHTestDomains {
 		probes = append(probes, activedoh.ProbeResult{
 			ServerID: "selected", Domain: domain, Success: true, CheckedAt: now,
 		})
@@ -80,8 +84,8 @@ func TestEndpointIPUnsupportedQTypesReturnNoErrorNodata(t *testing.T) {
 		ResolvedAt:       now,
 		ConfigGeneration: 41,
 	}
-	probes := make([]activedoh.ProbeResult, 0, len(activedoh.ControlDomains()))
-	for _, domain := range activedoh.ControlDomains() {
+	probes := make([]activedoh.ProbeResult, 0, len(activeDoHTestDomains))
+	for _, domain := range activeDoHTestDomains {
 		probes = append(probes, activedoh.ProbeResult{
 			ServerID: "selected", Domain: domain, Success: true, CheckedAt: now,
 		})
@@ -92,7 +96,6 @@ func TestEndpointIPUnsupportedQTypesReturnNoErrorNodata(t *testing.T) {
 
 	snapshot := &Snapshot{
 		cfg: Config{
-			DNSMode: "endpoint_ip",
 			Cache: CacheConfig{
 				Enabled: true, MaxEntries: 64, MaxBytes: 1 << 20, MaxTTL: 300,
 			},
@@ -219,7 +222,7 @@ func TestEndpointIPUnsupportedQTypesReturnNoErrorNodata(t *testing.T) {
 func TestEndpointIPUnavailableSelectionReturnsSERVFAIL(t *testing.T) {
 	query := activeDoHTestQuery(1, false)
 	snapshot := &Snapshot{
-		cfg:                 Config{DNSMode: "endpoint_ip", Cache: CacheConfig{Enabled: false}},
+		cfg:                 Config{Cache: CacheConfig{Enabled: false}},
 		activeDoHGeneration: 7,
 	}
 	t.Run("missing selector", func(t *testing.T) {

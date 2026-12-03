@@ -59,7 +59,10 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 		`class="metric-list"`,
 		`<h2>DNS listeners</h2>`,
 		`<h2>Запросы и ресурсы</h2>`,
-		`<h2>Upstream-группы</h2>`,
+		`<h2 class="heading-with-help"><span>Upstream-группы</span>`,
+		`class="help-tip"`,
+		`data-tooltip="Здесь показаны результаты health-проверок upstream.`,
+		`data-tooltip="Это глобальный endpoint, выбранный ActiveDoHSelector`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("dashboard is missing expected layout element %q", want)
@@ -69,7 +72,7 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 		t.Fatal("TCP listener must appear below UDP listener")
 	}
 	if !(strings.Index(page, `<h2>DNS listeners</h2>`) < strings.Index(page, `<h2>Запросы и ресурсы</h2>`) &&
-		strings.Index(page, `<h2>Запросы и ресурсы</h2>`) < strings.Index(page, `<h2>Upstream-группы</h2>`)) {
+		strings.Index(page, `<h2>Запросы и ресурсы</h2>`) < strings.Index(page, `<h2 class="heading-with-help"><span>Upstream-группы</span>`)) {
 		t.Fatal("dashboard sections must be ordered: DNS listeners, resources, upstream groups")
 	}
 
@@ -159,7 +162,7 @@ func TestWebUIStatusAPIRequiresSessionAndReturnsSanitizedStatus(t *testing.T) {
 			"dns_udp":"127.0.0.1:5355",
 			"dns_tcp":"127.0.0.1:5355",
 			"dns_mode":"resolver",
-			"groups":{"google":{"active_upstream":"system-dns","upstreams":{"system-dns":{
+			"groups":{"google":{"active_upstream":"geohide-eu","upstreams":{"geohide-eu":{
 				"state":"up","success_streak":4,"failure_streak":0,
 				"last_check":"2026-11-16T10:00:00Z","check_duration_ms":946,"last_http_status":204,
 				"last_error":"internal detail",
@@ -198,7 +201,7 @@ func TestWebUIStatusAPIRequiresSessionAndReturnsSanitizedStatus(t *testing.T) {
 		t.Fatalf("authenticated status request=%d, body=%s", apiRecorder.Code, apiRecorder.Body.String())
 	}
 	body := apiRecorder.Body.String()
-	if !strings.Contains(body, "test-version") || !strings.Contains(body, "system-dns") || !strings.Contains(body, `"dns_mode":"resolver"`) {
+	if !strings.Contains(body, "test-version") || !strings.Contains(body, `"dns_mode":"resolver"`) {
 		t.Fatalf("status response is missing expected fields: %s", body)
 	}
 	for _, want := range []string{
@@ -366,10 +369,8 @@ func TestWebUIAppScriptMakesManagementPagesMutuallyExclusive(t *testing.T) {
 		`panel.hidden = !shouldOpen || panel.dataset.pagePanel !== name`,
 		`const shouldOpen = open == null ? !currentlyOpen : Boolean(open)`,
 		`button.setAttribute("aria-expanded", String(selected))`,
-		`if (kind === "doh" && row.system)`,
 		`renderActiveDoH(status.active_doh)`,
 		`active.generation`,
-		`protectedLabel.textContent = "Защищён"`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("app.js is missing exclusive tab behaviour %q", want)

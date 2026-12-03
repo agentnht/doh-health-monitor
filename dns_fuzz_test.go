@@ -19,7 +19,7 @@ func FuzzStaleAndTTLParsers(f *testing.F) {
 		_ = extractEDNSOPT(packet)
 		_ = truncateDNSResponse(packet, 512)
 		cacheCopy := append([]byte(nil), packet...)
-		_ = prepareMode2ResponseForCache(cacheCopy, 300)
+		_ = prepareDNSResponseForCache(cacheCopy, 300)
 		copyPacket := append([]byte(nil), packet...)
 		decrementTTLs(copyPacket, uint32(len(packet)%300))
 		r := &Runtime{
@@ -45,8 +45,7 @@ func FuzzHandleDNSInput(f *testing.F) {
 		}
 		r.snapshot.Store(&Snapshot{
 			cfg: Config{
-				DNSMode: "resolver",
-				Cache:   CacheConfig{Enabled: true, MaxEntries: 16, MaxBytes: 4096, StaleTTL: 60},
+				Cache: CacheConfig{Enabled: true, MaxEntries: 16, MaxBytes: 4096, StaleTTL: 60},
 			},
 		})
 		response := r.handleDNS(packet)

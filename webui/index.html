@@ -38,6 +38,23 @@
     .upstream details[open] { max-height: 15rem; overflow-y: auto; }
     .upstream details[open] summary { margin-bottom: .25rem; }
     .upstream .muted { margin: .2rem 0; font-size: .72rem; }
+    .heading-with-help { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
+    .help-tip {
+      position: relative; display: inline-flex; flex: 0 0 1.05rem; width: 1.05rem; height: 1.05rem;
+      align-items: center; justify-content: center; border: 1px solid #64748b; border-radius: 50%;
+      color: #cbd5e1; background: #111827; font-size: .7rem; font-weight: 700; line-height: 1;
+      cursor: help; vertical-align: middle; outline-offset: 3px;
+    }
+    .metric .help-tip { color: #cbd5e1; font-size: .7rem; }
+    .help-tip::after {
+      content: attr(data-tooltip); position: absolute; z-index: 30; top: calc(100% + .45rem); left: -.25rem;
+      width: min(24rem, calc(100vw - 2.5rem)); box-sizing: border-box; padding: .6rem .7rem;
+      border: 1px solid #64748b; border-radius: .5rem; background: #0b1220; color: #e5e7eb;
+      box-shadow: 0 .45rem 1.2rem rgba(0, 0, 0, .45); font-size: .76rem; font-weight: 400;
+      line-height: 1.45; text-align: left; white-space: normal; overflow-wrap: anywhere;
+      opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .12s ease;
+    }
+    .help-tip:hover::after, .help-tip:focus-visible::after { opacity: 1; visibility: visible; }
     .check-title { margin: .3rem 0 .15rem; font-size: .78rem; font-weight: 600; }
     .check-list { margin: .15rem 0; padding-left: 1rem; font-size: .72rem; }
     .check-list li { margin: .12rem 0; }
@@ -157,15 +174,21 @@
               <div class="metric"><span>Gemini API:</span><strong id="gemini">—</strong></div>
             </div>
             <div class="active-doh-block">
-              <h3>Активный DoH endpoint · ActiveDoHSelector</h3>
+              <h3 class="heading-with-help"><span>Активный DoH endpoint · ActiveDoHSelector</span><span class="help-tip" tabindex="0" role="img" aria-label="Справка: Это глобальный endpoint, выбранный ActiveDoHSelector и используемый DNS listener. При включённом SmartDNS его IP публикуется как глобальный ответ клиентам. При обычном сбое обязательных проверок переключение требует двух последовательных полных циклов и соблюдения minimum hold и cooldown по 10 минут. Улучшение score или latency другого кандидата само по себе не переключает активный сервер. Полная потеря успешных проверок, отсутствие или устаревание текущего выбора могут вызвать экстренное переключение. Fallback на другом endpoint для отдельного запроса не меняет глобальный выбор." data-tooltip="Это глобальный endpoint, выбранный ActiveDoHSelector и используемый DNS listener. При включённом SmartDNS его IP публикуется как глобальный ответ клиентам. При обычном сбое обязательных проверок переключение требует двух последовательных полных циклов и соблюдения minimum hold и cooldown по 10 минут. Улучшение score или latency другого кандидата само по себе не переключает активный сервер. Полная потеря успешных проверок, отсутствие или устаревание текущего выбора могут вызвать экстренное переключение. Fallback на другом endpoint для отдельного запроса не меняет глобальный выбор.">?</span></h3>
               <div class="metric-list" id="active-doh">
+                <div class="metric"><span>Состояние:</span><strong>Загрузка…</strong></div>
+              </div>
+            </div>
+            <div class="active-doh-block">
+              <h3 class="heading-with-help"><span>SmartDNS · глобальный адрес</span><span class="help-tip" tabindex="0" role="img" aria-label="Справка: При включённом SmartDNS плагин отвечает на A/AAAA-запросы одним адресом выбранного сервера, который прошёл все обязательные проверки. Адрес меняется только при заметном выигрыше два цикла подряд или когда перестаёт проходить обязательные проверки." data-tooltip="При включённом SmartDNS плагин отвечает на A/AAAA-запросы одним адресом выбранного сервера, который прошёл все обязательные проверки. Адрес меняется только при заметном выигрыше два цикла подряд или когда перестаёт проходить обязательные проверки.">?</span></h3>
+              <div class="metric-list" id="smartdns">
                 <div class="metric"><span>Состояние:</span><strong>Загрузка…</strong></div>
               </div>
             </div>
           </section>
         </section>
         <section class="dashboard-column dashboard-upstreams">
-          <h2>Upstream-группы</h2>
+          <h2 class="heading-with-help"><span>Upstream-группы</span><span class="help-tip" tabindex="0" role="img" aria-label="Справка: Здесь показаны результаты health-проверок upstream. Строка «Активный upstream» — отдельный групповой маркер мониторинга: выбирается первый UP в порядке группы, а если UP нет — первый статус, отличный от DOWN. Это не обязательно глобальный DNS endpoint, выбранный ActiveDoHSelector. Текущий глобальный выбор смотри в блоке «Активный DoH endpoint · ActiveDoHSelector»." data-tooltip="Здесь показаны результаты health-проверок upstream. Строка «Активный upstream» — отдельный групповой маркер мониторинга: выбирается первый UP в порядке группы, а если UP нет — первый статус, отличный от DOWN. Это не обязательно глобальный DNS endpoint, выбранный ActiveDoHSelector. Текущий глобальный выбор смотри в блоке «Активный DoH endpoint · ActiveDoHSelector».">?</span></h2>
           <p class="muted">Время в мс — полный цикл health-проверки, а не задержка одного DNS-запроса. Раскрой upstream для деталей.</p>
           <div class="groups" id="groups">Загрузка…</div>
         </section>
@@ -189,18 +212,8 @@
         <div class="field-grid" id="config-general"></div>
       </div>
       <div class="config-block">
-        <h3>DNS mode</h3>
-        <p class="muted">endpoint_ip — текущий режим по умолчанию. resolver — последовательная отправка запросов на настроенные upstream. Изменения применяются hot reload; Xray routing и firewall не изменяются.</p>
-        <label class="field">Режим DNS
-          <select id="config-dns-mode">
-            <option value="endpoint_ip">endpoint_ip</option>
-            <option value="resolver">resolver</option>
-          </select>
-        </label>
-        <label class="field">resolver_upstreams — JSON-массив в порядке приоритета
-          <textarea id="config-resolver-upstreams" rows="9" spellcheck="false"></textarea>
-        </label>
-        <p class="muted">Типы: system; udp/tcp с address (IP или IP:port); doh с HTTPS url и необязательными bootstrap_ips. Пример system: [{"id":"system","name":"System resolver (OS)","type":"system"}].</p>
+        <h3>DNS</h3>
+        <p class="muted">Единственный режим — ActiveDoH (режим 1): лучший upstream заранее выбирается периодическими проверками из doh-servers.txt по доменам tst-domen.txt и сохраняется до следующего цикла проверки. DNS-запросы не переключают сервер. Xray routing и firewall плагин не изменяет.</p>
       </div>
       <div class="config-block">
         <div class="result-head"><h3>Health</h3><button class="secondary small" type="button" data-default-section="health">По умолчанию</button></div>
@@ -232,7 +245,7 @@
 
     <section class="panel tab-page" data-page-panel="doh" hidden>
       <h2>Список DoH-серверов · doh-servers.txt</h2>
-      <p class="muted">Формат строки: id;url. Флажок включает строку или комментирует её. Порядок записей сохраняется. system-dns использует nameserver-ы VPS из /etc/resolv.conf: его можно отключить, но нельзя удалить или заменить URL.</p>
+      <p class="muted">Формат строки: id;url. Флажок включает строку или комментирует её. Порядок записей сохраняется. Каждая активная строка должна содержать HTTPS URL DoH endpoint-а.</p>
       <div class="source-wrap">
         <table class="source-table"><thead><tr><th>Вкл.</th><th>ID</th><th>HTTPS URL</th><th></th></tr></thead><tbody id="doh-rows"></tbody></table>
       </div>

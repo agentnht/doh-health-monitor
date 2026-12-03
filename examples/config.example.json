@@ -1,14 +1,8 @@
 {
   "dns_listen_udp": "127.0.0.1:5355",
   "dns_listen_tcp": "127.0.0.1:5355",
-  "dns_mode": "endpoint_ip",
-  "resolver_upstreams": [
-    {
-      "id": "system",
-      "name": "System resolver (OS)",
-      "type": "system"
-    }
-  ],
+  "smartdns_enabled": false,
+  "ipv6_enabled": false,
   "http_listen": "127.0.0.1:18765",
   "reload_interval_seconds": 5,
   "dns_query_timeout_seconds": 15,
@@ -25,15 +19,11 @@
     "min_ttl_seconds": 5,
     "max_ttl_seconds": 300,
     "negative_ttl_seconds": 15,
+    "stale_ttl_seconds": 1800,
     "max_entries": 8192,
     "max_bytes": 8388608
   },
   "upstreams": [
-    {
-      "id": "system-dns",
-      "name": "System DNS (VPS)",
-      "type": "system"
-    },
     {
       "id": "geohide-eu",
       "name": "GeoHide EU"
@@ -59,7 +49,6 @@
     {
       "id": "google",
       "upstreams": [
-        "system-dns",
         "geohide-eu",
         "dagami",
         "comss-one",

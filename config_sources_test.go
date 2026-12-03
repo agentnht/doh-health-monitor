@@ -35,11 +35,8 @@ func TestInitializeConfigSourceFilesCreatesEmbeddedDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sources.Providers) != 7 {
-		t.Fatalf("default providers = %d, want 7 including system-dns and Pereval", len(sources.Providers))
-	}
-	if !sources.SystemDNSEnabled {
-		t.Fatal("embedded default source must enable system-dns")
+	if len(sources.Providers) != 6 {
+		t.Fatalf("default providers = %d, want 6 DoH providers", len(sources.Providers))
 	}
 	if len(sources.LocalHosts) != 0 || len(sources.Checksums.Hosts) != 64 {
 		t.Fatalf("embedded local hosts source should be empty and hashed: hosts=%+v checksum=%q", sources.LocalHosts, sources.Checksums.Hosts)
@@ -114,20 +111,18 @@ func TestInitializeConfigSourceFilesPreservesExistingUserFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantDoH := "# id;url\nsystem-dns;\ncustom;https://resolver.example.net/dns-query\n"
-	if string(gotDoH) != wantDoH || string(gotChecks) != checks {
-		t.Fatalf("existing user source files were not preserved with the system row migration: doh=%q checks=%q", gotDoH, gotChecks)
+	if string(gotDoH) != doh || string(gotChecks) != checks {
+		t.Fatalf("existing user source files must remain unchanged: doh=%q checks=%q", gotDoH, gotChecks)
 	}
 }
 
-func TestInitializeConfigSourceFilesMigratesLegacyLocalHosts(t *testing.T) {
+func TestInitializeConfigSourceFilesDoesNotMigrateLegacyLocalHosts(t *testing.T) {
 	dir := t.TempDir()
-	legacy := defaultConfig()
-	legacy.LocalHosts = map[string]LocalHost{
-		"LOCAL.example.": {IPv4: []string{"192.0.2.20"}, IPv6: []string{"2001:db8::20"}},
-		"z.internal":     {IPv4: []string{"192.0.2.21"}},
+	oldConfig := defaultConfig()
+	oldConfig.LocalHosts = map[string]LocalHost{
+		"local.example": {IPv4: []string{"192.0.2.20"}},
 	}
-	if err := writeConfigAtomic(filepath.Join(dir, "config.json"), legacy); err != nil {
+	if err := writeConfigAtomic(filepath.Join(dir, "config.json"), oldConfig); err != nil {
 		t.Fatal(err)
 	}
 	if err := initializeConfigSourceFiles(dir); err != nil {
@@ -137,29 +132,15 @@ func TestInitializeConfigSourceFilesMigratesLegacyLocalHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := localHostsSourceHeader + "\nlocal.example;192.0.2.20;2001:db8::20\nz.internal;192.0.2.21;\n"
-	if string(data) != want {
-		t.Fatalf("migrated local hosts = %q, want %q", data, want)
-	}
-	parsed, err := parseLocalHostsFile(data)
+	embedded, err := embeddedConfigSources.ReadFile("defaults/local-hosts.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(parsed) != 2 || parsed["local.example"].IPv4[0] != "192.0.2.20" {
-		t.Fatalf("migrated local hosts not parsed: %+v", parsed)
+	if string(data) != string(embedded) {
+		t.Fatalf("local-hosts.txt should start from embedded defaults, not old config.json: got %q want %q", data, embedded)
 	}
-	if err := os.WriteFile(filepath.Join(dir, localHostsSourceFile), []byte(localHostsSourceHeader+"\ncustom.example;192.0.2.30;\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := initializeConfigSourceFiles(dir); err != nil {
-		t.Fatal(err)
-	}
-	preserved, err := os.ReadFile(filepath.Join(dir, localHostsSourceFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(preserved), "custom.example;192.0.2.30;") {
-		t.Fatalf("existing local-hosts.txt was overwritten during initialization: %s", preserved)
+	if strings.Contains(string(data), "local.example") {
+		t.Fatalf("local_hosts from old config.json was migrated unexpectedly: %s", data)
 	}
 }
 
@@ -225,7 +206,7 @@ func TestLocalHostsSourceChangesChecksumAndConfigGeneration(t *testing.T) {
 	}
 	cfg := defaultConfig()
 	cfg.LocalHosts = map[string]LocalHost{"legacy.example": {IPv4: []string{"192.0.2.10"}}}
-	providers, err := parseDoHProviders([]byte("system-dns;\ndagami;https://dns.dagami.ru/dns-query\n"))
+	providers, err := parseDoHProviders([]byte("dagami;https://dns.dagami.ru/dns-query\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +218,7 @@ func TestLocalHostsSourceChangesChecksumAndConfigGeneration(t *testing.T) {
 		Providers: providers, Checks: checks, LocalHosts: map[string]LocalHost{
 			"site.example": {IPv4: []string{"192.0.2.44"}},
 		},
-		DoHURLs: map[string]string{"dagami": "https://dns.dagami.ru/dns-query"}, SystemDNSEnabled: true,
+		DoHURLs: map[string]string{"dagami": "https://dns.dagami.ru/dns-query"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -247,48 +228,47 @@ func TestLocalHostsSourceChangesChecksumAndConfigGeneration(t *testing.T) {
 	}
 }
 
-func TestEnsureSystemDNSDoHEntryAddsEnabledRowForLegacyLists(t *testing.T) {
-	legacy := []byte("# id;url\ndagami;https://dns.dagami.ru/dns-query\n")
-	got, changed, err := ensureSystemDNSDoHEntry(legacy)
+func TestInitializeConfigSourceFilesDoesNotInjectSystemDNS(t *testing.T) {
+	dir := t.TempDir()
+	configured := []byte("# id;url\ndagami;https://dns.dagami.ru/dns-query\n")
+	if err := os.WriteFile(filepath.Join(dir, "doh-servers.txt"), configured, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeConfigSourceFiles(dir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "doh-servers.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !changed || !strings.Contains(string(got), "# id;url\nsystem-dns;\ndagami;") {
-		t.Fatalf("legacy DoH list was not migrated with active system-dns row: changed=%v data=%q", changed, got)
-	}
-
-	disabled := []byte("# id;url\n# system-dns;\ndagami;https://dns.dagami.ru/dns-query\n")
-	got, changed, err = ensureSystemDNSDoHEntry(disabled)
+	providers, err := parseDoHProviders(got)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if changed || string(got) != string(disabled) {
-		t.Fatalf("explicitly disabled system-dns row must remain disabled: changed=%v data=%q", changed, got)
-	}
-	if _, _, err := ensureSystemDNSDoHEntry([]byte("system-dns;\n# system-dns;\n")); err == nil {
-		t.Fatal("duplicate active/commented system DNS rows should be rejected")
+	if len(providers) != 1 || providers[0].ID != "dagami" {
+		t.Fatalf("startup injected or removed an upstream: %+v (file %q)", providers, got)
 	}
 }
 
-func TestMigrateLegacyDoHListUsesStableIDsAndPreservesURLs(t *testing.T) {
-	legacy := []byte("# old URL-only format\nhttps://eu.geohide.ru/dns-query\nhttps://doh.dagami.ru/dns-query\nhttps://custom.example.net/resolve\n")
-	got, changed, err := migrateLegacyDoHList(legacy)
+func TestInitializeConfigSourceFilesDoesNotMigrateURLOnlyDoHList(t *testing.T) {
+	dir := t.TempDir()
+	legacy := []byte("# old URL-only format\nhttps://eu.geohide.ru/dns-query\nhttps://doh.dagami.ru/dns-query\n")
+	path := filepath.Join(dir, "doh-servers.txt")
+	if err := os.WriteFile(path, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeConfigSourceFiles(dir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !changed {
-		t.Fatal("legacy list was not marked as migrated")
+	if !reflect.DeepEqual(got, legacy) {
+		t.Fatalf("legacy URL-only file was rewritten: got %q want unchanged %q", got, legacy)
 	}
-	want := "# id;url — provider IDs remain stable when endpoint hostnames change\ngeohide-eu;https://eu.geohide.ru/dns-query\ndagami;https://doh.dagami.ru/dns-query\nprovider-custom-example-net;https://custom.example.net/resolve\n"
-	if string(got) != want {
-		t.Fatalf("migrated contents:\n%s\nwant:\n%s", got, want)
-	}
-}
-
-func TestMigrateLegacyDoHListRejectsMixedFormats(t *testing.T) {
-	legacy := []byte("https://doh.dagami.ru/dns-query\ndagami;https://dns.dagami.ru/dns-query\n")
-	if _, _, err := migrateLegacyDoHList(legacy); err == nil {
-		t.Fatal("expected mixed old and new formats to be rejected")
+	if _, err := readConfigSources(path, filepath.Join(dir, "tst-domen.txt")); err == nil {
+		t.Fatal("legacy URL-only list should be rejected; use the documented id;url format")
 	}
 }
 
@@ -302,21 +282,10 @@ func TestParseDoHProvidersKeepsIDWhenEndpointHostnameChanges(t *testing.T) {
 	}
 }
 
-func TestParseDoHProvidersAllowsSystemDNSWithoutDoHURL(t *testing.T) {
-	providers, err := parseDoHProviders([]byte("# id;url\nsystem-dns;\ndagami;https://dns.dagami.ru/dns-query\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(providers) != 2 || providers[0].ID != systemDNSUpstreamID || !providers[0].System || providers[0].URL != "" {
-		t.Fatalf("system DNS row = %+v", providers)
-	}
-}
-
-func TestParseDoHProvidersRejectsDuplicateIDsAndInvalidSystemDNS(t *testing.T) {
+func TestParseDoHProvidersRejectsDuplicateIDsAndInvalidEndpoints(t *testing.T) {
 	cases := [][]byte{
 		[]byte("dagami;https://one.example/dns-query\ndagami;https://two.example/dns-query\n"),
-		[]byte("system-dns;https://resolver.example/dns-query\n"),
-		[]byte("system-dns;\nsystem-dns;\n"),
+		[]byte("system-dns;\n"),
 		[]byte("bad id;https://resolver.example/dns-query\n"),
 		[]byte("dagami;http://resolver.example/dns-query\n"),
 	}
@@ -378,24 +347,15 @@ func TestParseHealthChecksRejectsInvalidFields(t *testing.T) {
 
 func TestApplyConfigSourcesGeneratesOrderedUpstreamsAndPreservesRuntimeSettings(t *testing.T) {
 	cfg := defaultConfig()
-	// Simulate an old config.json with hostname-based provider IDs.
 	for i := range cfg.Upstreams {
 		if cfg.Upstreams[i].ID == "dagami" {
-			cfg.Upstreams[i].ID = "doh.dagami.ru"
 			cfg.Upstreams[i].BootstrapIPs = []string{"192.0.2.10"}
 		}
 	}
-	for i, id := range cfg.Groups[0].Upstreams {
-		if id == "dagami" {
-			cfg.Groups[0].Upstreams[i] = "doh.dagami.ru"
-		}
-	}
 	cfg.Cache.MaxEntries = 321
-	cfg.LocalHosts = map[string]LocalHost{"internal.example": {IPv4: []string{"192.0.2.20"}}}
 	cfg.GeminiAPI.Enabled = true
-	cfg.Integration = true
 
-	providers, err := parseDoHProviders([]byte("system-dns;\ndagami;https://dns.dagami.ru/dns-query\nextra;https://extra.example.net/dns-query\n"))
+	providers, err := parseDoHProviders([]byte("dagami;https://dns.dagami.ru/dns-query\nextra;https://extra.example.net/dns-query\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,15 +365,13 @@ func TestApplyConfigSourcesGeneratesOrderedUpstreamsAndPreservesRuntimeSettings(
 	}
 	urls := make(map[string]string, len(providers))
 	for _, provider := range providers {
-		if !provider.System {
-			urls[provider.ID] = provider.URL
-		}
+		urls[provider.ID] = provider.URL
 	}
-	generated, err := applyConfigSources(cfg, ConfigSources{Providers: providers, Checks: checks, LocalHosts: map[string]LocalHost{"internal.example": {IPv4: []string{"192.0.2.20"}}}, DoHURLs: urls, SystemDNSEnabled: true})
+	generated, err := applyConfigSources(cfg, ConfigSources{Providers: providers, Checks: checks, LocalHosts: map[string]LocalHost{"internal.example": {IPv4: []string{"192.0.2.20"}}}, DoHURLs: urls})
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantIDs := []string{systemDNSUpstreamID, "dagami", "extra"}
+	wantIDs := []string{"dagami", "extra"}
 	gotIDs := make([]string, 0, len(generated.Upstreams))
 	for _, upstream := range generated.Upstreams {
 		gotIDs = append(gotIDs, upstream.ID)
@@ -421,45 +379,14 @@ func TestApplyConfigSourcesGeneratesOrderedUpstreamsAndPreservesRuntimeSettings(
 	if !reflect.DeepEqual(gotIDs, wantIDs) {
 		t.Fatalf("generated upstream IDs = %v, want %v", gotIDs, wantIDs)
 	}
-	if generated.Upstreams[1].Name != "Dagami" || !reflect.DeepEqual(generated.Upstreams[1].BootstrapIPs, []string{"192.0.2.10"}) {
-		t.Fatalf("legacy Dagami metadata was not preserved: %+v", generated.Upstreams[1])
+	if generated.Upstreams[0].Name != "Dagami" || !reflect.DeepEqual(generated.Upstreams[0].BootstrapIPs, []string{"192.0.2.10"}) {
+		t.Fatalf("matching Dagami metadata was not preserved: %+v", generated.Upstreams[0])
 	}
 	if !reflect.DeepEqual(generated.Groups[0].Upstreams, wantIDs) || len(generated.Groups[0].Checks) != 1 || !generated.Groups[0].Checks[0].VerifyOIDC {
 		t.Fatalf("generated Google group = %+v", generated.Groups[0])
 	}
-	if generated.Cache.MaxEntries != 321 || len(generated.LocalHosts) != 1 || !generated.GeminiAPI.Enabled || !generated.Integration {
+	if generated.Cache.MaxEntries != 321 || len(generated.LocalHosts) != 1 || !generated.GeminiAPI.Enabled {
 		t.Fatal("non-managed config settings were not preserved")
-	}
-}
-
-func TestApplyConfigSourcesCanDisableSystemDNS(t *testing.T) {
-	cfg := defaultConfig()
-	providers, err := parseDoHProviders([]byte("# system-dns;\ndagami;https://dns.dagami.ru/dns-query\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	urls := map[string]string{"dagami": "https://dns.dagami.ru/dns-query"}
-	generated, err := applyConfigSources(cfg, ConfigSources{
-		Providers: providers, DoHURLs: urls, SystemDNSEnabled: false,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, upstream := range generated.Upstreams {
-		if upstream.ID == systemDNSUpstreamID {
-			t.Fatal("disabled system-dns remained in generated upstreams")
-		}
-	}
-	for _, id := range generated.Groups[0].Upstreams {
-		if id == systemDNSUpstreamID {
-			t.Fatal("disabled system-dns remained in the Google upstream group")
-		}
-	}
-	if len(generated.Groups[0].Upstreams) != 1 || generated.Groups[0].Upstreams[0] != "dagami" {
-		t.Fatalf("unexpected upstreams with system DNS disabled: %v", generated.Groups[0].Upstreams)
-	}
-	if err := validateConfig(generated); err != nil {
-		t.Fatalf("configuration without system DNS should validate: %v", err)
 	}
 }
 
@@ -557,9 +484,6 @@ func TestEmbeddedDoHDefaultsParseToApprovedProviderSet(t *testing.T) {
 	}
 	got := make(map[string]string, len(providers))
 	for _, provider := range providers {
-		if provider.System || provider.ID == systemDNSUpstreamID {
-			continue
-		}
 		got[provider.ID] = provider.URL
 	}
 	if len(got) != len(want) {

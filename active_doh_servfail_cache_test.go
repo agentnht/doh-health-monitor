@@ -13,7 +13,7 @@ import (
 func TestActiveDoHProviderSERVFAILCacheIsShortAndSelectionScoped(t *testing.T) {
 	r, snapshot, query := newActiveDoHStaleFixture(t)
 	var calls atomic.Int32
-	providerSERVFAIL := mode2ResponseWithRCode(query, 2)
+	providerSERVFAIL := dnsResponseWithRCode(query, 2)
 	r.activeDoHForwarder = func(context.Context, activedoh.Candidate, []byte, time.Duration, *activeDoHForwardMetrics) ([]byte, error) {
 		calls.Add(1)
 		return providerSERVFAIL, nil

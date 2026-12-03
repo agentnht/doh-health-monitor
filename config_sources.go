@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,10 +28,13 @@ const (
 	maxLocalHostIPsPerFamily = 16
 )
 
+// legacySystemDNSProviderID was a reserved row in doh-servers.txt before the
+// system resolver was removed as a candidate.
+const legacySystemDNSProviderID = "system-dns"
+
 type DoHProvider struct {
-	ID     string
-	URL    string
-	System bool
+	ID  string
+	URL string
 }
 
 type ConfigSourceChecksums struct {
@@ -43,12 +45,11 @@ type ConfigSourceChecksums struct {
 }
 
 type ConfigSources struct {
-	Providers        []DoHProvider
-	Checks           []Check
-	LocalHosts       map[string]LocalHost
-	DoHURLs          map[string]string
-	SystemDNSEnabled bool
-	Checksums        ConfigSourceChecksums
+	Providers  []DoHProvider
+	Checks     []Check
+	LocalHosts map[string]LocalHost
+	DoHURLs    map[string]string
+	Checksums  ConfigSourceChecksums
 }
 
 func initializeConfigSourceFiles(dataDir string) error {
@@ -74,134 +75,10 @@ func initializeConfigSourceFiles(dataDir string) error {
 		logLine("INFO", "CONFIG_SOURCE_CREATED file=%s source=embedded_default", name)
 	}
 
-	// Older installations stored URL-only entries. Convert them once to the
-	// stable ID;URL format without changing endpoints or their order.
-	dohPath := filepath.Join(dataDir, "doh-servers.txt")
-	raw, err := readRegularPluginFileNoFollow(dohPath, 2<<20)
-	if err != nil {
-		return fmt.Errorf("read doh-servers.txt: %w", err)
-	}
-	migrated, changed, err := migrateLegacyDoHList(raw)
-	if err != nil {
-		return fmt.Errorf("migrate legacy doh-servers.txt: %w", err)
-	}
-	if changed {
-		if err := writeAtomicFile(dohPath, migrated, 0600); err != nil {
-			return fmt.Errorf("write migrated doh-servers.txt: %w", err)
-		}
-		logLine("INFO", "CONFIG_SOURCE_MIGRATED file=doh-servers.txt format=id;url")
-		raw = migrated
-	}
-	withSystem, addedSystem, err := ensureSystemDNSDoHEntry(raw)
-	if err != nil {
-		return fmt.Errorf("ensure system-dns entry in doh-servers.txt: %w", err)
-	}
-	if addedSystem {
-		if err := writeAtomicFile(dohPath, withSystem, 0600); err != nil {
-			return fmt.Errorf("write system-dns entry to doh-servers.txt: %w", err)
-		}
-		logLine("INFO", "CONFIG_SOURCE_MIGRATED file=doh-servers.txt added_system_dns_entry")
-	}
 	if err := initializeLocalHostsSourceFile(dataDir); err != nil {
 		return fmt.Errorf("initialize %s: %w", localHostsSourceFile, err)
 	}
 	return nil
-}
-
-func ensureSystemDNSDoHEntry(data []byte) ([]byte, bool, error) {
-	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	found := 0
-	for lineNumber, raw := range lines {
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "#") {
-			line = strings.TrimSpace(strings.TrimPrefix(line, "#"))
-		}
-		fields := strings.SplitN(line, ";", 2)
-		if len(fields) == 2 && strings.EqualFold(strings.TrimSpace(fields[0]), systemDNSUpstreamID) {
-			found++
-			if strings.TrimSpace(fields[1]) != "" {
-				return nil, false, fmt.Errorf("line %d: system-dns must not have a DoH URL", lineNumber+1)
-			}
-		}
-	}
-	if found > 1 {
-		return nil, false, errors.New("doh-servers.txt must contain exactly one system-dns row; duplicate rows found")
-	}
-	if found == 1 {
-		return data, false, nil
-	}
-
-	// Older versions always enabled system DNS implicitly. Preserve that
-	// behaviour when migrating a list that predates the editable system row.
-	insertAt := 0
-	for i, raw := range lines {
-		lower := strings.ToLower(strings.TrimSpace(raw))
-		if strings.HasPrefix(lower, "#") && strings.Contains(lower, "id;url") {
-			insertAt = i + 1
-			break
-		}
-	}
-	lines = append(lines, "")
-	copy(lines[insertAt+1:], lines[insertAt:])
-	lines[insertAt] = systemDNSUpstreamID + ";"
-	return []byte(strings.Join(lines, "\n")), true, nil
-}
-
-func migrateLegacyDoHList(data []byte) ([]byte, bool, error) {
-	lines := strings.Split(string(data), "\n")
-	var entries []DoHProvider
-	hasLegacy := false
-	hasNewFormat := false
-	for lineNumber, raw := range lines {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.Contains(line, ";") {
-			hasNewFormat = true
-			continue
-		}
-		hasLegacy = true
-		parsed, err := url.Parse(line)
-		if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
-			return nil, false, fmt.Errorf("line %d: expected an HTTPS DoH URL", lineNumber+1)
-		}
-		entries = append(entries, DoHProvider{ID: legacyProviderID(parsed.Hostname()), URL: line})
-	}
-	if !hasLegacy {
-		return data, false, nil
-	}
-	if hasNewFormat {
-		return nil, false, errors.New("file mixes legacy URL-only and id;url entries")
-	}
-	var out strings.Builder
-	out.WriteString("# id;url — provider IDs remain stable when endpoint hostnames change\n")
-	for _, entry := range entries {
-		fmt.Fprintf(&out, "%s;%s\n", entry.ID, entry.URL)
-	}
-	return []byte(out.String()), true, nil
-}
-
-func legacyProviderID(host string) string {
-	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	known := map[string]string{
-		"eu.geohide.ru":     "geohide-eu",
-		"doh.dagami.ru":     "dagami",
-		"dns.dagami.ru":     "dagami",
-		"dns.comss.one":     "comss-one",
-		"dns.bezmezhau.com": "bezmezhau",
-		"dns.zapret.moe":    "zapret",
-	}
-	if id, ok := known[host]; ok {
-		return id
-	}
-	if !strings.Contains(host, ".") {
-		return host
-	}
-	return "provider-" + strings.ReplaceAll(host, ".", "-")
 }
 
 func readConfigSources(dohPath, checksPath string, localHostsPaths ...string) (ConfigSources, error) {
@@ -235,18 +112,10 @@ func readConfigSources(dohPath, checksPath string, localHostsPaths ...string) (C
 		return ConfigSources{Checksums: checksums}, fmt.Errorf("%s: %w", localHostsSourceFile, err)
 	}
 	urls := make(map[string]string, len(providers))
-	systemDNSEnabled := false
 	for _, provider := range providers {
-		if provider.System || provider.ID == systemDNSUpstreamID {
-			systemDNSEnabled = true
-			continue
-		}
 		urls[provider.ID] = provider.URL
 	}
-	return ConfigSources{
-		Providers: providers, Checks: checks, LocalHosts: localHosts, DoHURLs: urls,
-		SystemDNSEnabled: systemDNSEnabled, Checksums: checksums,
-	}, nil
+	return ConfigSources{Providers: providers, Checks: checks, LocalHosts: localHosts, DoHURLs: urls, Checksums: checksums}, nil
 }
 func configSourceChecksums(dohData, checksData []byte, localHostsData ...[]byte) ConfigSourceChecksums {
 	if len(localHostsData) == 0 {
@@ -273,48 +142,17 @@ func initializeLocalHostsSourceFile(dataDir string) error {
 		return err
 	}
 
-	legacyHosts := map[string]LocalHost{}
-	configPath := filepath.Join(dataDir, "config.json")
-	if info, err := os.Lstat(configPath); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > webUIAdminMaxFile {
-			return errors.New("legacy config.json must be a regular non-symlink file within the size limit")
-		}
-		data, err := readRegularPluginFileNoFollow(configPath, webUIAdminMaxFile)
-		if err != nil {
-			return fmt.Errorf("read legacy config.json: %w", err)
-		}
-		var legacy struct {
-			LocalHosts map[string]LocalHost `json:"local_hosts"`
-		}
-		if err := json.Unmarshal(data, &legacy); err != nil {
-			return fmt.Errorf("decode legacy local_hosts from config.json: %w", err)
-		}
-		legacyHosts = legacy.LocalHosts
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect legacy config.json: %w", err)
-	}
-
-	var data []byte
-	var err error
-	if len(legacyHosts) == 0 {
-		data, err = fs.ReadFile(embeddedConfigSources, "defaults/local-hosts.txt")
-	} else {
-		data, err = encodeLocalHostsFile(legacyHosts)
-	}
+	data, err := fs.ReadFile(embeddedConfigSources, "defaults/local-hosts.txt")
 	if err != nil {
-		return fmt.Errorf("prepare migrated local hosts: %w", err)
+		return fmt.Errorf("read embedded local-hosts.txt: %w", err)
 	}
 	if _, err := parseLocalHostsFile(data); err != nil {
-		return fmt.Errorf("validate migrated local hosts: %w", err)
+		return fmt.Errorf("validate embedded local-hosts.txt: %w", err)
 	}
 	if err := writeAtomicFile(path, data, 0600); err != nil {
 		return fmt.Errorf("create local-hosts.txt: %w", err)
 	}
-	if len(legacyHosts) > 0 {
-		logLine("INFO", "CONFIG_SOURCE_MIGRATED file=local-hosts.txt entries=%d", len(legacyHosts))
-	} else {
-		logLine("INFO", "CONFIG_SOURCE_CREATED file=local-hosts.txt source=embedded_default")
-	}
+	logLine("INFO", "CONFIG_SOURCE_CREATED file=local-hosts.txt source=embedded_default")
 	return nil
 }
 
@@ -400,32 +238,6 @@ func normalizeLocalHostEntry(rawHost string, entry LocalHost) (string, LocalHost
 	return host, normalized, nil
 }
 
-func encodeLocalHostsFile(hosts map[string]LocalHost) ([]byte, error) {
-	if len(hosts) > maxLocalHostEntries {
-		return nil, fmt.Errorf("more than %d host entries", maxLocalHostEntries)
-	}
-	keys := make([]string, 0, len(hosts))
-	for host := range hosts {
-		keys = append(keys, host)
-	}
-	sort.Strings(keys)
-	var out strings.Builder
-	out.WriteString(localHostsSourceHeader + "\n")
-	seen := make(map[string]bool, len(hosts))
-	for _, rawHost := range keys {
-		host, entry, err := normalizeLocalHostEntry(rawHost, hosts[rawHost])
-		if err != nil {
-			return nil, fmt.Errorf("local_hosts %q: %w", rawHost, err)
-		}
-		if seen[host] {
-			return nil, fmt.Errorf("duplicate local_hosts hostname after normalization: %q", rawHost)
-		}
-		seen[host] = true
-		fmt.Fprintf(&out, "%s;%s;%s\n", host, strings.Join(entry.IPv4, ","), strings.Join(entry.IPv6, ","))
-	}
-	return []byte(out.String()), nil
-}
-
 func parseDoHProviders(data []byte) ([]DoHProvider, error) {
 	if len(data) == 0 {
 		return nil, errors.New("file is empty; keep the header comment even when no DoH providers are configured")
@@ -447,16 +259,8 @@ func parseDoHProviders(data []byte) ([]DoHProvider, error) {
 			return nil, fmt.Errorf("line %d: invalid provider ID %q", lineNumber+1, id)
 		}
 		id = strings.ToLower(id)
-		if id == systemDNSUpstreamID {
-			if endpoint != "" {
-				return nil, fmt.Errorf("line %d: system-dns is a system resolver and must not have a DoH URL", lineNumber+1)
-			}
-			if seen[id] {
-				return nil, fmt.Errorf("line %d: duplicate provider ID %q", lineNumber+1, id)
-			}
-			seen[id] = true
-			providers = append(providers, DoHProvider{ID: id, System: true})
-			continue
+		if id == legacySystemDNSProviderID {
+			return nil, fmt.Errorf("line %d: %q is no longer supported because system DNS is not an ActiveDoH candidate; delete this row (%s)", lineNumber+1, id, cleanInstallHint)
 		}
 		if seen[id] {
 			return nil, fmt.Errorf("line %d: duplicate provider ID %q", lineNumber+1, id)
@@ -650,34 +454,12 @@ func applyConfigSources(base Config, sources ConfigSources) (Config, error) {
 	}
 
 	existing := make(map[string]Upstream, len(base.Upstreams))
-	var system Upstream
 	for _, upstream := range base.Upstreams {
-		if upstream.ID == systemDNSUpstreamID {
-			system = upstream
-			continue
-		}
-		key := upstream.ID
-		if strings.Contains(key, ".") {
-			key = legacyProviderID(key)
-		}
-		existing[key] = upstream
+		existing[upstream.ID] = upstream
 	}
-	if system.ID == "" {
-		system = Upstream{ID: systemDNSUpstreamID, Name: "System DNS (VPS)", Type: "system"}
-	}
-	system.Type = "system"
-	system.BootstrapIPs = nil
-
-	upstreams := make([]Upstream, 0, len(sources.Providers)+1)
-	ordered := make([]string, 0, len(sources.Providers)+1)
-	if sources.SystemDNSEnabled {
-		upstreams = append(upstreams, system)
-		ordered = append(ordered, systemDNSUpstreamID)
-	}
+	upstreams := make([]Upstream, 0, len(sources.Providers))
+	ordered := make([]string, 0, len(sources.Providers))
 	for _, provider := range sources.Providers {
-		if provider.System || provider.ID == systemDNSUpstreamID {
-			continue
-		}
 		upstream, ok := existing[provider.ID]
 		if !ok {
 			upstream = Upstream{ID: provider.ID, Name: provider.ID}
@@ -692,7 +474,7 @@ func applyConfigSources(base Config, sources ConfigSources) (Config, error) {
 		ordered = append(ordered, provider.ID)
 	}
 	if len(ordered) == 0 {
-		return Config{}, errors.New("at least one DoH or system DNS upstream must be enabled")
+		return Config{}, errors.New("at least one DoH upstream must be enabled")
 	}
 
 	base.Upstreams = upstreams
@@ -705,8 +487,12 @@ func applyConfigSources(base Config, sources ConfigSources) (Config, error) {
 	group := base.Groups[groupIndex]
 	group.Upstreams = ordered
 	group.Checks = append([]Check(nil), sources.Checks...)
+	if base.SmartDNSEnabled {
+		if err := requireRequiredCheckForSmartDNS(group.Checks); err != nil {
+			return Config{}, err
+		}
+	}
 	base.Groups = []Group{group}
-	base = normalizeCacheConfig(base)
 	if err := validateConfig(base); err != nil {
 		return Config{}, fmt.Errorf("generated config validation failed: %w", err)
 	}
@@ -752,4 +538,17 @@ func writeAtomicFile(path string, data []byte, mode os.FileMode) error {
 		_ = d.Close()
 	}
 	return nil
+}
+
+// requireRequiredCheckForSmartDNS: SmartDNS answers every routed domain with one
+// address. Only required checks prove that the address serves anything, so with
+// none configured an address verified for a single optional domain could be
+// handed out for all of them.
+func requireRequiredCheckForSmartDNS(checks []Check) error {
+	for _, check := range checks {
+		if check.Required {
+			return nil
+		}
+	}
+	return errors.New("smartdns_enabled requires at least one required=1 row in tst-domen.txt: the global address is only verified against required checks")
 }

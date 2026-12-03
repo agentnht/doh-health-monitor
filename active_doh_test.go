@@ -12,6 +12,8 @@ import (
 	"lucx-doh-health-monitor/internal/activedoh"
 )
 
+var activeDoHTestDomains = []string{"gemini.google.com", "notebook.google.com", "accounts.google.com"}
+
 func activeDoHTestFixture() (*Runtime, *Snapshot) {
 	now := time.Now()
 	bootstrap := &bootstrapResolver{
@@ -24,9 +26,14 @@ func activeDoHTestFixture() (*Runtime, *Snapshot) {
 		cfg:       Upstream{ID: "primary", URL: "https://resolver.example.test/dns-query"},
 		bootstrap: bootstrap,
 	}
+	checks := make([]Check, 0, len(activeDoHTestDomains))
+	for _, domain := range activeDoHTestDomains {
+		checks = append(checks, Check{Domain: domain})
+	}
 	snapshot := &Snapshot{
 		activeDoHGeneration: 7,
 		upstreams:           map[string]*UpstreamRuntime{"primary": upstream},
+		groups:              map[string]Group{"default": {Checks: checks}},
 	}
 	runtime := &Runtime{
 		activeDoHSelector: activedoh.NewSelector(activedoh.DefaultPolicy()),
@@ -130,7 +137,7 @@ func TestActiveDoHCandidatesFilterAndSortConfiguredUpstreams(t *testing.T) {
 			host: host, ips: ips, refreshed: now, refreshFor: time.Hour,
 		}
 	}
-	snapshot := &Snapshot{upstreams: map[string]*UpstreamRuntime{
+	snapshot := &Snapshot{cfg: Config{SmartDNSEnabled: true}, upstreams: map[string]*UpstreamRuntime{
 		"z-good": {
 			cfg:       Upstream{ID: "z-good", URL: "https://z.example.test/dns-query"},
 			bootstrap: makeBootstrap("z.example.test", []string{"10.0.0.1", "1.1.1.1", "2001:4860:4860::8888"}),
@@ -141,11 +148,6 @@ func TestActiveDoHCandidatesFilterAndSortConfiguredUpstreams(t *testing.T) {
 		},
 		"no-bootstrap": {
 			cfg: Upstream{ID: "no-bootstrap", URL: "https://missing.example.test/dns-query"},
-		},
-		"system-dns": {
-			cfg:       Upstream{ID: "system-dns", URL: "https://system.example.test/dns-query"},
-			bootstrap: makeBootstrap("system.example.test", []string{"1.1.1.1"}),
-			systemDNS: &systemDNSResolver{},
 		},
 		"blank-url": {
 			cfg:       Upstream{ID: "blank-url"},
@@ -170,9 +172,9 @@ func TestActiveDoHCandidatesFilterAndSortConfiguredUpstreams(t *testing.T) {
 	}
 }
 
-func TestActiveDoHChecksSelectOnlyConfiguredControlDomains(t *testing.T) {
-	control := activedoh.ControlDomains()[0]
-	snapshot := &Snapshot{groups: map[string]Group{
+func TestActiveDoHChecksUseAllConfiguredDomains(t *testing.T) {
+	control := activeDoHTestDomains[0]
+	snapshot := &Snapshot{cfg: Config{SmartDNSEnabled: true}, groups: map[string]Group{
 		"z-later": {Checks: []Check{
 			{Domain: control, HTTPURL: "https://later.example.test/"},
 		}},
@@ -183,11 +185,14 @@ func TestActiveDoHChecksSelectOnlyConfiguredControlDomains(t *testing.T) {
 		}},
 	}}
 	checks := activeDoHChecks(snapshot)
-	if len(checks) != 1 {
-		t.Fatalf("got %d control checks, want one: %+v", len(checks), checks)
+	if len(checks) != 2 {
+		t.Fatalf("got %d checks, want both configured domains: %+v", len(checks), checks)
 	}
 	if got := checks[control]; got.HTTPURL != "https://first.example.test/" || !got.Required {
-		t.Fatalf("the first normalized control-domain check was not retained: %+v", got)
+		t.Fatalf("the first normalized duplicate-domain check was not retained: %+v", got)
+	}
+	if got := checks["unrelated.example.test"]; got.HTTPURL != "https://unrelated.example.test/" {
+		t.Fatalf("editable custom check was not retained: %+v", got)
 	}
 }
 
@@ -227,11 +232,11 @@ func TestRunActiveDoHSelectionWithProbeSelectsHealthyCandidate(t *testing.T) {
 	if !runtime.runActiveDoHSelectionWithProbe(context.Background(), probe) {
 		t.Fatal("all successful control probes should produce a healthy selection")
 	}
-	if want := int32(len(activedoh.ControlDomains())); probeCalls.Load() != want {
+	if want := int32(len(activeDoHTestDomains)); probeCalls.Load() != want {
 		t.Fatalf("probe calls=%d, want one for each of %d control domains", probeCalls.Load(), want)
 	}
 	selection, ok := runtime.activeDoHSelector.Current(time.Now())
-	if !ok || selection.Candidate.ServerID != "primary" || selection.Score != len(activedoh.ControlDomains()) {
+	if !ok || selection.Candidate.ServerID != "primary" || selection.Score != len(activeDoHTestDomains) {
 		t.Fatalf("unexpected active selection: %+v, present=%t", selection, ok)
 	}
 }

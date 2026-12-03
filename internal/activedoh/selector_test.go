@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+var testDomains = []string{
+	"chatgpt.com", "claude.ai", "gemini.google.com", "elevenlabs.io", "grok.com", "www.perplexity.ai", "aistudio.google.com",
+}
+
 func candidate(id, ip string, resolvedAt time.Time) Candidate {
 	return Candidate{
 		ServerID:   id,
@@ -17,7 +21,7 @@ func candidate(id, ip string, resolvedAt time.Time) Candidate {
 }
 
 func results(id string, successes int, now time.Time) []ProbeResult {
-	domains := ControlDomains()
+	domains := testDomains
 	out := make([]ProbeResult, 0, len(domains))
 	for i, domain := range domains {
 		out = append(out, ProbeResult{
@@ -28,31 +32,6 @@ func results(id string, successes int, now time.Time) []ProbeResult {
 		})
 	}
 	return out
-}
-
-func TestControlDomainsAreStableAndCopied(t *testing.T) {
-	first := ControlDomains()
-	want := []string{
-		"chatgpt.com",
-		"claude.ai",
-		"gemini.google.com",
-		"elevenlabs.io",
-		"grok.com",
-		"www.perplexity.ai",
-		"aistudio.google.com",
-	}
-	if len(first) != len(want) {
-		t.Fatalf("got %d control domains, want %d", len(first), len(want))
-	}
-	for i := range want {
-		if first[i] != want[i] {
-			t.Fatalf("control domain %d = %q, want %q", i, first[i], want[i])
-		}
-	}
-	first[0] = "mutated.example"
-	if ControlDomains()[0] != "chatgpt.com" {
-		t.Fatal("caller mutated package control-domain set")
-	}
 }
 
 func TestInitialSelectionChoosesBestHealthyCandidate(t *testing.T) {
@@ -109,7 +88,7 @@ func TestSelectorPrefersCurrentOnEqualScore(t *testing.T) {
 	}
 }
 
-func TestSelectorSwitchesAfterRepeatedImprovementAndHold(t *testing.T) {
+func TestSelectorDoesNotSwitchWhileCurrentPassesHealthChecks(t *testing.T) {
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 	s := NewSelector(DefaultPolicy())
 	a := candidate("a", "192.0.2.1", now)
@@ -128,11 +107,11 @@ func TestSelectorSwitchesAfterRepeatedImprovementAndHold(t *testing.T) {
 	second := first.Add(time.Minute)
 	probes = append(results("a", 5, second), results("b", 6, second)...)
 	selected, ok = s.Select([]Candidate{a, b}, probes, second)
-	if !ok || selected.Candidate.ServerID != "b" {
-		t.Fatalf("second improvement cycle should switch, got %+v", selected)
+	if !ok || selected.Candidate.ServerID != "a" {
+		t.Fatalf("healthy current server must remain active despite repeated improvement, got %+v", selected)
 	}
-	if selected.Generation != 2 {
-		t.Fatalf("generation = %d, want 2", selected.Generation)
+	if selected.Generation != 1 {
+		t.Fatalf("generation = %d, want unchanged generation 1", selected.Generation)
 	}
 }
 
@@ -172,10 +151,7 @@ func TestStaleBootstrapEndpointIsRejected(t *testing.T) {
 
 func TestZeroScoreImmediatelyFailsOverToHealthyCandidate(t *testing.T) {
 	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
-	policy := DefaultPolicy()
-	policy.MinimumHold = 10 * time.Minute
-	policy.SwitchCooldown = 10 * time.Minute
-	s := NewSelector(policy)
+	s := NewSelector(DefaultPolicy())
 	a := candidate("a", "192.0.2.1", now)
 	b := candidate("b", "192.0.2.2", now)
 	if _, ok := s.Select([]Candidate{a, b}, results("a", 7, now), now); !ok {
@@ -205,7 +181,7 @@ func TestZeroScoreWithoutHealthyAlternativeWithdrawsImmediately(t *testing.T) {
 	}
 }
 
-func TestDuplicateAndUnknownProbeResultsDoNotInflateScore(t *testing.T) {
+func TestDuplicateProbeResultsCountEachConfiguredDomainOnce(t *testing.T) {
 	now := time.Now().UTC()
 	s := NewSelector(DefaultPolicy())
 	a := candidate("a", "192.0.2.1", now)
@@ -218,8 +194,8 @@ func TestDuplicateAndUnknownProbeResultsDoNotInflateScore(t *testing.T) {
 	if !ok {
 		t.Fatal("expected one successful control-domain probe to be sufficient")
 	}
-	if selected.Score != 1 {
-		t.Fatalf("score = %d, want 1", selected.Score)
+	if selected.Score != 2 || selected.CheckCount != 2 {
+		t.Fatalf("score/check count = %d/%d, want 2/2 (duplicate domain counted once)", selected.Score, selected.CheckCount)
 	}
 }
 
@@ -261,7 +237,7 @@ func TestSelectionCopiesCandidateAddresses(t *testing.T) {
 	}
 }
 
-func TestControlDomainScoreDoesNotExceedSeven(t *testing.T) {
+func TestSelectorScoresAllConfiguredDomains(t *testing.T) {
 	now := time.Now().UTC()
 	probes := results("a", 7, now)
 	for i := 0; i < 20; i++ {
@@ -274,8 +250,8 @@ func TestControlDomainScoreDoesNotExceedSeven(t *testing.T) {
 	}
 	s := NewSelector(DefaultPolicy())
 	selected, ok := s.Select([]Candidate{candidate("a", "192.0.2.1", now)}, probes, now)
-	if !ok || selected.Score != 7 {
-		t.Fatalf("score = %+v, want seven control checks", selected)
+	if !ok || selected.Score != 27 || selected.CheckCount != 27 {
+		t.Fatalf("score/check count = %+v, want all 27 configured domains", selected)
 	}
 }
 
@@ -328,7 +304,7 @@ func TestInitialSelectionUsesLowestEWMAForEqualHealthScore(t *testing.T) {
 	}
 }
 
-func TestLatencyOnlySwitchRequiresRepeatedImprovementAndAntiFlapGates(t *testing.T) {
+func TestLatencyImprovementNeverSwitchesHealthyCurrent(t *testing.T) {
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	s := NewSelector(DefaultPolicy())
 	a := candidate("a", "192.0.2.1", now)
@@ -359,12 +335,12 @@ func TestLatencyOnlySwitchRequiresRepeatedImprovementAndAntiFlapGates(t *testing
 		setSuccessfulProbeDuration(results("b", 5, second), 10*time.Millisecond)...,
 	)
 	selected, ok = s.Select([]Candidate{a, b}, probes, second)
-	if !ok || selected.Candidate.ServerID != "b" {
-		t.Fatalf("second sustained latency improvement should switch to B, got %+v", selected)
+	if !ok || selected.Candidate.ServerID != "a" {
+		t.Fatalf("latency advantage must not switch a healthy current server, got %+v", selected)
 	}
 }
 
-func TestLatencyEWMAIgnoresFailedAndUnknownProbes(t *testing.T) {
+func TestLatencyEWMAIgnoresFailedProbesAndIncludesEditableDomains(t *testing.T) {
 	now := time.Now().UTC()
 	s := NewSelector(DefaultPolicy())
 	probes := []ProbeResult{
@@ -375,8 +351,8 @@ func TestLatencyEWMAIgnoresFailedAndUnknownProbes(t *testing.T) {
 	s.mu.Lock()
 	s.updateLatencyEWMA(probes)
 	s.mu.Unlock()
-	if got := s.latencyEWMA["a"]; got != 100*time.Millisecond {
-		t.Fatalf("EWMA = %s, want 100ms from successful known probe only", got)
+	if got := s.latencyEWMA["a"]; got != 50*time.Millisecond+500*time.Microsecond {
+		t.Fatalf("EWMA = %s, want 50.5ms from both successful configured domains", got)
 	}
 }
 
@@ -405,20 +381,162 @@ func TestLatencyOnlySwitchIgnoresInsignificantAdvantage(t *testing.T) {
 	}
 }
 
-func TestLatencyPreferredRequiresRelativeAndAbsoluteImprovement(t *testing.T) {
-	if latencyPreferred(950*time.Millisecond, time.Second) {
-		t.Fatal("50ms improvement should not pass 100ms absolute threshold")
+func TestSelectorRejectsUnknownCandidateType(t *testing.T) {
+	now := time.Now().UTC()
+	candidate := Candidate{
+		Type: "system", ServerID: "bad", ResolvedAt: now,
 	}
-	if latencyPreferred(800*time.Millisecond, time.Second) {
-		t.Fatal("200ms improvement should not pass 25% relative threshold")
+	if selected, ok := NewSelector(DefaultPolicy()).Select(
+		[]Candidate{candidate}, results("bad", len(testDomains), now), now,
+	); ok {
+		t.Fatalf("unsupported candidate type must not be selected: %+v", selected)
 	}
-	if !latencyPreferred(700*time.Millisecond, time.Second) {
-		t.Fatal("300ms improvement should pass both thresholds")
+}
+
+func TestSelectorScoresEditableDomainsOutsideLegacyControlSet(t *testing.T) {
+	now := time.Now().UTC()
+	candidate := candidate("custom", "192.0.2.10", now)
+	probes := []ProbeResult{
+		{ServerID: "custom", Domain: "custom-a.example", Success: true, CheckedAt: now, Duration: 30 * time.Millisecond},
+		{ServerID: "custom", Domain: "custom-b.example", Success: true, CheckedAt: now, Duration: 40 * time.Millisecond},
+		{ServerID: "custom", Domain: "custom-c.example", Success: false, CheckedAt: now},
 	}
-	if latencyPreferred(100*time.Millisecond, 150*time.Millisecond) {
-		t.Fatal("50ms gain must not pass the 100ms absolute threshold")
+	selected, ok := NewSelector(DefaultPolicy()).Select([]Candidate{candidate}, probes, now)
+	if !ok {
+		t.Fatal("configured custom domains should be eligible health probes")
 	}
-	if !latencyPreferred(350*time.Millisecond, 500*time.Millisecond) {
-		t.Fatal("150ms gain at 500ms should pass both thresholds")
+	if selected.Score != 2 || selected.CheckCount != 3 {
+		t.Fatalf("score/check count = %d/%d, want 2/3", selected.Score, selected.CheckCount)
+	}
+}
+
+func TestRequiredCheckFailureRequiresConfirmationAndMinimumHold(t *testing.T) {
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	s := NewSelector(DefaultPolicy())
+	a := candidate("a", "192.0.2.1", now)
+	b := candidate("b", "192.0.2.2", now)
+	initial := []ProbeResult{
+		{ServerID: "a", Domain: "required.example", Required: true, Success: true, CheckedAt: now},
+		{ServerID: "a", Domain: "optional.example", Success: true, CheckedAt: now},
+		{ServerID: "b", Domain: "required.example", Required: true, Success: true, CheckedAt: now},
+		{ServerID: "b", Domain: "optional.example", Success: true, CheckedAt: now},
+	}
+	selected, ok := s.Select([]Candidate{a, b}, initial, now)
+	if !ok || selected.Candidate.ServerID != "a" {
+		t.Fatalf("expected initial A selection, got %+v ok=%t", selected, ok)
+	}
+
+	failureAt := now.Add(time.Minute)
+	failedActive := []ProbeResult{
+		{ServerID: "a", Domain: "required.example", Required: true, Success: false, CheckedAt: failureAt},
+		{ServerID: "a", Domain: "optional.example", Success: true, CheckedAt: failureAt},
+		{ServerID: "b", Domain: "required.example", Required: true, Success: true, CheckedAt: failureAt},
+		{ServerID: "b", Domain: "optional.example", Success: true, CheckedAt: failureAt},
+	}
+	selected, ok = s.Select([]Candidate{a, b}, failedActive, failureAt)
+	if !ok || selected.Candidate.ServerID != "a" {
+		t.Fatalf("one transient required-check failure must retain A, got %+v ok=%t", selected, ok)
+	}
+
+	confirmedAt := now.Add(DefaultMinimumHold + time.Minute)
+	for i := range failedActive {
+		failedActive[i].CheckedAt = confirmedAt
+	}
+	selected, ok = s.Select([]Candidate{a, b}, failedActive, confirmedAt)
+	if !ok || selected.Candidate.ServerID != "b" || !selected.SelectedAt.Equal(confirmedAt) {
+		t.Fatalf("second confirmed required-check failure after minimum hold must switch to B, got %+v ok=%t", selected, ok)
+	}
+}
+
+func TestSwitchCooldownProtectsNewActiveEndpoint(t *testing.T) {
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	s := NewSelector(DefaultPolicy())
+	a := candidate("a", "192.0.2.1", now)
+	b := candidate("b", "192.0.2.2", now)
+	initial := []ProbeResult{
+		{ServerID: "a", Domain: "required.example", Required: true, Success: true, CheckedAt: now},
+		{ServerID: "b", Domain: "required.example", Required: true, Success: true, CheckedAt: now},
+	}
+	if selected, ok := s.Select([]Candidate{a, b}, initial, now); !ok || selected.Candidate.ServerID != "a" {
+		t.Fatalf("initial selection failed: %+v ok=%t", selected, ok)
+	}
+
+	firstFailure := now.Add(DefaultMinimumHold + time.Minute)
+	failedA := []ProbeResult{
+		{ServerID: "a", Domain: "required.example", Required: true, Success: false, CheckedAt: firstFailure},
+		{ServerID: "a", Domain: "optional.example", Success: true, CheckedAt: firstFailure},
+		{ServerID: "b", Domain: "required.example", Required: true, Success: true, CheckedAt: firstFailure},
+		{ServerID: "b", Domain: "optional.example", Success: true, CheckedAt: firstFailure},
+	}
+	if selected, ok := s.Select([]Candidate{a, b}, failedA, firstFailure); !ok || selected.Candidate.ServerID != "a" {
+		t.Fatalf("first failure must retain A: %+v ok=%t", selected, ok)
+	}
+	confirmed := firstFailure.Add(time.Minute)
+	for i := range failedA {
+		failedA[i].CheckedAt = confirmed
+	}
+	if selected, ok := s.Select([]Candidate{a, b}, failedA, confirmed); !ok || selected.Candidate.ServerID != "b" {
+		t.Fatalf("confirmed failure should switch to B: %+v ok=%t", selected, ok)
+	}
+
+	// B has now become active. Even two required failures cannot trigger
+	// another switch until the post-switch cooldown expires.
+	cooldownFailure := confirmed.Add(time.Minute)
+	failedB := []ProbeResult{
+		{ServerID: "a", Domain: "required.example", Required: true, Success: true, CheckedAt: cooldownFailure},
+		{ServerID: "a", Domain: "optional.example", Success: true, CheckedAt: cooldownFailure},
+		{ServerID: "b", Domain: "required.example", Required: true, Success: false, CheckedAt: cooldownFailure},
+		{ServerID: "b", Domain: "optional.example", Success: true, CheckedAt: cooldownFailure},
+	}
+	if selected, ok := s.Select([]Candidate{a, b}, failedB, cooldownFailure); !ok || selected.Candidate.ServerID != "b" {
+		t.Fatalf("first B failure during cooldown must retain B: %+v ok=%t", selected, ok)
+	}
+	cooldownFailure = confirmed.Add(2 * time.Minute)
+	for i := range failedB {
+		failedB[i].CheckedAt = cooldownFailure
+	}
+	if selected, ok := s.Select([]Candidate{a, b}, failedB, cooldownFailure); !ok || selected.Candidate.ServerID != "b" {
+		t.Fatalf("confirmed B failure during cooldown must retain B: %+v ok=%t", selected, ok)
+	}
+}
+
+func TestSelectorTreatsRequiredChecksAsHardGate(t *testing.T) {
+	now := time.Now().UTC()
+	a := candidate("a", "192.0.2.1", now)
+	b := candidate("b", "192.0.2.2", now)
+	probes := []ProbeResult{
+		{ServerID: "a", Domain: "required.example", Required: true, Success: false, CheckedAt: now},
+		{ServerID: "a", Domain: "optional.example", Success: true, CheckedAt: now, Duration: time.Millisecond},
+		{ServerID: "b", Domain: "required.example", Required: true, Success: true, CheckedAt: now},
+		{ServerID: "b", Domain: "optional.example", Success: false, CheckedAt: now},
+	}
+	selected, ok := NewSelector(DefaultPolicy()).Select([]Candidate{a, b}, probes, now)
+	if !ok || selected.Candidate.ServerID != "b" {
+		t.Fatalf("required check must exclude A even with a better optional score; selected=%+v ok=%t", selected, ok)
+	}
+}
+
+func TestHealthyFallbackCandidatesOnlyReturnsVerifiedAlternates(t *testing.T) {
+	now := time.Now().UTC()
+	s := NewSelector(DefaultPolicy())
+	a := candidate("active", "192.0.2.1", now)
+	b := candidate("fallback", "192.0.2.2", now)
+	c := candidate("required-failure", "192.0.2.3", now)
+	probes := append(results("active", 7, now), results("fallback", 5, now)...)
+	failed := results("required-failure", 7, now)
+	failed[0].Required = true
+	failed[0].Success = false
+	probes = append(probes, failed...)
+	selected, ok := s.Select([]Candidate{a, b, c}, probes, now)
+	if !ok || selected.Candidate.ServerID != "active" {
+		t.Fatalf("unexpected active selection: %+v ok=%t", selected, ok)
+	}
+	fallbacks := s.HealthyFallbackCandidates("active")
+	if len(fallbacks) != 1 || fallbacks[0].ServerID != "fallback" {
+		t.Fatalf("fallback candidates = %+v, want only healthy fallback", fallbacks)
+	}
+	last, ok := s.LastSelection()
+	if !ok || last.Candidate.ServerID != "active" {
+		t.Fatalf("LastSelection = %+v ok=%t, want active endpoint", last, ok)
 	}
 }

@@ -9,28 +9,14 @@ import (
 	"time"
 )
 
-const (
-	DefaultEndpointMaxAge = 6 * time.Hour
-	DefaultMinimumHold    = 10 * time.Minute
-	DefaultSwitchCooldown = 10 * time.Minute
-)
-
-var controlDomains = [...]string{
-	"chatgpt.com",
-	"claude.ai",
-	"gemini.google.com",
-	"elevenlabs.io",
-	"grok.com",
-	"www.perplexity.ai",
-	"aistudio.google.com",
-}
-
-// ControlDomains returns the fixed health-check set used to select one active DoH endpoint.
-func ControlDomains() []string {
-	return append([]string(nil), controlDomains[:]...)
-}
+const DefaultEndpointMaxAge = 6 * time.Hour
+const DefaultMinimumHold = 10 * time.Minute
+const DefaultSwitchCooldown = 10 * time.Minute
+const RequiredFailureConfirmCycles = 2
 
 type Candidate struct {
+	// Type is doh (default for existing candidates).
+	Type             string
 	ServerID         string
 	URL              string
 	Hostname         string
@@ -41,12 +27,15 @@ type Candidate struct {
 }
 
 type ProbeResult struct {
-	ServerID  string
-	Domain    string
-	Success   bool
-	CheckedAt time.Time
-	Duration  time.Duration
-	Error     string
+	ServerID         string
+	Domain           string
+	Success          bool
+	Required         bool
+	CheckedAt        time.Time
+	Duration         time.Duration
+	Addresses        []string
+	AddressLatencies []time.Duration
+	Error            string
 }
 
 type Policy struct {
@@ -56,11 +45,7 @@ type Policy struct {
 }
 
 func DefaultPolicy() Policy {
-	return Policy{
-		EndpointMaxAge: DefaultEndpointMaxAge,
-		MinimumHold:    DefaultMinimumHold,
-		SwitchCooldown: DefaultSwitchCooldown,
-	}
+	return Policy{EndpointMaxAge: DefaultEndpointMaxAge, MinimumHold: DefaultMinimumHold, SwitchCooldown: DefaultSwitchCooldown}
 }
 
 func normalizePolicy(p Policy) Policy {
@@ -87,21 +72,43 @@ type Selection struct {
 	Latency    time.Duration
 }
 
-// Selector applies deterministic scoring and anti-flap policy to one active DoH candidate.
+// Selector applies deterministic scoring and failover policy to one active DoH candidate.
 // It is deliberately independent of Auto Hosts persistence and DNS request handling.
 type Selector struct {
 	mu sync.Mutex
 
 	policy Policy
 
-	current    *Selection
-	generation uint64
-
+	current               *Selection
+	generation            uint64
 	activeSince           time.Time
 	lastSwitch            time.Time
-	betterCandidate       string
-	betterCandidateStreak int
-	latencyEWMA           map[string]time.Duration
+	requiredFailureStreak int
+
+	latencyEWMA       map[string]time.Duration
+	healthyCandidates []Candidate
+	commonIP          CommonIPRequirement
+}
+
+// CommonIPRequirement makes "one address passes every required check" part of
+// candidate health. SmartDNS hands out a single global address, so a server
+// whose required domains were verified only on disjoint address sets cannot
+// serve it and must not stay selected merely because each check passed alone.
+type CommonIPRequirement struct {
+	Enabled   bool
+	AllowIPv6 bool
+	// Usable filters addresses (for example "publicly routable"). Nil accepts any valid IP.
+	Usable func(net.IP) bool
+}
+
+// SetCommonIPRequirement configures the gate applied by the next Select call.
+func (s *Selector) SetCommonIPRequirement(req CommonIPRequirement) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.commonIP = req
+	s.mu.Unlock()
 }
 
 func NewSelector(policy Policy) *Selector {
@@ -136,7 +143,35 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 		}
 	}
 	scores := scoreResults(results)
+	requiredFailed := requiredCheckFailures(results)
+	if s.commonIP.Enabled {
+		for id := range eligible {
+			if requiredFailed[id] {
+				continue
+			}
+			if common, required, _ := CommonRequiredAddresses(results, id, s.commonIP); required > 0 && len(common) == 0 {
+				requiredFailed[id] = true
+			}
+		}
+	}
+	checkCount := countProbeDomains(results)
 	s.updateLatencyEWMA(results)
+	s.healthyCandidates = s.healthyCandidates[:0]
+	for id, candidate := range eligible {
+		if !requiredFailed[id] && scores[id] > 0 {
+			s.healthyCandidates = append(s.healthyCandidates, cloneCandidate(candidate))
+		}
+	}
+	sort.Slice(s.healthyCandidates, func(i, j int) bool {
+		a, b := s.healthyCandidates[i], s.healthyCandidates[j]
+		if scores[a.ServerID] != scores[b.ServerID] {
+			return scores[a.ServerID] > scores[b.ServerID]
+		}
+		if latencyEWMA := s.latencyEWMA; latencyEWMA[a.ServerID] != latencyEWMA[b.ServerID] {
+			return latencyLower(latencyEWMA[a.ServerID], latencyEWMA[b.ServerID])
+		}
+		return a.ServerID < b.ServerID
+	})
 	candidateIDs := make([]string, 0, len(eligible))
 	for id := range eligible {
 		candidateIDs = append(candidateIDs, id)
@@ -145,6 +180,9 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 
 	bestID, bestScore := "", 0
 	for _, id := range candidateIDs {
+		if requiredFailed[id] {
+			continue
+		}
 		score := scores[id]
 		if score > bestScore || (score == bestScore && latencyLower(s.latencyEWMA[id], s.latencyEWMA[bestID])) {
 			bestID, bestScore = id, score
@@ -152,62 +190,49 @@ func (s *Selector) Select(candidates []Candidate, results []ProbeResult, now tim
 	}
 
 	currentID := ""
-	currentEligible := false
+	currentPresent := false
 	currentScore := 0
+	currentRequiredFailed := false
 	if s.current != nil {
 		currentID = s.current.Candidate.ServerID
-		_, currentEligible = eligible[currentID]
+		_, currentPresent = eligible[currentID]
 		currentScore = scores[currentID]
+		currentRequiredFailed = requiredFailed[currentID]
 	}
 
-	// No currently selected endpoint (or its bootstrap data is stale): select the best
-	// healthy candidate immediately. Do not pick the first configured server as a fallback.
-	if s.current == nil || !currentEligible {
+	// A missing/expired endpoint or a complete loss of all probe successes is
+	// an emergency: do not wait for anti-flap timers before failing over.
+	if s.current == nil || !currentPresent || currentScore == 0 {
+		s.requiredFailureStreak = 0
 		if bestID == "" || bestScore == 0 {
 			s.clearCurrent()
 			return Selection{}, false
 		}
-		return s.setCurrent(eligible[bestID], bestScore, len(controlDomains), now), true
+		return s.setCurrent(eligible[bestID], bestScore, checkCount, now), true
 	}
 
 	currentCandidate := eligible[currentID]
-	if currentScore == 0 {
-		// A zero score is a hard failure, not an ordinary anti-flap improvement.
-		// Never keep returning an endpoint that failed every health probe while a
-		// healthy alternative exists. If no candidate is healthy, withdraw it so
-		// endpoint_ip answers SERVFAIL instead of querying a stale DoH endpoint.
-		s.betterCandidate = ""
-		s.betterCandidateStreak = 0
-		if bestID != "" && bestScore > 0 && bestID != currentID {
-			return s.setCurrent(eligible[bestID], bestScore, len(controlDomains), now), true
+	if currentRequiredFailed {
+		s.requiredFailureStreak++
+		confirmed := s.requiredFailureStreak >= RequiredFailureConfirmCycles
+		minimumHoldElapsed := now.Sub(s.activeSince) >= s.policy.MinimumHold
+		cooldownElapsed := s.lastSwitch.IsZero() || now.Sub(s.lastSwitch) >= s.policy.SwitchCooldown
+		if confirmed && minimumHoldElapsed && cooldownElapsed {
+			if bestID != "" && bestScore > 0 && bestID != currentID {
+				return s.setCurrent(eligible[bestID], bestScore, checkCount, now), true
+			}
+			s.clearCurrent()
+			return Selection{}, false
 		}
-		s.clearCurrent()
-		return Selection{}, false
+		// One transient required-check failure, or a confirmed failure during
+		// the hold/cooldown window, must not flap the global active endpoint.
+		return s.refreshCurrent(currentCandidate, currentScore, checkCount, now), true
 	}
 
-	// Keep the current endpoint unless another candidate is materially faster at
-	// the same health score, or has a strictly better health score. Latency-only
-	// improvements still pass through the repeated-cycle and hold/cooldown gates.
-	latencyImprovement := bestScore == currentScore && latencyPreferred(s.latencyEWMA[bestID], s.latencyEWMA[currentID])
-	if bestID == currentID || (bestScore <= currentScore && !latencyImprovement) {
-		s.betterCandidate = ""
-		s.betterCandidateStreak = 0
-		return s.refreshCurrent(currentCandidate, currentScore, len(controlDomains), now), true
-	}
-
-	if s.betterCandidate == bestID {
-		s.betterCandidateStreak++
-	} else {
-		s.betterCandidate = bestID
-		s.betterCandidateStreak = 1
-	}
-
-	repeatedImprovement := s.betterCandidateStreak >= 2
-	if repeatedImprovement && s.canSwitch(now) {
-		return s.setCurrent(eligible[bestID], bestScore, len(controlDomains), now), true
-	}
-
-	return s.refreshCurrent(currentCandidate, currentScore, len(controlDomains), now), true
+	s.requiredFailureStreak = 0
+	// Healthy current endpoint is sticky: score and latency improvements on
+	// other candidates never cause a proactive switch.
+	return s.refreshCurrent(currentCandidate, currentScore, checkCount, now), true
 }
 
 // Current returns a copy of the current selection only while its bootstrap-derived
@@ -224,6 +249,38 @@ func (s *Selector) Current(now time.Time) (Selection, bool) {
 	return cloneSelection(*s.current), true
 }
 
+// LastSelection returns the last selected endpoint even if its bootstrap freshness window elapsed.
+// It is used only to revalidate retained bootstrap addresses; client DNS queries must use Current.
+func (s *Selector) LastSelection() (Selection, bool) {
+	if s == nil {
+		return Selection{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current == nil {
+		return Selection{}, false
+	}
+	return cloneSelection(*s.current), true
+}
+
+// HealthyFallbackCandidates returns only candidates that passed the latest full health cycle.
+// It does not change the sticky active selection; callers may use these candidates for
+// a single DNS request after a transport failure of the active endpoint.
+func (s *Selector) HealthyFallbackCandidates(excludeServerID string) []Candidate {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Candidate, 0, len(s.healthyCandidates))
+	for _, candidate := range s.healthyCandidates {
+		if candidate.ServerID != excludeServerID {
+			out = append(out, cloneCandidate(candidate))
+		}
+	}
+	return out
+}
+
 // Generation is increased whenever the active endpoint identity or address set changes,
 // and when an active selection is withdrawn. Cache keys for mode 1 must include this value.
 func (s *Selector) Generation() uint64 {
@@ -235,21 +292,16 @@ func (s *Selector) Generation() uint64 {
 	return s.generation
 }
 
-func (s *Selector) canSwitch(now time.Time) bool {
-	holdElapsed := !s.activeSince.IsZero() && now.Sub(s.activeSince) >= s.policy.MinimumHold
-	cooldownElapsed := s.lastSwitch.IsZero() || now.Sub(s.lastSwitch) >= s.policy.SwitchCooldown
-	return holdElapsed && cooldownElapsed
-}
-
 func (s *Selector) setCurrent(candidate Candidate, score, checkCount int, now time.Time) Selection {
 	freshUntil := candidate.ResolvedAt.Add(s.policy.EndpointMaxAge)
 	changed := s.current == nil || !sameEndpoint(s.current.Candidate, candidate)
 	if changed {
 		s.generation++
 		s.activeSince = now
-		s.lastSwitch = now
-		s.betterCandidate = ""
-		s.betterCandidateStreak = 0
+		if s.current != nil {
+			s.lastSwitch = now
+		}
+		s.requiredFailureStreak = 0
 	}
 	selectedAt := now
 	if !changed && s.current != nil {
@@ -282,29 +334,36 @@ func (s *Selector) clearCurrent() {
 		s.generation++
 	}
 	s.current = nil
-	s.activeSince = time.Time{}
-	s.lastSwitch = time.Time{}
-	s.betterCandidate = ""
-	s.betterCandidateStreak = 0
 }
 
 func normalizeCandidate(raw Candidate, now time.Time, maxAge time.Duration) (Candidate, bool) {
 	c := cloneCandidate(raw)
+	c.Type = strings.ToLower(strings.TrimSpace(c.Type))
+	if c.Type == "" {
+		c.Type = "doh"
+	}
 	c.ServerID = strings.TrimSpace(c.ServerID)
 	c.URL = strings.TrimSpace(c.URL)
 	c.Hostname = normalizeHostname(c.Hostname)
-	if c.ServerID == "" || len(c.ServerID) > 128 || c.URL == "" || c.Hostname == "" ||
+	if c.ServerID == "" || len(c.ServerID) > 128 ||
 		c.ResolvedAt.IsZero() || c.ResolvedAt.After(now) || !now.Before(c.ResolvedAt.Add(maxAge)) {
 		return Candidate{}, false
 	}
-	u, err := url.Parse(c.URL)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil ||
-		!strings.EqualFold(normalizeHostname(u.Hostname()), c.Hostname) {
-		return Candidate{}, false
-	}
-	c.IPv4 = normalizeIPs(c.IPv4, true)
-	c.IPv6 = normalizeIPs(c.IPv6, false)
-	if len(c.IPv4)+len(c.IPv6) == 0 {
+	if c.Type == "doh" {
+		if c.URL == "" || c.Hostname == "" {
+			return Candidate{}, false
+		}
+		u, err := url.Parse(c.URL)
+		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil ||
+			!strings.EqualFold(normalizeHostname(u.Hostname()), c.Hostname) {
+			return Candidate{}, false
+		}
+		c.IPv4 = normalizeIPs(c.IPv4, true)
+		c.IPv6 = normalizeIPs(c.IPv6, false)
+		if len(c.IPv4)+len(c.IPv6) == 0 {
+			return Candidate{}, false
+		}
+	} else {
 		return Candidate{}, false
 	}
 	c.ResolvedAt = c.ResolvedAt.UTC()
@@ -356,7 +415,7 @@ func (s *Selector) updateLatencyEWMA(results []ProbeResult) {
 	for _, result := range results {
 		id := strings.TrimSpace(result.ServerID)
 		domain := normalizeHostname(result.Domain)
-		if id == "" || !isControlDomain(domain) {
+		if id == "" || domain == "" {
 			continue
 		}
 		byDomain := latest[id]
@@ -402,23 +461,98 @@ func latencyLower(candidate, current time.Duration) bool {
 	return current <= 0 || candidate < current
 }
 
-// latencyPreferred treats health-probe duration as a conservative tie-breaker,
-// not as DoH request latency. Require both a 25% relative improvement and at
-// least 100ms absolute gain; repeated-cycle and selector hold/cooldown gates
-// still apply before a switch.
-func latencyPreferred(candidate, current time.Duration) bool {
-	if candidate <= 0 {
-		return false
+func countProbeDomains(results []ProbeResult) int {
+	domains := make(map[string]struct{})
+	for _, result := range results {
+		if domain := normalizeHostname(result.Domain); domain != "" {
+			domains[domain] = struct{}{}
+		}
 	}
-	if current <= 0 {
-		return true
+	return len(domains)
+}
+
+// latestResults keeps the newest result per (server, domain).
+func latestResults(results []ProbeResult) map[string]map[string]ProbeResult {
+	latest := make(map[string]map[string]ProbeResult)
+	for _, result := range results {
+		id := strings.TrimSpace(result.ServerID)
+		domain := normalizeHostname(result.Domain)
+		if id == "" || domain == "" {
+			continue
+		}
+		byDomain := latest[id]
+		if byDomain == nil {
+			byDomain = make(map[string]ProbeResult)
+			latest[id] = byDomain
+		}
+		previous, exists := byDomain[domain]
+		if exists && previous.CheckedAt.After(result.CheckedAt) {
+			continue
+		}
+		byDomain[domain] = result
 	}
-	improvement := current - candidate
-	minimum := current / 4
-	if minimum < 100*time.Millisecond {
-		minimum = 100 * time.Millisecond
+	return latest
+}
+
+// requiredCheckFailures marks candidates unhealthy if any required check fails.
+func requiredCheckFailures(results []ProbeResult) map[string]bool {
+	failed := make(map[string]bool)
+	for id, byDomain := range latestResults(results) {
+		for _, result := range byDomain {
+			if result.Required && !result.Success {
+				failed[id] = true
+				break
+			}
+		}
 	}
-	return improvement >= minimum
+	return failed
+}
+
+// CommonRequiredAddresses returns the addresses verified by every required
+// check of one server in the newest results. requiredDomains is the number of
+// required checks seen; requiredFailed reports that at least one of them failed
+// (no addresses are returned then).
+func CommonRequiredAddresses(results []ProbeResult, serverID string, req CommonIPRequirement) (common []string, requiredDomains int, requiredFailed bool) {
+	byDomain := latestResults(results)[strings.TrimSpace(serverID)]
+	var intersection map[string]struct{}
+	for _, result := range byDomain {
+		if !result.Required {
+			continue
+		}
+		requiredDomains++
+		if !result.Success {
+			requiredFailed = true
+			continue
+		}
+		current := make(map[string]struct{}, len(result.Addresses))
+		for _, raw := range result.Addresses {
+			ip := net.ParseIP(strings.TrimSpace(raw))
+			if ip == nil || (ip.To4() == nil && !req.AllowIPv6) {
+				continue
+			}
+			if req.Usable != nil && !req.Usable(ip) {
+				continue
+			}
+			current[ip.String()] = struct{}{}
+		}
+		if intersection == nil {
+			intersection = current
+			continue
+		}
+		for address := range intersection {
+			if _, ok := current[address]; !ok {
+				delete(intersection, address)
+			}
+		}
+	}
+	if requiredFailed || requiredDomains == 0 {
+		return nil, requiredDomains, requiredFailed
+	}
+	for address := range intersection {
+		common = append(common, address)
+	}
+	sort.Strings(common)
+	return common, requiredDomains, false
 }
 
 func scoreResults(results []ProbeResult) map[string]int {
@@ -426,7 +560,7 @@ func scoreResults(results []ProbeResult) map[string]int {
 	for _, result := range results {
 		id := strings.TrimSpace(result.ServerID)
 		domain := normalizeHostname(result.Domain)
-		if id == "" || !isControlDomain(domain) {
+		if id == "" || domain == "" {
 			continue
 		}
 		byDomain := latest[id]
@@ -452,17 +586,8 @@ func scoreResults(results []ProbeResult) map[string]int {
 	return scores
 }
 
-func isControlDomain(domain string) bool {
-	for _, known := range controlDomains {
-		if domain == known {
-			return true
-		}
-	}
-	return false
-}
-
 func sameEndpoint(a, b Candidate) bool {
-	if a.ConfigGeneration != b.ConfigGeneration ||
+	if a.ConfigGeneration != b.ConfigGeneration || a.Type != b.Type ||
 		a.ServerID != b.ServerID || a.URL != b.URL || normalizeHostname(a.Hostname) != normalizeHostname(b.Hostname) {
 		return false
 	}

@@ -3,6 +3,11 @@
   const text = (id, value) => { $(id).textContent = value == null || value === "" ? "—" : String(value); };
   const number = (value) => new Intl.NumberFormat("ru-RU").format(Number(value || 0));
   const when = (value) => value ? new Date(value).toLocaleString("ru-RU") : "—";
+  // The daemon reports the interval it really uses (reload_interval_seconds).
+  function reloadHint(result) {
+    const seconds = Number(result && result.reload_interval_seconds);
+    return seconds > 0 ? "в течение " + seconds + " с" : "при ближайшей проверке";
+  }
   let configState = null;
   const sourceState = { doh: [], checks: [], hosts: [] };
 
@@ -107,19 +112,31 @@
     }
   }
 
+  function appendMetric(root, label, value, helpText) {
+    const row = document.createElement("div");
+    row.className = "metric";
+    const name = document.createElement("span");
+    name.textContent = label;
+    if (helpText) {
+      const help = document.createElement("span");
+      help.className = "help-tip";
+      help.tabIndex = 0;
+      help.setAttribute("role", "img");
+      help.setAttribute("aria-label", "Справка: " + helpText);
+      help.dataset.tooltip = helpText;
+      help.textContent = "?";
+      name.append(document.createTextNode(" "), help);
+    }
+    const detail = document.createElement("strong");
+    detail.textContent = value == null || value === "" ? "—" : String(value);
+    row.append(name, detail);
+    root.append(row);
+  }
+
   function renderActiveDoH(active) {
     const root = $("active-doh");
     root.replaceChildren();
-    const addMetric = (label, value) => {
-      const row = document.createElement("div");
-      row.className = "metric";
-      const name = document.createElement("span");
-      name.textContent = label;
-      const detail = document.createElement("strong");
-      detail.textContent = value == null || value === "" ? "—" : String(value);
-      row.append(name, detail);
-      root.append(row);
-    };
+    const addMetric = (label, value, helpText) => appendMetric(root, label, value, helpText);
     if (!active) {
       addMetric("Состояние", "Нет актуального выбранного endpoint");
       return;
@@ -132,7 +149,30 @@
     addMetric("EWMA probe latency", active.latency_ms > 0 ? number(active.latency_ms) + " ms" : "—");
     addMetric("Generation", number(active.generation));
     addMetric("Выбран", when(active.selected_at));
-    addMetric("Актуален до", when(active.fresh_until));
+    addMetric("Актуален до", when(active.fresh_until),
+      "Это срок актуальности текущего набора bootstrap IP: время разрешения hostname плюс максимальный возраст endpoint (по умолчанию 6 часов). Это не таймер, до которого сервер гарантированно останется активным, и не запланированная дата переключения. После истечения срока адреса считаются устаревшими; selector должен получить и проверить актуальные данные.");
+  }
+
+  function renderSmartDNS(smart) {
+    const root = $("smartdns");
+    root.replaceChildren();
+    const addMetric = (label, value, helpText) => appendMetric(root, label, value, helpText);
+    if (!smart || !smart.enabled) {
+      addMetric("Состояние", "Выключен");
+      return;
+    }
+    if (!smart.active) {
+      addMetric("Состояние", "Нет адреса: клиенты получают SERVFAIL",
+        "Включён SmartDNS, но нет выбранного endpoint или ни один адрес не прошёл все обязательные проверки. Пока выбор не восстановится, A/AAAA-запросы получают SERVFAIL.");
+      return;
+    }
+    addMetric("Состояние", smart.last_known_good ? "Последний известный адрес" : "Активен",
+      "«Последний известный адрес» означает, что свежий цикл проб не нашёл адрес, прошедший все обязательные проверки; прежний адрес отдаётся, пока селектор не принял решение (не дольше 30 минут).");
+    addMetric("IPv4", smart.ipv4);
+    addMetric("IPv6", smart.ipv6 || (smart.ipv6_enabled ? "нет подходящего" : "выключен"));
+    addMetric("Активен с", when(smart.since));
+    addMetric("Проверен", when(smart.updated_at) + " (" + number(smart.age_seconds) + " с назад)");
+    addMetric("TTL ответа", number(smart.answer_ttl_seconds) + " с");
   }
 
   async function loadStatus() {
@@ -163,6 +203,7 @@
       text("gemini", status.gemini_api);
       text("updated", when(status.updated_at));
       renderActiveDoH(status.active_doh);
+      renderSmartDNS(status.smartdns);
       renderGroups(status.groups);
       $("error").textContent = "";
     } catch (error) {
@@ -210,8 +251,6 @@
 
   function renderConfig(config) {
     configState = config;
-    $("config-dns-mode").value = config.dns_mode || "endpoint_ip";
-    $("config-resolver-upstreams").value = JSON.stringify(config.resolver_upstreams || [], null, 2);
     $("config-general").replaceChildren();
     $("config-health").replaceChildren();
     $("config-cache").replaceChildren();
@@ -225,6 +264,8 @@
     addConfigField(general, "DNS query timeout (сек.)", "dns_query_timeout_seconds", config.dns_query_timeout_seconds, "number");
     addConfigField(general, "DoH timeout (сек.)", "doh_timeout_seconds", config.doh_timeout_seconds, "number");
     addConfigField(general, "DNS max concurrent", "dns_max_concurrent", config.dns_max_concurrent, "number");
+    addConfigField(general, "SmartDNS: отвечать глобальным IP выбранного сервера", "smartdns_enabled", config.smartdns_enabled, "checkbox");
+    addConfigField(general, "IPv6: отвечать на AAAA (SmartDNS)", "ipv6_enabled", config.ipv6_enabled, "checkbox");
 
     const health = $("config-health");
     addConfigField(health, "Interval (сек.)", "health.interval_seconds", config.health.interval_seconds, "number");
@@ -279,15 +320,6 @@
       setPath(next, input.dataset.path, value);
     }
     next.bootstrap_resolvers = $("config-bootstrap").value.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
-    next.dns_mode = $("config-dns-mode").value;
-    try {
-      next.resolver_upstreams = JSON.parse($("config-resolver-upstreams").value);
-    } catch (error) {
-      throw new Error("resolver_upstreams: некорректный JSON — " + error.message);
-    }
-    if (!Array.isArray(next.resolver_upstreams)) {
-      throw new Error("resolver_upstreams должен быть JSON-массивом");
-    }
     return next;
   }
 
@@ -300,7 +332,7 @@
       renderConfig(result.config);
       const message = result.restart_required
         ? "Сохранено с резервной копией config.json.bak. Изменение listener/dns_max_concurrent вступит в силу после перезапуска плагина."
-        : "Конфигурация сохранена с резервной копией config.json.bak. Новые значения будут применены hot reload (до 30 секунд).";
+        : "Конфигурация сохранена с резервной копией config.json.bak. Новые значения будут применены hot reload " + reloadHint(result) + ".";
       notice("config-note", message, true);
     } catch (error) {
       notice("config-note", error.message, false);
@@ -334,7 +366,6 @@
     body.replaceChildren();
     sourceState[kind].forEach((row, index) => {
       const tr = document.createElement("tr");
-      if (kind === "doh" && row.system) tr.classList.add("source-system");
       if (!row.editable) {
         const td = document.createElement("td");
         td.colSpan = kind === "doh" ? 4 : kind === "checks" ? 8 : 5;
@@ -356,43 +387,28 @@
 
       sourceFields[kind].forEach((fieldName, fieldIndex) => {
         const td = document.createElement("td");
-        if (kind === "doh" && row.system && fieldIndex === 1) {
-          const note = document.createElement("span");
-          note.className = "source-system-note";
-          note.textContent = "Системные DNS VPS из /etc/resolv.conf";
-          td.append(note);
-        } else {
-          const input = document.createElement("input");
-          input.type = "text";
-          input.value = row.fields[fieldIndex] || "";
-          input.placeholder = fieldName;
-          input.setAttribute("aria-label", fieldName + ", строка " + (index + 1));
-          if (kind === "doh" && row.system) input.readOnly = true;
-          else input.addEventListener("input", () => { row.fields[fieldIndex] = input.value; });
-          if (!row.active) input.style.opacity = ".65";
-          td.append(input);
-        }
+        const input = document.createElement("input");
+        input.type = "text";
+        input.value = row.fields[fieldIndex] || "";
+        input.placeholder = fieldName;
+        input.setAttribute("aria-label", fieldName + ", строка " + (index + 1));
+        input.addEventListener("input", () => { row.fields[fieldIndex] = input.value; });
+        if (!row.active) input.style.opacity = ".65";
+        td.append(input);
         tr.append(td);
       });
 
       const actionCell = document.createElement("td");
-      if (kind === "doh" && row.system) {
-        const protectedLabel = document.createElement("span");
-        protectedLabel.className = "source-protected";
-        protectedLabel.textContent = "Защищён";
-        actionCell.append(protectedLabel);
-      } else {
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "danger small";
-        remove.textContent = "del";
-        remove.setAttribute("aria-label", "Удалить строку " + (index + 1));
-        remove.addEventListener("click", () => {
-          sourceState[kind].splice(index, 1);
-          renderSource(kind);
-        });
-        actionCell.append(remove);
-      }
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "danger small";
+      remove.textContent = "del";
+      remove.setAttribute("aria-label", "Удалить строку " + (index + 1));
+      remove.addEventListener("click", () => {
+        sourceState[kind].splice(index, 1);
+        renderSource(kind);
+      });
+      actionCell.append(remove);
       tr.append(actionCell);
       body.append(tr);
     });
@@ -424,12 +440,12 @@
     button.disabled = true;
     notice(note, "Проверка и сохранение…", false);
     try {
-      await api("/api/v1/sources", {
+      const result = await api("/api/v1/sources", {
         method: "POST",
         body: JSON.stringify({ kind, rows: sourceState[kind] })
       });
       await loadSources();
-      notice(note, "Список сохранён. Демон перечитает его автоматически в течение 30 секунд.", true);
+      notice(note, "Список сохранён. Демон перечитает его автоматически " + reloadHint(result) + ".", true);
     } catch (error) {
       notice(note, error.message, false);
     } finally {

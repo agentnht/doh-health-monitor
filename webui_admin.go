@@ -33,25 +33,25 @@ const (
 var webUIAdminMu sync.Mutex
 
 type webUIEditableConfig struct {
-	DNSMode                string             `json:"dns_mode"`
-	ResolverUpstreams      []ResolverUpstream `json:"resolver_upstreams"`
-	DNSListenUDP           string             `json:"dns_listen_udp"`
-	DNSListenTCP           string             `json:"dns_listen_tcp"`
-	HTTPListen             string             `json:"http_listen"`
-	ReloadSecs             int                `json:"reload_interval_seconds"`
-	DNSQueryTimeoutSeconds int                `json:"dns_query_timeout_seconds"`
-	DoHTimeoutSeconds      int                `json:"doh_timeout_seconds"`
-	DNSMaxConcurrent       int                `json:"dns_max_concurrent"`
-	Health                 HealthConfig       `json:"health"`
-	Cache                  CacheConfig        `json:"cache"`
-	BootstrapResolvers     []string           `json:"bootstrap_resolvers"`
-	GeminiAPI              GeminiAPIConfig    `json:"gemini_api"`
+	DNSListenUDP           string          `json:"dns_listen_udp"`
+	DNSListenTCP           string          `json:"dns_listen_tcp"`
+	HTTPListen             string          `json:"http_listen"`
+	ReloadSecs             int             `json:"reload_interval_seconds"`
+	DNSQueryTimeoutSeconds int             `json:"dns_query_timeout_seconds"`
+	DoHTimeoutSeconds      int             `json:"doh_timeout_seconds"`
+	DNSMaxConcurrent       int             `json:"dns_max_concurrent"`
+	Health                 HealthConfig    `json:"health"`
+	Cache                  CacheConfig     `json:"cache"`
+	BootstrapResolvers     []string        `json:"bootstrap_resolvers"`
+	GeminiAPI              GeminiAPIConfig `json:"gemini_api"`
+	// Pointers: a client that omits these fields must not switch SmartDNS off.
+	SmartDNSEnabled *bool `json:"smartdns_enabled,omitempty"`
+	IPv6Enabled     *bool `json:"ipv6_enabled,omitempty"`
 }
 
 type webUISourceRow struct {
 	Active   bool     `json:"active"`
 	Editable bool     `json:"editable"`
-	System   bool     `json:"system,omitempty"`
 	Fields   []string `json:"fields,omitempty"`
 	Raw      string   `json:"raw,omitempty"`
 }
@@ -254,7 +254,7 @@ func webUIAdminAPI(w http.ResponseWriter, r *http.Request, path, dataDir string)
 				return
 			}
 			saved, _ := readWebUIConfig(dataDir)
-			writeWebUIJSON(w, http.StatusOK, map[string]any{"ok": true, "restart_required": restartRequired, "config": saved})
+			writeWebUIJSON(w, http.StatusOK, map[string]any{"ok": true, "restart_required": restartRequired, "config": saved, "reload_interval_seconds": webUIReloadSeconds(saved.ReloadSecs)})
 		default:
 			methodNotAllowed(w, "GET, POST")
 		}
@@ -276,7 +276,7 @@ func webUIAdminAPI(w http.ResponseWriter, r *http.Request, path, dataDir string)
 			return
 		}
 		config, _ := readWebUIConfig(dataDir)
-		writeWebUIJSON(w, http.StatusOK, map[string]any{"ok": true, "restart_required": restartRequired, "config": config})
+		writeWebUIJSON(w, http.StatusOK, map[string]any{"ok": true, "restart_required": restartRequired, "config": config, "reload_interval_seconds": webUIReloadSeconds(config.ReloadSecs)})
 	case "/api/v1/sources":
 		switch r.Method {
 		case http.MethodGet:
@@ -297,7 +297,8 @@ func webUIAdminAPI(w http.ResponseWriter, r *http.Request, path, dataDir string)
 				return
 			}
 			sources, _ := readWebUISources(dataDir)
-			writeWebUIJSON(w, http.StatusOK, map[string]any{"ok": true, "sources": sources, "reload_note": "Демон проверит изменения автоматически в течение 30 секунд."})
+			reloadSeconds := webUIReloadSecondsFor(dataDir)
+			writeWebUIJSON(w, http.StatusOK, map[string]any{"ok": true, "sources": sources, "reload_interval_seconds": reloadSeconds, "reload_note": webUIReloadNote(reloadSeconds)})
 		default:
 			methodNotAllowed(w, "GET, POST")
 		}
@@ -397,8 +398,9 @@ func readWebUIConfig(dataDir string) (webUIEditableConfig, error) {
 }
 
 func editableWebUIConfig(config Config) webUIEditableConfig {
+	smartDNS, ipv6 := config.SmartDNSEnabled, config.IPv6Enabled
 	return webUIEditableConfig{
-		DNSMode: config.DNSMode, ResolverUpstreams: append([]ResolverUpstream(nil), config.ResolverUpstreams...),
+		SmartDNSEnabled: &smartDNS, IPv6Enabled: &ipv6,
 		DNSListenUDP: config.DNSListenUDP, DNSListenTCP: config.DNSListenTCP, HTTPListen: config.HTTPListen,
 		ReloadSecs: config.ReloadSecs, DNSQueryTimeoutSeconds: config.DNSQueryTimeoutSeconds,
 		DoHTimeoutSeconds: config.DoHTimeoutSeconds, DNSMaxConcurrent: config.DNSMaxConcurrent,
@@ -435,15 +437,15 @@ func saveWebUIConfig(dataDir string, view webUIEditableConfig) (bool, error) {
 		config.DNSListenTCP != view.DNSListenTCP ||
 		config.HTTPListen != view.HTTPListen ||
 		config.DNSMaxConcurrent != view.DNSMaxConcurrent
-	if strings.TrimSpace(view.DNSMode) != "" {
-		config.DNSMode = strings.TrimSpace(view.DNSMode)
-	}
-	if view.ResolverUpstreams != nil {
-		config.ResolverUpstreams = append([]ResolverUpstream(nil), view.ResolverUpstreams...)
-	}
 	config.DNSListenUDP = strings.TrimSpace(view.DNSListenUDP)
 	config.DNSListenTCP = strings.TrimSpace(view.DNSListenTCP)
 	config.HTTPListen = strings.TrimSpace(view.HTTPListen)
+	if view.SmartDNSEnabled != nil {
+		config.SmartDNSEnabled = *view.SmartDNSEnabled
+	}
+	if view.IPv6Enabled != nil {
+		config.IPv6Enabled = *view.IPv6Enabled
+	}
 	config.ReloadSecs = view.ReloadSecs
 	config.DNSQueryTimeoutSeconds = view.DNSQueryTimeoutSeconds
 	config.DoHTimeoutSeconds = view.DoHTimeoutSeconds
@@ -452,7 +454,6 @@ func saveWebUIConfig(dataDir string, view webUIEditableConfig) (bool, error) {
 	config.Cache = view.Cache
 	config.BootstrapResolvers = append([]string(nil), view.BootstrapResolvers...)
 	config.GeminiAPI = view.GeminiAPI
-	config = normalizeCacheConfig(config)
 	if err := validateConfig(config); err != nil {
 		return false, fmt.Errorf("config validation failed: %w", err)
 	}
@@ -503,7 +504,7 @@ func resetWebUIConfigSection(dataDir, section string) (bool, error) {
 	default:
 		return false, errors.New("default section must be health, cache or bootstrap_resolvers")
 	}
-	if err := validateConfig(normalizeCacheConfig(config)); err != nil {
+	if err := validateConfig(config); err != nil {
 		return false, fmt.Errorf("default values failed config validation: %w", err)
 	}
 	if err := writeConfigWithBackup(filepath.Join(root, "config.json"), config); err != nil {
@@ -556,8 +557,7 @@ func parseWebUISourceRows(data []byte, fieldCount int, header string) []webUISou
 		for len(fields) < fieldCount {
 			fields = append(fields, "")
 		}
-		system := fieldCount == 2 && strings.EqualFold(strings.TrimSpace(fields[0]), systemDNSUpstreamID)
-		rows = append(rows, webUISourceRow{Active: active, Editable: true, System: system, Fields: fields})
+		rows = append(rows, webUISourceRow{Active: active, Editable: true, Fields: fields})
 	}
 	return rows
 }
@@ -596,16 +596,12 @@ func saveWebUISources(dataDir string, update webUISourceUpdate) error {
 	if len(update.Rows) > maxRows {
 		return fmt.Errorf("too many rows; maximum is %d", maxRows)
 	}
-	systemRows := 0
 	var output strings.Builder
 	for index, row := range update.Rows {
 		if !row.Editable {
 			raw := strings.TrimSpace(row.Raw)
 			if row.Active || !strings.HasPrefix(raw, "#") || strings.ContainsAny(raw, "\r\n") || len(raw) > 512 {
 				return fmt.Errorf("row %d: only read-only comment rows may use raw text", index+1)
-			}
-			if update.Kind == "doh" && strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(raw, "#")), systemDNSUpstreamID+";") {
-				return fmt.Errorf("row %d: system-dns must remain an editable protected row", index+1)
 			}
 			output.WriteString(raw)
 			output.WriteByte('\n')
@@ -634,28 +630,11 @@ func saveWebUISources(dataDir string, update webUISourceUpdate) error {
 			fields[2] = strings.Join(entry.IPv6, ",")
 		}
 		line := strings.Join(fields, ";")
-		if update.Kind == "doh" {
-			isSystemID := strings.EqualFold(fields[0], systemDNSUpstreamID)
-			if row.System || isSystemID {
-				if !row.System || !isSystemID {
-					return fmt.Errorf("row %d: system-dns is a protected system row", index+1)
-				}
-				systemRows++
-				if fields[1] != "" {
-					return fmt.Errorf("row %d: system-dns uses /etc/resolv.conf and must not have a DoH URL", index+1)
-				}
-				fields[0] = systemDNSUpstreamID
-				line = strings.Join(fields, ";")
-			}
-		}
 		if !row.Active {
 			line = "# " + line
 		}
 		output.WriteString(line)
 		output.WriteByte('\n')
-	}
-	if update.Kind == "doh" && systemRows != 1 {
-		return errors.New("doh-servers.txt must keep exactly one system-dns row; disable it with the checkbox instead of deleting it")
 	}
 	data := []byte(output.String())
 	if len(strings.TrimSpace(string(data))) == 0 {
@@ -675,11 +654,19 @@ func saveWebUISources(dataDir string, update webUISourceUpdate) error {
 			return fmt.Errorf("doh-servers.txt validation failed: %w", err)
 		}
 		if len(providers) == 0 {
-			return errors.New("at least one upstream must remain enabled; keep system-dns active or enable a DoH provider")
+			return errors.New("at least one upstream must remain enabled in doh-servers.txt")
 		}
 	case "checks":
-		if _, err := parseHealthChecks(data); err != nil {
+		checks, err := parseHealthChecks(data)
+		if err != nil {
 			return fmt.Errorf("tst-domen.txt validation failed: %w", err)
+		}
+		if configPath, _, pathErr := webUIDataFile(dataDir, "config.json", webUIAdminMaxFile); pathErr == nil {
+			if config, cfgErr := loadConfigNoCreate(configPath); cfgErr == nil && config.SmartDNSEnabled {
+				if err := requireRequiredCheckForSmartDNS(checks); err != nil {
+					return fmt.Errorf("tst-domen.txt validation failed: %w", err)
+				}
+			}
 		}
 	case "hosts":
 		if _, err := parseLocalHostsFile(data); err != nil {
@@ -1310,4 +1297,24 @@ func runWebUIPluginPreflight(dataDir string) (string, error) {
 	}
 	logger.Printf("Xray policy/plugin check completed successfully")
 	return logger.String(), nil
+}
+
+// webUIReloadSeconds is the hot-reload interval the daemon really uses for a
+// configured reload_interval_seconds (invalid values fall back to the default).
+func webUIReloadSeconds(reloadSecs int) int {
+	return int(configReloadInterval(Config{ReloadSecs: reloadSecs}) / time.Second)
+}
+
+// webUIReloadSecondsFor reads the configured interval from the data directory.
+func webUIReloadSecondsFor(dataDir string) int {
+	if path, _, err := webUIDataFile(dataDir, "config.json", webUIAdminMaxFile); err == nil {
+		if config, loadErr := loadConfigNoCreate(path); loadErr == nil {
+			return webUIReloadSeconds(config.ReloadSecs)
+		}
+	}
+	return webUIReloadSeconds(0)
+}
+
+func webUIReloadNote(seconds int) string {
+	return fmt.Sprintf("Демон проверит изменения автоматически в течение %d с.", seconds)
 }
