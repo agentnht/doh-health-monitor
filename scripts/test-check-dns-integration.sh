@@ -108,7 +108,7 @@ mkdir -p "$LUCX_PLUGIN_DATA"
 printf '%s\n' "$MOCK_STATUS_TOKEN" > "$LUCX_PLUGIN_DATA/status-api.token"
 chmod 0600 "$LUCX_PLUGIN_DATA/status-api.token"
 cat >"$TMP_DIR/status-mode1.json" <<'JSON'
-{"dns_mode":"endpoint_ip","active_doh":{"server_id":"active-test","hostname":"doh.example.net","ipv4":["192.0.2.10"],"ipv6":["2001:db8::10"],"score":6,"check_count":7}}
+{"dns_mode":"endpoint_ip","active_doh":{"server_id":"active-test","hostname":"doh.example.net","ipv4":["192.0.2.10"],"ipv6":["2001:db8::10"],"score":6,"check_count":7},"smartdns":{"enabled":true,"ipv6_enabled":true,"active":true,"ipv4":"192.0.2.20","ipv6":"2001:db8::20","last_known_good":true},"smart_hosts":{"enabled":true,"source_domains":120,"source_ipv4_candidates":145,"cache_domains":3,"cache_ipv4":4,"probe_successes":8,"probe_failures":2,"active_operations":1,"active_probes":2,"last_success":"2026-12-03T08:00:00Z","last_error":""}}
 JSON
 export MOCK_STATUS_JSON="$TMP_DIR/status-mode1.json"
 
@@ -131,6 +131,10 @@ grep -Fq "Текущий DNS mode: endpoint_ip (режим 1)" "$OUTPUT"
 grep -Fq "Активный DoH server: active-test (doh.example.net), score=6/7" "$OUTPUT"
 grep -Fq "Active endpoint IPv4: 192.0.2.10" "$OUTPUT"
 grep -Fq "Active endpoint IPv6: 2001:db8::10" "$OUTPUT"
+grep -Fq "SmartDNS: включён" "$OUTPUT"
+grep -Fq "active IPv4=192.0.2.20" "$OUTPUT"
+grep -Fq "Smart Hosts: включён; source=120 доменов/145 IPv4-кандидатов; verified cache=3 доменов/4 IPv4" "$OUTPUT"
+grep -Fq "Smart Hosts probes: success=8 failure=2 active_operations=1 active_probes=2" "$OUTPUT"
 
 cat >"$TMP_DIR/status-removed-mode.json" <<'JSON'
 {"dns_mode":"resolver"}
@@ -138,6 +142,15 @@ JSON
 export MOCK_STATUS_JSON="$TMP_DIR/status-removed-mode.json"
 expect_pass "removed resolver mode is reported as unsupported"
 grep -Fq "Текущий DNS mode не распознан: resolver" "$OUTPUT"
+export MOCK_STATUS_JSON="$TMP_DIR/status-mode1.json"
+
+cat >"$TMP_DIR/status-smart-hosts-off.json" <<'JSON'
+{"dns_mode":"endpoint_ip","smartdns":{"enabled":false,"ipv6_enabled":false},"smart_hosts":{"enabled":false}}
+JSON
+export MOCK_STATUS_JSON="$TMP_DIR/status-smart-hosts-off.json"
+expect_pass "disabled optional DNS features are reported without failing the checker"
+grep -Fq "SmartDNS: выключен" "$OUTPUT"
+grep -Fq "Smart Hosts: выключен" "$OUTPUT"
 export MOCK_STATUS_JSON="$TMP_DIR/status-mode1.json"
 
 write_approved_config
