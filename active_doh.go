@@ -253,22 +253,8 @@ sendJobs:
 	for result := range resultsCh {
 		results = append(results, result)
 	}
-	// SmartDNS serves one global address, so "every required check passed on
-	// some address" is not enough: one address must pass all of them.
-	if s.cfg.SmartDNSEnabled {
-		req := smartDNSCommonIPRequirement(s)
-		r.activeDoHSelector.SetCommonIPRequirement(req)
-		candidateIDs := make([]string, 0, len(candidates))
-		for _, candidate := range candidates {
-			candidateIDs = append(candidateIDs, candidate.ServerID)
-		}
-		results = r.crossProbeRequiredIPs(ctx, checks, results, candidateIDs, req)
-		if ctx.Err() != nil {
-			return true
-		}
-	} else {
-		r.activeDoHSelector.SetCommonIPRequirement(activedoh.CommonIPRequirement{})
-	}
+	// Required checks establish DoH endpoint health; website IPs must not
+	// become a SmartDNS client answer or impose a shared-address gate.
 	successes := 0
 	for _, result := range results {
 		if result.Success {
@@ -291,7 +277,7 @@ sendJobs:
 	}
 	r.smartDNSCycle.store(results, selected.Candidate.ServerID, selected.Generation)
 	if s.cfg.SmartDNSEnabled {
-		r.setSmartDNSActiveAddress(results, selected.Candidate.ServerID, selected.Generation)
+		r.setSmartDNSActiveDoHEndpointAddress(s, selected.Candidate, selected.Generation)
 	} else {
 		r.smartDNSActive.clear()
 	}
