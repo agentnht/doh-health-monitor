@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -294,5 +297,336 @@ func TestSmartHostsConfigDefaultsOffWhenFieldIsMissingAndWebUIEditRoundTrips(t *
 	}
 	if !saved.SmartHostsEnabled {
 		t.Fatal("Web UI did not persist smart_hosts_enabled")
+	}
+}
+
+
+func TestNextSmartHostsRefreshUsesFixedUTCPlusThreeBoundaries(t *testing.T) {
+	location := time.FixedZone("UTC+03:00", 3*60*60)
+	cases := []struct {
+		name string
+		now  time.Time
+		want time.Time
+	}{
+		{
+			name: "midnight advances to three",
+			now:  time.Date(2026, 12, 3, 0, 0, 0, 0, location),
+			want: time.Date(2026, 12, 3, 3, 0, 0, 0, location),
+		},
+		{
+			name: "before boundary",
+			now:  time.Date(2026, 12, 3, 2, 59, 59, 0, location),
+			want: time.Date(2026, 12, 3, 3, 0, 0, 0, location),
+		},
+		{
+			name: "exact evening boundary advances next day",
+			now:  time.Date(2026, 12, 3, 21, 0, 0, 0, location),
+			want: time.Date(2026, 12, 4, 0, 0, 0, 0, location),
+		},
+		{
+			name: "late night advances next day",
+			now:  time.Date(2026, 12, 3, 23, 59, 59, 0, location),
+			want: time.Date(2026, 12, 4, 0, 0, 0, 0, location),
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if got := nextSmartHostsRefresh(test.now); !got.Equal(test.want) {
+				t.Fatalf("nextSmartHostsRefresh(%s)=%s, want %s", test.now, got, test.want)
+			}
+		})
+	}
+}
+
+func TestSmartHostsRefresh304AndIdenticalSourcePreserveVerifiedCache(t *testing.T) {
+	rawSource := []byte("8.8.8.8 example.com\\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	manager.mu.Lock()
+	manager.etag = `"v1"`
+	manager.cache = map[string][]string{"example.com": {"8.8.8.8"}}
+	manager.mu.Unlock()
+	cacheBefore := serializeSmartHostsCache(map[string][]string{"example.com": {"8.8.8.8"}})
+	cachePath := filepath.Join(manager.dataDir, smartHostsCacheFile)
+	if err := writeAtomicFile(cachePath, cacheBefore, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	var conditionalHeaderOK atomic.Bool
+	conditionalHeaderOK.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") != `"v1"` {
+			conditionalHeaderOK.Store(false)
+		}
+		if calls.Add(1) == 1 {
+			w.Header().Set("ETag", `"v1"`)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"v2"`)
+		_, _ = w.Write([]byte("# formatting-only change\\n8.8.8.8 example.com\\n"))
+	}))
+	defer server.Close()
+	manager.sourceURL = server.URL
+
+	manager.refresh(manager.ctx, manager.generation)
+	if got := manager.status(); got.LastSuccess.IsZero() || got.LastError != "" {
+		t.Fatalf("HTTP 304 did not record successful refresh: %+v", got)
+	}
+	manager.refresh(manager.ctx, manager.generation)
+	if calls.Load() != 2 || !conditionalHeaderOK.Load() {
+		t.Fatalf("source requests=%d conditional headers valid=%t", calls.Load(), conditionalHeaderOK.Load())
+	}
+	if got := smartHostsCacheSnapshot(manager, "example.com"); !reflect.DeepEqual(got, []string{"8.8.8.8"}) {
+		t.Fatalf("verified cache was cleared for an identical normalized source: %v", got)
+	}
+	cacheAfter, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(cacheAfter) != string(cacheBefore) {
+		t.Fatalf("cache file changed for HTTP 304 or identical source: before=%q after=%q", cacheBefore, cacheAfter)
+	}
+	if got := manager.status().SourceSHA256; got != source.hash {
+		t.Fatalf("source SHA changed for identical normalized content: got %s want %s", got, source.hash)
+	}
+	manager.mu.RLock()
+	etag := manager.etag
+	manager.mu.RUnlock()
+	if etag != `"v2"` {
+		t.Fatalf("updated ETag=%q, want v2", etag)
+	}
+}
+
+func TestSmartHostsRefreshFailureRetainsSourceAndVerifiedCache(t *testing.T) {
+	rawSource := []byte("8.8.8.8 example.com\\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	manager.cache = map[string][]string{"example.com": {"8.8.8.8"}}
+	cacheBefore := serializeSmartHostsCache(manager.cache)
+	if err := writeAtomicFile(filepath.Join(manager.dataDir, smartHostsCacheFile), cacheBefore, 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "upstream unavailable", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	manager.sourceURL = server.URL
+
+	manager.refresh(manager.ctx, manager.generation)
+	status := manager.status()
+	if status.SourceSHA256 != source.hash || status.LastError != "source returned an unsuccessful HTTP status" {
+		t.Fatalf("failed refresh changed source state or exposed raw error: %+v", status)
+	}
+	if status.LastAttempt.IsZero() {
+		t.Fatal("failed refresh did not record the attempt time")
+	}
+	if got := smartHostsCacheSnapshot(manager, "example.com"); !reflect.DeepEqual(got, []string{"8.8.8.8"}) {
+		t.Fatalf("verified cache lost after refresh error: %v", got)
+	}
+	cacheAfter, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(cacheAfter) != string(cacheBefore) {
+		t.Fatal("persisted verified cache changed after source refresh error")
+	}
+	if strings.Contains(status.LastError, server.URL) || strings.Contains(status.LastError, manager.dataDir) {
+		t.Fatalf("status exposed transport details or local paths: %q", status.LastError)
+	}
+}
+
+func TestSmartHostsStartRestoresPersistedSourceAndCacheBeforeRefreshFailure(t *testing.T) {
+	dataDir := t.TempDir()
+	rawSource := []byte("8.8.8.8 restored.example\\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := map[string][]string{"restored.example": {"8.8.8.8"}}
+	if err := writeAtomicFile(filepath.Join(dataDir, smartHostsSourceFile), rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicFile(filepath.Join(dataDir, smartHostsCacheFile), serializeSmartHostsCache(cache), 0600); err != nil {
+		t.Fatal(err)
+	}
+	requestSeen := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requestSeen <- struct{}{}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	manager := newSmartHostsManager(dataDir)
+	manager.sourceURL = server.URL
+	manager.start()
+	t.Cleanup(manager.stop)
+	select {
+	case <-requestSeen:
+	case <-time.After(2 * time.Second):
+		t.Fatal("immediate source refresh did not run after enabling")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for manager.status().LastError == "" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	status := manager.status()
+	if !status.Enabled || status.SourceSHA256 != source.hash || status.CacheDomains != 1 || status.CacheIPv4 != 1 {
+		t.Fatalf("persisted source/cache were not restored before failed refresh: %+v", status)
+	}
+	if got := smartHostsCacheSnapshot(manager, "restored.example"); !reflect.DeepEqual(got, []string{"8.8.8.8"}) {
+		t.Fatalf("restored cache=%v", got)
+	}
+	if status.LastError != "source returned an unsuccessful HTTP status" {
+		t.Fatalf("refresh error status=%q", status.LastError)
+	}
+}
+
+func TestSmartHostsSourceUpdateRollsBackWhenCacheResetFails(t *testing.T) {
+	dataDir := t.TempDir()
+	oldRaw := []byte("8.8.8.8 old.example\\n")
+	newRaw := []byte("1.1.1.1 new.example\\n")
+	oldSource, err := parseSmartHostsSource(oldRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSource, err := parseSmartHostsSource(newRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, oldSource, func(context.Context, string, string) error { return nil })
+	manager.dataDir = dataDir
+	manager.cache = map[string][]string{"old.example": {"8.8.8.8"}}
+	sourcePath := filepath.Join(dataDir, smartHostsSourceFile)
+	if err := writeAtomicFile(sourcePath, oldRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dataDir, smartHostsCacheFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	manager.publishSource(manager.ctx, manager.generation, newSource, newRaw, `"v2"`)
+	persisted, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(persisted) != string(oldRaw) {
+		t.Fatalf("source snapshot was not rolled back: %q", persisted)
+	}
+	if manager.status().SourceSHA256 != oldSource.hash || manager.status().LastError != "could not clear verified cache; source update rolled back" {
+		t.Fatalf("failed source/cache transaction changed active state: %+v", manager.status())
+	}
+	if got := smartHostsCacheSnapshot(manager, "old.example"); !reflect.DeepEqual(got, []string{"8.8.8.8"}) {
+		t.Fatalf("in-memory verified cache changed after rollback: %v", got)
+	}
+}
+
+func TestSmartHostsProbeSemaphoreBoundsConcurrentDomains(t *testing.T) {
+	const domainCount = smartHostsMaxProbeWorkers + 8
+	var sourceText strings.Builder
+	hosts := make([]string, 0, domainCount)
+	for index := 0; index < domainCount; index++ {
+		host := "host-" + strconv.Itoa(index) + ".example"
+		hosts = append(hosts, host)
+		sourceText.WriteString("8.8.8.8 ")
+		sourceText.WriteString(host)
+		sourceText.WriteByte('\\n')
+	}
+	source, err := parseSmartHostsSource([]byte(sourceText.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	started := make(chan struct{}, domainCount)
+	var active atomic.Int32
+	var maximum atomic.Int32
+	manager := newEnabledSmartHostsForTest(t, source, func(ctx context.Context, _, _ string) error {
+		current := active.Add(1)
+		for current > maximum.Load() && !maximum.CompareAndSwap(maximum.Load(), current) {
+		}
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			active.Add(-1)
+			return ctx.Err()
+		}
+		active.Add(-1)
+		return nil
+	})
+
+	results := make(chan bool, domainCount)
+	for _, host := range hosts {
+		host := host
+		go func() {
+			addresses, _, ok := manager.resolveA(host)
+			results <- ok && len(addresses) == 1 && addresses[0] == "8.8.8.8"
+		}()
+	}
+	for index := 0; index < smartHostsMaxProbeWorkers; index++ {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			close(release)
+			t.Fatalf("only %d probes started before timeout", index)
+		}
+	}
+	if got := maximum.Load(); got != smartHostsMaxProbeWorkers {
+		t.Fatalf("observed concurrent probes=%d, want semaphore capacity %d", got, smartHostsMaxProbeWorkers)
+	}
+	close(release)
+	for index := 0; index < domainCount; index++ {
+		select {
+		case ok := <-results:
+			if !ok {
+				t.Fatalf("domain lookup %d did not receive its verified address", index)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("domain lookup did not finish after releasing probes")
+		}
+	}
+	if got := maximum.Load(); got > smartHostsMaxProbeWorkers {
+		t.Fatalf("global probe concurrency exceeded limit: got %d, limit %d", got, smartHostsMaxProbeWorkers)
+	}
+}
+
+func TestSmartHostsStatusReportsCountsAndOmitsClientNamesAndPaths(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 private-client-name.example\\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	manager.mu.Lock()
+	manager.cache = map[string][]string{"private-client-name.example": {"8.8.8.8"}}
+	manager.lastSuccess = time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	manager.lastAttempt = manager.lastSuccess.Add(time.Minute)
+	manager.lastError = "source validation failed"
+	manager.probeSuccesses = 3
+	manager.probeFailures = 2
+	manager.operations["internal.example"] = &smartHostsOperation{}
+	manager.probeSem <- struct{}{}
+	manager.mu.Unlock()
+
+	status := manager.status()
+	if !status.Enabled || status.SourceDomains != 1 || status.SourceIPv4Candidates != 1 || status.CacheDomains != 1 || status.CacheIPv4 != 1 {
+		t.Fatalf("Smart Hosts source/cache metrics incorrect: %+v", status)
+	}
+	if status.ProbeSuccesses != 3 || status.ProbeFailures != 2 || status.ActiveOperations != 1 || status.ActiveProbes != 1 {
+		t.Fatalf("Smart Hosts operation metrics incorrect: %+v", status)
+	}
+	encoded, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "private-client-name.example") || strings.Contains(string(encoded), manager.dataDir) {
+		t.Fatalf("Smart Hosts status leaked client names or local paths: %s", encoded)
 	}
 }
