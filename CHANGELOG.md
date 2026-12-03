@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+### Added
+- Add optional Smart Hosts source with pinned HTTPS verification, a persistent verified IPv4 cache, on-demand DNS checks and an independent Web UI toggle (disabled by default).
+
 ## [3.0.0] - 2026-12-03
 
 ### Стоимость проб ActiveDoH

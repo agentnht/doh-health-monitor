@@ -50,6 +50,7 @@ const (
 type Config struct {
 	LocalHosts             map[string]LocalHost `json:"local_hosts"`
 	SmartDNSEnabled        bool                 `json:"smartdns_enabled,omitempty"`
+	SmartHostsEnabled      bool                 `json:"smart_hosts_enabled"`
 	IPv6Enabled            bool                 `json:"ipv6_enabled,omitempty"`
 	DNSListenUDP           string               `json:"dns_listen_udp"`
 	DNSListenTCP           string               `json:"dns_listen_tcp"`
@@ -316,6 +317,7 @@ type Runtime struct {
 	activeDoHSelector      *activedoh.Selector
 	activeDoHForwarder     func(context.Context, activedoh.Candidate, []byte, time.Duration, *activeDoHForwardMetrics) ([]byte, error)
 	smartDNSActive         smartDNSActiveState
+	smartHosts             *smartHostsManager
 	smartDNSCycle          smartDNSCycleMemory
 	activeDoHIPVerifier    func(context.Context, Check, string, string) (time.Duration, error)
 	statusToken            string
@@ -446,6 +448,7 @@ func main() {
 	rt := &Runtime{
 		dataDir: dataDir, configPath: configPath, dohPath: dohPath, checksPath: checksPath,
 		sourceHashes:       sources.Checksums,
+		smartHosts:         newSmartHostsManager(dataDir),
 		healthCheckTrigger: make(chan struct{}, 1),
 		activeDoHTrigger:   make(chan struct{}, 1),
 		activeDoHSelector:  activedoh.NewSelector(activedoh.DefaultPolicy()),
@@ -505,6 +508,7 @@ func main() {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	rt.smartHosts.setEnabled(cfg.SmartHostsEnabled)
 	var wg sync.WaitGroup
 	wg.Add(6)
 	go func() { defer wg.Done(); rt.serveUDP(ctx, udpConn) }()
@@ -528,6 +532,7 @@ func main() {
 
 	sig := <-sigc
 	logLine("INFO", "STOP signal=%s received", sig)
+	rt.smartHosts.setEnabled(false)
 	cancel()
 	_ = udpConn.Close()
 	_ = tcpLn.Close()
@@ -591,8 +596,9 @@ func defaultConfig() Config {
 		DNSQueryTimeoutSeconds: 15, DoHTimeoutSeconds: 10, DNSMaxConcurrent: 256,
 		Health:          HealthConfig{IntervalSeconds: 25 * 60, TimeoutSeconds: 5, FailureThreshold: 1, SuccessThreshold: 1},
 		Cache:           CacheConfig{Enabled: true, MinTTL: 5, MaxTTL: 300, NegativeTTL: 15, StaleTTL: 1800, MaxEntries: 8192, MaxBytes: defaultCacheMaxBytes},
-		SmartDNSEnabled: false,
-		IPv6Enabled:     false,
+		SmartDNSEnabled:   false,
+		SmartHostsEnabled: false,
+		IPv6Enabled:       false,
 
 		LocalHosts:         map[string]LocalHost{},
 		BootstrapResolvers: []string{"1.1.1.1", "8.8.8.8"},
@@ -1557,11 +1563,32 @@ func (r *Runtime) handleDNS(packet []byte) []byte {
 	if s == nil {
 		return servfailResponse(packet)
 	}
-	// Local overrides remain available for A/AAAA. The new Geosite DNS path
-	// deliberately does not serve HTTPS/SVCB or other non-address QTYPEs.
-	if qtype == 1 || qtype == 28 {
-		if response, matched := localHostsResponse(packet, normalizeDomain(name), qtype, s.localHosts); matched {
+	host := normalizeDomain(name)
+	// With Smart Hosts enabled, source/cache membership and manual local-host
+	// membership suppress AAAA before any upstream query.
+	if qtype == 28 && s.cfg.SmartHostsEnabled && r.smartHosts != nil {
+		if response, matched := r.smartHosts.aaaaResponse(packet, host, s.localHosts); matched {
 			return response
+		}
+	}
+	// Manual local overrides retain precedence over dynamic A records.
+	if qtype == 1 || qtype == 28 {
+		if response, matched := localHostsResponse(packet, host, qtype, s.localHosts); matched {
+			return response
+		}
+	}
+	if qtype == 1 && s.cfg.SmartHostsEnabled && r.smartHosts != nil {
+		if addresses, lease, ok := r.smartHosts.resolveA(host); ok {
+			response, published := r.smartHosts.withActiveResponse(lease, func() []byte {
+				current := r.currentSnapshot()
+				if current == nil || !current.cfg.SmartHostsEnabled {
+					return nil
+				}
+				return smartHostsDNSResponse(packet, addresses)
+			})
+			if published && response != nil {
+				return response
+			}
 		}
 	}
 	return r.activeDoHDNSResponse(packet, s)
@@ -2526,6 +2553,9 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 		if fi, err := os.Stat(r.configPath); err == nil {
 			ns.configMod = fi.ModTime()
 		}
+		if old.cfg.SmartHostsEnabled && !ns.cfg.SmartHostsEnabled && r.smartHosts != nil {
+			r.smartHosts.setEnabled(false)
+		}
 		r.snapshot.Store(ns)
 		if !old.cfg.SmartDNSEnabled && ns.cfg.SmartDNSEnabled {
 			go r.primeSmartDNSFromLastCycle(ns)
@@ -2547,6 +2577,9 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 			r.setError("")
 		}
 		unlockConfigWrite()
+		if !old.cfg.SmartHostsEnabled && ns.cfg.SmartHostsEnabled && r.smartHosts != nil {
+			r.smartHosts.setEnabled(true)
+		}
 		// Run health checks immediately against the newly applied source files.
 		select {
 		case r.healthCheckTrigger <- struct{}{}:

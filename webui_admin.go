@@ -45,8 +45,9 @@ type webUIEditableConfig struct {
 	BootstrapResolvers     []string        `json:"bootstrap_resolvers"`
 	GeminiAPI              GeminiAPIConfig `json:"gemini_api"`
 	// Pointers: a client that omits these fields must not switch SmartDNS off.
-	SmartDNSEnabled *bool `json:"smartdns_enabled,omitempty"`
-	IPv6Enabled     *bool `json:"ipv6_enabled,omitempty"`
+	SmartDNSEnabled   *bool `json:"smartdns_enabled,omitempty"`
+	SmartHostsEnabled *bool `json:"smart_hosts_enabled,omitempty"`
+	IPv6Enabled       *bool `json:"ipv6_enabled,omitempty"`
 }
 
 type webUISourceRow struct {
@@ -398,9 +399,9 @@ func readWebUIConfig(dataDir string) (webUIEditableConfig, error) {
 }
 
 func editableWebUIConfig(config Config) webUIEditableConfig {
-	smartDNS, ipv6 := config.SmartDNSEnabled, config.IPv6Enabled
+	smartDNS, smartHosts, ipv6 := config.SmartDNSEnabled, config.SmartHostsEnabled, config.IPv6Enabled
 	return webUIEditableConfig{
-		SmartDNSEnabled: &smartDNS, IPv6Enabled: &ipv6,
+		SmartDNSEnabled: &smartDNS, SmartHostsEnabled: &smartHosts, IPv6Enabled: &ipv6,
 		DNSListenUDP: config.DNSListenUDP, DNSListenTCP: config.DNSListenTCP, HTTPListen: config.HTTPListen,
 		ReloadSecs: config.ReloadSecs, DNSQueryTimeoutSeconds: config.DNSQueryTimeoutSeconds,
 		DoHTimeoutSeconds: config.DoHTimeoutSeconds, DNSMaxConcurrent: config.DNSMaxConcurrent,
@@ -442,6 +443,9 @@ func saveWebUIConfig(dataDir string, view webUIEditableConfig) (bool, error) {
 	config.HTTPListen = strings.TrimSpace(view.HTTPListen)
 	if view.SmartDNSEnabled != nil {
 		config.SmartDNSEnabled = *view.SmartDNSEnabled
+	}
+	if view.SmartHostsEnabled != nil {
+		config.SmartHostsEnabled = *view.SmartHostsEnabled
 	}
 	if view.IPv6Enabled != nil {
 		config.IPv6Enabled = *view.IPv6Enabled

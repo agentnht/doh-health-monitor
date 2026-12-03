@@ -265,6 +265,7 @@
     addConfigField(general, "DoH timeout (сек.)", "doh_timeout_seconds", config.doh_timeout_seconds, "number");
     addConfigField(general, "DNS max concurrent", "dns_max_concurrent", config.dns_max_concurrent, "number");
     addConfigField(general, "SmartDNS: отвечать глобальным IP выбранного сервера", "smartdns_enabled", config.smartdns_enabled, "checkbox");
+    addConfigField(general, "Smart Hosts: динамический список проверенных IPv4", "smart_hosts_enabled", config.smart_hosts_enabled, "checkbox");
     addConfigField(general, "IPv6: отвечать на AAAA (SmartDNS)", "ipv6_enabled", config.ipv6_enabled, "checkbox");
 
     const health = $("config-health");
