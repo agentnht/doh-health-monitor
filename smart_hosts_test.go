@@ -237,7 +237,7 @@ func TestSmartHostsRetriesFailedCandidateIndependentlyAndCachesRecovery(t *testi
 		t.Fatalf("answer while second candidate retries=%v ok=%t", addresses, ok)
 	}
 
-	deadline := time.Now().Add(time.Second)
+	deadline = time.Now().Add(time.Second)
 	for {
 		cached := smartHostsCacheSnapshot(manager, "example.com")
 		if reflect.DeepEqual(cached, []string{"1.1.1.1", "8.8.8.8"}) {
