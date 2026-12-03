@@ -636,7 +636,6 @@ func TestSmartHostsStatusReportsCountsAndOmitsClientNamesAndPaths(t *testing.T) 
 	}
 }
 
-
 func TestSmartHostsPinnedHTTPSUsesCandidateIPAndOriginalTLSHost(t *testing.T) {
 	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
