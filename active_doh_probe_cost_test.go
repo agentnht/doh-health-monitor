@@ -237,4 +237,3 @@ func TestProbeActiveDoHDomainErrorMessages(t *testing.T) {
 	}
 }
 
-func TestProbeActiveDoHDomainSkipsIPv6WhenSmartDNSDoesNotServeIt(t *testing.T) {}
