@@ -241,6 +241,7 @@ type Status struct {
 	DoHBootstrap      map[string]DoHBootstrapStatus `json:"doh_bootstrap,omitempty"`
 	ActiveDoH         *ActiveDoHStatus              `json:"active_doh,omitempty"`
 	SmartDNS          SmartDNSStatus                `json:"smartdns"`
+	SmartHosts        SmartHostsStatus              `json:"smart_hosts"`
 	GeminiAPI         string                        `json:"gemini_api"`
 	Queries           uint64                        `json:"queries"`
 	CacheHits         uint64                        `json:"cache_hits"`
@@ -2759,9 +2760,10 @@ func (r *Runtime) handleStatus(w http.ResponseWriter, req *http.Request) {
 		DNSTCP: s.cfg.DNSListenTCP, DNSMode: "endpoint_ip", HTTP: s.cfg.HTTPListen,
 		Cache:  CacheStatus{Enabled: s.cfg.Cache.Enabled, Entries: cacheEntries, MaxEntries: s.cfg.Cache.MaxEntries, Bytes: cacheBytes, MaxBytes: s.cfg.Cache.MaxBytes},
 		Groups: map[string]GroupStatus{}, DoHBootstrap: map[string]DoHBootstrapStatus{},
-		ActiveDoH: r.activeDoHStatus(),
-		SmartDNS:  r.smartDNSStatus(s),
-		Queries:   r.queries.Load(), CacheHits: r.cacheHits.Load(),
+		ActiveDoH:  r.activeDoHStatus(),
+		SmartDNS:   r.smartDNSStatus(s),
+		SmartHosts: r.smartHosts.status(),
+		Queries:    r.queries.Load(), CacheHits: r.cacheHits.Load(),
 
 		DNSCoalesced: r.resilience.dnsCoalesced.Load(), StaleCacheHits: r.resilience.staleCacheHits.Load(),
 		ExtraAttempts: r.resilience.bootstrapExtraAttempts.Load(), HedgeWins: r.resilience.hedgeWins.Load(),
