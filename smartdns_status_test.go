@@ -114,7 +114,7 @@ func TestWebUIStatusPassesSmartDNSSectionThrough(t *testing.T) {
 	}
 	statusServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"x","version":"v","smartdns":{"enabled":true,"ipv6_enabled":false,"active":true,"ipv4":"142.250.1.1","generation":4,"last_known_good":true,"age_seconds":42,"answer_ttl_seconds":60}}`))
+		_, _ = w.Write([]byte(`{"id":"x","version":"v","smartdns":{"enabled":true,"ipv6_enabled":false,"active":true,"ipv4":"45.8.146.108","generation":4,"last_known_good":true,"age_seconds":42,"answer_ttl_seconds":60}}`))
 	}))
 	defer statusServer.Close()
 	handler := newWebUIHandlerWithDataDir(statusServer.URL+"/status", "test-session", dir)
