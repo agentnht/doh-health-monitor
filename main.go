@@ -602,7 +602,7 @@ func defaultConfig() Config {
 
 		LocalHosts:         map[string]LocalHost{},
 		BootstrapResolvers: []string{"1.1.1.1", "8.8.8.8"},
-		Upstreams: []Upstream{
+		Upstreams:          []Upstream{
 			{ID: "geohide-eu", Name: "GeoHide EU"},
 			{ID: "dagami", Name: "Dagami"},
 			{ID: "comss-one", Name: "Comss.one"},
@@ -610,10 +610,10 @@ func defaultConfig() Config {
 			{ID: "zapret", Name: "Zapret"},
 			{ID: "pereval", Name: "Pereval"},
 		},
-		Groups: []Group{
+		Groups:             []Group{
 			{ID: "google", Upstreams: []string{"geohide-eu", "dagami", "comss-one", "bezmezhau", "zapret", "pereval"}},
 		},
-		GeminiAPI: GeminiAPIConfig{Enabled: false, RequiredForGroup: false, GroupID: "google", Model: "gemini-3.8-flash", IntervalSeconds: 1800, KeyFile: "gemini_api_key", Prompt: "Reply with exactly OK.", MaxOutputTokens: 8},
+		GeminiAPI:          GeminiAPIConfig{Enabled: false, RequiredForGroup: false, GroupID: "google", Model: "gemini-3.8-flash", IntervalSeconds: 1800, KeyFile: "gemini_api_key", Prompt: "Reply with exactly OK.", MaxOutputTokens: 8},
 	}
 	if data, err := embeddedConfigSources.ReadFile("defaults/tst-domen.txt"); err == nil {
 		if checks, err := parseHealthChecks(data); err == nil {
