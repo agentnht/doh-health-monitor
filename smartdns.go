@@ -3,8 +3,8 @@ package main
 import (
 	"encoding/binary"
 	"net"
-	"strings"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
