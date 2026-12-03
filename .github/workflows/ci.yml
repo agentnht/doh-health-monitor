@@ -30,6 +30,7 @@ jobs:
       - name: Verify Go formatting
         run: |
           files="$(git ls-files '*.go')"
+          gofmt -d active_doh_probe_cost_test.go
           unformatted="$(gofmt -l $files)"
           if [ -n "$unformatted" ]; then
             printf '%s\n' "Go files must be formatted with gofmt:" "$unformatted"
