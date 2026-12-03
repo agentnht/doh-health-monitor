@@ -28,7 +28,7 @@ func TestSmartDNSStatusMatchesWhatDNSServes(t *testing.T) {
 	runtime.runActiveDoHSelectionWithProbe(context.Background(), probe)
 	status := runtime.smartDNSStatus(snapshot)
 	selection, _ := runtime.activeDoHSelector.Current(time.Now())
-	if !status.Active || status.IPv4 != "142.250.1.1" || status.Generation != selection.Generation ||
+	if !status.Active || status.IPv4 != sdEndpointIPv4 || status.Generation != selection.Generation ||
 		status.Since == nil || status.UpdatedAt == nil || status.LastKnownGood || status.AgeSeconds < 0 {
 		t.Fatalf("after a healthy cycle: %+v", status)
 	}
@@ -36,10 +36,13 @@ func TestSmartDNSStatusMatchesWhatDNSServes(t *testing.T) {
 		t.Fatalf("status says %s but DNS serves %s", status.IPv4, ip)
 	}
 
-	// One required probe fails: the previous address is served and flagged.
+	// The bootstrap endpoint probe fails: serve the previous verified endpoint IP.
+	bootstrap := snapshot.upstreams["primary"].bootstrap
+	bootstrap.mu.Lock()
+	bootstrap.lastProbe = []DoHIPProbeStatus{{IP: sdEndpointIPv4, Result: "error"}}
+	bootstrap.mu.Unlock()
 	mu.Lock()
-	plans["primary"] = sdPlan{dur: time.Millisecond, perDomain: map[string][]string{
-		"gemini.google.com": nil, "notebook.google.com": {"142.250.1.1"}, "claude.ai": {"142.250.1.1"}}}
+	plans["primary"] = sdGreen(sdEndpointIPv4)
 	mu.Unlock()
 	runtime.runActiveDoHSelectionWithProbe(context.Background(), probe)
 	status = runtime.smartDNSStatus(snapshot)
@@ -196,7 +199,7 @@ func TestSmartDNSIsPrimedFromLastCycleWhenEnabledAtRuntime(t *testing.T) {
 		t.Fatalf("precondition: before priming there is no address, rcode=%d", rcode)
 	}
 	runtime.primeSmartDNSFromLastCycle(&enabled)
-	if rcode, ip := sdAnswer(runtime, &enabled); rcode != 0 || ip != "142.250.1.1" {
+	if rcode, ip := sdAnswer(runtime, &enabled); rcode != 0 || ip != sdEndpointIPv4 {
 		t.Fatalf("after priming: rcode=%d ip=%s", rcode, ip)
 	}
 
