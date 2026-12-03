@@ -9,6 +9,8 @@ import (
 	"lucx-doh-health-monitor/internal/activedoh"
 )
 
+const sdEndpointIPv4 = "45.8.146.108"
+
 type sdPlan struct {
 	dur       time.Duration
 	perDomain map[string][]string // verified addresses per domain; empty means the probe failed
@@ -21,7 +23,7 @@ func sdFixture(ids ...string) (*Runtime, *Snapshot) {
 		host := id + ".example.test"
 		upstreams[id] = &UpstreamRuntime{
 			cfg:       Upstream{ID: id, URL: "https://" + host + "/dns-query"},
-			bootstrap: &bootstrapResolver{host: host, ips: []string{"1.1.1.1"}, refreshed: now, refreshFor: time.Hour},
+			bootstrap: &bootstrapResolver{host: host, ips: []string{sdEndpointIPv4}, refreshed: now, refreshFor: time.Hour, selectedIP: sdEndpointIPv4, selectedTil: now.Add(time.Hour), lastProbe: []DoHIPProbeStatus{{IP: sdEndpointIPv4, Result: "ok", Source: "dns"}}},
 		}
 	}
 	snapshot := &Snapshot{activeDoHGeneration: 3, upstreams: upstreams, groups: map[string]Group{"default": {Checks: []Check{
