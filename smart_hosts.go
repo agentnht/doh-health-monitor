@@ -702,6 +702,7 @@ func (m *smartHostsManager) persistVerifiedAddress(host, ip string, lease smartH
 		next[name] = append([]string(nil), addresses...)
 	}
 	next[host] = smartHostsAppendUnique(next[host], ip)
+	sort.Strings(next[host])
 	serialized := serializeSmartHostsCache(next)
 	if len(serialized) <= smartHostsMaxCacheBytes {
 		if err := writeAtomicFile(filepath.Join(m.dataDir, smartHostsCacheFile), serialized, 0600); err != nil {
