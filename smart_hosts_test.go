@@ -179,7 +179,7 @@ func TestNextSmartHostsCacheRevalidationUsesHourlyUTC05Schedule(t *testing.T) {
 }
 
 func TestSmartHostsCacheRevalidationRemovesFailedAddressesAndPersists(t *testing.T) {
-	source, err := parseSmartHostsSource([]byte("8.8.8.8 example.com\\n1.1.1.1 example.com\\n"))
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 example.com\n1.1.1.1 example.com\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestSmartHostsCacheRevalidationRemovesFailedAddressesAndPersists(t *testing
 }
 
 func TestSmartHostsCacheRevalidationKeepsAllHealthyAddresses(t *testing.T) {
-	source, err := parseSmartHostsSource([]byte("8.8.8.8 example.com\\n1.1.1.1 example.com\\n"))
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 example.com\n1.1.1.1 example.com\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
