@@ -786,7 +786,7 @@ func probeSmartHostsHTTPS(ctx context.Context, ip, domain string) error {
 	}
 	isGemini := strings.EqualFold(domain, "gemini.google.com")
 	if isGemini && geminiRegionBlocked(body) {
-		return errors.New("Gemini regional restriction detected")
+		return errors.New("gemini regional restriction detected")
 	}
 	ok := response.StatusCode >= 200 && response.StatusCode < 400
 	if isGemini {
