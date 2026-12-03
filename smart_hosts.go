@@ -419,7 +419,7 @@ func (m *smartHostsManager) revalidateCache(ctx context.Context, generation uint
 		}()
 	}
 
-	sendJobs:
+sendJobs:
 	for _, job := range jobsList {
 		select {
 		case jobs <- job:
