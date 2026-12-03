@@ -26,8 +26,9 @@ const (
 	smartHostsSourceURL       = "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts"
 	smartHostsFetchTimeout    = 20 * time.Second
 	smartHostsProbeTimeout    = activeDoHProbeTimeout
-	smartHostsWaitBudget      = 750 * time.Millisecond
-	smartHostsNegativeTTL     = time.Minute
+	smartHostsWaitBudget             = 750 * time.Millisecond
+	smartHostsSuccessRecheckInterval = 10 * time.Minute
+	smartHostsNegativeTTL            = time.Minute
 	smartHostsMaxSourceBytes  = 8 << 20
 	smartHostsMaxCacheBytes   = 4 << 20
 	smartHostsMaxDomains      = 100000
@@ -46,6 +47,20 @@ type smartHostsSource struct {
 type smartHostsLease struct {
 	generation       uint64
 	sourceGeneration uint64
+}
+
+type smartHostsProbeKey struct {
+	host string
+	ip   string
+}
+
+// smartHostsProbeState tracks one hostname/IP pair independently. Failed
+// candidates remain in the source and become eligible again after backoff.
+type smartHostsProbeState struct {
+	lastChecked         time.Time
+	nextProbeAt         time.Time
+	consecutiveFailures int
+	verified            bool
 }
 
 type smartHostsOperation struct {
@@ -69,6 +84,7 @@ type smartHostsManager struct {
 	cancel           context.CancelFunc
 	source           smartHostsSource
 	cache            map[string][]string
+	probeStates      map[smartHostsProbeKey]smartHostsProbeState
 	operations       map[string]*smartHostsOperation
 	negative         map[string]time.Time
 	probeSem         chan struct{}
@@ -159,6 +175,7 @@ func newSmartHostsManager(dataDir string, sourceURLs ...string) *smartHostsManag
 		sourceURL:   sourceURL,
 		source:      smartHostsSource{domains: map[string][]string{}},
 		cache:       map[string][]string{},
+		probeStates: map[smartHostsProbeKey]smartHostsProbeState{},
 		operations:  map[string]*smartHostsOperation{},
 		negative:    map[string]time.Time{},
 		probeSem:    make(chan struct{}, smartHostsMaxProbeWorkers),
@@ -199,6 +216,7 @@ func (m *smartHostsManager) setSourceURL(sourceURL string) error {
 	m.sourceURL = sourceURL
 	m.source = smartHostsSource{domains: map[string][]string{}}
 	m.cache = map[string][]string{}
+	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
 	m.negative = map[string]time.Time{}
 	m.etag = ""
 	m.lastSuccess = time.Time{}
@@ -261,6 +279,9 @@ func (m *smartHostsManager) start() {
 	m.sourceGeneration++
 	m.ctx, m.cancel = ctx, cancel
 	m.source, m.cache = source, cache
+	// Persisted cache entries have no trustworthy per-IP check timestamp.
+	// They are revalidated on the first client request after process start.
+	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
 	m.operations = map[string]*smartHostsOperation{}
 	m.negative = map[string]time.Time{}
 	m.etag = ""
@@ -271,7 +292,6 @@ func (m *smartHostsManager) start() {
 	logLine("INFO", "SMART_HOSTS enabled source_domains=%d source_ipv4=%d cached_domains=%d cached_ipv4=%d sha256=%s",
 		len(source.domains), smartHostsCandidateCount(source), len(cache), smartHostsCacheAddressCount(cache), smartHostsShortHash(source.hash))
 	go m.refreshLoop(ctx, generation)
-	go m.cacheRevalidationLoop(ctx, generation)
 }
 
 func (m *smartHostsManager) stop() {
@@ -289,6 +309,7 @@ func (m *smartHostsManager) stop() {
 		operations = append(operations, operation)
 	}
 	m.operations = map[string]*smartHostsOperation{}
+	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
 	m.negative = map[string]time.Time{}
 	m.mu.Unlock()
 
@@ -314,200 +335,6 @@ func (m *smartHostsManager) refreshLoop(ctx context.Context, generation uint64) 
 			m.refresh(ctx, generation)
 		}
 	}
-}
-
-// cacheRevalidationLoop checks every cached (hostname, IPv4) pair hourly.
-// Its UTC schedule is fixed to HH:05, beginning at 00:05 UTC.
-func (m *smartHostsManager) cacheRevalidationLoop(ctx context.Context, generation uint64) {
-	for {
-		timer := time.NewTimer(time.Until(nextSmartHostsCacheRevalidation(time.Now())))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-			m.revalidateCache(ctx, generation)
-		}
-	}
-}
-
-// nextSmartHostsCacheRevalidation returns the next HH:05 UTC boundary.
-func nextSmartHostsCacheRevalidation(now time.Time) time.Time {
-	utc := now.UTC()
-	next := time.Date(utc.Year(), utc.Month(), utc.Day(), utc.Hour(), 5, 0, 0, time.UTC)
-	if !next.After(utc) {
-		next = next.Add(time.Hour)
-	}
-	return next
-}
-
-type smartHostsCacheProbeJob struct {
-	host string
-	ip   string
-}
-
-type smartHostsCacheProbeResult struct {
-	smartHostsCacheProbeJob
-	verified bool
-}
-
-// revalidateCache rechecks every address currently in the verified cache.
-// Failed addresses are removed, while new entries added concurrently are kept
-// for the next scheduled pass. A source/lifecycle generation change discards
-// the entire result so an old refresh can never overwrite a newer source.
-func (m *smartHostsManager) revalidateCache(ctx context.Context, generation uint64) {
-	if m == nil || ctx == nil || ctx.Err() != nil {
-		return
-	}
-
-	m.mu.RLock()
-	if !m.enabled || m.generation != generation || ctx.Err() != nil {
-		m.mu.RUnlock()
-		return
-	}
-	lease := smartHostsLease{generation: m.generation, sourceGeneration: m.sourceGeneration}
-	snapshot := make(map[string][]string, len(m.cache))
-	jobsList := make([]smartHostsCacheProbeJob, 0, smartHostsCacheAddressCount(m.cache))
-	for host, addresses := range m.cache {
-		copyAddresses := append([]string(nil), addresses...)
-		snapshot[host] = copyAddresses
-		for _, ip := range copyAddresses {
-			jobsList = append(jobsList, smartHostsCacheProbeJob{host: host, ip: ip})
-		}
-	}
-	m.mu.RUnlock()
-
-	if len(jobsList) == 0 {
-		return
-	}
-
-	workerCount := min(len(jobsList), smartHostsMaxProbeWorkers)
-	jobs := make(chan smartHostsCacheProbeJob)
-	results := make(chan smartHostsCacheProbeResult, len(jobsList))
-	var workers sync.WaitGroup
-	for i := 0; i < workerCount; i++ {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for job := range jobs {
-				select {
-				case m.probeSem <- struct{}{}:
-				case <-ctx.Done():
-					return
-				}
-				probeCtx, cancel := context.WithTimeout(ctx, smartHostsProbeTimeout)
-				err := m.probe(probeCtx, job.ip, job.host)
-				cancel()
-				<-m.probeSem
-
-				m.mu.Lock()
-				if m.enabled && m.generation == lease.generation && m.sourceGeneration == lease.sourceGeneration {
-					if err == nil {
-						m.probeSuccesses++
-					} else {
-						m.probeFailures++
-					}
-				}
-				m.mu.Unlock()
-
-				select {
-				case results <- smartHostsCacheProbeResult{smartHostsCacheProbeJob: job, verified: err == nil}:
-				case <-ctx.Done():
-					return
-				}
-			}
-		}()
-	}
-
-sendJobs:
-	for _, job := range jobsList {
-		select {
-		case jobs <- job:
-		case <-ctx.Done():
-			break sendJobs
-		}
-	}
-	close(jobs)
-	workers.Wait()
-	close(results)
-	if ctx.Err() != nil {
-		return
-	}
-
-	checked := make(map[string]map[string]struct{}, len(snapshot))
-	verified := make(map[string]map[string]struct{}, len(snapshot))
-	checkedCount := 0
-	for host, addresses := range snapshot {
-		checked[host] = make(map[string]struct{}, len(addresses))
-		for _, ip := range addresses {
-			checked[host][ip] = struct{}{}
-			checkedCount++
-		}
-	}
-	completed := 0
-	for result := range results {
-		completed++
-		if result.verified {
-			if verified[result.host] == nil {
-				verified[result.host] = map[string]struct{}{}
-			}
-			verified[result.host][result.ip] = struct{}{}
-		}
-	}
-	if completed != checkedCount {
-		logLine("WARN", "SMART_HOSTS cache revalidation incomplete checked=%d completed=%d; previous cache retained", checkedCount, completed)
-		return
-	}
-
-	m.mu.Lock()
-	if !m.enabled || m.generation != lease.generation || m.sourceGeneration != lease.sourceGeneration || ctx.Err() != nil {
-		m.mu.Unlock()
-		return
-	}
-	next := make(map[string][]string, len(m.cache))
-	for host, addresses := range m.cache {
-		next[host] = append([]string(nil), addresses...)
-	}
-	removed := 0
-	for host, checkedIPs := range checked {
-		current := m.cache[host]
-		retained := make([]string, 0, len(current))
-		for _, ip := range current {
-			if _, wasChecked := checkedIPs[ip]; !wasChecked {
-				// Preserve a newly verified address added after this pass began.
-				retained = append(retained, ip)
-				continue
-			}
-			if _, stillHealthy := verified[host][ip]; stillHealthy {
-				retained = append(retained, ip)
-			} else {
-				removed++
-			}
-		}
-		if len(retained) == 0 {
-			delete(next, host)
-		} else {
-			next[host] = retained
-		}
-	}
-	serialized := serializeSmartHostsCache(next)
-	if len(serialized) > smartHostsMaxCacheBytes {
-		m.lastError = "verified cache exceeds configured size limit"
-		m.mu.Unlock()
-		logLine("WARN", "SMART_HOSTS cache revalidation could not persist: size limit exceeded")
-		return
-	}
-	if err := writeAtomicFile(filepath.Join(m.dataDir, smartHostsCacheFile), serialized, 0600); err != nil {
-		m.lastError = "could not persist verified cache after revalidation"
-		m.mu.Unlock()
-		logLine("WARN", "SMART_HOSTS cache revalidation could not persist updated cache")
-		return
-	}
-	m.cache = next
-	m.mu.Unlock()
-
-	logLine("INFO", "SMART_HOSTS cache revalidation completed checked=%d removed=%d remaining=%d",
-		checkedCount, removed, smartHostsCacheAddressCount(next))
 }
 
 // nextSmartHostsRefresh returns the next 00:00/03:00/... boundary in fixed UTC+3.
@@ -653,6 +480,7 @@ func (m *smartHostsManager) publishSource(ctx context.Context, generation uint64
 	m.operations = map[string]*smartHostsOperation{}
 	m.source = parsed
 	m.cache = map[string][]string{}
+	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
 	m.sourceGeneration++
 	m.negative = map[string]time.Time{}
 	m.etag = etag
@@ -682,12 +510,7 @@ func (m *smartHostsManager) resolveA(rawHost string) ([]string, smartHostsLease,
 		return nil, smartHostsLease{}, false
 	}
 	lease := smartHostsLease{generation: m.generation, sourceGeneration: m.sourceGeneration}
-	if addresses := m.cache[host]; len(addresses) > 0 {
-		result := append([]string(nil), addresses...)
-		m.mu.Unlock()
-		return result, lease, true
-	}
-	now := time.Now()
+	now := time.Now().UTC()
 	if until := m.negative[host]; until.After(now) {
 		m.mu.Unlock()
 		return nil, lease, false
@@ -698,11 +521,33 @@ func (m *smartHostsManager) resolveA(rawHost string) ([]string, smartHostsLease,
 		m.mu.Unlock()
 		return nil, lease, false
 	}
+	if m.probeStates == nil {
+		m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
+	}
+
+	// A cached IP is usable only while its own verification is fresh. Missing
+	// state (for example after restart) means the persisted IP must be rechecked.
+	ready := make([]string, 0, len(m.cache[host]))
+	due := make([]string, 0, len(candidates))
+	cached := m.cache[host]
+	for _, ip := range candidates {
+		state, hasState := m.probeStates[smartHostsProbeKey{host: host, ip: ip}]
+		if hasState && now.Before(state.nextProbeAt) {
+			if state.verified && smartHostsContains(cached, ip) {
+				ready = append(ready, ip)
+			}
+			continue
+		}
+		due = append(due, ip)
+	}
 
 	operation := m.operations[host]
-	if operation == nil {
+	if operation == nil && len(due) > 0 {
 		if len(m.operations) >= smartHostsMaxInFlight {
 			m.mu.Unlock()
+			if len(ready) > 0 && m.leaseCurrent(lease) {
+				return ready, lease, true
+			}
 			return nil, lease, false
 		}
 		operationCtx, cancel := context.WithCancel(m.ctx)
@@ -710,8 +555,25 @@ func (m *smartHostsManager) resolveA(rawHost string) ([]string, smartHostsLease,
 			ctx: operationCtx, done: make(chan struct{}), updates: make(chan struct{}, 1), cancel: cancel,
 		}
 		m.operations[host] = operation
-		go m.runOperation(operationCtx, host, append([]string(nil), candidates...), lease, operation)
+		go m.runOperation(operationCtx, host, append([]string(nil), due...), lease, operation)
 	}
+
+	// Healthy cached addresses are returned without waiting for retries of other
+	// candidates. Those retries still run in the background for this domain.
+	if len(ready) > 0 {
+		m.mu.Unlock()
+		if m.leaseCurrent(lease) {
+			return ready, lease, true
+		}
+		return nil, lease, false
+	}
+	if operation == nil {
+		// All candidates are either in their individual cooldown or there are
+		// no fresh verified addresses. Do not probe again until a retry is due.
+		m.mu.Unlock()
+		return nil, lease, false
+	}
+
 	waitCtx := m.ctx
 	m.mu.Unlock()
 
@@ -771,19 +633,10 @@ func (m *smartHostsManager) runOperation(ctx context.Context, host string, candi
 			cancel()
 			if err != nil {
 				if ctx.Err() == nil {
-					m.mu.Lock()
-					if m.enabled && m.generation == lease.generation && m.sourceGeneration == lease.sourceGeneration {
-						m.probeFailures++
-					}
-					m.mu.Unlock()
+					m.recordProbeFailure(host, ip, lease, operation)
 				}
 				return
 			}
-			m.mu.Lock()
-			if m.enabled && m.generation == lease.generation && m.sourceGeneration == lease.sourceGeneration {
-				m.probeSuccesses++
-			}
-			m.mu.Unlock()
 			if !m.persistVerifiedAddress(host, ip, lease, operation) {
 				return
 			}
@@ -798,13 +651,9 @@ func (m *smartHostsManager) runOperation(ctx context.Context, host string, candi
 	}
 	workers.Wait()
 
-	addresses, _ := operation.snapshot()
 	m.mu.Lock()
 	if m.operations[host] == operation {
 		delete(m.operations, host)
-	}
-	if m.enabled && m.generation == lease.generation && m.sourceGeneration == lease.sourceGeneration && len(addresses) == 0 {
-		m.negative[host] = time.Now().Add(smartHostsNegativeTTL)
 	}
 	m.mu.Unlock()
 
@@ -826,11 +675,24 @@ func (m *smartHostsManager) persistVerifiedAddress(host, ip string, lease smartH
 	if !exists || !smartHostsContains(candidates, ip) || !isPublicSmartHostsIPv4(ip) {
 		return false
 	}
+
+	now := time.Now().UTC()
+	key := smartHostsProbeKey{host: host, ip: ip}
+	state := m.probeStates[key]
+	state.lastChecked = now
+	state.nextProbeAt = now.Add(smartHostsSuccessRecheckInterval)
+	state.consecutiveFailures = 0
+	state.verified = true
+	m.probeSuccesses++
+
 	current := m.cache[host]
 	if smartHostsContains(current, ip) {
+		m.probeStates[key] = state
 		return true
 	}
 	if len(m.cache) >= smartHostsMaxCacheDomains && len(current) == 0 {
+		// Do not mark an uncacheable address fresh: a later request must be able
+		// to retry after capacity becomes available.
 		logLine("WARN", "SMART_HOSTS verified cache reached its %d-domain limit", smartHostsMaxCacheDomains)
 		return true
 	}
@@ -850,7 +712,66 @@ func (m *smartHostsManager) persistVerifiedAddress(host, ip string, lease smartH
 		logLine("WARN", "SMART_HOSTS verified cache exceeds %d bytes; keeping the verified address in memory only", smartHostsMaxCacheBytes)
 	}
 	m.cache = next
+	m.probeStates[key] = state
 	return true
+}
+
+// recordProbeFailure keeps a failed candidate in source but removes any previously
+// verified copy from the active cache. Retry timing is independent for each IP.
+func (m *smartHostsManager) recordProbeFailure(host, ip string, lease smartHostsLease, operation *smartHostsOperation) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.enabled || m.generation != lease.generation || m.sourceGeneration != lease.sourceGeneration ||
+		m.operations[host] != operation {
+		return
+	}
+	candidates, exists := m.source.domains[host]
+	if !exists || !smartHostsContains(candidates, ip) {
+		return
+	}
+	if m.probeStates == nil {
+		m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
+	}
+	now := time.Now().UTC()
+	key := smartHostsProbeKey{host: host, ip: ip}
+	state := m.probeStates[key]
+	state.lastChecked = now
+	state.consecutiveFailures++
+	state.nextProbeAt = now.Add(activeDoHRetryDelay(state.consecutiveFailures))
+	state.verified = false
+	m.probeStates[key] = state
+	m.probeFailures++
+
+	current := m.cache[host]
+	if smartHostsContains(current, ip) {
+		next := make(map[string][]string, len(m.cache))
+		for name, addresses := range m.cache {
+			next[name] = append([]string(nil), addresses...)
+		}
+		retained := make([]string, 0, len(current)-1)
+		for _, address := range current {
+			if address != ip {
+				retained = append(retained, address)
+			}
+		}
+		if len(retained) == 0 {
+			delete(next, host)
+		} else {
+			next[host] = retained
+		}
+		serialized := serializeSmartHostsCache(next)
+		if len(serialized) <= smartHostsMaxCacheBytes {
+			if err := writeAtomicFile(filepath.Join(m.dataDir, smartHostsCacheFile), serialized, 0600); err != nil {
+				m.lastError = "could not persist verified cache after failed probe"
+				logLine("WARN", "SMART_HOSTS failed-address cache update could not be persisted")
+			}
+		} else {
+			m.lastError = "verified cache exceeds configured size limit"
+		}
+		m.cache = next
+	}
+	logLine("WARN", "SMART_HOSTS candidate probe failed; retry scheduled failures=%d delay=%s",
+		state.consecutiveFailures, time.Until(state.nextProbeAt).Round(time.Second))
 }
 
 func (m *smartHostsManager) leaseCurrent(lease smartHostsLease) bool {
