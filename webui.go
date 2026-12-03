@@ -63,7 +63,7 @@ type webUIStatus struct {
 	Cache            CacheStatus                 `json:"cache"`
 	ActiveDoH        *ActiveDoHStatus            `json:"active_doh,omitempty"`
 	SmartDNS         SmartDNSStatus              `json:"smartdns"`
-	SmartHosts       SmartHostsStatus             `json:"smart_hosts"`
+	SmartHosts       SmartHostsStatus            `json:"smart_hosts"`
 	Groups           map[string]webUIGroupStatus `json:"groups"`
 	GeminiAPI        string                      `json:"gemini_api"`
 	Queries          uint64                      `json:"queries"`

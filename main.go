@@ -619,10 +619,10 @@ func defaultConfig() Config {
 		DNSQueryTimeoutSeconds: 15, DoHTimeoutSeconds: 10, DNSMaxConcurrent: 256,
 		Health:            HealthConfig{IntervalSeconds: 25 * 60, TimeoutSeconds: 5, FailureThreshold: 1, SuccessThreshold: 1},
 		Cache:             CacheConfig{Enabled: true, MinTTL: 5, MaxTTL: 300, NegativeTTL: 15, StaleTTL: 1800, MaxEntries: 8192, MaxBytes: defaultCacheMaxBytes},
-		SmartDNSEnabled:   false,
-		SmartHostsEnabled: false,
+		SmartDNSEnabled:     false,
+		SmartHostsEnabled:   false,
 		SmartHostsSourceURL: smartHostsSourceURL,
-		IPv6Enabled:       false,
+		IPv6Enabled:         false,
 
 		LocalHosts:         map[string]LocalHost{},
 		BootstrapResolvers: []string{"1.1.1.1", "8.8.8.8"},
