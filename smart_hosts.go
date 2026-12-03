@@ -271,6 +271,7 @@ func (m *smartHostsManager) start() {
 	logLine("INFO", "SMART_HOSTS enabled source_domains=%d source_ipv4=%d cached_domains=%d cached_ipv4=%d sha256=%s",
 		len(source.domains), smartHostsCandidateCount(source), len(cache), smartHostsCacheAddressCount(cache), smartHostsShortHash(source.hash))
 	go m.refreshLoop(ctx, generation)
+	go m.cacheRevalidationLoop(ctx, generation)
 }
 
 func (m *smartHostsManager) stop() {
@@ -313,6 +314,200 @@ func (m *smartHostsManager) refreshLoop(ctx context.Context, generation uint64) 
 			m.refresh(ctx, generation)
 		}
 	}
+}
+
+// cacheRevalidationLoop checks every cached (hostname, IPv4) pair hourly.
+// Its UTC schedule is fixed to HH:05, beginning at 00:05 UTC.
+func (m *smartHostsManager) cacheRevalidationLoop(ctx context.Context, generation uint64) {
+	for {
+		timer := time.NewTimer(time.Until(nextSmartHostsCacheRevalidation(time.Now())))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+			m.revalidateCache(ctx, generation)
+		}
+	}
+}
+
+// nextSmartHostsCacheRevalidation returns the next HH:05 UTC boundary.
+func nextSmartHostsCacheRevalidation(now time.Time) time.Time {
+	utc := now.UTC()
+	next := time.Date(utc.Year(), utc.Month(), utc.Day(), utc.Hour(), 5, 0, 0, time.UTC)
+	if !next.After(utc) {
+		next = next.Add(time.Hour)
+	}
+	return next
+}
+
+type smartHostsCacheProbeJob struct {
+	host string
+	ip   string
+}
+
+type smartHostsCacheProbeResult struct {
+	smartHostsCacheProbeJob
+	verified bool
+}
+
+// revalidateCache rechecks every address currently in the verified cache.
+// Failed addresses are removed, while new entries added concurrently are kept
+// for the next scheduled pass. A source/lifecycle generation change discards
+// the entire result so an old refresh can never overwrite a newer source.
+func (m *smartHostsManager) revalidateCache(ctx context.Context, generation uint64) {
+	if m == nil || ctx == nil || ctx.Err() != nil {
+		return
+	}
+
+	m.mu.RLock()
+	if !m.enabled || m.generation != generation || ctx.Err() != nil {
+		m.mu.RUnlock()
+		return
+	}
+	lease := smartHostsLease{generation: m.generation, sourceGeneration: m.sourceGeneration}
+	snapshot := make(map[string][]string, len(m.cache))
+	jobsList := make([]smartHostsCacheProbeJob, 0, smartHostsCacheAddressCount(m.cache))
+	for host, addresses := range m.cache {
+		copyAddresses := append([]string(nil), addresses...)
+		snapshot[host] = copyAddresses
+		for _, ip := range copyAddresses {
+			jobsList = append(jobsList, smartHostsCacheProbeJob{host: host, ip: ip})
+		}
+	}
+	m.mu.RUnlock()
+
+	if len(jobsList) == 0 {
+		return
+	}
+
+	workerCount := min(len(jobsList), smartHostsMaxProbeWorkers)
+	jobs := make(chan smartHostsCacheProbeJob)
+	results := make(chan smartHostsCacheProbeResult, len(jobsList))
+	var workers sync.WaitGroup
+	for i := 0; i < workerCount; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for job := range jobs {
+				select {
+				case m.probeSem <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				probeCtx, cancel := context.WithTimeout(ctx, smartHostsProbeTimeout)
+				err := m.probe(probeCtx, job.ip, job.host)
+				cancel()
+				<-m.probeSem
+
+				m.mu.Lock()
+				if m.enabled && m.generation == lease.generation && m.sourceGeneration == lease.sourceGeneration {
+					if err == nil {
+						m.probeSuccesses++
+					} else {
+						m.probeFailures++
+					}
+				}
+				m.mu.Unlock()
+
+				select {
+				case results <- smartHostsCacheProbeResult{smartHostsCacheProbeJob: job, verified: err == nil}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+
+	sendJobs:
+	for _, job := range jobsList {
+		select {
+		case jobs <- job:
+		case <-ctx.Done():
+			break sendJobs
+		}
+	}
+	close(jobs)
+	workers.Wait()
+	close(results)
+	if ctx.Err() != nil {
+		return
+	}
+
+	checked := make(map[string]map[string]struct{}, len(snapshot))
+	verified := make(map[string]map[string]struct{}, len(snapshot))
+	checkedCount := 0
+	for host, addresses := range snapshot {
+		checked[host] = make(map[string]struct{}, len(addresses))
+		for _, ip := range addresses {
+			checked[host][ip] = struct{}{}
+			checkedCount++
+		}
+	}
+	completed := 0
+	for result := range results {
+		completed++
+		if result.verified {
+			if verified[result.host] == nil {
+				verified[result.host] = map[string]struct{}{}
+			}
+			verified[result.host][result.ip] = struct{}{}
+		}
+	}
+	if completed != checkedCount {
+		logLine("WARN", "SMART_HOSTS cache revalidation incomplete checked=%d completed=%d; previous cache retained", checkedCount, completed)
+		return
+	}
+
+	m.mu.Lock()
+	if !m.enabled || m.generation != lease.generation || m.sourceGeneration != lease.sourceGeneration || ctx.Err() != nil {
+		m.mu.Unlock()
+		return
+	}
+	next := make(map[string][]string, len(m.cache))
+	for host, addresses := range m.cache {
+		next[host] = append([]string(nil), addresses...)
+	}
+	removed := 0
+	for host, checkedIPs := range checked {
+		current := m.cache[host]
+		retained := make([]string, 0, len(current))
+		for _, ip := range current {
+			if _, wasChecked := checkedIPs[ip]; !wasChecked {
+				// Preserve a newly verified address added after this pass began.
+				retained = append(retained, ip)
+				continue
+			}
+			if _, stillHealthy := verified[host][ip]; stillHealthy {
+				retained = append(retained, ip)
+			} else {
+				removed++
+			}
+		}
+		if len(retained) == 0 {
+			delete(next, host)
+		} else {
+			next[host] = retained
+		}
+	}
+	serialized := serializeSmartHostsCache(next)
+	if len(serialized) > smartHostsMaxCacheBytes {
+		m.lastError = "verified cache exceeds configured size limit"
+		m.mu.Unlock()
+		logLine("WARN", "SMART_HOSTS cache revalidation could not persist: size limit exceeded")
+		return
+	}
+	if err := writeAtomicFile(filepath.Join(m.dataDir, smartHostsCacheFile), serialized, 0600); err != nil {
+		m.lastError = "could not persist verified cache after revalidation"
+		m.mu.Unlock()
+		logLine("WARN", "SMART_HOSTS cache revalidation could not persist updated cache")
+		return
+	}
+	m.cache = next
+	m.mu.Unlock()
+
+	logLine("INFO", "SMART_HOSTS cache revalidation completed checked=%d removed=%d remaining=%d",
+		checkedCount, removed, smartHostsCacheAddressCount(next))
 }
 
 // nextSmartHostsRefresh returns the next 00:00/03:00/... boundary in fixed UTC+3.
