@@ -594,15 +594,15 @@ func defaultConfig() Config {
 	c := Config{
 		DNSListenUDP: "127.0.0.1:5355", DNSListenTCP: "127.0.0.1:5355", HTTPListen: "127.0.0.1:18765", ReloadSecs: 5,
 		DNSQueryTimeoutSeconds: 15, DoHTimeoutSeconds: 10, DNSMaxConcurrent: 256,
-		Health:             HealthConfig{IntervalSeconds: 25 * 60, TimeoutSeconds: 5, FailureThreshold: 1, SuccessThreshold: 1},
-		Cache:              CacheConfig{Enabled: true, MinTTL: 5, MaxTTL: 300, NegativeTTL: 15, StaleTTL: 1800, MaxEntries: 8192, MaxBytes: defaultCacheMaxBytes},
-		SmartDNSEnabled:    false,
-		SmartHostsEnabled:  false,
-		IPv6Enabled:        false,
+		Health:            HealthConfig{IntervalSeconds: 25 * 60, TimeoutSeconds: 5, FailureThreshold: 1, SuccessThreshold: 1},
+		Cache:             CacheConfig{Enabled: true, MinTTL: 5, MaxTTL: 300, NegativeTTL: 15, StaleTTL: 1800, MaxEntries: 8192, MaxBytes: defaultCacheMaxBytes},
+		SmartDNSEnabled:   false,
+		SmartHostsEnabled: false,
+		IPv6Enabled:       false,
 
 		LocalHosts:         map[string]LocalHost{},
 		BootstrapResolvers: []string{"1.1.1.1", "8.8.8.8"},
-		Upstreams:          []Upstream{
+		Upstreams: []Upstream{
 			{ID: "geohide-eu", Name: "GeoHide EU"},
 			{ID: "dagami", Name: "Dagami"},
 			{ID: "comss-one", Name: "Comss.one"},
@@ -610,10 +610,10 @@ func defaultConfig() Config {
 			{ID: "zapret", Name: "Zapret"},
 			{ID: "pereval", Name: "Pereval"},
 		},
-		Groups:             []Group{
+		Groups: []Group{
 			{ID: "google", Upstreams: []string{"geohide-eu", "dagami", "comss-one", "bezmezhau", "zapret", "pereval"}},
 		},
-		GeminiAPI:          GeminiAPIConfig{Enabled: false, RequiredForGroup: false, GroupID: "google", Model: "gemini-3.8-flash", IntervalSeconds: 1800, KeyFile: "gemini_api_key", Prompt: "Reply with exactly OK.", MaxOutputTokens: 8},
+		GeminiAPI: GeminiAPIConfig{Enabled: false, RequiredForGroup: false, GroupID: "google", Model: "gemini-3.8-flash", IntervalSeconds: 1800, KeyFile: "gemini_api_key", Prompt: "Reply with exactly OK.", MaxOutputTokens: 8},
 	}
 	if data, err := embeddedConfigSources.ReadFile("defaults/tst-domen.txt"); err == nil {
 		if checks, err := parseHealthChecks(data); err == nil {
