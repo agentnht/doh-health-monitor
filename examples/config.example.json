@@ -2,6 +2,8 @@
   "dns_listen_udp": "127.0.0.1:5355",
   "dns_listen_tcp": "127.0.0.1:5355",
   "smartdns_enabled": false,
+  "smart_hosts_enabled": false,
+  "smart_hosts_source_url": "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts",
   "ipv6_enabled": false,
   "http_listen": "127.0.0.1:18765",
   "reload_interval_seconds": 5,

@@ -28,6 +28,31 @@ func smartHostsCacheSnapshot(manager *smartHostsManager, host string) []string {
 	return append([]string(nil), manager.cache[host]...)
 }
 
+func TestValidateSmartHostsSourceURLRequiresSafeHTTPSURL(t *testing.T) {
+	for _, raw := range []string{"http://example.com/hosts", "file:///etc/hosts", "https://user:pass@example.com/hosts", "https://example.com/hosts#fragment", "https://"} {
+		if err := validateSmartHostsSourceURL(raw); err == nil { t.Errorf("unsafe URL %q unexpectedly accepted", raw) }
+	}
+	if err := validateSmartHostsSourceURL(smartHostsSourceURL); err != nil { t.Fatalf("default source URL rejected: %v", err) }
+}
+
+func TestSmartHostsSourceURLChangeClearsPreviousSnapshots(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, smartHostsSourceFile), []byte("8.8.8.8 old.example\n"), 0600); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(filepath.Join(dir, smartHostsCacheFile), []byte("# hostname;ipv4[,ipv4...]\nold.example;8.8.8.8\n"), 0600); err != nil { t.Fatal(err) }
+	manager := newSmartHostsManager(dir)
+	newURL := "https://example.net/new/smart.hosts"
+	if err := manager.setSourceURL(newURL); err != nil { t.Fatal(err) }
+	if manager.sourceURL != newURL { t.Fatalf("source URL=%q, want %q", manager.sourceURL, newURL) }
+	sourceBytes, err := os.ReadFile(filepath.Join(dir, smartHostsSourceFile))
+	if err != nil { t.Fatal(err) }
+	if len(sourceBytes) != 0 { t.Fatalf("old source snapshot was not cleared: %q", sourceBytes) }
+	cacheBytes, err := os.ReadFile(filepath.Join(dir, smartHostsCacheFile))
+	if err != nil { t.Fatal(err) }
+	cache, err := parseSmartHostsCache(cacheBytes, smartHostsSource{domains: map[string][]string{}})
+	if err != nil { t.Fatal(err) }
+	if len(cache) != 0 { t.Fatalf("old verified cache was not cleared: %+v", cache) }
+}
+
 func TestParseSmartHostsSourceNormalizesAndFiltersCandidates(t *testing.T) {
 	data := []byte("# hosts comment\n203.0.113.8 ignored-doc.example\n8.8.8.8 Example.COM example.com.\n1.1.1.1 example.com second.example\n10.0.0.1 private.example\n2001:db8::1 ipv6-only.example\n8.8.8.8 Example.COM # inline comment\n")
 	source, err := parseSmartHostsSource(data)

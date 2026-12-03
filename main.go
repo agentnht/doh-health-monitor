@@ -51,6 +51,7 @@ type Config struct {
 	LocalHosts             map[string]LocalHost `json:"local_hosts"`
 	SmartDNSEnabled        bool                 `json:"smartdns_enabled,omitempty"`
 	SmartHostsEnabled      bool                 `json:"smart_hosts_enabled"`
+	SmartHostsSourceURL    string               `json:"smart_hosts_source_url,omitempty"`
 	IPv6Enabled            bool                 `json:"ipv6_enabled,omitempty"`
 	DNSListenUDP           string               `json:"dns_listen_udp"`
 	DNSListenTCP           string               `json:"dns_listen_tcp"`
@@ -449,7 +450,7 @@ func main() {
 	rt := &Runtime{
 		dataDir: dataDir, configPath: configPath, dohPath: dohPath, checksPath: checksPath,
 		sourceHashes:       sources.Checksums,
-		smartHosts:         newSmartHostsManager(dataDir),
+		smartHosts:         newSmartHostsManager(dataDir, cfg.SmartHostsSourceURL),
 		healthCheckTrigger: make(chan struct{}, 1),
 		activeDoHTrigger:   make(chan struct{}, 1),
 		activeDoHSelector:  activedoh.NewSelector(activedoh.DefaultPolicy()),
@@ -586,11 +587,32 @@ func loadConfig(path string) (Config, error) {
 	if e = dec.Decode(&c); e != nil {
 		return Config{}, fmt.Errorf("decode config: %w", explainLegacyConfigError(e))
 	}
+	c = normalizeConfigDefaults(c)
 	if e = validateConfig(c); e != nil {
 		return Config{}, e
 	}
 	return c, nil
 }
+func normalizeConfigDefaults(config Config) Config {
+	config.SmartHostsSourceURL = strings.TrimSpace(config.SmartHostsSourceURL)
+	if config.SmartHostsSourceURL == "" {
+		config.SmartHostsSourceURL = smartHostsSourceURL
+	}
+	return config
+}
+
+func validateSmartHostsSourceURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 2048 {
+		return errors.New("smart_hosts_source_url must be a non-empty HTTPS URL of at most 2048 bytes")
+	}
+	parsed, err := url.ParseRequestURI(raw)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" || parsed.Opaque != "" {
+		return errors.New("smart_hosts_source_url must be an HTTPS URL without userinfo or fragment")
+	}
+	return nil
+}
+
 func defaultConfig() Config {
 	c := Config{
 		DNSListenUDP: "127.0.0.1:5355", DNSListenTCP: "127.0.0.1:5355", HTTPListen: "127.0.0.1:18765", ReloadSecs: 5,
@@ -599,6 +621,7 @@ func defaultConfig() Config {
 		Cache:             CacheConfig{Enabled: true, MinTTL: 5, MaxTTL: 300, NegativeTTL: 15, StaleTTL: 1800, MaxEntries: 8192, MaxBytes: defaultCacheMaxBytes},
 		SmartDNSEnabled:   false,
 		SmartHostsEnabled: false,
+		SmartHostsSourceURL: smartHostsSourceURL,
 		IPv6Enabled:       false,
 
 		LocalHosts:         map[string]LocalHost{},
@@ -650,6 +673,11 @@ func validateConfig(c Config) error {
 	}
 	if c.Cache.Enabled && (c.Cache.MaxEntries < 1 || c.Cache.MaxEntries > 100000 || c.Cache.MaxBytes < 1024 || c.Cache.MaxBytes > maxCacheMaxBytes) {
 		return fmt.Errorf("enabled cache limits must be max_entries=1..100000 and max_bytes=1024..%d", maxCacheMaxBytes)
+	}
+	if strings.TrimSpace(c.SmartHostsSourceURL) != "" {
+		if err := validateSmartHostsSourceURL(c.SmartHostsSourceURL); err != nil {
+			return err
+		}
 	}
 	if len(c.Upstreams) == 0 {
 		return errors.New("at least one upstream is required")
@@ -2578,6 +2606,11 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 			r.setError("")
 		}
 		unlockConfigWrite()
+		if old.cfg.SmartHostsSourceURL != ns.cfg.SmartHostsSourceURL && r.smartHosts != nil {
+			if err := r.smartHosts.setSourceURL(ns.cfg.SmartHostsSourceURL); err != nil {
+				logLine("ERROR", "SMART_HOSTS source URL update failed: %s", smartHostsSafeRefreshError(err))
+			}
+		}
 		if !old.cfg.SmartHostsEnabled && ns.cfg.SmartHostsEnabled && r.smartHosts != nil {
 			r.smartHosts.setEnabled(true)
 		}
@@ -2734,6 +2767,7 @@ func loadConfigNoCreate(path string) (Config, error) {
 	if e = d.Decode(&c); e != nil {
 		return Config{}, explainLegacyConfigError(e)
 	}
+	c = normalizeConfigDefaults(c)
 	if e = validateConfig(c); e != nil {
 		return Config{}, e
 	}

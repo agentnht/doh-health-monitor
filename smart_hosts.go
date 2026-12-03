@@ -149,10 +149,14 @@ var (
 	smartHostsExcludedIPNets []*net.IPNet
 )
 
-func newSmartHostsManager(dataDir string) *smartHostsManager {
+func newSmartHostsManager(dataDir string, sourceURLs ...string) *smartHostsManager {
+	sourceURL := smartHostsSourceURL
+	if len(sourceURLs) > 0 && strings.TrimSpace(sourceURLs[0]) != "" {
+		sourceURL = strings.TrimSpace(sourceURLs[0])
+	}
 	return &smartHostsManager{
 		dataDir:     dataDir,
-		sourceURL:   smartHostsSourceURL,
+		sourceURL:   sourceURL,
 		source:      smartHostsSource{domains: map[string][]string{}},
 		cache:       map[string][]string{},
 		operations:  map[string]*smartHostsOperation{},
@@ -161,6 +165,51 @@ func newSmartHostsManager(dataDir string) *smartHostsManager {
 		fetchClient: &http.Client{Timeout: smartHostsFetchTimeout},
 		probe:       probeSmartHostsHTTPS,
 	}
+}
+
+// setSourceURL changes the managed source and clears data tied to the previous list.
+// When enabled, the manager restarts and refreshes the new URL immediately.
+func (m *smartHostsManager) setSourceURL(sourceURL string) error {
+	if m == nil {
+		return errors.New("Smart Hosts manager is unavailable")
+	}
+	sourceURL = strings.TrimSpace(sourceURL)
+	if sourceURL == "" {
+		sourceURL = smartHostsSourceURL
+	}
+	if err := validateSmartHostsSourceURL(sourceURL); err != nil {
+		return err
+	}
+	m.mu.RLock()
+	currentURL, wasEnabled := m.sourceURL, m.enabled
+	m.mu.RUnlock()
+	if sourceURL == currentURL {
+		return nil
+	}
+	if wasEnabled {
+		m.stop()
+	}
+	if err := writeAtomicFile(filepath.Join(m.dataDir, smartHostsSourceFile), nil, 0600); err != nil {
+		return fmt.Errorf("clear previous Smart Hosts source: %w", err)
+	}
+	if err := writeAtomicFile(filepath.Join(m.dataDir, smartHostsCacheFile), serializeSmartHostsCache(map[string][]string{}), 0600); err != nil {
+		return fmt.Errorf("clear previous Smart Hosts cache: %w", err)
+	}
+	m.mu.Lock()
+	m.sourceURL = sourceURL
+	m.source = smartHostsSource{domains: map[string][]string{}}
+	m.cache = map[string][]string{}
+	m.negative = map[string]time.Time{}
+	m.etag = ""
+	m.lastSuccess = time.Time{}
+	m.lastAttempt = time.Time{}
+	m.lastError = ""
+	m.mu.Unlock()
+	if wasEnabled {
+		m.start()
+	}
+	logLine("INFO", "SMART_HOSTS source URL changed; previous source and verified cache cleared")
+	return nil
 }
 
 // setEnabled is the lifecycle boundary for all dynamic source and probe work.

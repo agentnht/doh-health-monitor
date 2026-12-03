@@ -72,7 +72,7 @@
     .section-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .8rem; }
     .header-controls { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .65rem; margin-top: .75rem; }
     .refresh-group { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
-    .tab-nav { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 .85rem; }
+    .tab-nav { position: sticky; top: .25rem; z-index: 10; display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 .85rem; padding: .55rem; border: 1px solid #374151; border-radius: .75rem; background: rgba(17, 24, 39, .96); backdrop-filter: blur(8px); }
     .tab-button { background: #374151; }
     .tab-button[aria-selected="true"] { background: #1d4ed8; box-shadow: inset 0 0 0 1px #60a5fa; }
     .tab-page[hidden] { display: none; }
@@ -115,6 +115,14 @@
     .result pre { white-space: pre-wrap; overflow-wrap: anywhere; color: #cbd5e1; font: .76rem/1.4 ui-monospace, monospace; margin: .35rem 0 0; }
     .log-output { max-height: 26rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #111827; border: 1px solid #374151; border-radius: .5rem; padding: .7rem; color: #cbd5e1; font: .75rem/1.45 ui-monospace, monospace; }
     #error { color: #fca5a5; }
+    .dashboard-primary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+    .dashboard-primary-card { min-width: 0; padding: 1rem; border: 1px solid #475569; border-radius: .8rem; background: #1f2937; }
+    .dashboard-primary-card h2 { margin-bottom: .75rem; }
+    .dashboard-subsection { border-top: 1px solid #374151; margin-top: .85rem; padding-top: .75rem; }
+    .dashboard-subsection h3 { margin-bottom: .5rem; }
+    .tab-page { scroll-margin-top: 4.5rem; padding: 1.2rem; }
+    .cache-output { max-height: 38rem; overflow: auto; margin: .65rem 0 0; padding: .8rem; border: 1px solid #374151; border-radius: .55rem; background: #0b1220; color: #d1d5db; white-space: pre; overflow-wrap: normal; font: .76rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    input:disabled { opacity: .45; cursor: not-allowed; }
     @media (max-width: 65rem) {
       .dashboard-grid { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
       .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -122,7 +130,7 @@
     @media (max-width: 38rem) {
       body { padding: .85rem .55rem 2rem; }
       header, .panel { padding: .8rem; }
-      .dashboard-grid { grid-template-columns: minmax(0, 1fr); gap: .85rem; }
+      .dashboard-grid, .dashboard-primary-grid { grid-template-columns: minmax(0, 1fr); gap: .85rem; }
       .dashboard-column + .dashboard-column { border-left: 0; padding-left: 0; border-top: 1px solid #374151; padding-top: .85rem; }
       .listener span, .metric span { flex-basis: 8.5rem; }
       .field-grid { grid-template-columns: minmax(0, 1fr); }
@@ -146,6 +154,26 @@
     </header>
 
     <section class="panel dashboard-panel">
+      <div class="dashboard-primary-grid">
+        <section class="dashboard-primary-card">
+          <h2>Активный DoH endpoint</h2>
+          <div class="metric-list" id="active-doh">
+            <div class="metric"><span>Состояние:</span><strong>Загрузка…</strong></div>
+          </div>
+        </section>
+        <section class="dashboard-primary-card">
+          <h2>SmartDNS · глобальный адрес</h2>
+          <div class="metric-list" id="smartdns">
+            <div class="metric"><span>Состояние:</span><strong>Загрузка…</strong></div>
+          </div>
+          <div class="dashboard-subsection">
+            <h3>Smart Hosts · IPv4-переопределения</h3>
+            <div class="metric-list" id="smart-hosts">
+              <div class="metric"><span>Состояние:</span><strong>Загрузка…</strong></div>
+            </div>
+          </div>
+        </section>
+      </div>
       <div class="dashboard-grid">
         <section class="dashboard-column dashboard-overview">
           <section class="dashboard-section">
@@ -173,23 +201,11 @@
               <div class="metric"><span>DNS-кеш:</span><strong id="cache">—</strong></div>
               <div class="metric"><span>Gemini API:</span><strong id="gemini">—</strong></div>
             </div>
-            <div class="active-doh-block">
-              <h3 class="heading-with-help"><span>Активный DoH endpoint · ActiveDoHSelector</span><span class="help-tip" tabindex="0" role="img" aria-label="Справка: Это глобальный endpoint, выбранный ActiveDoHSelector и используемый DNS listener. При включённом SmartDNS его IP публикуется как глобальный ответ клиентам. При обычном сбое обязательных проверок переключение требует двух последовательных полных циклов и соблюдения minimum hold и cooldown по 10 минут. Улучшение score или latency другого кандидата само по себе не переключает активный сервер. Полная потеря успешных проверок, отсутствие или устаревание текущего выбора могут вызвать экстренное переключение. Fallback на другом endpoint для отдельного запроса не меняет глобальный выбор." data-tooltip="Это глобальный endpoint, выбранный ActiveDoHSelector и используемый DNS listener. При включённом SmartDNS его IP публикуется как глобальный ответ клиентам. При обычном сбое обязательных проверок переключение требует двух последовательных полных циклов и соблюдения minimum hold и cooldown по 10 минут. Улучшение score или latency другого кандидата само по себе не переключает активный сервер. Полная потеря успешных проверок, отсутствие или устаревание текущего выбора могут вызвать экстренное переключение. Fallback на другом endpoint для отдельного запроса не меняет глобальный выбор.">?</span></h3>
-              <div class="metric-list" id="active-doh">
-                <div class="metric"><span>Состояние:</span><strong>Загрузка…</strong></div>
-              </div>
-            </div>
-            <div class="active-doh-block">
-              <h3 class="heading-with-help"><span>SmartDNS · глобальный адрес</span><span class="help-tip" tabindex="0" role="img" aria-label="Справка: При включённом SmartDNS плагин отвечает на A/AAAA-запросы одним адресом выбранного сервера, который прошёл все обязательные проверки. Адрес меняется только при заметном выигрыше два цикла подряд или когда перестаёт проходить обязательные проверки." data-tooltip="При включённом SmartDNS плагин отвечает на A/AAAA-запросы одним адресом выбранного сервера, который прошёл все обязательные проверки. Адрес меняется только при заметном выигрыше два цикла подряд или когда перестаёт проходить обязательные проверки.">?</span></h3>
-              <div class="metric-list" id="smartdns">
-                <div class="metric"><span>Состояние:</span><strong>Загрузка…</strong></div>
-              </div>
-            </div>
           </section>
         </section>
         <section class="dashboard-column dashboard-upstreams">
-          <h2 class="heading-with-help"><span>Upstream-группы</span><span class="help-tip" tabindex="0" role="img" aria-label="Справка: Здесь показаны результаты health-проверок upstream. Строка «Активный upstream» — отдельный групповой маркер мониторинга: выбирается первый UP в порядке группы, а если UP нет — первый статус, отличный от DOWN. Это не обязательно глобальный DNS endpoint, выбранный ActiveDoHSelector. Текущий глобальный выбор смотри в блоке «Активный DoH endpoint · ActiveDoHSelector»." data-tooltip="Здесь показаны результаты health-проверок upstream. Строка «Активный upstream» — отдельный групповой маркер мониторинга: выбирается первый UP в порядке группы, а если UP нет — первый статус, отличный от DOWN. Это не обязательно глобальный DNS endpoint, выбранный ActiveDoHSelector. Текущий глобальный выбор смотри в блоке «Активный DoH endpoint · ActiveDoHSelector».">?</span></h2>
-          <p class="muted">Время в мс — полный цикл health-проверки, а не задержка одного DNS-запроса. Раскрой upstream для деталей.</p>
+          <h2>Upstream-группы</h2>
+          <p class="muted">Время в мс — полный цикл health-проверки, а не задержка одного DNS-запроса. Раскрой upstream для деталей. Глобальный выбор указан в карточке «Активный DoH endpoint».</p>
           <div class="groups" id="groups">Загрузка…</div>
         </section>
       </div>
@@ -197,6 +213,7 @@
 
     <nav class="tab-nav" aria-label="Разделы управления">
       <button class="tab-button" type="button" data-page="config" aria-selected="false" aria-expanded="false">Конфигурация</button>
+      <button class="tab-button" type="button" data-page="smart-hosts-cache" aria-selected="false" aria-expanded="false">Smart Hosts cache</button>
       <button class="tab-button" type="button" data-page="doh" aria-selected="false" aria-expanded="false">DoH-сервера</button>
       <button class="tab-button" type="button" data-page="domains" aria-selected="false" aria-expanded="false">Домены</button>
       <button class="tab-button" type="button" data-page="hosts" aria-selected="false" aria-expanded="false">Local hosts</button>
@@ -210,6 +227,13 @@
       <div class="config-block">
         <h3>Слушатели и общие параметры</h3>
         <div class="field-grid" id="config-general"></div>
+      </div>
+      <div class="config-block">
+        <h3>Источник Smart Hosts</h3>
+        <p class="muted">URL источника IPv4-переопределений. Поле доступно только при включённом Smart Hosts. При смене URL предыдущие source/cache очищаются, новая база запрашивается сразу. Принимаются только HTTPS-ссылки.</p>
+        <label class="field" for="smart-hosts-source-url">Источник IPv4-переопределений · HTTPS URL
+          <input id="smart-hosts-source-url" type="url" inputmode="url" data-path="smart_hosts_source_url" spellcheck="false" autocomplete="url" placeholder="https://raw.githubusercontent.com/…">
+        </label>
       </div>
       <div class="config-block">
         <h3>DNS</h3>
@@ -241,6 +265,18 @@
         <button id="save-config" type="button">Сохранить конфигурацию</button>
         <span class="muted" id="config-note" role="status"></span>
       </div>
+    </section>
+
+    <section class="panel tab-page" data-page-panel="smart-hosts-cache" hidden>
+      <div class="result-head">
+        <div>
+          <h2>Smart Hosts · подтверждённый IPv4-кэш</h2>
+          <p class="muted">Содержимое smart-hosts-cache.txt. Здесь отображаются только IPv4-адреса, прошедшие HTTPS-проверку. Файл доступен только для чтения.</p>
+        </div>
+        <button id="refresh-smart-hosts-cache" class="secondary" type="button">Обновить кэш</button>
+      </div>
+      <p class="muted" id="smart-hosts-cache-meta">Загрузка…</p>
+      <pre class="cache-output" id="smart-hosts-cache">Откройте вкладку, чтобы загрузить содержимое кэша.</pre>
     </section>
 
     <section class="panel tab-page" data-page-panel="doh" hidden>
