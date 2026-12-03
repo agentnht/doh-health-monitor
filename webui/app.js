@@ -3,6 +3,11 @@
   const text = (id, value) => { $(id).textContent = value == null || value === "" ? "—" : String(value); };
   const number = (value) => new Intl.NumberFormat("ru-RU").format(Number(value || 0));
   const when = (value) => value ? new Date(value).toLocaleString("ru-RU") : "—";
+  // The daemon reports the interval it really uses (reload_interval_seconds).
+  function reloadHint(result) {
+    const seconds = Number(result && result.reload_interval_seconds);
+    return seconds > 0 ? "в течение " + seconds + " с" : "при ближайшей проверке";
+  }
   let configState = null;
   const sourceState = { doh: [], checks: [], hosts: [] };
 
@@ -327,7 +332,7 @@
       renderConfig(result.config);
       const message = result.restart_required
         ? "Сохранено с резервной копией config.json.bak. Изменение listener/dns_max_concurrent вступит в силу после перезапуска плагина."
-        : "Конфигурация сохранена с резервной копией config.json.bak. Новые значения будут применены hot reload (до 30 секунд).";
+        : "Конфигурация сохранена с резервной копией config.json.bak. Новые значения будут применены hot reload " + reloadHint(result) + ".";
       notice("config-note", message, true);
     } catch (error) {
       notice("config-note", error.message, false);
@@ -435,12 +440,12 @@
     button.disabled = true;
     notice(note, "Проверка и сохранение…", false);
     try {
-      await api("/api/v1/sources", {
+      const result = await api("/api/v1/sources", {
         method: "POST",
         body: JSON.stringify({ kind, rows: sourceState[kind] })
       });
       await loadSources();
-      notice(note, "Список сохранён. Демон перечитает его автоматически в течение 30 секунд.", true);
+      notice(note, "Список сохранён. Демон перечитает его автоматически " + reloadHint(result) + ".", true);
     } catch (error) {
       notice(note, error.message, false);
     } finally {

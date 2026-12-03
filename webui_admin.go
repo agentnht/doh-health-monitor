@@ -254,7 +254,7 @@ func webUIAdminAPI(w http.ResponseWriter, r *http.Request, path, dataDir string)
 				return
 			}
 			saved, _ := readWebUIConfig(dataDir)
-			writeWebUIJSON(w, http.StatusOK, map[string]any{"ok": true, "restart_required": restartRequired, "config": saved})
+			writeWebUIJSON(w, http.StatusOK, map[string]any{"ok": true, "restart_required": restartRequired, "config": saved, "reload_interval_seconds": webUIReloadSeconds(saved.ReloadSecs)})
 		default:
 			methodNotAllowed(w, "GET, POST")
 		}
@@ -276,7 +276,7 @@ func webUIAdminAPI(w http.ResponseWriter, r *http.Request, path, dataDir string)
 			return
 		}
 		config, _ := readWebUIConfig(dataDir)
-		writeWebUIJSON(w, http.StatusOK, map[string]any{"ok": true, "restart_required": restartRequired, "config": config})
+		writeWebUIJSON(w, http.StatusOK, map[string]any{"ok": true, "restart_required": restartRequired, "config": config, "reload_interval_seconds": webUIReloadSeconds(config.ReloadSecs)})
 	case "/api/v1/sources":
 		switch r.Method {
 		case http.MethodGet:
@@ -297,7 +297,8 @@ func webUIAdminAPI(w http.ResponseWriter, r *http.Request, path, dataDir string)
 				return
 			}
 			sources, _ := readWebUISources(dataDir)
-			writeWebUIJSON(w, http.StatusOK, map[string]any{"ok": true, "sources": sources, "reload_note": "Демон проверит изменения автоматически в течение 30 секунд."})
+			reloadSeconds := webUIReloadSecondsFor(dataDir)
+			writeWebUIJSON(w, http.StatusOK, map[string]any{"ok": true, "sources": sources, "reload_interval_seconds": reloadSeconds, "reload_note": webUIReloadNote(reloadSeconds)})
 		default:
 			methodNotAllowed(w, "GET, POST")
 		}
@@ -1296,4 +1297,25 @@ func runWebUIPluginPreflight(dataDir string) (string, error) {
 	}
 	logger.Printf("Xray policy/plugin check completed successfully")
 	return logger.String(), nil
+}
+
+
+// webUIReloadSeconds is the hot-reload interval the daemon really uses for a
+// configured reload_interval_seconds (invalid values fall back to the default).
+func webUIReloadSeconds(reloadSecs int) int {
+	return int(configReloadInterval(Config{ReloadSecs: reloadSecs}) / time.Second)
+}
+
+// webUIReloadSecondsFor reads the configured interval from the data directory.
+func webUIReloadSecondsFor(dataDir string) int {
+	if path, _, err := webUIDataFile(dataDir, "config.json", webUIAdminMaxFile); err == nil {
+		if config, loadErr := loadConfigNoCreate(path); loadErr == nil {
+			return webUIReloadSeconds(config.ReloadSecs)
+		}
+	}
+	return webUIReloadSeconds(0)
+}
+
+func webUIReloadNote(seconds int) string {
+	return fmt.Sprintf("Демон проверит изменения автоматически в течение %d с.", seconds)
 }

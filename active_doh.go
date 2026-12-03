@@ -24,7 +24,7 @@ const (
 	activeDoHBootstrapTimeout = 5 * time.Second
 	activeDoHProbeWorkers     = 6
 	activeDoHMaxServers       = 64
-	activeDoHMaxWebsiteIPs    = 32
+	activeDoHMaxWebsiteIPs    = 8
 	activeDoHUserAgent        = "LucX-DoH-HealthMonitor/3.0.0"
 )
 
@@ -33,6 +33,36 @@ type activeDoHProbeJob struct {
 	upstream *UpstreamRuntime
 	domain   string
 	check    Check
+	plan     activeDoHProbePlan
+}
+
+// activeDoHProbePlan bounds the work one domain probe may do. The zero value is
+// the full probe (A and AAAA, every address), so a job built without a plan
+// behaves exactly as before.
+type activeDoHProbePlan struct {
+	// skipIPv6 omits the AAAA lookup and IPv6 address checks.
+	skipIPv6 bool
+	// stopAtFirstSuccess ends the per-address checks after the first verified address.
+	stopAtFirstSuccess bool
+}
+
+// activeDoHProbePlanFor derives the cheapest probe that still produces what the
+// current configuration consumes. Only SmartDNS needs the whole set of verified
+// addresses (to find one that passes every required check); without it the
+// selector only needs to know that a domain works. And when SmartDNS answers
+// are IPv4-only, an IPv6 address can never be served, so it is not probed.
+func activeDoHProbePlanFor(cfg Config) activeDoHProbePlan {
+	return activeDoHProbePlan{
+		skipIPv6:           cfg.SmartDNSEnabled && !cfg.IPv6Enabled,
+		stopAtFirstSuccess: !cfg.SmartDNSEnabled,
+	}
+}
+
+func (p activeDoHProbePlan) qtypes() []uint16 {
+	if p.skipIPv6 {
+		return []uint16{1}
+	}
+	return []uint16{1, 28}
 }
 
 type ActiveDoHStatus struct {
@@ -174,6 +204,7 @@ func (r *Runtime) runActiveDoHSelectionWithProbe(parent context.Context, probeAc
 		logLine("WARN", "ACTIVE_DOH no configured check domains are available")
 		return false
 	}
+	probePlan := activeDoHProbePlanFor(s.cfg)
 	jobs := make(chan activeDoHProbeJob)
 	jobCount := len(candidates) * len(domains)
 	resultsCh := make(chan activedoh.ProbeResult, jobCount)
@@ -205,7 +236,7 @@ sendJobs:
 			check := checks[domain]
 			check.Domain = domain
 			select {
-			case jobs <- activeDoHProbeJob{serverID: candidate.ServerID, upstream: upstream, domain: domain, check: check}:
+			case jobs <- activeDoHProbeJob{serverID: candidate.ServerID, upstream: upstream, domain: domain, check: check, plan: probePlan}:
 			case <-ctx.Done():
 				break sendJobs
 			}
@@ -453,9 +484,44 @@ func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJo
 	started := time.Now()
 	defer func() { result.Duration = time.Since(started) }()
 
-	websiteIPs := make([]string, 0, 8)
+	websiteIPs, lastErr := r.lookupActiveDoHWebsiteIPs(ctx, job)
+	if len(websiteIPs) == 0 {
+		if lastErr == nil {
+			lastErr = fmt.Errorf("DNS returned no globally routable A/AAAA addresses")
+		}
+		result.Error = lastErr.Error()
+		return result
+	}
+
+	probeURL, probeHost, targetErr := activeDoHProbeTarget(job.check, job.domain)
+	if targetErr != nil {
+		result.Error = targetErr.Error()
+		return result
+	}
+
+	addresses, latencies, verifyErr := verifyActiveDoHWebsiteIPs(ctx, job.check, job.domain, probeURL, probeHost, websiteIPs, job.plan.stopAtFirstSuccess)
+	if len(addresses) > 0 {
+		result.Success = true
+		result.Addresses, result.AddressLatencies = addresses, latencies
+		return result
+	}
+	if verifyErr != nil {
+		result.Error = "HTTPS probe: " + verifyErr.Error()
+	}
+	return result
+}
+
+// lookupActiveDoHWebsiteIPs resolves the checked domain through the candidate DoH
+// server and returns at most activeDoHMaxWebsiteIPs globally routable addresses,
+// IPv4 first. The AAAA lookup is skipped when the plan excludes IPv6 or when the
+// IPv4 answers already filled the budget.
+func (r *Runtime) lookupActiveDoHWebsiteIPs(ctx context.Context, job activeDoHProbeJob) ([]string, error) {
+	websiteIPs := make([]string, 0, activeDoHMaxWebsiteIPs)
 	var lastErr error
-	for _, qtype := range []uint16{1, 28} {
+	for _, qtype := range job.plan.qtypes() {
+		if len(websiteIPs) >= activeDoHMaxWebsiteIPs {
+			break
+		}
 		query := makeDNSQuery(job.domain, qtype)
 		queryCtx, cancel := context.WithTimeout(ctx, activeDoHLookupTimeout)
 		response, _, queryErr := r.queryVia(queryCtx, job.upstream, query)
@@ -491,35 +557,32 @@ func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJo
 			}
 		}
 	}
-	if len(websiteIPs) == 0 {
-		if lastErr == nil {
-			lastErr = fmt.Errorf("DNS returned no globally routable A/AAAA addresses")
+	return websiteIPs, lastErr
+}
+
+// verifyActiveDoHWebsiteIPs checks the addresses one by one. With stopAtFirst it
+// returns after the first verified address; otherwise it verifies all of them.
+// It stops early when the cycle context is cancelled.
+func verifyActiveDoHWebsiteIPs(ctx context.Context, check Check, domain, probeURL, host string, ips []string, stopAtFirst bool) (addresses []string, latencies []time.Duration, lastErr error) {
+	for _, ip := range ips {
+		if ctx.Err() != nil {
+			if lastErr == nil {
+				lastErr = ctx.Err()
+			}
+			break
 		}
-		result.Error = lastErr.Error()
-		return result
-	}
-
-	probeURL, probeHost, targetErr := activeDoHProbeTarget(job.check, job.domain)
-	if targetErr != nil {
-		result.Error = targetErr.Error()
-		return result
-	}
-
-	for _, ip := range websiteIPs {
-		ipStarted := time.Now()
-		if verifyErr := verifyActiveDoHWebsiteIP(ctx, job.check, job.domain, probeURL, probeHost, ip); verifyErr != nil {
-			lastErr = verifyErr
+		started := time.Now()
+		if err := verifyActiveDoHWebsiteIP(ctx, check, domain, probeURL, host, ip); err != nil {
+			lastErr = err
 			continue
 		}
-		result.Success = true
-		result.Addresses = append(result.Addresses, ip)
-		result.AddressLatencies = append(result.AddressLatencies, time.Since(ipStarted))
-		result.Error = ""
+		addresses = append(addresses, ip)
+		latencies = append(latencies, time.Since(started))
+		if stopAtFirst {
+			break
+		}
 	}
-	if len(result.Addresses) == 0 && lastErr != nil {
-		result.Error = "HTTPS probe: " + lastErr.Error()
-	}
-	return result
+	return addresses, latencies, lastErr
 }
 
 func validActiveDoHProbeURL(parsed *url.URL, domain string) bool {

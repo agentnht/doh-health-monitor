@@ -57,6 +57,11 @@ jobs:
           bash -n scripts/test-check-dns-integration.sh
           bash -n scripts/test-plugin-management.sh
           node --check webui/app.js
+          node --check webui-reload-hint-render-check.js
+      - name: Test Web UI reload hint rendering
+        run: |
+          npm install --no-save --no-package-lock jsdom@26.1.0
+          node webui-reload-hint-render-check.js "$PWD"
       - name: Test plugin management shell helpers
         run: bash scripts/test-plugin-management.sh
       - name: Test approved Geosite DNS integration checker
