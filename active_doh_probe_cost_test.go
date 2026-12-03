@@ -236,4 +236,3 @@ func TestProbeActiveDoHDomainErrorMessages(t *testing.T) {
 		t.Fatalf("unreachable upstream: %+v", result)
 	}
 }
-
