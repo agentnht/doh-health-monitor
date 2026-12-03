@@ -607,7 +607,7 @@ func validateSmartHostsSourceURL(raw string) error {
 		return errors.New("smart_hosts_source_url must be a non-empty HTTPS URL of at most 2048 bytes")
 	}
 	parsed, err := url.ParseRequestURI(raw)
-	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" || parsed.Opaque != "" {
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" || strings.Contains(raw, "#") || parsed.Opaque != "" {
 		return errors.New("smart_hosts_source_url must be an HTTPS URL without userinfo or fragment")
 	}
 	return nil
