@@ -32,6 +32,7 @@ jobs:
           files="$(git ls-files '*.go')"
           unformatted="$(gofmt -l $files)"
           if [ -n "$unformatted" ]; then
+            gofmt -d $unformatted || true
             printf '%s\n' "Go files must be formatted with gofmt:" "$unformatted"
             exit 1
           fi
