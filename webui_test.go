@@ -64,6 +64,8 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 		`id="active-doh"`,
 		`id="smartdns"`,
 		`id="smart-hosts"`,
+		`id="config-smart-hosts"`,
+		`id="smart-hosts-source-url"`,
 		`class="dashboard-column dashboard-overview"`,
 		`class="dashboard-column dashboard-upstreams"`,
 		`class="metric-list"`,
@@ -101,6 +103,7 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 	for _, want := range []string{
 		`data-page="hosts"`,
 		`data-page="smart-hosts-cache"`,
+		`data-page="config">Настроить источник</button>`,
 		`data-page-panel="smart-hosts-cache"`,
 		`data-page-panel="hosts"`,
 		`id="hosts-rows"`,
