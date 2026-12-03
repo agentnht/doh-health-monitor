@@ -171,7 +171,7 @@ func newSmartHostsManager(dataDir string, sourceURLs ...string) *smartHostsManag
 // When enabled, the manager restarts and refreshes the new URL immediately.
 func (m *smartHostsManager) setSourceURL(sourceURL string) error {
 	if m == nil {
-		return errors.New("Smart Hosts manager is unavailable")
+		return errors.New("smart hosts manager is unavailable")
 	}
 	sourceURL = strings.TrimSpace(sourceURL)
 	if sourceURL == "" {
