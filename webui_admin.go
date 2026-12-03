@@ -418,7 +418,7 @@ func editableWebUIConfig(config Config) webUIEditableConfig {
 		ReloadSecs: config.ReloadSecs, DNSQueryTimeoutSeconds: config.DNSQueryTimeoutSeconds,
 		DoHTimeoutSeconds: config.DoHTimeoutSeconds, DNSMaxConcurrent: config.DNSMaxConcurrent,
 		Health: config.Health, Cache: config.Cache,
-		BootstrapResolvers: append([]string(nil), config.BootstrapResolvers...),
+		BootstrapResolvers:  append([]string(nil), config.BootstrapResolvers...),
 		GeminiAPI:           config.GeminiAPI,
 		SmartHostsSourceURL: config.SmartHostsSourceURL,
 	}
