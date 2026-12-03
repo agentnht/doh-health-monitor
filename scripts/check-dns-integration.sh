@@ -99,6 +99,52 @@ if status_api_request "$status_file" &&
 else
   warning "Не удалось получить DNS mode и active DoH server из Status API"
 fi
+
+# Optional DNS features are reported from aggregate status fields only.
+if jq -e '.smartdns | type == "object"' "$status_file" >/dev/null 2>&1; then
+  smartdns_enabled="$(jq -r '.smartdns.enabled // false' "$status_file")"
+  smartdns_ipv6_enabled="$(jq -r '.smartdns.ipv6_enabled // false' "$status_file")"
+  if [[ "$smartdns_enabled" == "true" ]]; then
+    smartdns_active="$(jq -r '.smartdns.active // false' "$status_file")"
+    if [[ "$smartdns_active" == "true" ]]; then
+      smartdns_ipv4="$(jq -r '.smartdns.ipv4 // "нет"' "$status_file")"
+      smartdns_ipv6="$(jq -r '.smartdns.ipv6 // "нет"' "$status_file")"
+      smartdns_lkg="$(jq -r '.smartdns.last_known_good // false' "$status_file")"
+      if [[ "$smartdns_ipv6_enabled" == "true" ]]; then smartdns_ipv6_mode="включён"; else smartdns_ipv6_mode="выключен"; fi
+      pass "SmartDNS: включён; IPv6=$smartdns_ipv6_mode; active IPv4=$smartdns_ipv4; active IPv6=$smartdns_ipv6; Last Known Good=$smartdns_lkg"
+    else
+      warning "SmartDNS включён, но проверенный адрес пока не опубликован"
+    fi
+  else
+    pass "SmartDNS: выключен"
+  fi
+else
+  warning "SmartDNS status отсутствует в ответе Status API"
+fi
+
+if jq -e '.smart_hosts | type == "object"' "$status_file" >/dev/null 2>&1; then
+  smart_hosts_enabled="$(jq -r '.smart_hosts.enabled // false' "$status_file")"
+  if [[ "$smart_hosts_enabled" == "true" ]]; then
+    source_domains="$(jq -r '.smart_hosts.source_domains // 0' "$status_file")"
+    source_candidates="$(jq -r '.smart_hosts.source_ipv4_candidates // 0' "$status_file")"
+    cache_domains="$(jq -r '.smart_hosts.cache_domains // 0' "$status_file")"
+    cache_ipv4="$(jq -r '.smart_hosts.cache_ipv4 // 0' "$status_file")"
+    probe_successes="$(jq -r '.smart_hosts.probe_successes // 0' "$status_file")"
+    probe_failures="$(jq -r '.smart_hosts.probe_failures // 0' "$status_file")"
+    active_operations="$(jq -r '.smart_hosts.active_operations // 0' "$status_file")"
+    active_probes="$(jq -r '.smart_hosts.active_probes // 0' "$status_file")"
+    last_success="$(jq -r '.smart_hosts.last_success // empty' "$status_file")"
+    last_error="$(jq -r '.smart_hosts.last_error // empty' "$status_file")"
+    printf "[OK]   Smart Hosts: включён; source=%s доменов/%s IPv4-кандидатов; verified cache=%s доменов/%s IPv4\\n" "$source_domains" "$source_candidates" "$cache_domains" "$cache_ipv4"
+    printf "[INFO]   Smart Hosts probes: success=%s failure=%s active_operations=%s active_probes=%s\\n" "$probe_successes" "$probe_failures" "$active_operations" "$active_probes"
+    [[ -z "$last_success" ]] || printf "[INFO]   Smart Hosts last_success: %s\\n" "$last_success"
+    [[ -z "$last_error" ]] || warning "Последняя ошибка Smart Hosts: $last_error"
+  else
+    pass "Smart Hosts: выключен (динамический source/cache не используется)"
+  fi
+else
+  warning "Smart Hosts status отсутствует; для него нужен daemon версии 3.1.0+"
+fi
 rm -f "$status_file"
 
 if [[ ! -r "$XRAY_CONFIG" ]]; then
