@@ -193,9 +193,23 @@ func TestSmartHostsRetriesFailedCandidateIndependentlyAndCachesRecovery(t *testi
 		t.Fatalf("initial verified addresses=%v ok=%t, want only 8.8.8.8", addresses, ok)
 	}
 	key := smartHostsProbeKey{host: "example.com", ip: "1.1.1.1"}
-	manager.mu.Lock()
+	deadline := time.Now().Add(time.Second)
+	for {
+		manager.mu.RLock()
+		_, recorded := manager.probeStates[key]
+		active := manager.operations["example.com"] != nil
+		manager.mu.RUnlock()
+		if recorded && !active {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("initial candidate checks did not finish")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	manager.mu.RLock()
 	failed := manager.probeStates[key]
-	manager.mu.Unlock()
+	manager.mu.RUnlock()
 	if failed.verified || failed.consecutiveFailures != 1 || failed.lastChecked.IsZero() ||
 		!failed.nextProbeAt.After(time.Now()) {
 		t.Fatalf("failed candidate state was not recorded independently: %+v", failed)
