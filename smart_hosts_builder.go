@@ -1086,11 +1086,11 @@ records, err := parseActiveDoHAddressRecords(response, 1)
 		if targetIP == nil || !isPublicSmartHostsIPv4(targetIP.String()) {
 			continue
 		}
-		if err := runtime.probeSmartHostsTargetAccess(queryCtx, targetIP.String(), domain); err == nil {
+		if err := runtime.probeSmartHostsTargetAccess(ctx, targetIP.String(), domain); err == nil {
 			accessVerified = true
 			break
 		}
-		if queryCtx.Err() != nil {
+		if ctx.Err() != nil {
 			return "", time.Since(started), false
 		}
 	}
