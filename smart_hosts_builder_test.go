@@ -309,3 +309,62 @@ func TestSmartHostsBuilderTriggerCoalescesConcurrentRefreshNotifications(t *test
 		t.Fatalf("disabled Builder accepted %d refresh notifications", got)
 	}
 }
+
+func TestSmartHostsBuilderVerifiesEachDomainIPPairIndependently(t *testing.T) {
+	var mu sync.Mutex
+	seen := make(map[string]bool)
+	manager := &smartHostsManager{
+		probeSem: make(chan struct{}, 2),
+		probe: func(_ context.Context, ip, host string) error {
+			key := host + "|" + ip
+			mu.Lock()
+			seen[key] = true
+			mu.Unlock()
+			if (host == "alpha.example" && ip == "1.1.1.1") ||
+				(host == "beta.example" && ip == "8.8.8.8") {
+				return errors.New("pair-specific HTTPS probe failure")
+			}
+			return nil
+		},
+	}
+	builder := &smartHostsBuilder{manager: manager}
+	candidates := map[string][]string{
+		"alpha.example": {"8.8.8.8", "1.1.1.1", "9.9.9.9"},
+		"beta.example":  {"8.8.8.8", "8.8.4.4"},
+	}
+
+	verified, checked, err := builder.verifyCandidates(context.Background(), candidates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked != 5 {
+		t.Fatalf("checked pairs=%d, want 5", checked)
+	}
+	want := map[string]map[string]bool{
+		"alpha.example": {"8.8.8.8": true, "9.9.9.9": true},
+		"beta.example":  {"8.8.4.4": true},
+	}
+	if len(verified) != len(want) {
+		t.Fatalf("verified domains=%v, want %v", verified, want)
+	}
+	for host, addresses := range want {
+		got := make(map[string]bool, len(verified[host]))
+		for _, ip := range verified[host] {
+			got[ip] = true
+		}
+		if !reflect.DeepEqual(got, addresses) {
+			t.Errorf("verified pairs for %s=%v, want %v", host, got, addresses)
+		}
+	}
+	if len(seen) != 5 {
+		t.Fatalf("independent probe calls=%d, want 5: %v", len(seen), seen)
+	}
+	for _, pair := range []string{
+		"alpha.example|8.8.8.8", "alpha.example|1.1.1.1", "alpha.example|9.9.9.9",
+		"beta.example|8.8.8.8", "beta.example|8.8.4.4",
+	} {
+		if !seen[pair] {
+			t.Errorf("pair %s was not independently probed", pair)
+		}
+	}
+}
