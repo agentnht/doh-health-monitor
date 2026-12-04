@@ -231,6 +231,9 @@ func TestSmartHostsBuilderRefreshSourceUsesFileCommitSHAAndReusesUnchangedSnapsh
 	})}
 	builder := &smartHostsBuilder{dataDir: dataDir, client: client}
 	spec := smartHostsSourceSpec{ID: "test-source", Repository: "example/catalog", Path: "hosts.txt", Format: "hosts"}
+	if err := os.MkdirAll(filepath.Dir(builder.sourceSnapshotPath(spec.ID)), 0700); err != nil {
+		t.Fatal(err)
+	}
 
 	first, firstSHA, firstFetched, err := builder.refreshSource(context.Background(), spec, "")
 	if err != nil {
