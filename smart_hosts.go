@@ -172,9 +172,9 @@ func newSmartHostsManager(dataDir string, sourceURLs ...string) *smartHostsManag
 		sourceURL = strings.TrimSpace(sourceURLs[0])
 	}
 	return &smartHostsManager{
-		dataDir:          dataDir,
-		sourceURL:        sourceURL,
-		externalRefresh:  true,
+		dataDir:         dataDir,
+		sourceURL:       sourceURL,
+		externalRefresh: true,
 		source:          smartHostsSource{domains: map[string][]string{}},
 		cache:           map[string][]string{},
 		probeStates:     map[smartHostsProbeKey]smartHostsProbeState{},
