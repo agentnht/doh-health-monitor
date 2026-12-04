@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"sync"
 	"errors"
 	"io"
 	"net/http"
@@ -276,5 +277,35 @@ func TestSmartHostsBuilderRefreshSourceUsesFileCommitSHAAndReusesUnchangedSnapsh
 	}
 	if string(snapshot) != rawContent {
 		t.Fatalf("stored snapshot=%q, want %q", snapshot, rawContent)
+	}
+}
+
+func TestSmartHostsBuilderTriggerCoalescesConcurrentRefreshNotifications(t *testing.T) {
+	builder := &smartHostsBuilder{trigger: make(chan struct{}, 1)}
+	builder.mu.Lock()
+	builder.enabled = true
+	builder.mu.Unlock()
+
+	const notifications = 128
+	var workers sync.WaitGroup
+	workers.Add(notifications)
+	for i := 0; i < notifications; i++ {
+		go func() {
+			defer workers.Done()
+			builder.triggerNow()
+		}()
+	}
+	workers.Wait()
+	if got := len(builder.trigger); got != 1 {
+		t.Fatalf("coalesced refresh notifications=%d, want exactly 1", got)
+	}
+
+	<-builder.trigger
+	builder.mu.Lock()
+	builder.enabled = false
+	builder.mu.Unlock()
+	builder.triggerNow()
+	if got := len(builder.trigger); got != 0 {
+		t.Fatalf("disabled Builder accepted %d refresh notifications", got)
 	}
 }

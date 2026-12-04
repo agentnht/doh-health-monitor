@@ -92,6 +92,7 @@ type smartHostsBuilder struct {
 	client  *http.Client
 
 	mu      sync.Mutex
+	runMu   sync.Mutex
 	mode    string
 	enabled bool
 	ctx     context.Context
@@ -391,6 +392,11 @@ func (b *smartHostsBuilder) saveState(state smartHostsBuilderState) error {
 }
 
 func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
+	if b == nil {
+		return
+	}
+	b.runMu.Lock()
+	defer b.runMu.Unlock()
 	if b.runtime == nil || b.manager == nil {
 		return
 	}
