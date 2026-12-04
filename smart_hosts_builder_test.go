@@ -599,15 +599,52 @@ func TestSmartHostsBuilderRunCycleUsesWarmedDoHEndpointIPsAndSerializesConcurren
 		t.Fatalf("concurrent runCycle calls performed duplicate discovery: calls=%d", gotDiscoveryCalls)
 	}
 	status := manager.status()
-	if status.SourceDomains != 2 || status.CacheDomains != 2 || status.CacheIPv4 != 3 {
-		t.Fatalf("combined server-mapped catalog was not atomically published: %+v", status)
+	if status.SourceDomains != 2 || status.SourceIPv4Candidates != 3 || status.CacheDomains != 0 || status.CacheIPv4 != 0 {
+		t.Fatalf("Builder must publish all verified DoH pairs to source without eagerly filling Runtime cache: %+v", status)
 	}
 	sourceBytes, err := os.ReadFile(filepath.Join(dataDir, smartHostsSourceFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(sourceBytes), "alpha.example 8.8.8.8") || !strings.Contains(string(sourceBytes), "8.8.8.8 alpha.example") {
-		t.Fatalf("source file did not use server-IP-first format: %s", sourceBytes)
+	for _, expected := range []string{
+		"8.8.8.8 alpha.example",
+		"8.8.4.4 alpha.example",
+		"8.8.8.8 beta.example",
+	} {
+		if !strings.Contains(string(sourceBytes), expected) {
+			t.Errorf("source file missing verified pair %q: %s", expected, sourceBytes)
+		}
+	}
+	if strings.Contains(string(sourceBytes), "alpha.example 8.8.8.8") {
+		t.Fatalf("source file must use DoH endpoint IP first: %s", sourceBytes)
+	}
+	cacheBytes, err := os.ReadFile(filepath.Join(dataDir, smartHostsCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(cacheBytes), "# hostname;ipv4[,ipv4...]\\n"; got != want {
+		t.Fatalf("Builder eagerly wrote the Runtime cache: got %q, want empty cache %q", got, want)
+	}
+
+	// A real DNS request goes through handleDNS -> resolveA -> probe and is
+	// the only event that should lazily populate the Runtime cache.
+	runtime.smartHosts = manager
+	runtime.dnsSem = make(chan struct{}, 1)
+	runtime.snapshot.Store(&Snapshot{cfg: Config{SmartHostsEnabled: true}})
+	response := runtime.handleDNS(makeDNSQuery("alpha.example", 1))
+	addresses, err := parseARecords(response)
+	if err != nil || len(addresses) == 0 {
+		t.Fatalf("client DNS request did not receive its verified DoH endpoint IPs: addresses=%v err=%v", addresses, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for manager.status().CacheIPv4 != 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := smartHostsCacheSnapshot(manager, "alpha.example"); !reflect.DeepEqual(got, []string{"8.8.4.4", "8.8.8.8"}) {
+		t.Fatalf("client lookup did not lazily populate alpha's verified candidates: %v", got)
+	}
+	if got := smartHostsCacheSnapshot(manager, "beta.example"); len(got) != 0 {
+		t.Fatalf("unrequested beta domain was eagerly cached: %v", got)
 	}
 	state := builder.loadState()
 	if state.SourceCommits["source-a"] != "commit-a" || state.SourceCommits["source-b"] != "commit-b" {
