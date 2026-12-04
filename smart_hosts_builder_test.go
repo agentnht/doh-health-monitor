@@ -1,7 +1,13 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -190,5 +196,81 @@ func TestSmartHostsBuilderRestoresLastKnownDomainsForUnavailableSource(t *testin
 	}
 	if _, ok := current["new-from-b.example"]["source-b"]; !ok {
 		t.Fatal("new source-b domain was lost while restoring source-a")
+	}
+}
+
+type smartHostsBuilderRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn smartHostsBuilderRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return fn(request)
+}
+
+func TestSmartHostsBuilderRefreshSourceUsesFileCommitSHAAndReusesUnchangedSnapshot(t *testing.T) {
+	dataDir := t.TempDir()
+	var apiCalls, rawCalls int
+	commitSHA := "commit-one"
+	rawContent := "8.8.8.8 example.com\n"
+	client := &http.Client{Transport: smartHostsBuilderRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		response := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader("")),
+			Request:    request,
+		}
+		switch {
+		case strings.Contains(request.URL.Host, "api.github.com"):
+			apiCalls++
+			response.Body = io.NopCloser(strings.NewReader(`[{"sha":"` + commitSHA + `"}]`))
+		case strings.Contains(request.URL.Host, "raw.githubusercontent.com"):
+			rawCalls++
+			response.Body = io.NopCloser(strings.NewReader(rawContent))
+		default:
+			return nil, errors.New("unexpected source request host")
+		}
+		return response, nil
+	})}
+	builder := &smartHostsBuilder{dataDir: dataDir, client: client}
+	spec := smartHostsSourceSpec{ID: "test-source", Repository: "example/catalog", Path: "hosts.txt", Format: "hosts"}
+
+	first, firstSHA, firstFetched, err := builder.refreshSource(context.Background(), spec, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstSHA != commitSHA || !firstFetched || string(first) != rawContent {
+		t.Fatalf("initial source refresh returned sha=%q fetched=%t content=%q", firstSHA, firstFetched, first)
+	}
+	if apiCalls != 1 || rawCalls != 1 {
+		t.Fatalf("initial refresh requests: API=%d raw=%d, want 1 each", apiCalls, rawCalls)
+	}
+
+	second, secondSHA, secondFetched, err := builder.refreshSource(context.Background(), spec, firstSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secondSHA != firstSHA || secondFetched || string(second) != rawContent {
+		t.Fatalf("unchanged refresh returned sha=%q fetched=%t content=%q", secondSHA, secondFetched, second)
+	}
+	if apiCalls != 2 || rawCalls != 1 {
+		t.Fatalf("unchanged SHA should only query the file commit: API=%d raw=%d", apiCalls, rawCalls)
+	}
+
+	commitSHA = "commit-two"
+	rawContent = "1.1.1.1 example.com\n"
+	third, thirdSHA, thirdFetched, err := builder.refreshSource(context.Background(), spec, secondSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if thirdSHA != commitSHA || !thirdFetched || string(third) != rawContent {
+		t.Fatalf("changed refresh returned sha=%q fetched=%t content=%q", thirdSHA, thirdFetched, third)
+	}
+	if apiCalls != 3 || rawCalls != 2 {
+		t.Fatalf("changed SHA should download one new snapshot: API=%d raw=%d", apiCalls, rawCalls)
+	}
+	snapshot, err := os.ReadFile(builder.sourceSnapshotPath(spec.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(snapshot) != rawContent {
+		t.Fatalf("stored snapshot=%q, want %q", snapshot, rawContent)
 	}
 }
