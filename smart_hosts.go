@@ -529,7 +529,6 @@ sendJobs:
 		}
 	}
 
-
 	// A completely unsuccessful sweep can indicate a temporary network outage.
 	// Keep both the previous cache and probe timestamps so it remains usable and
 	// eligible for retry instead of turning one outage into an empty cache.
