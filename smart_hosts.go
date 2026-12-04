@@ -708,10 +708,13 @@ func (m *smartHostsManager) publishSource(ctx context.Context, generation uint64
 		len(parsed.domains), smartHostsCandidateCount(parsed), smartHostsShortHash(parsed.hash))
 }
 
-// publishVerifiedSource atomically installs a Builder-produced source and its
-// independently verified address cache. Unlike publishSource, it does not
-// discard successful pairs: every cached address has passed the pinned
-// HTTPS/SNI probe for its own hostname.
+// publishVerifiedSource atomically installs a Builder-produced source.
+//
+// Builder discovery verifies the DoH endpoint candidates before writing them
+// to smart-hosts-source.txt. That file is the full preverified candidate
+// catalog. Runtime cache is deliberately lazy: a pair is copied to
+// smart-hosts-cache.txt only after a client asks for that domain and the
+// corresponding endpoint is rechecked by the Runtime probe.
 func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed smartHostsSource, raw []byte, verified map[string][]string) error {
 	if m == nil {
 		return errors.New("smart hosts manager is unavailable")
@@ -725,39 +728,44 @@ func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed sm
 	if len(raw) == 0 || len(raw) > smartHostsMaxSourceBytes || len(parsed.domains) == 0 {
 		return errors.New("verified Smart Hosts source is empty or exceeds the configured limit")
 	}
-	if len(verified) > smartHostsMaxCacheDomains {
-		return fmt.Errorf("verified cache exceeds %d domains", smartHostsMaxCacheDomains)
+	if len(verified) == 0 || len(verified) > smartHostsMaxDomains {
+		return errors.New("verified Smart Hosts discovery contains no domains or exceeds the configured limit")
 	}
-	cache := make(map[string][]string, len(verified))
+
+	verifiedPairs := 0
 	for host, addresses := range verified {
 		normalized := normalizeDomain(host)
 		if !validDNSHostname(normalized) || len(addresses) == 0 || len(addresses) > smartHostsMaxIPsPerDomain {
-			return fmt.Errorf("invalid verified cache entry for %q", host)
+			return fmt.Errorf("invalid verified candidate entry for %q", host)
 		}
 		sourceAddresses, exists := parsed.domains[normalized]
 		if !exists {
-			return fmt.Errorf("verified cache hostname %s is absent from source", normalized)
+			return fmt.Errorf("verified candidate hostname %s is absent from source", normalized)
 		}
 		seen := make(map[string]struct{}, len(addresses))
 		for _, rawIP := range addresses {
 			ip := net.ParseIP(rawIP)
 			if ip == nil || ip.To4() == nil || !isPublicSmartHostsIPv4(ip.To4().String()) {
-				return fmt.Errorf("verified cache has invalid public IPv4 for %s", normalized)
+				return fmt.Errorf("verified candidate has invalid public IPv4 for %s", normalized)
 			}
 			address := ip.To4().String()
 			if !smartHostsContains(sourceAddresses, address) {
-				return fmt.Errorf("verified address %s for %s is absent from source", address, normalized)
+				return fmt.Errorf("verified candidate %s for %s is absent from source", address, normalized)
 			}
 			if _, duplicate := seen[address]; duplicate {
-				return fmt.Errorf("verified cache has duplicate address for %s", normalized)
+				return fmt.Errorf("verified candidate has duplicate address for %s", normalized)
 			}
 			seen[address] = struct{}{}
-			cache[normalized] = append(cache[normalized], address)
+			verifiedPairs++
 		}
 	}
-	serializedCache := serializeSmartHostsCache(cache)
+
+	// Builder discovery is not a client lookup. Always publish an empty Runtime
+	// cache alongside the new source, even though the source pairs were verified.
+	emptyCache := map[string][]string{}
+	serializedCache := serializeSmartHostsCache(emptyCache)
 	if len(serializedCache) > smartHostsMaxCacheBytes {
-		return fmt.Errorf("verified cache exceeds %d bytes", smartHostsMaxCacheBytes)
+		return errors.New("empty Smart Hosts cache exceeds the configured size limit")
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -798,7 +806,7 @@ func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed sm
 			_ = os.Remove(cachePath)
 		}
 		m.mu.Unlock()
-		return errors.New("could not persist verified cache; source update rolled back")
+		return errors.New("could not reset Runtime cache; source update rolled back")
 	}
 
 	operations := make([]*smartHostsOperation, 0, len(m.operations))
@@ -807,19 +815,12 @@ func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed sm
 	}
 	m.operations = map[string]*smartHostsOperation{}
 	m.source = parsed
-	m.cache = cache
-	m.probeStates = make(map[smartHostsProbeKey]smartHostsProbeState, smartHostsCacheAddressCount(cache))
-	now := time.Now().UTC()
-	for host, addresses := range cache {
-		for _, ip := range addresses {
-			m.probeStates[smartHostsProbeKey{host: host, ip: ip}] = smartHostsProbeState{
-				lastChecked: now, nextProbeAt: now.Add(smartHostsSuccessRecheckInterval), verified: true,
-			}
-		}
-	}
+	m.cache = emptyCache
+	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
 	m.sourceGeneration++
 	m.negative = map[string]time.Time{}
 	m.etag = ""
+	now := time.Now().UTC()
 	m.lastSuccess, m.lastAttempt = now, now
 	m.lastError = ""
 	m.mu.Unlock()
@@ -827,8 +828,8 @@ func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed sm
 	for _, operation := range operations {
 		operation.cancel()
 	}
-	logLine("INFO", "SMART_HOSTS verified source published domains=%d verified_domains=%d verified_ipv4=%d sha256=%s",
-		len(parsed.domains), len(cache), smartHostsCacheAddressCount(cache), smartHostsShortHash(parsed.hash))
+	logLine("INFO", "SMART_HOSTS verified source published domains=%d verified_pairs=%d runtime_cache=empty sha256=%s",
+		len(parsed.domains), verifiedPairs, smartHostsShortHash(parsed.hash))
 	return nil
 }
 
