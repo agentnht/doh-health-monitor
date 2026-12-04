@@ -48,13 +48,13 @@ const (
 )
 
 type Config struct {
-	LocalHosts             map[string]LocalHost `json:"local_hosts"`
-	SmartDNSEnabled        bool                 `json:"smartdns_enabled,omitempty"`
-	SmartHostsEnabled      bool                 `json:"smart_hosts_enabled"`
-	SmartHostsSourceURL    string               `json:"smart_hosts_source_url,omitempty"`
-	SmartHostsSourceMode   string               `json:"smart_hosts_source_mode,omitempty"`
-	SmartHostsSourcePollIntervalMinutes int     `json:"smart_hosts_source_poll_interval_minutes,omitempty"`
-	IPv6Enabled            bool                 `json:"ipv6_enabled,omitempty"`
+	LocalHosts                          map[string]LocalHost `json:"local_hosts"`
+	SmartDNSEnabled                     bool                 `json:"smartdns_enabled,omitempty"`
+	SmartHostsEnabled                   bool                 `json:"smart_hosts_enabled"`
+	SmartHostsSourceURL                 string               `json:"smart_hosts_source_url,omitempty"`
+	SmartHostsSourceMode                string               `json:"smart_hosts_source_mode,omitempty"`
+	SmartHostsSourcePollIntervalMinutes int                  `json:"smart_hosts_source_poll_interval_minutes,omitempty"`
+	IPv6Enabled                         bool                 `json:"ipv6_enabled,omitempty"`
 	DNSListenUDP           string               `json:"dns_listen_udp"`
 	DNSListenTCP           string               `json:"dns_listen_tcp"`
 	HTTPListen             string               `json:"http_listen"`
@@ -637,12 +637,12 @@ func defaultConfig() Config {
 		DNSQueryTimeoutSeconds: 15, DoHTimeoutSeconds: 10, DNSMaxConcurrent: 256,
 		Health:               HealthConfig{IntervalSeconds: 25 * 60, TimeoutSeconds: 5, FailureThreshold: 1, SuccessThreshold: 1},
 		Cache:                CacheConfig{Enabled: true, MinTTL: 5, MaxTTL: 300, NegativeTTL: 15, StaleTTL: 1800, MaxEntries: 8192, MaxBytes: defaultCacheMaxBytes},
-		SmartDNSEnabled:      false,
-		SmartHostsEnabled:    false,
-		SmartHostsSourceURL:  smartHostsSourceURL,
-		SmartHostsSourceMode: smartHostsSourceModeMultiSource,
+		SmartDNSEnabled:                     false,
+		SmartHostsEnabled:                   false,
+		SmartHostsSourceURL:                 smartHostsSourceURL,
+		SmartHostsSourceMode:                smartHostsSourceModeMultiSource,
 		SmartHostsSourcePollIntervalMinutes: smartHostsBuilderDefaultPollIntervalMinutes,
-		IPv6Enabled:          false,
+		IPv6Enabled:                         false,
 
 		LocalHosts:         map[string]LocalHost{},
 		BootstrapResolvers: []string{"1.1.1.1", "8.8.8.8"},

@@ -22,10 +22,10 @@ import (
 )
 
 const (
-	smartHostsSourceModeMultiSource    = "multi-source"
-	smartHostsSourceModeRussiaFancy    = "russiafancylists"
+	smartHostsSourceModeMultiSource             = "multi-source"
+	smartHostsSourceModeRussiaFancy             = "russiafancylists"
 	smartHostsBuilderDefaultPollIntervalMinutes = 60
-	smartHostsBuilderHTTPTimeout       = 20 * time.Second
+	smartHostsBuilderHTTPTimeout                = 20 * time.Second
 	smartHostsBuilderLookupTimeout     = activeDoHLookupTimeout
 	smartHostsBuilderProbeTimeout      = smartHostsProbeTimeout
 	smartHostsBuilderLookupWorkers     = 24
@@ -78,11 +78,11 @@ type SmartHostsBuilderStatus struct {
 }
 
 type smartHostsBuilderState struct {
-	SourceCommits        map[string]string                    `json:"source_commits"`
+	SourceCommits        map[string]string                       `json:"source_commits"`
 	SourceFiles          map[string]smartHostsBuilderSourceState `json:"source_files,omitempty"`
-	LastBuildFingerprint string                               `json:"last_build_fingerprint,omitempty"`
-	LastBuildAt          time.Time                            `json:"last_build_at,omitempty"`
-	DomainSources        map[string][]string                  `json:"domain_sources,omitempty"`
+	LastBuildFingerprint string                                  `json:"last_build_fingerprint,omitempty"`
+	LastBuildAt          time.Time                               `json:"last_build_at,omitempty"`
+	DomainSources        map[string][]string                     `json:"domain_sources,omitempty"`
 }
 
 type smartHostsBuilder struct {
@@ -246,9 +246,9 @@ func (b *smartHostsBuilder) pollInterval() time.Duration {
 
 func (b *smartHostsBuilder) status() SmartHostsBuilderStatus {
 	status := SmartHostsBuilderStatus{
-		Mode: smartHostsSourceModeMultiSource,
+		Mode:                smartHostsSourceModeMultiSource,
 		PollIntervalMinutes: smartHostsBuilderDefaultPollIntervalMinutes,
-		Sources: []SmartHostsBuilderSourceStatus{},
+		Sources:             []SmartHostsBuilderSourceStatus{},
 	}
 	if b == nil {
 		return status

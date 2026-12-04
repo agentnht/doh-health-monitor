@@ -45,11 +45,11 @@ type webUIEditableConfig struct {
 	BootstrapResolvers     []string        `json:"bootstrap_resolvers"`
 	GeminiAPI              GeminiAPIConfig `json:"gemini_api"`
 	// Pointers: a client that omits these fields must not switch SmartDNS off.
-	SmartDNSEnabled      *bool  `json:"smartdns_enabled,omitempty"`
-	SmartHostsEnabled    *bool  `json:"smart_hosts_enabled,omitempty"`
-	SmartHostsSourceMode string `json:"smart_hosts_source_mode"`
-	SmartHostsSourcePollIntervalMinutes int `json:"smart_hosts_source_poll_interval_minutes"`
-	IPv6Enabled          *bool  `json:"ipv6_enabled,omitempty"`
+	SmartDNSEnabled                     *bool  `json:"smartdns_enabled,omitempty"`
+	SmartHostsEnabled                   *bool  `json:"smart_hosts_enabled,omitempty"`
+	SmartHostsSourceMode                string `json:"smart_hosts_source_mode"`
+	SmartHostsSourcePollIntervalMinutes int    `json:"smart_hosts_source_poll_interval_minutes"`
+	IPv6Enabled                         *bool  `json:"ipv6_enabled,omitempty"`
 }
 
 type webUISourceRow struct {
@@ -421,7 +421,7 @@ func editableWebUIConfig(config Config) webUIEditableConfig {
 		Health: config.Health, Cache: config.Cache,
 		BootstrapResolvers:   append([]string(nil), config.BootstrapResolvers...),
 		GeminiAPI:            config.GeminiAPI,
-		SmartHostsSourceMode: config.SmartHostsSourceMode,
+		SmartHostsSourceMode:                config.SmartHostsSourceMode,
 		SmartHostsSourcePollIntervalMinutes: config.SmartHostsSourcePollIntervalMinutes,
 	}
 }
