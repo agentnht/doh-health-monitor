@@ -103,7 +103,7 @@ func (r *Runtime) activeDoHDNSResponseUncoalescedWithOptions(query []byte, snaps
 	staleKey := fmt.Sprintf("mode1-stale:%d:%s", snapshot.activeDoHGeneration, activeDoHCacheKey(query, snapshot))
 	selection, ok := r.activeDoHSelector.Current(time.Now())
 	if !ok || selection.Candidate.ConfigGeneration != current.activeDoHGeneration {
-		if snapshot.cfg.Cache.Enabled {
+		if snapshot.cfg.Cache.Enabled && !bypassCache {
 			if stale, found := r.cacheGetStale(staleKey, packetID(query), snapshot.cfg.Cache.StaleTTL); found {
 				r.cacheHits.Add(1)
 				r.markStaleRecheck(staleKey, time.Now())
