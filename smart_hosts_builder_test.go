@@ -619,6 +619,55 @@ func TestSmartHostsBuilderMigratesLegacyEagerCacheOnceAndKeepsSource(t *testing.
 	}
 }
 
+func TestSmartHostsBuilderSnapshotMatchesHarmlessRuntimeReload(t *testing.T) {
+	start := &Snapshot{
+		cfg: Config{
+			SmartHostsEnabled:    true,
+			SmartHostsSourceMode: smartHostsSourceModeMultiSource,
+			DoHTimeoutSeconds:    5,
+		},
+		activeDoHGeneration: 7,
+	}
+	// A config reload creates a new Snapshot object and loadedAt timestamp,
+	// but must not discard the build when its relevant inputs are unchanged.
+	reloaded := &Snapshot{
+		cfg: Config{
+			SmartHostsEnabled:    true,
+			SmartHostsSourceMode: smartHostsSourceModeMultiSource,
+			DoHTimeoutSeconds:    5,
+		},
+		activeDoHGeneration: 7,
+		loadedAt:             time.Now().UTC(),
+	}
+	if !smartHostsBuilderSnapshotMatches(start, reloaded, smartHostsSourceModeMultiSource) {
+		t.Fatal("harmless runtime snapshot replacement must not invalidate the Builder result")
+	}
+
+	changedGeneration := *reloaded
+	changedGeneration.activeDoHGeneration++
+	if smartHostsBuilderSnapshotMatches(start, &changedGeneration, smartHostsSourceModeMultiSource) {
+		t.Fatal("changed ActiveDoH configuration must invalidate the Builder result")
+	}
+
+	changedTimeout := *reloaded
+	changedTimeout.cfg.DoHTimeoutSeconds++
+	if smartHostsBuilderSnapshotMatches(start, &changedTimeout, smartHostsSourceModeMultiSource) {
+		t.Fatal("changed DoH timeout must invalidate the Builder result")
+	}
+
+	disabled := *reloaded
+	disabled.cfg.SmartHostsEnabled = false
+	if smartHostsBuilderSnapshotMatches(start, &disabled, smartHostsSourceModeMultiSource) {
+		t.Fatal("disabled Smart Hosts must invalidate the Builder result")
+	}
+
+	changedMode := *reloaded
+	changedMode.cfg.SmartHostsSourceMode = smartHostsSourceModeRussiaFancy
+	if smartHostsBuilderSnapshotMatches(start, &changedMode, smartHostsSourceModeMultiSource) {
+		t.Fatal("changed source mode must invalidate the Builder result")
+	}
+}
+
 func TestSmartHostsBuilderRunCycleUsesWarmedDoHEndpointIPsAndSerializesConcurrentCycles(t *testing.T) {
 	const mode = smartHostsSourceModeMultiSource
 	dataDir := t.TempDir()
