@@ -311,6 +311,30 @@ func TestSmartHostsBuilderTriggerCoalescesConcurrentRefreshNotifications(t *test
 	}
 }
 
+func TestSmartHostsBuilderActiveDoHTriggerOnlyRetriesInitialBuild(t *testing.T) {
+	builder := &smartHostsBuilder{
+		dataDir: t.TempDir(),
+		trigger: make(chan struct{}, 1),
+	}
+	builder.mu.Lock()
+	builder.enabled = true
+	builder.mu.Unlock()
+
+	builder.triggerNow()
+	if got := len(builder.trigger); got != 1 {
+		t.Fatalf("initial ActiveDoH readiness trigger count=%d, want 1", got)
+	}
+	<-builder.trigger
+
+	if err := builder.saveState(smartHostsBuilderState{LastBuildAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	builder.triggerNow()
+	if got := len(builder.trigger); got != 0 {
+		t.Fatalf("ActiveDoH trigger bypassed configured source polling after initial build: %d queued", got)
+	}
+}
+
 func TestSmartHostsBuilderVerifiesEachDomainIPPairIndependently(t *testing.T) {
 	var mu sync.Mutex
 	seen := make(map[string]bool)
