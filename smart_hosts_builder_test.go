@@ -417,4 +417,202 @@ func TestSmartHostsBuilderDiscoversCandidatesThroughMultipleDoHResolvers(t *test
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("DoH-discovered candidates=%v, want %v", got, want)
 	}
+
+	// Feed all addresses discovered through the two independent DoH resolvers
+	// into the pair verifier. One pair deliberately fails: it must not poison
+	// the other address returned for the same hostname.
+	var probeMu sync.Mutex
+	probed := make(map[string]int)
+	builder.manager = &smartHostsManager{
+		probeSem: make(chan struct{}, 2),
+		probe: func(_ context.Context, ip, host string) error {
+			probeMu.Lock()
+			probed[host+"|"+ip]++
+			probeMu.Unlock()
+			if ip == "1.1.1.1" {
+				return errors.New("pair-specific TLS verification failure")
+			}
+			return nil
+		},
+	}
+	verified, checked, err := builder.verifyCandidates(context.Background(), candidates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked != 2 || !reflect.DeepEqual(verified["example.com"], []string{"8.8.8.8"}) {
+		t.Fatalf("DoH discovery + independent verification: checked=%d verified=%v", checked, verified)
+	}
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	if len(probed) != 2 || probed["example.com|8.8.8.8"] != 1 || probed["example.com|1.1.1.1"] != 1 {
+		t.Fatalf("candidate pairs were not independently probed: %v", probed)
+	}
+}
+
+func TestSmartHostsBuilderRunCycleCombinesChangedSourcesAndSerializesConcurrentCycles(t *testing.T) {
+	const mode = smartHostsSourceModeMultiSource
+	dataDir := t.TempDir()
+	specs := []smartHostsSourceSpec{
+		{ID: "source-a", Repository: "example/catalog-a", Path: "hosts-a.txt", Format: "hosts"},
+		{ID: "source-b", Repository: "example/catalog-b", Path: "hosts-b.txt", Format: "hosts"},
+	}
+	sourceContent := map[string]string{
+		"hosts-a.txt": "8.8.8.8 alpha.example\n",
+		"hosts-b.txt": "1.1.1.1 beta.example\n",
+	}
+	commitForPath := map[string]string{
+		"hosts-a.txt": "commit-a",
+		"hosts-b.txt": "commit-b",
+	}
+	client := &http.Client{Transport: smartHostsBuilderRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		var body string
+		switch request.URL.Host {
+		case "api.github.com":
+			path := request.URL.Query().Get("path")
+			commit := commitForPath[path]
+			if commit == "" {
+				return nil, errors.New("unexpected GitHub source path " + path)
+			}
+			body = "[{\"sha\":\"" + commit + "\"}]"
+		case "raw.githubusercontent.com":
+			for path, content := range sourceContent {
+				if strings.HasSuffix(request.URL.Path, "/"+path) {
+					body = content
+					break
+				}
+			}
+			if body == "" {
+				return nil, errors.New("unexpected raw source path " + request.URL.Path)
+			}
+		default:
+			return nil, errors.New("unexpected source request host " + request.URL.Host)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    request,
+		}, nil
+	})}
+
+	initialSource, err := parseSmartHostsSource([]byte("8.8.8.8 initial.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, initialSource, func(context.Context, string, string) error {
+		return nil
+	})
+	manager.dataDir = dataDir
+
+	runtime := &Runtime{}
+	runtime.snapshot.Store(&Snapshot{cfg: Config{
+		SmartHostsEnabled:    true,
+		SmartHostsSourceMode: mode,
+	}})
+	verifyStarted := make(chan struct{})
+	releaseVerify := make(chan struct{})
+	var verifyOnce sync.Once
+	var callsMu sync.Mutex
+	var discoveryCalls, verificationCalls int
+	builder := &smartHostsBuilder{
+		dataDir:             dataDir,
+		runtime:             runtime,
+		manager:             manager,
+		client:              client,
+		sourceSpecsOverride: specs,
+		warmedResolversFunc: func(snapshot *Snapshot) ([]*UpstreamRuntime, error) {
+			if snapshot != runtime.currentSnapshot() {
+				return nil, errors.New("unexpected Runtime snapshot")
+			}
+			return []*UpstreamRuntime{{cfg: Upstream{ID: "warmed-test-resolver"}}}, nil
+		},
+		discoverCandidatesFunc: func(_ context.Context, domains []string, resolvers []*UpstreamRuntime) (map[string][]string, error) {
+			callsMu.Lock()
+			discoveryCalls++
+			callsMu.Unlock()
+			if !reflect.DeepEqual(domains, []string{"alpha.example", "beta.example"}) {
+				return nil, errors.New("unexpected combined domain catalog")
+			}
+			if len(resolvers) != 1 || resolvers[0].cfg.ID != "warmed-test-resolver" {
+				return nil, errors.New("Builder did not use the warmed resolver fixture")
+			}
+			return map[string][]string{
+				"alpha.example": {"8.8.8.8", "8.8.4.4"},
+				"beta.example":  {"1.1.1.1"},
+			}, nil
+		},
+		verifyCandidatesFunc: func(ctx context.Context, candidates map[string][]string) (map[string][]string, int, error) {
+			callsMu.Lock()
+			verificationCalls++
+			callsMu.Unlock()
+			verifyOnce.Do(func() { close(verifyStarted) })
+			select {
+			case <-releaseVerify:
+			case <-ctx.Done():
+				return nil, 0, ctx.Err()
+			}
+			if len(candidates["alpha.example"]) != 2 || len(candidates["beta.example"]) != 1 {
+				return nil, 0, errors.New("expected all candidates from both changed sources")
+			}
+			return map[string][]string{
+				"alpha.example": {"8.8.8.8", "8.8.4.4"},
+				"beta.example":  {"1.1.1.1"},
+			}, 3, nil
+		},
+	}
+
+	firstDone := make(chan struct{})
+	go func() {
+		builder.runCycle(context.Background(), mode)
+		close(firstDone)
+	}()
+	select {
+	case <-verifyStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first Builder cycle did not reach pair verification")
+	}
+
+	secondStarted := make(chan struct{})
+	secondDone := make(chan struct{})
+	go func() {
+		close(secondStarted)
+		builder.runCycle(context.Background(), mode)
+		close(secondDone)
+	}()
+	<-secondStarted
+	time.Sleep(20 * time.Millisecond)
+	close(releaseVerify)
+
+	for name, done := range map[string]chan struct{}{"first": firstDone, "second": secondDone} {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s Builder cycle did not complete", name)
+		}
+	}
+
+	callsMu.Lock()
+	gotDiscoveryCalls, gotVerificationCalls := discoveryCalls, verificationCalls
+	callsMu.Unlock()
+	if gotDiscoveryCalls != 1 || gotVerificationCalls != 1 {
+		t.Fatalf("concurrent runCycle calls performed duplicate builds: discovery=%d verification=%d",
+			gotDiscoveryCalls, gotVerificationCalls)
+	}
+	status := manager.status()
+	if status.SourceDomains != 2 || status.CacheDomains != 2 || status.CacheIPv4 != 3 {
+		t.Fatalf("combined verified catalog was not atomically published: %+v", status)
+	}
+	state := builder.loadState()
+	if state.SourceCommits["source-a"] != "commit-a" || state.SourceCommits["source-b"] != "commit-b" {
+		t.Fatalf("the two changed source commits were not checkpointed together: %+v", state.SourceCommits)
+	}
+	if !reflect.DeepEqual(state.DomainSources["alpha.example"], []string{"source-a"}) ||
+		!reflect.DeepEqual(state.DomainSources["beta.example"], []string{"source-b"}) {
+		t.Fatalf("combined source provenance was not retained: %+v", state.DomainSources)
+	}
+	for _, spec := range specs {
+		if _, err := os.Stat(builder.sourceSnapshotPath(spec.ID)); err != nil {
+			t.Errorf("snapshot for %s was not stored: %v", spec.ID, err)
+		}
+	}
 }
