@@ -951,16 +951,6 @@ type smartHostsBuilderLookupJob struct {
 	upstream *UpstreamRuntime
 }
 
-type smartHostsBuilderPair struct {
-	domain string
-	ip     string
-}
-
-type smartHostsBuilderVerifiedPair struct {
-	ip      string
-	latency time.Duration
-}
-
 func (b *smartHostsBuilder) discoverCandidates(ctx context.Context, domains []string, resolvers []*UpstreamRuntime) (map[string][]string, int, error) {
 	jobs := make(chan smartHostsBuilderLookupJob)
 	var wg sync.WaitGroup
@@ -1093,7 +1083,7 @@ func lookupSmartHostsDomainViaDoH(ctx context.Context, runtime *Runtime, upstrea
 // successful DNS connection actually used the stored server IP.
 func (r *Runtime) probeSmartHostsDoH(ctx context.Context, serverIP, domain string) error {
 	if r == nil {
-		return errors.New("Runtime is unavailable")
+		return errors.New("runtime is unavailable")
 	}
 	snapshot := r.currentSnapshot()
 	if snapshot == nil || !snapshot.cfg.SmartHostsEnabled {
