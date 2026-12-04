@@ -276,6 +276,9 @@ sendJobs:
 		return false
 	}
 	r.smartDNSCycle.store(results, selected.Candidate.ServerID, selected.Generation)
+	if r.smartHostsBuilder != nil {
+		r.smartHostsBuilder.triggerNow()
+	}
 	if s.cfg.SmartDNSEnabled {
 		r.setSmartDNSActiveDoHEndpointAddress(s, selected.Candidate, selected.Generation)
 	} else {
