@@ -53,6 +53,7 @@ type Config struct {
 	SmartHostsEnabled      bool                 `json:"smart_hosts_enabled"`
 	SmartHostsSourceURL    string               `json:"smart_hosts_source_url,omitempty"`
 	SmartHostsSourceMode   string               `json:"smart_hosts_source_mode,omitempty"`
+	SmartHostsSourcePollIntervalMinutes int     `json:"smart_hosts_source_poll_interval_minutes,omitempty"`
 	IPv6Enabled            bool                 `json:"ipv6_enabled,omitempty"`
 	DNSListenUDP           string               `json:"dns_listen_udp"`
 	DNSListenTCP           string               `json:"dns_listen_tcp"`
@@ -244,6 +245,7 @@ type Status struct {
 	ActiveDoH         *ActiveDoHStatus              `json:"active_doh,omitempty"`
 	SmartDNS          SmartDNSStatus                `json:"smartdns"`
 	SmartHosts        SmartHostsStatus              `json:"smart_hosts"`
+	SmartHostsBuilder SmartHostsBuilderStatus       `json:"smart_hosts_builder"`
 	GeminiAPI         string                        `json:"gemini_api"`
 	Queries           uint64                        `json:"queries"`
 	CacheHits         uint64                        `json:"cache_hits"`
@@ -611,6 +613,9 @@ func normalizeConfigDefaults(config Config) Config {
 		config.SmartHostsSourceURL = smartHostsSourceURL
 	}
 	config.SmartHostsSourceMode = normalizeSmartHostsSourceMode(config.SmartHostsSourceMode)
+	if config.SmartHostsSourcePollIntervalMinutes == 0 {
+		config.SmartHostsSourcePollIntervalMinutes = smartHostsBuilderDefaultPollIntervalMinutes
+	}
 	return config
 }
 
@@ -636,6 +641,7 @@ func defaultConfig() Config {
 		SmartHostsEnabled:    false,
 		SmartHostsSourceURL:  smartHostsSourceURL,
 		SmartHostsSourceMode: smartHostsSourceModeMultiSource,
+		SmartHostsSourcePollIntervalMinutes: smartHostsBuilderDefaultPollIntervalMinutes,
 		IPv6Enabled:          false,
 
 		LocalHosts:         map[string]LocalHost{},
@@ -695,6 +701,9 @@ func validateConfig(c Config) error {
 	}
 	if !validSmartHostsSourceMode(c.SmartHostsSourceMode) {
 		return fmt.Errorf("smart_hosts_source_mode must be %q or %q", smartHostsSourceModeMultiSource, smartHostsSourceModeRussiaFancy)
+	}
+	if c.SmartHostsSourcePollIntervalMinutes < 30 || c.SmartHostsSourcePollIntervalMinutes > 60 {
+		return errors.New("smart_hosts_source_poll_interval_minutes must be 30..60")
 	}
 	if len(c.Upstreams) == 0 {
 		return errors.New("at least one upstream is required")
@@ -2803,7 +2812,7 @@ func (r *Runtime) handleStatus(w http.ResponseWriter, req *http.Request) {
 		Groups: map[string]GroupStatus{}, DoHBootstrap: map[string]DoHBootstrapStatus{},
 		ActiveDoH:  r.activeDoHStatus(),
 		SmartDNS:   r.smartDNSStatus(s),
-		SmartHosts: r.smartHosts.status(),
+		SmartHosts: r.smartHosts.status(), SmartHostsBuilder: r.smartHostsBuilder.status(),
 		Queries:    r.queries.Load(), CacheHits: r.cacheHits.Load(),
 
 		DNSCoalesced: r.resilience.dnsCoalesced.Load(), StaleCacheHits: r.resilience.staleCacheHits.Load(),

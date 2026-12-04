@@ -48,6 +48,7 @@ type webUIEditableConfig struct {
 	SmartDNSEnabled      *bool  `json:"smartdns_enabled,omitempty"`
 	SmartHostsEnabled    *bool  `json:"smart_hosts_enabled,omitempty"`
 	SmartHostsSourceMode string `json:"smart_hosts_source_mode"`
+	SmartHostsSourcePollIntervalMinutes int `json:"smart_hosts_source_poll_interval_minutes"`
 	IPv6Enabled          *bool  `json:"ipv6_enabled,omitempty"`
 }
 
@@ -421,6 +422,7 @@ func editableWebUIConfig(config Config) webUIEditableConfig {
 		BootstrapResolvers:   append([]string(nil), config.BootstrapResolvers...),
 		GeminiAPI:            config.GeminiAPI,
 		SmartHostsSourceMode: config.SmartHostsSourceMode,
+		SmartHostsSourcePollIntervalMinutes: config.SmartHostsSourcePollIntervalMinutes,
 	}
 }
 
@@ -464,6 +466,7 @@ func saveWebUIConfig(dataDir string, view webUIEditableConfig) (bool, error) {
 		config.IPv6Enabled = *view.IPv6Enabled
 	}
 	config.SmartHostsSourceMode = normalizeSmartHostsSourceMode(view.SmartHostsSourceMode)
+	config.SmartHostsSourcePollIntervalMinutes = view.SmartHostsSourcePollIntervalMinutes
 	config.ReloadSecs = view.ReloadSecs
 	config.DNSQueryTimeoutSeconds = view.DNSQueryTimeoutSeconds
 	config.DoHTimeoutSeconds = view.DoHTimeoutSeconds

@@ -175,7 +175,7 @@
     addMetric("TTL ответа", number(smart.answer_ttl_seconds) + " с");
   }
 
-  function renderSmartHosts(smart) {
+  function renderSmartHosts(smart, builder) {
     const root = $("smart-hosts");
     root.replaceChildren();
     const addMetric = (label, value) => appendMetric(root, label, value);
@@ -188,6 +188,16 @@
     addMetric("Успешные / неуспешные пробы", number(smart.probe_successes) + " / " + number(smart.probe_failures));
     addMetric("Последнее обновление", when(smart.last_success));
     if (smart.last_error) addMetric("Последняя ошибка", smart.last_error);
+    if (builder) {
+      addMetric("Проверка списков", "каждые " + number(builder.poll_interval_minutes) + " мин.");
+      addMetric("Последняя полная сборка", when(builder.last_build_at));
+      for (const source of (builder.sources || [])) {
+        const sha = source.last_commit_sha ? source.last_commit_sha.slice(0, 12) : "ещё не получен";
+        const fetched = source.last_successful_fetch ? when(source.last_successful_fetch) : "нет успешной загрузки";
+        addMetric("Источник " + source.source_id, sha + " · " + fetched);
+        if (source.last_error) addMetric("Ошибка " + source.source_id, source.last_error);
+      }
+    }
   }
 
   async function loadStatus() {
@@ -219,7 +229,7 @@
       text("updated", when(status.updated_at));
       renderActiveDoH(status.active_doh);
       renderSmartDNS(status.smartdns);
-      renderSmartHosts(status.smart_hosts);
+      renderSmartHosts(status.smart_hosts, status.smart_hosts_builder);
       renderGroups(status.groups);
       $("error").textContent = "";
     } catch (error) {
@@ -299,6 +309,14 @@
     });
     sourceModeLabel.append(sourceModeSelect);
     smartHostsSettings.append(sourceModeLabel);
+    addConfigField(smartHostsSettings, "Проверять файлы источников каждые (мин., 30–60)", "smart_hosts_source_poll_interval_minutes", config.smart_hosts_source_poll_interval_minutes || 60, "number");
+    const sourcePollInput = smartHostsSettings.querySelector('input[data-path="smart_hosts_source_poll_interval_minutes"]');
+    const syncSmartHostsControls = () => {
+      sourceModeSelect.disabled = !smartHostsToggle.checked;
+      sourcePollInput.disabled = !smartHostsToggle.checked;
+    };
+    smartHostsToggle.addEventListener("change", syncSmartHostsControls);
+    syncSmartHostsControls();
 
     const general = $("config-general");
     addConfigField(general, "DNS UDP listener", "dns_listen_udp", config.dns_listen_udp);

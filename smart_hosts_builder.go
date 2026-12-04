@@ -24,7 +24,7 @@ import (
 const (
 	smartHostsSourceModeMultiSource    = "multi-source"
 	smartHostsSourceModeRussiaFancy    = "russiafancylists"
-	smartHostsBuilderPollInterval      = time.Hour
+	smartHostsBuilderDefaultPollIntervalMinutes = 60
 	smartHostsBuilderHTTPTimeout       = 20 * time.Second
 	smartHostsBuilderLookupTimeout     = activeDoHLookupTimeout
 	smartHostsBuilderProbeTimeout      = smartHostsProbeTimeout
@@ -47,11 +47,42 @@ type smartHostsSourceSpec struct {
 	Format     string
 }
 
+type smartHostsBuilderSourceState struct {
+	SourceID            string    `json:"source_id"`
+	Repository          string    `json:"repository"`
+	FilePath            string    `json:"file_path"`
+	LastCommitSHA       string    `json:"last_commit_sha,omitempty"`
+	ContentHash         string    `json:"content_hash,omitempty"`
+	LastSuccessfulFetch time.Time `json:"last_successful_fetch,omitempty"`
+	LastCheckedAt       time.Time `json:"last_checked_at,omitempty"`
+	LastError           string    `json:"last_error,omitempty"`
+}
+
+type SmartHostsBuilderSourceStatus struct {
+	SourceID            string    `json:"source_id"`
+	Repository          string    `json:"repository"`
+	FilePath            string    `json:"file_path"`
+	LastCommitSHA       string    `json:"last_commit_sha,omitempty"`
+	ContentHash         string    `json:"content_hash,omitempty"`
+	LastSuccessfulFetch time.Time `json:"last_successful_fetch,omitempty"`
+	LastCheckedAt       time.Time `json:"last_checked_at,omitempty"`
+	LastError           string    `json:"last_error,omitempty"`
+}
+
+type SmartHostsBuilderStatus struct {
+	Enabled             bool                            `json:"enabled"`
+	Mode                string                          `json:"mode"`
+	PollIntervalMinutes int                             `json:"poll_interval_minutes"`
+	LastBuildAt         time.Time                       `json:"last_build_at,omitempty"`
+	Sources             []SmartHostsBuilderSourceStatus `json:"sources"`
+}
+
 type smartHostsBuilderState struct {
-	SourceCommits        map[string]string   `json:"source_commits"`
-	LastBuildFingerprint string              `json:"last_build_fingerprint,omitempty"`
-	LastBuildAt          time.Time           `json:"last_build_at,omitempty"`
-	DomainSources        map[string][]string `json:"domain_sources,omitempty"`
+	SourceCommits        map[string]string                    `json:"source_commits"`
+	SourceFiles          map[string]smartHostsBuilderSourceState `json:"source_files,omitempty"`
+	LastBuildFingerprint string                               `json:"last_build_fingerprint,omitempty"`
+	LastBuildAt          time.Time                            `json:"last_build_at,omitempty"`
+	DomainSources        map[string][]string                  `json:"domain_sources,omitempty"`
 }
 
 type smartHostsBuilder struct {
@@ -201,14 +232,66 @@ func (r *Runtime) syncSmartHostsLifecycle(enabled bool) {
 	}
 }
 
+func (b *smartHostsBuilder) pollInterval() time.Duration {
+	minutes := smartHostsBuilderDefaultPollIntervalMinutes
+	if b != nil && b.runtime != nil {
+		if snapshot := b.runtime.currentSnapshot(); snapshot != nil {
+			if configured := snapshot.cfg.SmartHostsSourcePollIntervalMinutes; configured >= 30 && configured <= 60 {
+				minutes = configured
+			}
+		}
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
+func (b *smartHostsBuilder) status() SmartHostsBuilderStatus {
+	status := SmartHostsBuilderStatus{
+		Mode: smartHostsSourceModeMultiSource,
+		PollIntervalMinutes: smartHostsBuilderDefaultPollIntervalMinutes,
+		Sources: []SmartHostsBuilderSourceStatus{},
+	}
+	if b == nil {
+		return status
+	}
+	b.mu.Lock()
+	status.Enabled = b.enabled
+	status.Mode = normalizeSmartHostsSourceMode(b.mode)
+	b.mu.Unlock()
+	if b.runtime != nil {
+		if snapshot := b.runtime.currentSnapshot(); snapshot != nil {
+			if configured := snapshot.cfg.SmartHostsSourcePollIntervalMinutes; configured >= 30 && configured <= 60 {
+				status.PollIntervalMinutes = configured
+			}
+		}
+	}
+	state := b.loadState()
+	status.LastBuildAt = state.LastBuildAt
+	for _, spec := range smartHostsBuilderSources(status.Mode) {
+		source := state.SourceFiles[spec.ID]
+		if source.SourceID == "" {
+			source.SourceID, source.Repository, source.FilePath = spec.ID, spec.Repository, spec.Path
+		}
+		if source.LastCommitSHA == "" {
+			source.LastCommitSHA = state.SourceCommits[spec.ID]
+		}
+		status.Sources = append(status.Sources, SmartHostsBuilderSourceStatus{
+			SourceID: source.SourceID, Repository: source.Repository, FilePath: source.FilePath,
+			LastCommitSHA: source.LastCommitSHA, ContentHash: source.ContentHash,
+			LastSuccessfulFetch: source.LastSuccessfulFetch, LastCheckedAt: source.LastCheckedAt,
+			LastError: source.LastError,
+		})
+	}
+	return status
+}
+
 func (b *smartHostsBuilder) loop(ctx context.Context, mode string) {
-	logLine("INFO", "SMART_HOSTS_BUILDER started mode=%s poll_interval=%s", mode, smartHostsBuilderPollInterval)
+	logLine("INFO", "SMART_HOSTS_BUILDER started mode=%s poll_interval=%s", mode, b.pollInterval())
 	for {
 		cycleCtx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 		b.runCycle(cycleCtx, mode)
 		cancel()
 
-		timer := time.NewTimer(smartHostsBuilderPollInterval)
+		timer := time.NewTimer(b.pollInterval())
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -271,7 +354,7 @@ func (b *smartHostsBuilder) sourceSnapshotPath(id string) string {
 }
 
 func (b *smartHostsBuilder) loadState() smartHostsBuilderState {
-	state := smartHostsBuilderState{SourceCommits: map[string]string{}, DomainSources: map[string][]string{}}
+	state := smartHostsBuilderState{SourceCommits: map[string]string{}, SourceFiles: map[string]smartHostsBuilderSourceState{}, DomainSources: map[string][]string{}}
 	data, err := readRegularPluginFileNoFollow(b.statePath(), smartHostsBuilderMaxStateBytes)
 	if err != nil {
 		return state
@@ -286,12 +369,18 @@ func (b *smartHostsBuilder) loadState() smartHostsBuilderState {
 	if state.DomainSources == nil {
 		state.DomainSources = map[string][]string{}
 	}
+	if state.SourceFiles == nil {
+		state.SourceFiles = map[string]smartHostsBuilderSourceState{}
+	}
 	return state
 }
 
 func (b *smartHostsBuilder) saveState(state smartHostsBuilderState) error {
 	if state.SourceCommits == nil {
 		state.SourceCommits = map[string]string{}
+	}
+	if state.SourceFiles == nil {
+		state.SourceFiles = map[string]smartHostsBuilderSourceState{}
 	}
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
@@ -333,24 +422,38 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		if ctx.Err() != nil {
 			return
 		}
-		raw, commit, err := b.refreshSource(ctx, spec, state.SourceCommits[spec.ID])
+		previous := state.SourceFiles[spec.ID]
+		previous.SourceID, previous.Repository, previous.FilePath = spec.ID, spec.Repository, spec.Path
+		if previous.LastCommitSHA == "" {
+			previous.LastCommitSHA = state.SourceCommits[spec.ID]
+		}
+		checkedAt := time.Now().UTC()
+		raw, commit, fetched, err := b.refreshSource(ctx, spec, previous.LastCommitSHA)
+		previous.LastCheckedAt = checkedAt
 		if err != nil {
-			logLine("WARN", "SMART_HOSTS_BUILDER source skipped id=%s error=%s", spec.ID, smartHostsSafeRefreshError(err))
+			previous.LastError = smartHostsSafeRefreshError(err)
+			state.SourceFiles[spec.ID] = previous
+			logLine("WARN", "SMART_HOSTS_BUILDER source skipped id=%s error=%s", spec.ID, previous.LastError)
 			if cached, readErr := readRegularPluginFileNoFollow(b.sourceSnapshotPath(spec.ID), smartHostsBuilderMaxSourceFileSize); readErr == nil {
-				rawByID[spec.ID] = cached
+				if _, parseErr := parseSmartHostsImportedDomains(cached, spec.Format); parseErr == nil {
+					rawByID[spec.ID] = cached
+				} else {
+					previous.LastError = "source snapshot validation failed"
+					state.SourceFiles[spec.ID] = previous
+				}
 			}
 			continue
 		}
-		rawByID[spec.ID] = raw
+		previous.LastCommitSHA = commit
+		digest := sha256.Sum256(raw)
+		previous.ContentHash = hex.EncodeToString(digest[:])
+		if fetched {
+			previous.LastSuccessfulFetch = checkedAt
+		}
+		previous.LastError = ""
+		state.SourceFiles[spec.ID] = previous
 		state.SourceCommits[spec.ID] = commit
-	}
-	if len(rawByID) == 0 {
-		logLine("WARN", "SMART_HOSTS_BUILDER no source files are currently available; previous database retained")
-		return
-	}
-	if err := b.saveState(state); err != nil {
-		logLine("WARN", "SMART_HOSTS_BUILDER checkpoint update failed: %s", smartHostsSafeRefreshError(err))
-		return
+		rawByID[spec.ID] = raw
 	}
 
 	domainSources := make(map[string]map[string]struct{})
@@ -361,6 +464,9 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		}
 		domains, err := parseSmartHostsImportedDomains(raw, spec.Format)
 		if err != nil {
+			entry := state.SourceFiles[spec.ID]
+			entry.LastError = "source format validation failed"
+			state.SourceFiles[spec.ID] = entry
 			logLine("WARN", "SMART_HOSTS_BUILDER cached source parse failed id=%s", spec.ID)
 			continue
 		}
@@ -370,6 +476,14 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 			}
 			domainSources[domain][spec.ID] = struct{}{}
 		}
+	}
+	if err := b.saveState(state); err != nil {
+		logLine("WARN", "SMART_HOSTS_BUILDER source checkpoint update failed: %s", smartHostsSafeRefreshError(err))
+		return
+	}
+	if len(rawByID) == 0 {
+		logLine("WARN", "SMART_HOSTS_BUILDER no source files are currently available; previous database retained")
+		return
 	}
 	if len(domainSources) == 0 {
 		logLine("WARN", "SMART_HOSTS_BUILDER source catalog contains no valid domains; previous database retained")
@@ -447,69 +561,69 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		len(domains), len(verified), smartHostsCacheAddressCount(verified), checkedPairs, len(resolvers), mode)
 }
 
-func (b *smartHostsBuilder) refreshSource(ctx context.Context, spec smartHostsSourceSpec, previousCommit string) ([]byte, string, error) {
+func (b *smartHostsBuilder) refreshSource(ctx context.Context, spec smartHostsSourceSpec, previousCommit string) ([]byte, string, bool, error) {
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/commits?path=%s&per_page=1", spec.Repository, url.QueryEscape(spec.Path))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("User-Agent", activeDoHUserAgent)
 	response, err := b.client.Do(request)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	commitBody, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	_ = response.Body.Close()
 	if readErr != nil {
-		return nil, "", readErr
+		return nil, "", false, readErr
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("GitHub commit lookup returned HTTP %d", response.StatusCode)
+		return nil, "", false, fmt.Errorf("GitHub commit lookup returned HTTP %d", response.StatusCode)
 	}
 	var commits []struct {
 		SHA string `json:"sha"`
 	}
 	if err := json.Unmarshal(commitBody, &commits); err != nil || len(commits) == 0 || strings.TrimSpace(commits[0].SHA) == "" {
-		return nil, "", errors.New("GitHub commit lookup returned no usable commit")
+		return nil, "", false, errors.New("GitHub commit lookup returned no usable commit")
 	}
 	commit := commits[0].SHA
 	snapshotPath := b.sourceSnapshotPath(spec.ID)
 	cached, cacheErr := readRegularPluginFileNoFollow(snapshotPath, smartHostsBuilderMaxSourceFileSize)
 	if commit == previousCommit && cacheErr == nil {
 		if _, parseErr := parseSmartHostsImportedDomains(cached, spec.Format); parseErr == nil {
-			return cached, commit, nil
+			return cached, commit, false, nil
 		}
 	}
 
 	rawURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s", spec.Repository, commit, spec.Path)
 	rawRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	rawRequest.Header.Set("User-Agent", activeDoHUserAgent)
 	rawResponse, err := b.client.Do(rawRequest)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	data, readErr := io.ReadAll(io.LimitReader(rawResponse.Body, smartHostsBuilderMaxSourceFileSize+1))
 	_ = rawResponse.Body.Close()
 	if readErr != nil {
-		return nil, "", readErr
+		return nil, "", false, readErr
 	}
 	if rawResponse.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("GitHub source download returned HTTP %d", rawResponse.StatusCode)
+		return nil, "", false, fmt.Errorf("GitHub source download returned HTTP %d", rawResponse.StatusCode)
 	}
 	if len(data) == 0 || len(data) > smartHostsBuilderMaxSourceFileSize {
-		return nil, "", fmt.Errorf("source size must be between 1 and %d bytes", smartHostsBuilderMaxSourceFileSize)
+		return nil, "", false, fmt.Errorf("source size must be between 1 and %d bytes", smartHostsBuilderMaxSourceFileSize)
 	}
 	if _, err := parseSmartHostsImportedDomains(data, spec.Format); err != nil {
-		return nil, "", fmt.Errorf("source format validation failed")
+		return nil, "", false, fmt.Errorf("source format validation failed")
 	}
 	if err := writeAtomicFile(snapshotPath, data, 0600); err != nil {
-		return nil, "", fmt.Errorf("persist source snapshot: %w", err)
+		return nil, "", false, fmt.Errorf("persist source snapshot: %w", err)
 	}
-	return data, commit, nil
+	return data, commit, true, nil
 }
 
 func smartHostsBuilderFingerprint(specs []smartHostsSourceSpec, commits map[string]string) string {

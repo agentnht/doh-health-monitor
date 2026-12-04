@@ -136,6 +136,10 @@ func TestWebUIConfigPersistsAndValidatesSmartHostsSourceMode(t *testing.T) {
 	if view.SmartHostsSourceMode != smartHostsSourceModeMultiSource {
 		t.Fatalf("default source mode=%q, want %q", view.SmartHostsSourceMode, smartHostsSourceModeMultiSource)
 	}
+	if view.SmartHostsSourcePollIntervalMinutes != 60 {
+		t.Fatalf("default source poll interval=%d, want 60", view.SmartHostsSourcePollIntervalMinutes)
+	}
+	view.SmartHostsSourcePollIntervalMinutes = 45
 	view.SmartHostsSourceMode = smartHostsSourceModeRussiaFancy
 	enabled := true
 	view.SmartHostsEnabled = &enabled
@@ -151,8 +155,9 @@ func TestWebUIConfigPersistsAndValidatesSmartHostsSourceMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config.SmartHostsSourceMode != smartHostsSourceModeRussiaFancy || !config.SmartHostsEnabled {
-		t.Fatalf("saved source settings mismatch: mode=%q enabled=%t", config.SmartHostsSourceMode, config.SmartHostsEnabled)
+	if config.SmartHostsSourceMode != smartHostsSourceModeRussiaFancy || !config.SmartHostsEnabled ||
+		config.SmartHostsSourcePollIntervalMinutes != 45 {
+		t.Fatalf("saved source settings mismatch: mode=%q enabled=%t interval=%d", config.SmartHostsSourceMode, config.SmartHostsEnabled, config.SmartHostsSourcePollIntervalMinutes)
 	}
 
 	view.SmartHostsSourceMode = "unknown"
@@ -163,6 +168,16 @@ func TestWebUIConfigPersistsAndValidatesSmartHostsSourceMode(t *testing.T) {
 	badSave := newAuthenticatedWebUIRequest(t, handler, http.MethodPost, "/api/v1/config", body)
 	if badSave.Code != http.StatusBadRequest {
 		t.Fatalf("unknown source mode status=%d body=%s", badSave.Code, badSave.Body.String())
+	}
+	view.SmartHostsSourceMode = smartHostsSourceModeMultiSource
+	view.SmartHostsSourcePollIntervalMinutes = 61
+	badIntervalBody, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badInterval := newAuthenticatedWebUIRequest(t, handler, http.MethodPost, "/api/v1/config", badIntervalBody)
+	if badInterval.Code != http.StatusBadRequest {
+		t.Fatalf("invalid source poll interval status=%d body=%s", badInterval.Code, badInterval.Body.String())
 	}
 }
 

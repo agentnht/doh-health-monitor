@@ -389,6 +389,8 @@ func TestWebUIAppScriptMakesManagementPagesMutuallyExclusive(t *testing.T) {
 		`renderActiveDoH(status.active_doh)`,
 		`active.generation`,
 		`sourceModeSelect.dataset.path = "smart_hosts_source_mode"`,
+		`smart_hosts_source_poll_interval_minutes`,
+		`status.smart_hosts_builder`,
 		`sourceModeSelect.disabled = !smartHostsToggle.checked`,
 		`["multi-source", "Несколько внешних каталогов"]`,
 		`["russiafancylists", "RussiaFancyLists (альтернатива)"]`,

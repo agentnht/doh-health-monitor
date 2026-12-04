@@ -3,6 +3,7 @@ package main
 import (
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestNormalizeSmartHostsSourceMode(t *testing.T) {
@@ -82,5 +83,80 @@ func TestSmartHostsBuilderFingerprintTracksSourceCommits(t *testing.T) {
 	same := map[string]string{"astracat-base-hosts": "def", "dartraiden-hosts": "abc"}
 	if smartHostsBuilderFingerprint(specs, first) != smartHostsBuilderFingerprint(specs, same) {
 		t.Fatal("the same source commits must produce a stable fingerprint")
+	}
+}
+
+func TestSmartHostsBuilderSourceStatePersistsPerFile(t *testing.T) {
+	builder := &smartHostsBuilder{dataDir: t.TempDir()}
+	checkedAt := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+	fetchedAt := checkedAt.Add(-time.Hour)
+	state := smartHostsBuilderState{
+		SourceCommits: map[string]string{"dartraiden-hosts": "legacy-sha"},
+		SourceFiles: map[string]smartHostsBuilderSourceState{
+			"dartraiden-hosts": {
+				SourceID: "dartraiden-hosts", Repository: "dartraiden/no-russia-hosts",
+				FilePath: "hosts.txt", LastCommitSHA: "current-sha", ContentHash: "content-hash",
+				LastSuccessfulFetch: fetchedAt, LastCheckedAt: checkedAt,
+			},
+			"astracat-base-hosts": {
+				SourceID: "astracat-base-hosts", Repository: "ASTRACAT2022/host-DNS",
+				FilePath: "base_hosts.txt", LastError: "source request timed out", LastCheckedAt: checkedAt,
+			},
+		},
+		DomainSources: map[string][]string{"example.com": {"dartraiden-hosts", "astracat-base-hosts"}},
+	}
+	if err := builder.saveState(state); err != nil {
+		t.Fatal(err)
+	}
+	got := builder.loadState()
+	if got.SourceFiles["dartraiden-hosts"].LastCommitSHA != "current-sha" ||
+		got.SourceFiles["dartraiden-hosts"].ContentHash != "content-hash" ||
+		!got.SourceFiles["dartraiden-hosts"].LastSuccessfulFetch.Equal(fetchedAt) {
+		t.Fatalf("successful source metadata did not survive persistence: %+v", got.SourceFiles["dartraiden-hosts"])
+	}
+	if got.SourceFiles["astracat-base-hosts"].LastError != "source request timed out" {
+		t.Fatalf("per-source error state did not survive persistence: %+v", got.SourceFiles["astracat-base-hosts"])
+	}
+	if got.SourceCommits["dartraiden-hosts"] != "legacy-sha" {
+		t.Fatal("legacy source_commits map must remain readable for migration compatibility")
+	}
+}
+
+func TestSmartHostsBuilderSourceStatusIncludesLegacyCommitAndRepositoryPath(t *testing.T) {
+	builder := &smartHostsBuilder{dataDir: t.TempDir(), mode: smartHostsSourceModeRussiaFancy}
+	if err := builder.saveState(smartHostsBuilderState{
+		SourceCommits: map[string]string{"russiafancylists-smart-hosts": "legacy-commit"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status := builder.status()
+	if len(status.Sources) != 1 {
+		t.Fatalf("source status count=%d, want 1", len(status.Sources))
+	}
+	source := status.Sources[0]
+	if source.SourceID != "russiafancylists-smart-hosts" ||
+		source.Repository != "Noktomezo/RussiaFancyLists" ||
+		source.FilePath != "lists/hosts/smart.hosts" ||
+		source.LastCommitSHA != "legacy-commit" {
+		t.Fatalf("unexpected source status: %+v", source)
+	}
+}
+
+func TestSmartHostsBuilderPollIntervalConfigValidation(t *testing.T) {
+	config := defaultConfig()
+	if config.SmartHostsSourcePollIntervalMinutes != 60 {
+		t.Fatalf("default source poll interval=%d, want 60", config.SmartHostsSourcePollIntervalMinutes)
+	}
+	for _, minutes := range []int{30, 45, 60} {
+		config.SmartHostsSourcePollIntervalMinutes = minutes
+		if err := validateConfig(config); err != nil {
+			t.Errorf("valid interval %d rejected: %v", minutes, err)
+		}
+	}
+	for _, minutes := range []int{29, 61} {
+		config.SmartHostsSourcePollIntervalMinutes = minutes
+		if err := validateConfig(config); err == nil {
+			t.Errorf("invalid interval %d accepted", minutes)
+		}
 	}
 }
