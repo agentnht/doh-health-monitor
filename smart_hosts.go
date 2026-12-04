@@ -77,7 +77,6 @@ type smartHostsManager struct {
 	mu               sync.RWMutex
 	dataDir          string
 	sourceURL        string
-	externalRefresh  bool
 	enabled          bool
 	generation       uint64
 	sourceGeneration uint64
@@ -172,17 +171,16 @@ func newSmartHostsManager(dataDir string, sourceURLs ...string) *smartHostsManag
 		sourceURL = strings.TrimSpace(sourceURLs[0])
 	}
 	return &smartHostsManager{
-		dataDir:         dataDir,
-		sourceURL:       sourceURL,
-		externalRefresh: true,
-		source:          smartHostsSource{domains: map[string][]string{}},
-		cache:           map[string][]string{},
-		probeStates:     map[smartHostsProbeKey]smartHostsProbeState{},
-		operations:      map[string]*smartHostsOperation{},
-		negative:        map[string]time.Time{},
-		probeSem:        make(chan struct{}, smartHostsMaxProbeWorkers),
-		fetchClient:     &http.Client{Timeout: smartHostsFetchTimeout},
-		probe:           probeSmartHostsHTTPS,
+		dataDir:     dataDir,
+		sourceURL:   sourceURL,
+		source:      smartHostsSource{domains: map[string][]string{}},
+		cache:       map[string][]string{},
+		probeStates: map[smartHostsProbeKey]smartHostsProbeState{},
+		operations:  map[string]*smartHostsOperation{},
+		negative:    map[string]time.Time{},
+		probeSem:    make(chan struct{}, smartHostsMaxProbeWorkers),
+		fetchClient: &http.Client{Timeout: smartHostsFetchTimeout},
+		probe:       probeSmartHostsHTTPS,
 	}
 }
 
@@ -289,38 +287,11 @@ func (m *smartHostsManager) start() {
 	m.etag = ""
 	m.enabled = true
 	generation := m.generation
-	refreshExternal := m.externalRefresh
 	m.mu.Unlock()
 
 	logLine("INFO", "SMART_HOSTS enabled source_domains=%d source_ipv4=%d cached_domains=%d cached_ipv4=%d sha256=%s",
 		len(source.domains), smartHostsCandidateCount(source), len(cache), smartHostsCacheAddressCount(cache), smartHostsShortHash(source.hash))
-	if refreshExternal {
-		go m.refreshLoop(ctx, generation)
-	}
-}
-
-// setExternalRefresh selects whether the legacy URL poller or an external
-// Builder owns source refreshes. The setting is normally configured before
-// start; changing it while enabled restarts the manager without deleting state.
-func (m *smartHostsManager) setExternalRefresh(enabled bool) {
-	if m == nil {
-		return
-	}
-	m.mu.RLock()
-	current, wasEnabled := m.externalRefresh, m.enabled
-	m.mu.RUnlock()
-	if current == enabled {
-		return
-	}
-	if wasEnabled {
-		m.stop()
-	}
-	m.mu.Lock()
-	m.externalRefresh = enabled
-	m.mu.Unlock()
-	if wasEnabled {
-		m.start()
-	}
+	go m.refreshLoop(ctx, generation)
 }
 
 func (m *smartHostsManager) stop() {
@@ -522,130 +493,6 @@ func (m *smartHostsManager) publishSource(ctx context.Context, generation uint64
 	}
 	logLine("INFO", "SMART_HOSTS source updated domains=%d ipv4_candidates=%d sha256=%s; verified cache cleared",
 		len(parsed.domains), smartHostsCandidateCount(parsed), smartHostsShortHash(parsed.hash))
-}
-
-// publishVerifiedSource atomically installs a Builder-produced source and its
-// independently verified address cache. Unlike publishSource, it does not
-// discard successful pairs: every cached address has passed the pinned
-// HTTPS/SNI probe for its own hostname.
-func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed smartHostsSource, raw []byte, verified map[string][]string) error {
-	if m == nil {
-		return errors.New("smart hosts manager is unavailable")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if len(raw) == 0 || len(raw) > smartHostsMaxSourceBytes || len(parsed.domains) == 0 {
-		return errors.New("verified Smart Hosts source is empty or exceeds the configured limit")
-	}
-	if len(verified) > smartHostsMaxCacheDomains {
-		return fmt.Errorf("verified cache exceeds %d domains", smartHostsMaxCacheDomains)
-	}
-	cache := make(map[string][]string, len(verified))
-	for host, addresses := range verified {
-		normalized := normalizeDomain(host)
-		if !validDNSHostname(normalized) || len(addresses) == 0 || len(addresses) > smartHostsMaxIPsPerDomain {
-			return fmt.Errorf("invalid verified cache entry for %q", host)
-		}
-		sourceAddresses, exists := parsed.domains[normalized]
-		if !exists {
-			return fmt.Errorf("verified cache hostname %s is absent from source", normalized)
-		}
-		seen := make(map[string]struct{}, len(addresses))
-		for _, rawIP := range addresses {
-			ip := net.ParseIP(rawIP)
-			if ip == nil || ip.To4() == nil || !isPublicSmartHostsIPv4(ip.To4().String()) {
-				return fmt.Errorf("verified cache has invalid public IPv4 for %s", normalized)
-			}
-			address := ip.To4().String()
-			if !smartHostsContains(sourceAddresses, address) {
-				return fmt.Errorf("verified address %s for %s is absent from source", address, normalized)
-			}
-			if _, duplicate := seen[address]; duplicate {
-				return fmt.Errorf("verified cache has duplicate address for %s", normalized)
-			}
-			seen[address] = struct{}{}
-			cache[normalized] = append(cache[normalized], address)
-		}
-	}
-	serializedCache := serializeSmartHostsCache(cache)
-	if len(serializedCache) > smartHostsMaxCacheBytes {
-		return fmt.Errorf("verified cache exceeds %d bytes", smartHostsMaxCacheBytes)
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-
-	m.mu.Lock()
-	if !m.enabled {
-		m.mu.Unlock()
-		return errors.New("smart hosts is disabled")
-	}
-	sourcePath := filepath.Join(m.dataDir, smartHostsSourceFile)
-	cachePath := filepath.Join(m.dataDir, smartHostsCacheFile)
-	previousSource, sourceErr := readRegularPluginFileNoFollow(sourcePath, smartHostsMaxSourceBytes)
-	sourceExists := sourceErr == nil
-	if sourceErr != nil && !errors.Is(sourceErr, os.ErrNotExist) {
-		m.mu.Unlock()
-		return errors.New("previous Smart Hosts source snapshot is unavailable")
-	}
-	previousCache, cacheErr := readRegularPluginFileNoFollow(cachePath, smartHostsMaxCacheBytes)
-	cacheExists := cacheErr == nil
-	if cacheErr != nil && !errors.Is(cacheErr, os.ErrNotExist) {
-		m.mu.Unlock()
-		return errors.New("previous Smart Hosts cache snapshot is unavailable")
-	}
-	if err := writeAtomicFile(sourcePath, raw, 0600); err != nil {
-		m.mu.Unlock()
-		return errors.New("could not persist generated Smart Hosts source")
-	}
-	if err := writeAtomicFile(cachePath, serializedCache, 0600); err != nil {
-		if sourceExists {
-			_ = writeAtomicFile(sourcePath, previousSource, 0600)
-		} else {
-			_ = os.Remove(sourcePath)
-		}
-		if cacheExists {
-			_ = writeAtomicFile(cachePath, previousCache, 0600)
-		} else {
-			_ = os.Remove(cachePath)
-		}
-		m.mu.Unlock()
-		return errors.New("could not persist verified cache; source update rolled back")
-	}
-
-	operations := make([]*smartHostsOperation, 0, len(m.operations))
-	for _, operation := range m.operations {
-		operations = append(operations, operation)
-	}
-	m.operations = map[string]*smartHostsOperation{}
-	m.source = parsed
-	m.cache = cache
-	m.probeStates = make(map[smartHostsProbeKey]smartHostsProbeState, smartHostsCacheAddressCount(cache))
-	now := time.Now().UTC()
-	for host, addresses := range cache {
-		for _, ip := range addresses {
-			m.probeStates[smartHostsProbeKey{host: host, ip: ip}] = smartHostsProbeState{
-				lastChecked: now, nextProbeAt: now.Add(smartHostsSuccessRecheckInterval), verified: true,
-			}
-		}
-	}
-	m.sourceGeneration++
-	m.negative = map[string]time.Time{}
-	m.etag = ""
-	m.lastSuccess, m.lastAttempt = now, now
-	m.lastError = ""
-	m.mu.Unlock()
-
-	for _, operation := range operations {
-		operation.cancel()
-	}
-	logLine("INFO", "SMART_HOSTS verified source published domains=%d verified_domains=%d verified_ipv4=%d sha256=%s",
-		len(parsed.domains), len(cache), smartHostsCacheAddressCount(cache), smartHostsShortHash(parsed.hash))
-	return nil
 }
 
 func (m *smartHostsManager) resolveA(rawHost string) ([]string, smartHostsLease, bool) {
