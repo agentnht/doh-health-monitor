@@ -52,6 +52,7 @@ type Config struct {
 	SmartDNSEnabled        bool                 `json:"smartdns_enabled,omitempty"`
 	SmartHostsEnabled      bool                 `json:"smart_hosts_enabled"`
 	SmartHostsSourceURL    string               `json:"smart_hosts_source_url,omitempty"`
+	SmartHostsSourceMode   string               `json:"smart_hosts_source_mode,omitempty"`
 	IPv6Enabled            bool                 `json:"ipv6_enabled,omitempty"`
 	DNSListenUDP           string               `json:"dns_listen_udp"`
 	DNSListenTCP           string               `json:"dns_listen_tcp"`
@@ -320,6 +321,7 @@ type Runtime struct {
 	activeDoHForwarder     func(context.Context, activedoh.Candidate, []byte, time.Duration, *activeDoHForwardMetrics) ([]byte, error)
 	smartDNSActive         smartDNSActiveState
 	smartHosts             *smartHostsManager
+	smartHostsBuilder      *smartHostsBuilder
 	smartDNSCycle          smartDNSCycleMemory
 	activeDoHIPVerifier    func(context.Context, Check, string, string) (time.Duration, error)
 	statusToken            string
@@ -454,10 +456,12 @@ func main() {
 	if fi, e := os.Stat(configPath); e == nil {
 		snap.configMod = fi.ModTime()
 	}
+	smartHosts := newSmartHostsManager(dataDir, cfg.SmartHostsSourceURL)
+	smartHosts.setExternalRefresh(false)
 	rt := &Runtime{
 		dataDir: dataDir, configPath: configPath, dohPath: dohPath, checksPath: checksPath,
 		sourceHashes:       sources.Checksums,
-		smartHosts:         newSmartHostsManager(dataDir, cfg.SmartHostsSourceURL),
+		smartHosts:         smartHosts,
 		healthCheckTrigger: make(chan struct{}, 1),
 		activeDoHTrigger:   make(chan struct{}, 1),
 		activeDoHSelector:  activedoh.NewSelector(activedoh.DefaultPolicy()),
@@ -467,6 +471,7 @@ func main() {
 		dnsSem: make(chan struct{}, cfg.DNSMaxConcurrent),
 	}
 	rt.snapshot.Store(snap)
+	rt.smartHostsBuilder = newSmartHostsBuilder(dataDir, rt, rt.smartHosts, cfg.SmartHostsSourceMode)
 	rt.initHealth(snap)
 	startupConfigUnlock()
 	logLine("INFO", "CONFIG loaded path=%s doh_list=%s checks_list=%s groups=%d upstreams=%d checks=%d dns_udp=%s dns_tcp=%s gemini_api=%t", configPath, dohPath, checksPath, len(cfg.Groups), len(cfg.Upstreams), len(sources.Checks), cfg.DNSListenUDP, cfg.DNSListenTCP, cfg.GeminiAPI.Enabled)
@@ -517,7 +522,7 @@ func main() {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	rt.smartHosts.setEnabled(cfg.SmartHostsEnabled)
+	rt.syncSmartHostsLifecycle(cfg.SmartHostsEnabled)
 	var wg sync.WaitGroup
 	wg.Add(6)
 	go func() { defer wg.Done(); rt.serveUDP(ctx, udpConn) }()
@@ -541,7 +546,7 @@ func main() {
 
 	sig := <-sigc
 	logLine("INFO", "STOP signal=%s received", sig)
-	rt.smartHosts.setEnabled(false)
+	rt.syncSmartHostsLifecycle(false)
 	cancel()
 	_ = udpConn.Close()
 	_ = tcpLn.Close()
@@ -605,6 +610,7 @@ func normalizeConfigDefaults(config Config) Config {
 	if config.SmartHostsSourceURL == "" {
 		config.SmartHostsSourceURL = smartHostsSourceURL
 	}
+	config.SmartHostsSourceMode = normalizeSmartHostsSourceMode(config.SmartHostsSourceMode)
 	return config
 }
 
@@ -628,7 +634,8 @@ func defaultConfig() Config {
 		Cache:               CacheConfig{Enabled: true, MinTTL: 5, MaxTTL: 300, NegativeTTL: 15, StaleTTL: 1800, MaxEntries: 8192, MaxBytes: defaultCacheMaxBytes},
 		SmartDNSEnabled:     false,
 		SmartHostsEnabled:   false,
-		SmartHostsSourceURL: smartHostsSourceURL,
+		SmartHostsSourceURL:  smartHostsSourceURL,
+		SmartHostsSourceMode: smartHostsSourceModeMultiSource,
 		IPv6Enabled:         false,
 
 		LocalHosts:         map[string]LocalHost{},
@@ -685,6 +692,9 @@ func validateConfig(c Config) error {
 		if err := validateSmartHostsSourceURL(c.SmartHostsSourceURL); err != nil {
 			return err
 		}
+	}
+	if !validSmartHostsSourceMode(c.SmartHostsSourceMode) {
+		return fmt.Errorf("smart_hosts_source_mode must be %q or %q", smartHostsSourceModeMultiSource, smartHostsSourceModeRussiaFancy)
 	}
 	if len(c.Upstreams) == 0 {
 		return errors.New("at least one upstream is required")
@@ -2589,9 +2599,6 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 		if fi, err := os.Stat(r.configPath); err == nil {
 			ns.configMod = fi.ModTime()
 		}
-		if old.cfg.SmartHostsEnabled && !ns.cfg.SmartHostsEnabled && r.smartHosts != nil {
-			r.smartHosts.setEnabled(false)
-		}
 		r.snapshot.Store(ns)
 		if !old.cfg.SmartDNSEnabled && ns.cfg.SmartDNSEnabled {
 			go r.primeSmartDNSFromLastCycle(ns)
@@ -2613,14 +2620,7 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 			r.setError("")
 		}
 		unlockConfigWrite()
-		if old.cfg.SmartHostsSourceURL != ns.cfg.SmartHostsSourceURL && r.smartHosts != nil {
-			if err := r.smartHosts.setSourceURL(ns.cfg.SmartHostsSourceURL); err != nil {
-				logLine("ERROR", "SMART_HOSTS source URL update failed: %s", smartHostsSafeRefreshError(err))
-			}
-		}
-		if !old.cfg.SmartHostsEnabled && ns.cfg.SmartHostsEnabled && r.smartHosts != nil {
-			r.smartHosts.setEnabled(true)
-		}
+		r.syncSmartHostsLifecycle(ns.cfg.SmartHostsEnabled)
 		// Run health checks immediately against the newly applied source files.
 		select {
 		case r.healthCheckTrigger <- struct{}{}:
