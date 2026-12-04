@@ -174,7 +174,7 @@ func newSmartHostsManager(dataDir string, sourceURLs ...string) *smartHostsManag
 	return &smartHostsManager{
 		dataDir:          dataDir,
 		sourceURL:        sourceURL,
-		externalRefresh: true,
+		externalRefresh:  true,
 		source:          smartHostsSource{domains: map[string][]string{}},
 		cache:           map[string][]string{},
 		probeStates:     map[smartHostsProbeKey]smartHostsProbeState{},
