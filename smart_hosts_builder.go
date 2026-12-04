@@ -473,12 +473,18 @@ func smartHostsBuilderSnapshotMatches(start, current *Snapshot, mode string) boo
 	if start == nil || current == nil {
 		return false
 	}
-	if !start.cfg.SmartHostsEnabled || !current.cfg.SmartHostsEnabled {
+	if !start.cfg.SmartHostsEnabled || !current.cfg.SmartHostsEnabled ||
+		start.cfg.SmartDNSEnabled != current.cfg.SmartDNSEnabled {
 		return false
 	}
 	normalizedMode := normalizeSmartHostsSourceMode(mode)
 	if normalizeSmartHostsSourceMode(start.cfg.SmartHostsSourceMode) != normalizedMode ||
 		normalizeSmartHostsSourceMode(current.cfg.SmartHostsSourceMode) != normalizedMode {
+		return false
+	}
+	startGroups, startErr := json.Marshal(start.cfg.Groups)
+	currentGroups, currentErr := json.Marshal(current.cfg.Groups)
+	if startErr != nil || currentErr != nil || !bytes.Equal(startGroups, currentGroups) {
 		return false
 	}
 	return start.activeDoHGeneration == current.activeDoHGeneration &&
