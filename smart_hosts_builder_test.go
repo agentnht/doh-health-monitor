@@ -394,8 +394,8 @@ func TestSmartHostsBuilderStoresDoHEndpointIPNotDomainARecord(t *testing.T) {
 		serverIP string
 		answerIP string
 	}{
-		{id: "resolver-a", serverIP: "8.8.8.8", answerIP: "203.0.113.44"},
-		{id: "resolver-b", serverIP: "1.1.1.1", answerIP: "192.0.2.55"},
+		{id: "resolver-a", serverIP: "8.8.8.8", answerIP: "93.184.216.34"},
+		{id: "resolver-b", serverIP: "1.1.1.1", answerIP: "142.250.72.14"},
 	}
 	resolvers := make([]*UpstreamRuntime, 0, len(resolverFixtures))
 	for _, fixture := range resolverFixtures {
@@ -408,7 +408,18 @@ func TestSmartHostsBuilderStoresDoHEndpointIPNotDomainARecord(t *testing.T) {
 		})
 	}
 
-	builder := &smartHostsBuilder{runtime: &Runtime{}}
+	var accessMu sync.Mutex
+	accessed := make(map[string]bool)
+	runtime := &Runtime{smartHostsHTTPSProbe: func(_ context.Context, targetIP, domain string) error {
+		if domain != "2407.pl" {
+			return errors.New("HTTPS access check used the wrong target domain")
+		}
+		accessMu.Lock()
+		accessed[targetIP] = true
+		accessMu.Unlock()
+		return nil
+	}}
+	builder := &smartHostsBuilder{runtime: runtime}
 	verified, checked, err := builder.discoverCandidates(context.Background(), []string{"2407.pl"}, resolvers)
 	if err != nil {
 		t.Fatal(err)
@@ -424,9 +435,14 @@ func TestSmartHostsBuilderStoresDoHEndpointIPNotDomainARecord(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Smart Hosts addresses=%v, want DoH endpoint IPs %v", got, want)
 	}
-	if got["203.0.113.44"] || got["192.0.2.55"] {
+	if got["93.184.216.34"] || got["142.250.72.14"] {
 		t.Fatalf("target domain A records leaked into Smart Hosts: %v", verified)
 	}
+	accessMu.Lock()
+	if !reflect.DeepEqual(accessed, map[string]bool{"93.184.216.34": true, "142.250.72.14": true}) {
+		t.Fatalf("PR #44 target HTTPS access checks=%v, want both DNS A targets", accessed)
+	}
+	accessMu.Unlock()
 	source := string(serializeSmartHostsBuilderSource(verified))
 	for _, expected := range []string{"8.8.8.8 2407.pl", "1.1.1.1 2407.pl"} {
 		if !strings.Contains(source, expected) {
