@@ -34,7 +34,7 @@ import (
 
 const (
 	pluginID             = "doh-health-monitor"
-	pluginVersion        = "3.1.1"
+	pluginVersion        = "3.1.2"
 	statusAPITokenFile   = "status-api.token"
 	maxDNSMessage        = 65535
 	maxHTTPBody          = 2 << 20
@@ -2164,7 +2164,7 @@ func (r *Runtime) httpProbe(ctx context.Context, u *UpstreamRuntime, ch Check) (
 	if e != nil {
 		return 0, e
 	}
-	req.Header.Set("User-Agent", "LucX-DoH-HealthMonitor/3.1.1")
+	req.Header.Set("User-Agent", "LucX-DoH-HealthMonitor/3.1.2")
 	resp, e := client.Do(req)
 	if e != nil {
 		return 0, e
