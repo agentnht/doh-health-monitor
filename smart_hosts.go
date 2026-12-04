@@ -732,6 +732,44 @@ func (m *smartHostsManager) publishSource(ctx context.Context, generation uint64
 		len(parsed.domains), smartHostsCandidateCount(parsed), smartHostsShortHash(parsed.hash))
 }
 
+// clearLegacyBuilderCache removes the eager full-catalog cache written by
+// the pre-lazy Builder. The verified source database is retained; requested
+// domains refill Runtime cache only through subsequent client lookups.
+func (m *smartHostsManager) clearLegacyBuilderCache() error {
+	if m == nil {
+		return errors.New("smart hosts manager is unavailable")
+	}
+	emptyCache := map[string][]string{}
+	serialized := serializeSmartHostsCache(emptyCache)
+
+	m.mu.Lock()
+	if !m.enabled {
+		m.mu.Unlock()
+		return errors.New("smart hosts is disabled")
+	}
+	cachePath := filepath.Join(m.dataDir, smartHostsCacheFile)
+	if err := writeAtomicFile(cachePath, serialized, 0600); err != nil {
+		m.mu.Unlock()
+		return errors.New("could not clear legacy eager Runtime cache")
+	}
+	operations := make([]*smartHostsOperation, 0, len(m.operations))
+	for _, operation := range m.operations {
+		operations = append(operations, operation)
+	}
+	m.operations = map[string]*smartHostsOperation{}
+	m.cache = emptyCache
+	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
+	m.sourceGeneration++
+	m.negative = map[string]time.Time{}
+	m.mu.Unlock()
+
+	for _, operation := range operations {
+		operation.cancel()
+	}
+	logLine("INFO", "SMART_HOSTS legacy Builder cache cleared; verified source retained and Runtime cache will refill on client requests")
+	return nil
+}
+
 // publishVerifiedSource atomically installs a Builder-produced source.
 //
 // Builder discovery verifies the DoH endpoint candidates before writing them
