@@ -32,6 +32,8 @@ const (
 	smartHostsBuilderVerifyWorkers     = smartHostsMaxProbeWorkers
 	smartHostsBuilderMaxResolvers      = 8
 	smartHostsBuilderMaxCandidates     = 16
+	smartHostsBuilderMaxDomains        = 20000
+	smartHostsBuilderMaxPairs          = 500000
 	smartHostsBuilderStateFile         = "smart-hosts-builder-state.json"
 	smartHostsBuilderSourcesDir        = "smart-hosts-builder-sources"
 	smartHostsBuilderMaxStateBytes     = 2 << 20
@@ -63,6 +65,8 @@ type smartHostsBuilder struct {
 	enabled bool
 	ctx     context.Context
 	cancel  context.CancelFunc
+	done    chan struct{}
+	trigger chan struct{}
 }
 
 func normalizeSmartHostsSourceMode(mode string) string {
@@ -92,6 +96,7 @@ func newSmartHostsBuilder(dataDir string, runtime *Runtime, manager *smartHostsM
 		manager: manager,
 		client:  &http.Client{Timeout: smartHostsBuilderHTTPTimeout},
 		mode:    normalizeSmartHostsSourceMode(mode),
+		trigger: make(chan struct{}, 1),
 	}
 }
 
@@ -106,14 +111,18 @@ func (b *smartHostsBuilder) setMode(mode string) {
 		return
 	}
 	wasEnabled := b.enabled
-	cancel := b.cancel
+	cancel, done := b.cancel, b.done
 	b.enabled = false
 	b.cancel = nil
 	b.ctx = nil
+	b.done = nil
 	b.mode = mode
 	b.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if done != nil {
+		<-done
 	}
 	if wasEnabled {
 		b.setEnabled(true)
@@ -131,12 +140,16 @@ func (b *smartHostsBuilder) setEnabled(enabled bool) {
 			return
 		}
 		b.enabled = false
-		cancel := b.cancel
+		cancel, done := b.cancel, b.done
 		b.cancel = nil
 		b.ctx = nil
+		b.done = nil
 		b.mu.Unlock()
 		if cancel != nil {
 			cancel()
+		}
+		if done != nil {
+			<-done
 		}
 		return
 	}
@@ -147,10 +160,14 @@ func (b *smartHostsBuilder) setEnabled(enabled bool) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	b.ctx, b.cancel, b.enabled = ctx, cancel, true
+	done := make(chan struct{})
+	b.ctx, b.cancel, b.enabled, b.done = ctx, cancel, true, done
 	mode := b.mode
 	b.mu.Unlock()
-	go b.loop(ctx, mode)
+	go func() {
+		defer close(done)
+		b.loop(ctx, mode)
+	}()
 }
 
 
@@ -198,8 +215,28 @@ func (b *smartHostsBuilder) loop(ctx context.Context, mode string) {
 			timer.Stop()
 			logLine("INFO", "SMART_HOSTS_BUILDER stopped mode=%s", mode)
 			return
+		case <-b.trigger:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 		case <-timer.C:
 		}
+	}
+}
+
+
+// triggerNow schedules a Builder cycle after ActiveDoH has completed a
+// fresh health-selection cycle. Multiple notifications are coalesced.
+func (b *smartHostsBuilder) triggerNow() {
+	if b == nil {
+		return
+	}
+	select {
+	case b.trigger <- struct{}{}:
+	default:
 	}
 }
 
@@ -334,8 +371,8 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		logLine("WARN", "SMART_HOSTS_BUILDER source catalog contains no valid domains; previous database retained")
 		return
 	}
-	if len(domainSources) > smartHostsMaxDomains {
-		logLine("WARN", "SMART_HOSTS_BUILDER domain limit exceeded domains=%d limit=%d", len(domainSources), smartHostsMaxDomains)
+	if len(domainSources) > smartHostsBuilderMaxDomains {
+		logLine("WARN", "SMART_HOSTS_BUILDER domain limit exceeded domains=%d limit=%d", len(domainSources), smartHostsBuilderMaxDomains)
 		return
 	}
 
@@ -774,6 +811,9 @@ func (b *smartHostsBuilder) verifyCandidates(ctx context.Context, candidates map
 	sort.Strings(domains)
 	for _, domain := range domains {
 		for _, ip := range candidates[domain] {
+			if len(pairs) >= smartHostsBuilderMaxPairs {
+				return nil, len(pairs), fmt.Errorf("candidate pairs exceed safety limit %d", smartHostsBuilderMaxPairs)
+			}
 			pairs = append(pairs, smartHostsBuilderPair{domain: domain, ip: ip})
 		}
 	}
