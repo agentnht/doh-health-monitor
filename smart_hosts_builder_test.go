@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -366,5 +367,54 @@ func TestSmartHostsBuilderVerifiesEachDomainIPPairIndependently(t *testing.T) {
 		if !seen[pair] {
 			t.Errorf("pair %s was not independently probed", pair)
 		}
+	}
+}
+
+func TestSmartHostsBuilderDiscoversCandidatesThroughMultipleDoHResolvers(t *testing.T) {
+	resolverAnswers := []struct {
+		id string
+		ip string
+		bytes []byte
+	}{
+		{id: "resolver-a", ip: "8.8.8.8", bytes: []byte{8, 8, 8, 8}},
+		{id: "resolver-b", ip: "1.1.1.1", bytes: []byte{1, 1, 1, 1}},
+	}
+	resolvers := make([]*UpstreamRuntime, 0, len(resolverAnswers))
+	for _, answer := range resolverAnswers {
+		answer := answer
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/dns-message" {
+				http.Error(w, "invalid DoH request", http.StatusBadRequest)
+				return
+			}
+			query, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, "could not read DNS query", http.StatusBadRequest)
+				return
+			}
+			response := testAResponse(query, 60)
+			copy(response[len(response)-4:], answer.bytes)
+			w.Header().Set("Content-Type", "application/dns-message")
+			_, _ = w.Write(response)
+		}))
+		t.Cleanup(server.Close)
+		resolvers = append(resolvers, &UpstreamRuntime{
+			cfg:    Upstream{ID: answer.id, URL: server.URL},
+			client: server.Client(),
+		})
+	}
+
+	builder := &smartHostsBuilder{runtime: &Runtime{}}
+	candidates, err := builder.discoverCandidates(context.Background(), []string{"example.com"}, resolvers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]bool, len(candidates["example.com"]))
+	for _, ip := range candidates["example.com"] {
+		got[ip] = true
+	}
+	want := map[string]bool{"8.8.8.8": true, "1.1.1.1": true}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("DoH-discovered candidates=%v, want %v", got, want)
 	}
 }
