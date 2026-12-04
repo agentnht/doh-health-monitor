@@ -11,6 +11,7 @@ const (
 	// It is accepted only from a loopback peer and only for the exact marker below.
 	dnsDiagnosticEDNSOptionCode    uint16 = 65001
 	dnsDiagnosticEDNSOptionPayload        = "LUCXDNS1"
+	dnsDiagnosticEDNSOptionFlag           = "+ednsopt=65001:4c554358444e5331"
 )
 
 // isDNSDiagnosticRequest identifies only Web UI diagnostics originating from a
