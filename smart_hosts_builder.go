@@ -48,17 +48,17 @@ type smartHostsSourceSpec struct {
 }
 
 type smartHostsBuilderState struct {
-	SourceCommits             map[string]string   `json:"source_commits"`
-	LastBuildFingerprint     string              `json:"last_build_fingerprint,omitempty"`
-	LastBuildAt              time.Time           `json:"last_build_at,omitempty"`
-	DomainSources            map[string][]string `json:"domain_sources,omitempty"`
+	SourceCommits        map[string]string   `json:"source_commits"`
+	LastBuildFingerprint string              `json:"last_build_fingerprint,omitempty"`
+	LastBuildAt          time.Time           `json:"last_build_at,omitempty"`
+	DomainSources        map[string][]string `json:"domain_sources,omitempty"`
 }
 
 type smartHostsBuilder struct {
-	dataDir  string
-	runtime  *Runtime
-	manager  *smartHostsManager
-	client   *http.Client
+	dataDir string
+	runtime *Runtime
+	manager string
+	client  *http.Client
 
 	mu      sync.Mutex
 	mode    string
