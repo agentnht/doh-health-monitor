@@ -153,6 +153,26 @@ func (b *smartHostsBuilder) setEnabled(enabled bool) {
 	go b.loop(ctx, mode)
 }
 
+
+func (r *Runtime) syncSmartHostsLifecycle(enabled bool) {
+	if r == nil {
+		return
+	}
+	mode := smartHostsSourceModeMultiSource
+	if snapshot := r.currentSnapshot(); snapshot != nil {
+		mode = normalizeSmartHostsSourceMode(snapshot.cfg.SmartHostsSourceMode)
+	}
+	if r.smartHostsBuilder != nil {
+		r.smartHostsBuilder.setMode(mode)
+	}
+	if r.smartHosts != nil {
+		r.smartHosts.setEnabled(enabled)
+	}
+	if r.smartHostsBuilder != nil {
+		r.smartHostsBuilder.setEnabled(enabled)
+	}
+}
+
 func (b *smartHostsBuilder) loop(ctx context.Context, mode string) {
 	logLine("INFO", "SMART_HOSTS_BUILDER started mode=%s poll_interval=%s", mode, smartHostsBuilderPollInterval)
 	for {
