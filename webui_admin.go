@@ -33,17 +33,17 @@ const (
 var webUIAdminMu sync.Mutex
 
 type webUIEditableConfig struct {
-	DNSListenUDP           string          `json:"dns_listen_udp"`
-	DNSListenTCP           string          `json:"dns_listen_tcp"`
-	HTTPListen             string          `json:"http_listen"`
-	ReloadSecs             int             `json:"reload_interval_seconds"`
-	DNSQueryTimeoutSeconds int             `json:"dns_query_timeout_seconds"`
-	DoHTimeoutSeconds      int             `json:"doh_timeout_seconds"`
-	DNSMaxConcurrent       int             `json:"dns_max_concurrent"`
-	Health                 HealthConfig    `json:"health"`
-	Cache                  CacheConfig     `json:"cache"`
-	BootstrapResolvers     []string        `json:"bootstrap_resolvers"`
-	GeminiAPI              GeminiAPIConfig `json:"gemini_api"`
+	DNSListenUDP                        string          `json:"dns_listen_udp"`
+	DNSListenTCP                        string          `json:"dns_listen_tcp"`
+	HTTPListen                          string          `json:"http_listen"`
+	ReloadSecs                          int             `json:"reload_interval_seconds"`
+	DNSQueryTimeoutSeconds              int             `json:"dns_query_timeout_seconds"`
+	DoHTimeoutSeconds                   int             `json:"doh_timeout_seconds"`
+	DNSMaxConcurrent                    int             `json:"dns_max_concurrent"`
+	Health                              HealthConfig    `json:"health"`
+	Cache                               CacheConfig     `json:"cache"`
+	BootstrapResolvers                  []string        `json:"bootstrap_resolvers"`
+	GeminiAPI                           GeminiAPIConfig `json:"gemini_api"`
 	// Pointers: a client that omits these fields must not switch SmartDNS off.
 	SmartDNSEnabled                     *bool  `json:"smartdns_enabled,omitempty"`
 	SmartHostsEnabled                   *bool  `json:"smart_hosts_enabled,omitempty"`
@@ -400,14 +400,14 @@ func readWebUIConfig(dataDir string) (webUIEditableConfig, error) {
 		return webUIEditableConfig{}, err
 	}
 	path, _, err := webUIDataFile(dataDir, "config.json", webUIAdminMaxFile)
-	if err != nil {
+	if     err != nil {
 		return webUIEditableConfig{}, err
 	}
 	config, err := loadConfigNoCreate(path)
-	if err != nil {
+	if     err != nil {
 		return webUIEditableConfig{}, fmt.Errorf("config.json is invalid: %w", err)
 	}
-	_ = root
+	_      = root
 	return editableWebUIConfig(config), nil
 }
 

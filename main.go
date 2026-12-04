@@ -55,19 +55,19 @@ type Config struct {
 	SmartHostsSourceMode                string               `json:"smart_hosts_source_mode,omitempty"`
 	SmartHostsSourcePollIntervalMinutes int                  `json:"smart_hosts_source_poll_interval_minutes,omitempty"`
 	IPv6Enabled                         bool                 `json:"ipv6_enabled,omitempty"`
-	DNSListenUDP           string               `json:"dns_listen_udp"`
-	DNSListenTCP           string               `json:"dns_listen_tcp"`
-	HTTPListen             string               `json:"http_listen"`
-	ReloadSecs             int                  `json:"reload_interval_seconds"`
-	DNSQueryTimeoutSeconds int                  `json:"dns_query_timeout_seconds"`
-	DoHTimeoutSeconds      int                  `json:"doh_timeout_seconds"`
-	DNSMaxConcurrent       int                  `json:"dns_max_concurrent"`
-	Health                 HealthConfig         `json:"health"`
-	Cache                  CacheConfig          `json:"cache"`
-	Upstreams              []Upstream           `json:"upstreams"`
-	BootstrapResolvers     []string             `json:"bootstrap_resolvers,omitempty"`
-	Groups                 []Group              `json:"groups"`
-	GeminiAPI              GeminiAPIConfig      `json:"gemini_api"`
+	DNSListenUDP                        string               `json:"dns_listen_udp"`
+	DNSListenTCP                        string               `json:"dns_listen_tcp"`
+	HTTPListen                          string               `json:"http_listen"`
+	ReloadSecs                          int                  `json:"reload_interval_seconds"`
+	DNSQueryTimeoutSeconds              int                  `json:"dns_query_timeout_seconds"`
+	DoHTimeoutSeconds                   int                  `json:"doh_timeout_seconds"`
+	DNSMaxConcurrent                    int                  `json:"dns_max_concurrent"`
+	Health                              HealthConfig         `json:"health"`
+	Cache                               CacheConfig          `json:"cache"`
+	Upstreams                           []Upstream           `json:"upstreams"`
+	BootstrapResolvers                  []string             `json:"bootstrap_resolvers,omitempty"`
+	Groups                              []Group              `json:"groups"`
+	GeminiAPI                           GeminiAPIConfig      `json:"gemini_api"`
 }
 type LocalHost struct {
 	IPv4 []string `json:"ipv4"`
