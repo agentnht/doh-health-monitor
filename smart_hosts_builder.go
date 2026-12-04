@@ -99,6 +99,13 @@ type smartHostsBuilder struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	trigger chan struct{}
+
+	// Optional test seams keep runCycle integration tests deterministic while
+	// production uses the real GitHub, ActiveDoH, and Smart Hosts pipelines.
+	sourceSpecsOverride     []smartHostsSourceSpec
+	warmedResolversFunc     func(*Snapshot) ([]*UpstreamRuntime, error)
+	discoverCandidatesFunc  func(context.Context, []string, []*UpstreamRuntime) (map[string][]string, error)
+	verifyCandidatesFunc    func(context.Context, map[string][]string) (map[string][]string, int, error)
 }
 
 func normalizeSmartHostsSourceMode(mode string) string {
@@ -391,6 +398,30 @@ func (b *smartHostsBuilder) saveState(state smartHostsBuilderState) error {
 	return nil
 }
 
+func (b *smartHostsBuilder) warmedDoHResolvers(snapshot *Snapshot) ([]*UpstreamRuntime, error) {
+	if b != nil && b.warmedResolversFunc != nil {
+		return b.warmedResolversFunc(snapshot)
+	}
+	if b == nil || b.runtime == nil {
+		return nil, errors.New("runtime is unavailable")
+	}
+	return b.runtime.smartHostsWarmedDoHResolvers(snapshot)
+}
+
+func (b *smartHostsBuilder) discoverDomainCandidates(ctx context.Context, domains []string, resolvers []*UpstreamRuntime) (map[string][]string, error) {
+	if b != nil && b.discoverCandidatesFunc != nil {
+		return b.discoverCandidatesFunc(ctx, domains, resolvers)
+	}
+	return b.discoverCandidates(ctx, domains, resolvers)
+}
+
+func (b *smartHostsBuilder) verifyDomainCandidates(ctx context.Context, candidates map[string][]string) (map[string][]string, int, error) {
+	if b != nil && b.verifyCandidatesFunc != nil {
+		return b.verifyCandidatesFunc(ctx, candidates)
+	}
+	return b.verifyCandidates(ctx, candidates)
+}
+
 func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 	if b == nil {
 		return
@@ -409,7 +440,10 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 	}
 
 	state := b.loadState()
-	specs := smartHostsBuilderSources(mode)
+	specs := b.sourceSpecsOverride
+	if specs == nil {
+		specs = smartHostsBuilderSources(mode)
+	}
 	if len(specs) == 0 {
 		return
 	}
@@ -517,17 +551,17 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		return
 	}
 
-	resolvers, err := b.runtime.smartHostsWarmedDoHResolvers(snapshot)
+	resolvers, err := b.warmedDoHResolvers(snapshot)
 	if err != nil || len(resolvers) == 0 {
 		logLine("WARN", "SMART_HOSTS_BUILDER cannot build without warmed DoH resolvers: %s", smartHostsSafeRefreshError(err))
 		return
 	}
-	candidates, err := b.discoverCandidates(ctx, domains, resolvers)
+	candidates, err := b.discoverDomainCandidates(ctx, domains, resolvers)
 	if err != nil {
 		logLine("WARN", "SMART_HOSTS_BUILDER DNS discovery failed: %s", smartHostsSafeRefreshError(err))
 		return
 	}
-	verified, checkedPairs, err := b.verifyCandidates(ctx, candidates)
+	verified, checkedPairs, err := b.verifyDomainCandidates(ctx, candidates)
 	if err != nil {
 		logLine("WARN", "SMART_HOSTS_BUILDER pair verification failed: %s", smartHostsSafeRefreshError(err))
 		return
