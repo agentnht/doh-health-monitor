@@ -453,9 +453,10 @@ func (b *smartHostsBuilder) migrateLegacyRuntimeCache(state *smartHostsBuilderSt
 	if state.CachePopulationVersion >= smartHostsBuilderCachePopulationVersion {
 		return nil
 	}
-	if state.LastBuildFingerprint == "" && state.LastBuildAt.IsZero() {
-		// No prior Builder publication is recorded; preserve a legacy on-demand
-		// cache from v3.1.x and mark the current semantics for future startups.
+	if state.LastBuildFingerprint == "" && state.LastBuildAt.IsZero() &&
+		len(state.SourceCommits) == 0 && len(state.SourceFiles) == 0 {
+		// There is no sign that Builder has ever imported sources. Preserve a
+		// legacy on-demand cache from v3.1.x and mark the new semantics.
 		state.CachePopulationVersion = smartHostsBuilderCachePopulationVersion
 		return b.saveState(*state)
 	}
