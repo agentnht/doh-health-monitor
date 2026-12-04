@@ -36,6 +36,7 @@ const (
 	smartHostsBuilderSourcesDir                 = "smart-hosts-builder-sources"
 	smartHostsBuilderMaxStateBytes              = 2 << 20
 	smartHostsBuilderCachePopulationVersion     = 1
+	smartHostsBuilderVerificationVersion        = "dns-https-access-v1"
 	smartHostsBuilderMaxSourceFileSize          = smartHostsMaxSourceBytes
 )
 
@@ -733,6 +734,9 @@ func smartHostsBuilderFingerprint(specs []smartHostsSourceSpec, commits map[stri
 	}
 	sort.Strings(ids)
 	var canonical strings.Builder
+	canonical.WriteString("verification-version=")
+	canonical.WriteString(smartHostsBuilderVerificationVersion)
+	canonical.WriteByte('\n')
 	for _, id := range ids {
 		canonical.WriteString(id)
 		canonical.WriteByte('=')
