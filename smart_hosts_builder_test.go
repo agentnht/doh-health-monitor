@@ -470,6 +470,70 @@ func TestSmartHostsDoHSelectedIPv4RequiresVerifiedSelectedEndpoint(t *testing.T)
 	}
 }
 
+func TestSmartHostsBuilderMigratesLegacyEagerCacheOnceAndKeepsSource(t *testing.T) {
+	dataDir := t.TempDir()
+	rawSource := []byte("8.8.8.8 alpha.example\n1.1.1.1 beta.example\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	manager.dataDir = dataDir
+	manager.cache = map[string][]string{
+		"alpha.example": {"8.8.8.8"},
+		"beta.example":  {"1.1.1.1"},
+	}
+	if err := writeAtomicFile(filepath.Join(dataDir, smartHostsSourceFile), rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicFile(filepath.Join(dataDir, smartHostsCacheFile), serializeSmartHostsCache(manager.cache), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	builder := &smartHostsBuilder{dataDir: dataDir, manager: manager}
+	state := smartHostsBuilderState{LastBuildFingerprint: "legacy-builder-fingerprint"}
+	if err := builder.migrateLegacyRuntimeCache(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state.CachePopulationVersion != smartHostsBuilderCachePopulationVersion {
+		t.Fatalf("cache population version=%d, want %d", state.CachePopulationVersion, smartHostsBuilderCachePopulationVersion)
+	}
+	if status := manager.status(); status.CacheDomains != 0 || status.CacheIPv4 != 0 {
+		t.Fatalf("legacy eager cache was not cleared: %+v", status)
+	}
+	sourceAfter, err := os.ReadFile(filepath.Join(dataDir, smartHostsSourceFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sourceAfter, rawSource) {
+		t.Fatalf("migration changed verified Builder source: %q", sourceAfter)
+	}
+	cacheAfter, err := os.ReadFile(filepath.Join(dataDir, smartHostsCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(cacheAfter), string(serializeSmartHostsCache(map[string][]string{})); got != want {
+		t.Fatalf("migrated Runtime cache=%q, want empty %q", got, want)
+	}
+
+	// Once migrated, subsequent Builder cycles must not clear entries added
+	// through the normal client-driven on-demand path.
+	manager.mu.Lock()
+	manager.cache["alpha.example"] = []string{"8.8.8.8"}
+	manager.mu.Unlock()
+	if err := writeAtomicFile(filepath.Join(dataDir, smartHostsCacheFile), serializeSmartHostsCache(map[string][]string{
+		"alpha.example": {"8.8.8.8"},
+	}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := builder.migrateLegacyRuntimeCache(&state); err != nil {
+		t.Fatal(err)
+	}
+	if got := smartHostsCacheSnapshot(manager, "alpha.example"); !reflect.DeepEqual(got, []string{"8.8.8.8"}) {
+		t.Fatalf("already-migrated client cache was cleared: %v", got)
+	}
+}
+
 func TestSmartHostsBuilderRunCycleUsesWarmedDoHEndpointIPsAndSerializesConcurrentCycles(t *testing.T) {
 	const mode = smartHostsSourceModeMultiSource
 	dataDir := t.TempDir()
