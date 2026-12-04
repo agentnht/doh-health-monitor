@@ -641,7 +641,7 @@ func TestSmartHostsBuilderSnapshotMatchesHarmlessRuntimeReload(t *testing.T) {
 			Groups:               []Group{{ID: "default", Upstreams: []string{"resolver-a"}}},
 		},
 		activeDoHGeneration: 7,
-		loadedAt:             time.Now().UTC(),
+		loadedAt:            time.Now().UTC(),
 	}
 	if !smartHostsBuilderSnapshotMatches(start, reloaded, smartHostsSourceModeMultiSource) {
 		t.Fatal("harmless runtime snapshot replacement must not invalidate the Builder result")
