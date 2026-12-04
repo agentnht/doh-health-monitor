@@ -122,7 +122,7 @@ func TestWebUIConfigAPIUpdatesValidatedSettingsAndDefaults(t *testing.T) {
 	}
 }
 
-func TestWebUIConfigPersistsAndValidatesSmartHostsSourceMode(t *testing.T) {
+func TestWebUIConfigPersistsAndValidatesSmartHostsSourceURL(t *testing.T) {
 	dir := newTestWebUIData(t)
 	handler := newWebUIHandlerWithDataDir("http://127.0.0.1:18765/status", "test-session", dir)
 	get := newAuthenticatedWebUIRequest(t, handler, http.MethodGet, "/api/v1/config", nil)
@@ -133,10 +133,10 @@ func TestWebUIConfigPersistsAndValidatesSmartHostsSourceMode(t *testing.T) {
 	if err := json.Unmarshal(get.Body.Bytes(), &view); err != nil {
 		t.Fatal(err)
 	}
-	if view.SmartHostsSourceMode != smartHostsSourceModeMultiSource {
-		t.Fatalf("default source mode=%q, want %q", view.SmartHostsSourceMode, smartHostsSourceModeMultiSource)
+	if view.SmartHostsSourceURL != smartHostsSourceURL {
+		t.Fatalf("default source URL=%q, want %q", view.SmartHostsSourceURL, smartHostsSourceURL)
 	}
-	view.SmartHostsSourceMode = smartHostsSourceModeRussiaFancy
+	view.SmartHostsSourceURL = "https://example.net/custom/smart.hosts"
 	enabled := true
 	view.SmartHostsEnabled = &enabled
 	body, err := json.Marshal(view)
@@ -151,18 +151,28 @@ func TestWebUIConfigPersistsAndValidatesSmartHostsSourceMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config.SmartHostsSourceMode != smartHostsSourceModeRussiaFancy || !config.SmartHostsEnabled {
-		t.Fatalf("saved source settings mismatch: mode=%q enabled=%t", config.SmartHostsSourceMode, config.SmartHostsEnabled)
+	if config.SmartHostsSourceURL != view.SmartHostsSourceURL || !config.SmartHostsEnabled {
+		t.Fatalf("saved source settings mismatch: URL=%q enabled=%t", config.SmartHostsSourceURL, config.SmartHostsEnabled)
 	}
-
-	view.SmartHostsSourceMode = "unknown"
+	view.SmartHostsSourceURL = "http://example.net/hosts"
 	body, err = json.Marshal(view)
 	if err != nil {
 		t.Fatal(err)
 	}
 	badSave := newAuthenticatedWebUIRequest(t, handler, http.MethodPost, "/api/v1/config", body)
 	if badSave.Code != http.StatusBadRequest {
-		t.Fatalf("unknown source mode status=%d body=%s", badSave.Code, badSave.Body.String())
+		t.Fatalf("non-HTTPS source URL status=%d body=%s", badSave.Code, badSave.Body.String())
+	}
+	view.SmartHostsSourceURL = "https://example.net/disabled-change.hosts"
+	disabled := false
+	view.SmartHostsEnabled = &disabled
+	body, err = json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockedSave := newAuthenticatedWebUIRequest(t, handler, http.MethodPost, "/api/v1/config", body)
+	if lockedSave.Code != http.StatusBadRequest {
+		t.Fatalf("source URL change while Smart Hosts is disabled status=%d body=%s", lockedSave.Code, lockedSave.Body.String())
 	}
 }
 
