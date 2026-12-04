@@ -299,7 +299,6 @@ func (m *smartHostsManager) start() {
 	}
 }
 
-
 // setExternalRefresh selects whether the legacy URL poller or an external
 // Builder owns source refreshes. The setting is normally configured before
 // start; changing it while enabled restarts the manager without deleting state.
@@ -524,7 +523,6 @@ func (m *smartHostsManager) publishSource(ctx context.Context, generation uint64
 	logLine("INFO", "SMART_HOSTS source updated domains=%d ipv4_candidates=%d sha256=%s; verified cache cleared",
 		len(parsed.domains), smartHostsCandidateCount(parsed), smartHostsShortHash(parsed.hash))
 }
-
 
 // publishVerifiedSource atomically installs a Builder-produced source and its
 // independently verified address cache. Unlike publishSource, it does not
