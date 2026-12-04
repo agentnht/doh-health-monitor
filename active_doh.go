@@ -25,7 +25,7 @@ const (
 	activeDoHProbeWorkers     = 6
 	activeDoHMaxServers       = 64
 	activeDoHMaxWebsiteIPs    = 8
-	activeDoHUserAgent        = "LucX-DoH-HealthMonitor/3.1.2"
+	activeDoHUserAgent        = "LucX-DoH-HealthMonitor/3.2.0"
 )
 
 type activeDoHProbeJob struct {
