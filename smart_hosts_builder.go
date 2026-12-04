@@ -387,7 +387,8 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 	}
 	sort.Strings(domains)
 	fingerprint := smartHostsBuilderFingerprint(specs, state.SourceCommits)
-	if fingerprint == state.LastBuildFingerprint {
+	managerStatus := b.manager.status()
+	if fingerprint == state.LastBuildFingerprint && managerStatus.SourceDomains > 0 && managerStatus.CacheIPv4 > 0 {
 		logLine("INFO", "SMART_HOSTS_BUILDER sources unchanged; full pair verification skipped domains=%d", len(domains))
 		return
 	}
@@ -667,6 +668,15 @@ func (r *Runtime) smartHostsWarmedDoHResolvers(snapshot *Snapshot) ([]*UpstreamR
 		}
 	}
 	sort.Strings(ids)
+	sort.SliceStable(ids, func(i, j int) bool {
+		if ids[i] == selectedID {
+			return true
+		}
+		if ids[j] == selectedID {
+			return false
+		}
+		return ids[i] < ids[j]
+	})
 	if len(ids) > smartHostsBuilderMaxResolvers {
 		ids = ids[:smartHostsBuilderMaxResolvers]
 	}
