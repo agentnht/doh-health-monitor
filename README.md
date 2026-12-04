@@ -512,7 +512,7 @@ Web UI создаёт `local-hosts.txt.bak` с правами `0600` перед 
 
 Эти файлы принадлежат плагину: не редактируйте их вручную и не переносите записи в `local-hosts.txt`. Содержимое `smart-hosts-cache.txt` доступно для просмотра в отдельной вкладке Web UI «Smart Hosts cache»; редактирование файла через интерфейс не предусмотрено. В защищённом `/status` объект `smart_hosts` показывает состояние Runtime, размеры source/cache, число успешных/неуспешных проб и активные операции. Объект `smart_hosts_builder` показывает режим, интервал опроса и статус каждого исходного файла: repository/path, commit SHA, content hash, время проверки/последней успешной загрузки и безопасную категорию ошибки. Локальные пути и полный URL источника не публикуются.
 
-Подробнее: [план и критерии Smart Hosts](docs/SMART-HOSTS-AUTO-CACHE-PLAN.md).
+Подробнее: [спецификация Smart Hosts Builder](docs/SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md).
 
 ### 5.2 Health-check и ActiveDoHSelector
 

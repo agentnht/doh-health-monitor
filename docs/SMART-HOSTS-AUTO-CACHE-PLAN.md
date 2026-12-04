@@ -1,3 +1,7 @@
+# Исторический план Smart Hosts Runtime (v3.1.x)
+
+**Устаревшая спецификация для Builder:** этот документ описывает исходный Runtime v3.1.x с HTTPS-проверкой IP целевых доменов. Для текущего multi-source Builder в PR #46 он заменён документом [SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md). В актуальном Builder в source/cache записывается IP самого DoH endpoint-а, успешно ответившего на DNS A-запрос домена; A-адрес домена не используется.
+
 # План: динамическая база Smart Hosts и кэш проверенных IPv4
 
 **Статус:** базовая реализация влита в `main`; актуальная политика проверки описана ниже и реализуется отдельным PR.  

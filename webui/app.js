@@ -182,9 +182,9 @@
     if (!smart || !smart.enabled) { addMetric("Состояние", "Выключен"); return; }
     addMetric("Состояние", smart.last_error ? "Работает с предупреждением" : "Активен");
     addMetric("Домены источника", number(smart.source_domains));
-    addMetric("IPv4-кандидаты", number(smart.source_ipv4_candidates));
+    addMetric("IP DoH-серверов в source", number(smart.source_ipv4_candidates));
     addMetric("Кэшированные домены", number(smart.cache_domains));
-    addMetric("Проверенные IPv4", number(smart.cache_ipv4));
+    addMetric("IP DoH-серверов в cache", number(smart.cache_ipv4));
     addMetric("Успешные / неуспешные пробы", number(smart.probe_successes) + " / " + number(smart.probe_failures));
     addMetric("Последнее обновление", when(smart.last_success));
     if (smart.last_error) addMetric("Последняя ошибка", smart.last_error);
