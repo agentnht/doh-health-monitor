@@ -170,7 +170,6 @@ func (b *smartHostsBuilder) setEnabled(enabled bool) {
 	}()
 }
 
-
 func (r *Runtime) syncSmartHostsLifecycle(enabled bool) {
 	if r == nil {
 		return
@@ -226,7 +225,6 @@ func (b *smartHostsBuilder) loop(ctx context.Context, mode string) {
 		}
 	}
 }
-
 
 // triggerNow schedules a Builder cycle after ActiveDoH has completed a
 // fresh health-selection cycle. Multiple notifications are coalesced.
