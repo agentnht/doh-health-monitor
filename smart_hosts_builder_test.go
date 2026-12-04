@@ -79,7 +79,8 @@ func TestSmartHostsBuilderFingerprintTracksSourceCommits(t *testing.T) {
 	if smartHostsBuilderFingerprint(specs, first) == smartHostsBuilderFingerprint(specs, second) {
 		t.Fatal("changing a source commit must change the build fingerprint")
 	}
-	if smartHostsBuilderFingerprint(specs, first) != smartHostsBuilderFingerprint(specs, first) {
+	same := map[string]string{"astracat-base-hosts": "def", "dartraiden-hosts": "abc"}
+	if smartHostsBuilderFingerprint(specs, first) != smartHostsBuilderFingerprint(specs, same) {
 		t.Fatal("the same source commits must produce a stable fingerprint")
 	}
 }
