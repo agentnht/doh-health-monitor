@@ -322,7 +322,9 @@ func (b *smartHostsBuilder) triggerNow() {
 	// signal only to retry the initial build after resolvers become warm; once
 	// a verified database has been published, GitHub polling follows the
 	// configured 30-60 minute cadence exclusively.
-	b.runMu.Lock()
+	if !b.runMu.TryLock() {
+		return
+	}
 	defer b.runMu.Unlock()
 	b.mu.Lock()
 	enabled := b.enabled
