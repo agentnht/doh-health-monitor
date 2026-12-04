@@ -467,6 +467,24 @@ func (b *smartHostsBuilder) migrateLegacyRuntimeCache(state *smartHostsBuilderSt
 	return b.saveState(*state)
 }
 
+// smartHostsBuilderSnapshotMatches ignores harmless runtime snapshot replacements
+// while rejecting changes that can invalidate the verified Builder result.
+func smartHostsBuilderSnapshotMatches(start, current *Snapshot, mode string) bool {
+	if start == nil || current == nil {
+		return false
+	}
+	if !start.cfg.SmartHostsEnabled || !current.cfg.SmartHostsEnabled {
+		return false
+	}
+	normalizedMode := normalizeSmartHostsSourceMode(mode)
+	if normalizeSmartHostsSourceMode(start.cfg.SmartHostsSourceMode) != normalizedMode ||
+		normalizeSmartHostsSourceMode(current.cfg.SmartHostsSourceMode) != normalizedMode {
+		return false
+	}
+	return start.activeDoHGeneration == current.activeDoHGeneration &&
+		start.cfg.DoHTimeoutSeconds == current.cfg.DoHTimeoutSeconds
+}
+
 func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 	if b == nil {
 		return
@@ -619,7 +637,7 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		logLine("WARN", "SMART_HOSTS_BUILDER no domains were successfully resolved through warmed DoH endpoints; previous database retained")
 		return
 	}
-	if b.runtime.currentSnapshot() != snapshot || ctx.Err() != nil {
+	if !smartHostsBuilderSnapshotMatches(snapshot, b.runtime.currentSnapshot(), mode) || ctx.Err() != nil {
 		logLine("INFO", "SMART_HOSTS_BUILDER build discarded because runtime configuration changed")
 		return
 	}
