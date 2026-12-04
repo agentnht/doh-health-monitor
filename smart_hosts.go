@@ -28,8 +28,8 @@ const (
 	smartHostsProbeTimeout           = activeDoHProbeTimeout
 	smartHostsWaitBudget             = 750 * time.Millisecond
 	smartHostsSuccessRecheckInterval = 10 * time.Minute
-	smartHostsCacheRefreshInterval    = 3 * time.Hour
-	smartHostsCacheRefreshTimeout     = 2 * time.Hour
+	smartHostsCacheRefreshInterval   = 3 * time.Hour
+	smartHostsCacheRefreshTimeout    = 2 * time.Hour
 	smartHostsNegativeTTL            = time.Minute
 	smartHostsMaxSourceBytes         = 8 << 20
 	smartHostsMaxCacheBytes          = 4 << 20
