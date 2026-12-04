@@ -64,10 +64,6 @@ func (r *Runtime) activeDoHDNSResponseWithOptions(query []byte, snapshot *Snapsh
 	})
 }
 
-func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapshot) []byte {
-	return r.activeDoHDNSResponseUncoalescedWithOptions(query, snapshot, false)
-}
-
 func (r *Runtime) activeDoHDNSResponseUncoalescedWithOptions(query []byte, snapshot *Snapshot, bypassCache bool) []byte {
 	if snapshot != nil && snapshot.cfg.SmartDNSEnabled {
 		return r.smartDNSActiveIPResponse(query, snapshot)
