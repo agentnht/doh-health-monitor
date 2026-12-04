@@ -726,7 +726,7 @@ func TestSmartHostsBuilderRunCycleUsesWarmedDoHEndpointIPsAndSerializesConcurren
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := string(cacheBytes), "# hostname;ipv4[,ipv4...]\\n"; got != want {
+	if got, want := string(cacheBytes), "# hostname;ipv4[,ipv4...]\n"; got != want {
 		t.Fatalf("Builder eagerly wrote the Runtime cache: got %q, want empty cache %q", got, want)
 	}
 
