@@ -274,12 +274,7 @@ func (b *smartHostsBuilder) status() SmartHostsBuilderStatus {
 		if source.LastCommitSHA == "" {
 			source.LastCommitSHA = state.SourceCommits[spec.ID]
 		}
-		status.Sources = append(status.Sources, SmartHostsBuilderSourceStatus{
-			SourceID: source.SourceID, Repository: source.Repository, FilePath: source.FilePath,
-			LastCommitSHA: source.LastCommitSHA, ContentHash: source.ContentHash,
-			LastSuccessfulFetch: source.LastSuccessfulFetch, LastCheckedAt: source.LastCheckedAt,
-			LastError: source.LastError,
-		})
+		status.Sources = append(status.Sources, SmartHostsBuilderSourceStatus(source))
 	}
 	return status
 }
@@ -427,8 +422,8 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		if previous.LastCommitSHA == "" {
 			previous.LastCommitSHA = state.SourceCommits[spec.ID]
 		}
-		checkedAt := time.Now().UTC()
 		raw, commit, fetched, err := b.refreshSource(ctx, spec, previous.LastCommitSHA)
+		checkedAt := time.Now().UTC()
 		previous.LastCheckedAt = checkedAt
 		if err != nil {
 			previous.LastError = smartHostsSafeRefreshError(err)
@@ -457,6 +452,7 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 	}
 
 	domainSources := make(map[string]map[string]struct{})
+	parsedSourceIDs := make(map[string]bool, len(specs))
 	for _, spec := range specs {
 		raw := rawByID[spec.ID]
 		if len(raw) == 0 {
@@ -470,12 +466,16 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 			logLine("WARN", "SMART_HOSTS_BUILDER cached source parse failed id=%s", spec.ID)
 			continue
 		}
+		parsedSourceIDs[spec.ID] = true
 		for _, domain := range domains {
 			if domainSources[domain] == nil {
 				domainSources[domain] = map[string]struct{}{}
 			}
 			domainSources[domain][spec.ID] = struct{}{}
 		}
+	}
+	for sourceID, count := range smartHostsBuilderRestoreUnavailableDomains(domainSources, state.DomainSources, specs, parsedSourceIDs) {
+		logLine("INFO", "SMART_HOSTS_BUILDER retained last-known domains for unavailable source id=%s domains=%d", sourceID, count)
 	}
 	if err := b.saveState(state); err != nil {
 		logLine("WARN", "SMART_HOSTS_BUILDER source checkpoint update failed: %s", smartHostsSafeRefreshError(err))
@@ -559,6 +559,38 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 	}
 	logLine("INFO", "SMART_HOSTS_BUILDER published domains=%d verified_domains=%d verified_pairs=%d candidate_pairs=%d resolvers=%d mode=%s",
 		len(domains), len(verified), smartHostsCacheAddressCount(verified), checkedPairs, len(resolvers), mode)
+}
+
+// smartHostsBuilderRestoreUnavailableDomains retains the last successful
+// provenance for sources that could not be fetched or parsed during this cycle.
+// A temporary outage or damaged local snapshot must not look like an intentional
+// deletion of all domains supplied by that source.
+func smartHostsBuilderRestoreUnavailableDomains(
+	current map[string]map[string]struct{},
+	previous map[string][]string,
+	specs []smartHostsSourceSpec,
+	parsed map[string]bool,
+) map[string]int {
+	restored := make(map[string]int)
+	for _, spec := range specs {
+		if parsed[spec.ID] {
+			continue
+		}
+		for domain, sourceIDs := range previous {
+			for _, sourceID := range sourceIDs {
+				if sourceID != spec.ID {
+					continue
+				}
+				if current[domain] == nil {
+					current[domain] = make(map[string]struct{})
+				}
+				current[domain][spec.ID] = struct{}{}
+				restored[spec.ID]++
+				break
+			}
+		}
+	}
+	return restored
 }
 
 func (b *smartHostsBuilder) refreshSource(ctx context.Context, spec smartHostsSourceSpec, previousCommit string) ([]byte, string, bool, error) {

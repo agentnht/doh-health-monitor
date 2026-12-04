@@ -160,3 +160,35 @@ func TestSmartHostsBuilderPollIntervalConfigValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestSmartHostsBuilderRestoresLastKnownDomainsForUnavailableSource(t *testing.T) {
+	specs := []smartHostsSourceSpec{
+		{ID: "source-a", Repository: "example/a", Path: "hosts", Format: "hosts"},
+		{ID: "source-b", Repository: "example/b", Path: "hosts", Format: "hosts"},
+	}
+	previous := map[string][]string{
+		"exclusive-a.example":    {"source-a"},
+		"shared.example":         {"source-a", "source-b"},
+		"removed-from-b.example": {"source-b"},
+	}
+	current := map[string]map[string]struct{}{
+		"shared.example":      {"source-b": {}},
+		"new-from-b.example":  {"source-b": {}},
+	}
+	parsed := map[string]bool{"source-b": true}
+	restored := smartHostsBuilderRestoreUnavailableDomains(current, previous, specs, parsed)
+	if restored["source-a"] != 2 {
+		t.Fatalf("restored source-a domains=%d, want 2: %+v", restored["source-a"], current)
+	}
+	for _, domain := range []string{"exclusive-a.example", "shared.example"} {
+		if _, ok := current[domain]["source-a"]; !ok {
+			t.Errorf("last-known source-a provenance missing for %s", domain)
+		}
+	}
+	if _, ok := current["removed-from-b.example"]; ok {
+		t.Fatal("processed source-b must be allowed to remove a domain intentionally")
+	}
+	if _, ok := current["new-from-b.example"]["source-b"]; !ok {
+		t.Fatal("new source-b domain was lost while restoring source-a")
+	}
+}

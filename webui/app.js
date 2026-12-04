@@ -193,8 +193,12 @@
       addMetric("Последняя полная сборка", when(builder.last_build_at));
       for (const source of (builder.sources || [])) {
         const sha = source.last_commit_sha ? source.last_commit_sha.slice(0, 12) : "ещё не получен";
+        const contentHash = source.content_hash ? source.content_hash.slice(0, 12) : "нет";
         const fetched = source.last_successful_fetch ? when(source.last_successful_fetch) : "нет успешной загрузки";
+        const checked = source.last_checked_at ? when(source.last_checked_at) : "не проверялся";
         addMetric("Источник " + source.source_id, sha + " · " + fetched);
+        addMetric("Файл " + source.source_id, (source.repository || "") + "/" + (source.file_path || ""));
+        addMetric("Проверка " + source.source_id, checked + " · SHA256 " + contentHash);
         if (source.last_error) addMetric("Ошибка " + source.source_id, source.last_error);
       }
     }
@@ -311,6 +315,9 @@
     smartHostsSettings.append(sourceModeLabel);
     addConfigField(smartHostsSettings, "Проверять файлы источников каждые (мин., 30–60)", "smart_hosts_source_poll_interval_minutes", config.smart_hosts_source_poll_interval_minutes || 60, "number");
     const sourcePollInput = smartHostsSettings.querySelector('input[data-path="smart_hosts_source_poll_interval_minutes"]');
+    sourcePollInput.min = "30";
+    sourcePollInput.max = "60";
+    sourcePollInput.step = "1";
     const syncSmartHostsControls = () => {
       sourceModeSelect.disabled = !smartHostsToggle.checked;
       sourcePollInput.disabled = !smartHostsToggle.checked;
