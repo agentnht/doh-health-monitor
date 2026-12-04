@@ -35,6 +35,7 @@ const (
 	smartHostsBuilderStateFile                  = "smart-hosts-builder-state.json"
 	smartHostsBuilderSourcesDir                 = "smart-hosts-builder-sources"
 	smartHostsBuilderMaxStateBytes              = 2 << 20
+	smartHostsBuilderCachePopulationVersion     = 1
 	smartHostsBuilderMaxSourceFileSize          = smartHostsMaxSourceBytes
 )
 
@@ -79,8 +80,9 @@ type smartHostsBuilderState struct {
 	SourceCommits        map[string]string                       `json:"source_commits"`
 	SourceFiles          map[string]smartHostsBuilderSourceState `json:"source_files,omitempty"`
 	LastBuildFingerprint string                                  `json:"last_build_fingerprint,omitempty"`
-	LastBuildAt          time.Time                               `json:"last_build_at,omitempty"`
-	DomainSources        map[string][]string                     `json:"domain_sources,omitempty"`
+	LastBuildAt             time.Time                               `json:"last_build_at,omitempty"`
+	DomainSources           map[string][]string                     `json:"domain_sources,omitempty"`
+	CachePopulationVersion int                                     `json:"cache_population_version,omitempty"`
 }
 
 type smartHostsBuilder struct {
@@ -420,6 +422,29 @@ func (b *smartHostsBuilder) discoverDomainCandidates(ctx context.Context, domain
 	return b.discoverCandidates(ctx, domains, resolvers)
 }
 
+// migrateLegacyRuntimeCache recognizes Builder state created before
+// source/cache separation. Older builds eagerly copied every verified pair to
+// smart-hosts-cache.txt; clear that generated cache once while keeping source.
+func (b *smartHostsBuilder) migrateLegacyRuntimeCache(state *smartHostsBuilderState) error {
+	if b == nil || b.manager == nil || state == nil {
+		return errors.New("smart hosts Builder migration is unavailable")
+	}
+	if state.CachePopulationVersion >= smartHostsBuilderCachePopulationVersion {
+		return nil
+	}
+	if state.LastBuildFingerprint == "" {
+		// No prior Builder publication is recorded; preserve a legacy on-demand
+		// cache from v3.1.x and mark the current semantics for future startups.
+		state.CachePopulationVersion = smartHostsBuilderCachePopulationVersion
+		return b.saveState(*state)
+	}
+	if err := b.manager.clearLegacyBuilderCache(); err != nil {
+		return err
+	}
+	state.CachePopulationVersion = smartHostsBuilderCachePopulationVersion
+	return b.saveState(*state)
+}
+
 func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 	if b == nil {
 		return
@@ -438,6 +463,10 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 	}
 
 	state := b.loadState()
+	if err := b.migrateLegacyRuntimeCache(&state); err != nil {
+		logLine("WARN", "SMART_HOSTS_BUILDER cache migration failed: %s", smartHostsSafeRefreshError(err))
+		return
+	}
 	specs := b.sourceSpecsOverride
 	if specs == nil {
 		specs = smartHostsBuilderSources(mode)
@@ -590,6 +619,7 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 
 	state.LastBuildFingerprint = fingerprint
 	state.LastBuildAt = time.Now().UTC()
+	state.CachePopulationVersion = smartHostsBuilderCachePopulationVersion
 	state.DomainSources = provenance
 	if err := b.saveState(state); err != nil {
 		logLine("WARN", "SMART_HOSTS_BUILDER could not persist successful-build metadata: %s", smartHostsSafeRefreshError(err))
