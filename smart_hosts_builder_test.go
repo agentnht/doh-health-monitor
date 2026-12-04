@@ -673,8 +673,8 @@ func TestSmartHostsBuilderSnapshotMatchesHarmlessRuntimeReload(t *testing.T) {
 
 	changedSmartDNS := *reloaded
 	changedSmartDNS.cfg.SmartDNSEnabled = false
-	if smartHostsBuilderSnapshotMatches(start, &changedSmartDNS, smartHostsSourceModeMultiSource) {
-		t.Fatal("changed SmartDNS state must invalidate the Builder result")
+	if !smartHostsBuilderSnapshotMatches(start, &changedSmartDNS, smartHostsSourceModeMultiSource) {
+		t.Fatal("toggling SmartDNS must not invalidate Smart Hosts domain verification")
 	}
 
 	changedGroups := *reloaded
