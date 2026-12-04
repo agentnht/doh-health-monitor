@@ -28,6 +28,8 @@ const (
 	smartHostsProbeTimeout           = activeDoHProbeTimeout
 	smartHostsWaitBudget             = 750 * time.Millisecond
 	smartHostsSuccessRecheckInterval = 10 * time.Minute
+	smartHostsCacheRefreshInterval    = 3 * time.Hour
+	smartHostsCacheRefreshTimeout     = 2 * time.Hour
 	smartHostsNegativeTTL            = time.Minute
 	smartHostsMaxSourceBytes         = 8 << 20
 	smartHostsMaxCacheBytes          = 4 << 20
@@ -297,6 +299,7 @@ func (m *smartHostsManager) start() {
 	if refreshExternal {
 		go m.refreshLoop(ctx, generation)
 	}
+	go m.cacheRefreshLoop(ctx, generation)
 }
 
 // setExternalRefresh selects whether the legacy URL poller or an external
@@ -350,6 +353,187 @@ func (m *smartHostsManager) stop() {
 	}
 	m.fetchClient.CloseIdleConnections()
 	logLine("INFO", "SMART_HOSTS disabled; active source fetches and candidate probes cancelled")
+}
+
+// cacheRefreshLoop periodically revalidates the IPs already present in the
+// Builder-produced source. It never contacts GitHub, performs DNS discovery, or
+// changes smart-hosts-source.txt; only the active verified cache is refreshed.
+func (m *smartHostsManager) cacheRefreshLoop(ctx context.Context, generation uint64) {
+	for {
+		timer := time.NewTimer(smartHostsCacheRefreshInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+			cycleCtx, cancel := context.WithTimeout(ctx, smartHostsCacheRefreshTimeout)
+			m.refreshVerifiedCache(cycleCtx, generation)
+			cancel()
+		}
+	}
+}
+
+type smartHostsCacheRefreshPair struct {
+	host string
+	ip   string
+}
+
+// refreshVerifiedCache rechecks only the domain/IP pairs already recorded in
+// source and atomically replaces the Runtime cache with the successful results.
+// The source snapshot remains untouched so failed candidates can be retried by
+// later periodic sweeps or by the normal on-demand Runtime path.
+func (m *smartHostsManager) refreshVerifiedCache(ctx context.Context, generation uint64) {
+	if m == nil || ctx == nil || ctx.Err() != nil {
+		return
+	}
+
+	m.mu.Lock()
+	if !m.enabled || m.generation != generation {
+		m.mu.Unlock()
+		return
+	}
+	sourceGeneration := m.sourceGeneration
+	cycleStarted := time.Now().UTC()
+	pairs := make([]smartHostsCacheRefreshPair, 0, smartHostsCandidateCount(m.source))
+	for host, addresses := range m.source.domains {
+		for _, ip := range addresses {
+			pairs = append(pairs, smartHostsCacheRefreshPair{host: host, ip: ip})
+		}
+	}
+	m.mu.Unlock()
+
+	if len(pairs) == 0 {
+		logLine("INFO", "SMART_HOSTS periodic cache refresh skipped: source has no IP candidates")
+		return
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].host == pairs[j].host {
+			return pairs[i].ip < pairs[j].ip
+		}
+		return pairs[i].host < pairs[j].host
+	})
+
+	jobs := make(chan smartHostsCacheRefreshPair)
+	var workers sync.WaitGroup
+	var resultsMu sync.Mutex
+	results := make(map[smartHostsProbeKey]bool, len(pairs))
+	workerCount := smartHostsMaxProbeWorkers
+	if workerCount > len(pairs) {
+		workerCount = len(pairs)
+	}
+	for i := 0; i < workerCount; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for pair := range jobs {
+				select {
+				case m.probeSem <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				probeCtx, cancel := context.WithTimeout(ctx, smartHostsProbeTimeout)
+				err := m.probe(probeCtx, pair.ip, pair.host)
+				cancel()
+				<-m.probeSem
+				if ctx.Err() != nil {
+					return
+				}
+				resultsMu.Lock()
+				results[smartHostsProbeKey{host: pair.host, ip: pair.ip}] = err == nil
+				resultsMu.Unlock()
+			}
+		}()
+	}
+
+sendJobs:
+	for _, pair := range pairs {
+		select {
+		case jobs <- pair:
+		case <-ctx.Done():
+			break sendJobs
+		}
+	}
+	close(jobs)
+	workers.Wait()
+	if ctx.Err() != nil {
+		logLine("WARN", "SMART_HOSTS periodic cache refresh cancelled; previous cache retained")
+		return
+	}
+	if len(results) != len(pairs) {
+		logLine("WARN", "SMART_HOSTS periodic cache refresh incomplete; previous cache retained")
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.enabled || m.generation != generation || m.sourceGeneration != sourceGeneration || ctx.Err() != nil {
+		logLine("INFO", "SMART_HOSTS periodic cache refresh discarded because source or Runtime generation changed")
+		return
+	}
+
+	now := time.Now().UTC()
+	nextStates := make(map[smartHostsProbeKey]smartHostsProbeState, len(m.probeStates)+len(pairs))
+	for key, state := range m.probeStates {
+		nextStates[key] = state
+	}
+	nextCache := make(map[string][]string)
+	var successCount, failureCount int
+	for _, pair := range pairs {
+		key := smartHostsProbeKey{host: pair.host, ip: pair.ip}
+		state := nextStates[key]
+		verified := results[key]
+		// Preserve a fresher result from a concurrent on-demand operation that
+		// completed after this sweep began.
+		if state.lastChecked.After(cycleStarted) {
+			verified = state.verified
+		} else {
+			state.lastChecked = now
+			if verified {
+				state.nextProbeAt = now.Add(smartHostsSuccessRecheckInterval)
+				state.consecutiveFailures = 0
+				state.verified = true
+				successCount++
+			} else {
+				state.consecutiveFailures++
+				state.nextProbeAt = now.Add(activeDoHRetryDelay(state.consecutiveFailures))
+				state.verified = false
+				failureCount++
+			}
+			nextStates[key] = state
+		}
+		if verified {
+			nextCache[pair.host] = smartHostsAppendUnique(nextCache[pair.host], pair.ip)
+		}
+	}
+
+	// A completely unsuccessful sweep can indicate a temporary network outage.
+	// Keep both the previous cache and probe timestamps so it remains usable and
+	// eligible for retry instead of turning one outage into an empty cache.
+	if len(nextCache) == 0 {
+		logLine("WARN", "SMART_HOSTS periodic cache refresh found no reachable candidates; previous cache retained")
+		return
+	}
+	for host := range nextCache {
+		sort.Strings(nextCache[host])
+	}
+	serialized := serializeSmartHostsCache(nextCache)
+	if len(serialized) > smartHostsMaxCacheBytes {
+		m.lastError = "periodic verified cache exceeds configured size limit"
+		logLine("WARN", "SMART_HOSTS periodic cache refresh exceeds %d bytes; previous cache retained", smartHostsMaxCacheBytes)
+		return
+	}
+	if err := writeAtomicFile(filepath.Join(m.dataDir, smartHostsCacheFile), serialized, 0600); err != nil {
+		m.lastError = "could not persist periodically verified cache"
+		logLine("WARN", "SMART_HOSTS periodic cache refresh could not be persisted; previous cache retained")
+		return
+	}
+	m.cache = nextCache
+	m.probeStates = nextStates
+	m.probeSuccesses += uint64(successCount)
+	m.probeFailures += uint64(failureCount)
+	m.lastError = ""
+	logLine("INFO", "SMART_HOSTS periodic cache refresh completed candidates=%d verified=%d failed=%d cached_domains=%d cached_ipv4=%d; source snapshot unchanged",
+		len(pairs), successCount, failureCount, len(nextCache), smartHostsCacheAddressCount(nextCache))
 }
 
 func (m *smartHostsManager) refreshLoop(ctx context.Context, generation uint64) {
