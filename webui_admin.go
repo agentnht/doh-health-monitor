@@ -463,11 +463,7 @@ func saveWebUIConfig(dataDir string, view webUIEditableConfig) (bool, error) {
 	if view.IPv6Enabled != nil {
 		config.IPv6Enabled = *view.IPv6Enabled
 	}
-	config.SmartHostsSourceURL = view.SmartHostsSourceURL
 	config.SmartHostsSourceMode = normalizeSmartHostsSourceMode(view.SmartHostsSourceMode)
-	if !config.SmartHostsEnabled && config.SmartHostsSourceURL != currentConfig.SmartHostsSourceURL {
-		return false, errors.New("enable Smart Hosts before changing its source URL")
-	}
 	config.ReloadSecs = view.ReloadSecs
 	config.DNSQueryTimeoutSeconds = view.DNSQueryTimeoutSeconds
 	config.DoHTimeoutSeconds = view.DoHTimeoutSeconds
