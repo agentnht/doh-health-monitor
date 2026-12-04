@@ -394,16 +394,20 @@ func (m *smartHostsManager) refreshVerifiedCache(ctx context.Context, generation
 	}
 	sourceGeneration := m.sourceGeneration
 	cycleStarted := time.Now().UTC()
-	pairs := make([]smartHostsCacheRefreshPair, 0, smartHostsCandidateCount(m.source))
-	for host, addresses := range m.source.domains {
+	// Refresh only pairs already admitted to Runtime cache by client lookups.
+	// Never promote the Builder's full source catalog into the lazy cache.
+	pairs := make([]smartHostsCacheRefreshPair, 0, smartHostsCacheAddressCount(m.cache))
+	for host, addresses := range m.cache {
 		for _, ip := range addresses {
-			pairs = append(pairs, smartHostsCacheRefreshPair{host: host, ip: ip})
+			if smartHostsContains(m.source.domains[host], ip) {
+				pairs = append(pairs, smartHostsCacheRefreshPair{host: host, ip: ip})
+			}
 		}
 	}
 	m.mu.Unlock()
 
 	if len(pairs) == 0 {
-		logLine("INFO", "SMART_HOSTS periodic cache refresh skipped: source has no IP candidates")
+		logLine("INFO", "SMART_HOSTS periodic cache refresh skipped: Runtime cache has no client-requested pairs")
 		return
 	}
 	sort.Slice(pairs, func(i, j int) bool {
