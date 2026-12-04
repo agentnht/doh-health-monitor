@@ -1363,6 +1363,30 @@ func isPublicSmartHostsIPv4(raw string) bool {
 	return true
 }
 
+// probeSmartHostsTargetAccess preserves the PR #44 reachability check: the
+// domain's A answer is used only as the pinned destination for HTTPS/SNI
+// validation. It is never returned or written into Smart Hosts source/cache.
+func (r *Runtime) probeSmartHostsTargetAccess(ctx context.Context, targetIP, domain string) error {
+	if r == nil {
+		return errors.New("runtime is unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !validDNSHostname(normalizeDomain(domain)) || !isPublicSmartHostsIPv4(targetIP) {
+		return errors.New("target access probe requires a valid domain and public IPv4 address")
+	}
+	if r.smartHostsHTTPSProbe != nil {
+		return r.smartHostsHTTPSProbe(ctx, targetIP, domain)
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, smartHostsProbeTimeout)
+	defer cancel()
+	return probeSmartHostsHTTPS(probeCtx, targetIP, domain)
+}
+
 func probeSmartHostsHTTPS(ctx context.Context, ip, domain string) error {
 	client := newPinnedHTTPClient(ip, domain, smartHostsProbeTimeout)
 	defer client.CloseIdleConnections()
