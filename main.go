@@ -473,6 +473,7 @@ func main() {
 		dnsSem: make(chan struct{}, cfg.DNSMaxConcurrent),
 	}
 	rt.snapshot.Store(snap)
+	smartHosts.probe = rt.probeSmartHostsDoH
 	rt.smartHostsBuilder = newSmartHostsBuilder(dataDir, rt, rt.smartHosts, cfg.SmartHostsSourceMode)
 	rt.initHealth(snap)
 	startupConfigUnlock()

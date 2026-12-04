@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -347,145 +349,113 @@ func TestSmartHostsBuilderActiveDoHTriggerOnlyRetriesInitialBuild(t *testing.T) 
 	}
 }
 
-func TestSmartHostsBuilderVerifiesEachDomainIPPairIndependently(t *testing.T) {
-	var mu sync.Mutex
-	seen := make(map[string]bool)
-	manager := &smartHostsManager{
-		probeSem: make(chan struct{}, 2),
-		probe: func(_ context.Context, ip, host string) error {
-			key := host + "|" + ip
-			mu.Lock()
-			seen[key] = true
-			mu.Unlock()
-			if (host == "alpha.example" && ip == "1.1.1.1") ||
-				(host == "beta.example" && ip == "8.8.8.8") {
-				return errors.New("pair-specific HTTPS probe failure")
-			}
-			return nil
-		},
-	}
-	builder := &smartHostsBuilder{manager: manager}
-	candidates := map[string][]string{
-		"alpha.example": {"8.8.8.8", "1.1.1.1", "9.9.9.9"},
-		"beta.example":  {"8.8.8.8", "8.8.4.4"},
-	}
-
-	verified, checked, err := builder.verifyCandidates(context.Background(), candidates)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if checked != 5 {
-		t.Fatalf("checked pairs=%d, want 5", checked)
-	}
-	want := map[string]map[string]bool{
-		"alpha.example": {"8.8.8.8": true, "9.9.9.9": true},
-		"beta.example":  {"8.8.4.4": true},
-	}
-	if len(verified) != len(want) {
-		t.Fatalf("verified domains=%v, want %v", verified, want)
-	}
-	for host, addresses := range want {
-		got := make(map[string]bool, len(verified[host]))
-		for _, ip := range verified[host] {
-			got[ip] = true
-		}
-		if !reflect.DeepEqual(got, addresses) {
-			t.Errorf("verified pairs for %s=%v, want %v", host, got, addresses)
-		}
-	}
-	if len(seen) != 5 {
-		t.Fatalf("independent probe calls=%d, want 5: %v", len(seen), seen)
-	}
-	for _, pair := range []string{
-		"alpha.example|8.8.8.8", "alpha.example|1.1.1.1", "alpha.example|9.9.9.9",
-		"beta.example|8.8.8.8", "beta.example|8.8.4.4",
-	} {
-		if !seen[pair] {
-			t.Errorf("pair %s was not independently probed", pair)
-		}
-	}
+type smartHostsRemoteAddrConn struct {
+	net.Conn
+	remote net.Addr
 }
 
-func TestSmartHostsBuilderDiscoversCandidatesThroughMultipleDoHResolvers(t *testing.T) {
-	resolverAnswers := []struct {
-		id    string
-		ip    string
-		bytes []byte
-	}{
-		{id: "resolver-a", ip: "8.8.8.8", bytes: []byte{8, 8, 8, 8}},
-		{id: "resolver-b", ip: "1.1.1.1", bytes: []byte{1, 1, 1, 1}},
+func (c smartHostsRemoteAddrConn) RemoteAddr() net.Addr { return c.remote }
+
+type smartHostsBuilderEndpointRoundTripper struct {
+	serverIP string
+	answerIP string
+}
+
+func (t smartHostsBuilderEndpointRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	if trace := httptrace.ContextClientTrace(request.Context()); trace != nil && trace.GotConn != nil {
+		client, peer := net.Pipe()
+		trace.GotConn(httptrace.GotConnInfo{Conn: smartHostsRemoteAddrConn{
+			Conn: client,
+			remote: &net.TCPAddr{IP: net.ParseIP(t.serverIP), Port: 443},
+		}})
+		_ = client.Close()
+		_ = peer.Close()
 	}
-	resolvers := make([]*UpstreamRuntime, 0, len(resolverAnswers))
-	for _, answer := range resolverAnswers {
-		answer := answer
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/dns-message" {
-				http.Error(w, "invalid DoH request", http.StatusBadRequest)
-				return
-			}
-			query, err := io.ReadAll(r.Body)
-			if err != nil {
-				http.Error(w, "could not read DNS query", http.StatusBadRequest)
-				return
-			}
-			response := testAResponse(query, 60)
-			copy(response[len(response)-4:], answer.bytes)
-			w.Header().Set("Content-Type", "application/dns-message")
-			_, _ = w.Write(response)
-		}))
-		t.Cleanup(server.Close)
+	query, err := io.ReadAll(request.Body)
+	if err != nil {
+		return nil, err
+	}
+	response := testAResponse(query, 120)
+	answer := net.ParseIP(t.answerIP).To4()
+	if answer == nil {
+		return nil, errors.New("invalid test A answer")
+	}
+	copy(response[len(response)-4:], answer)
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header: http.Header{"Content-Type": []string{"application/dns-message"}},
+		Body: io.NopCloser(strings.NewReader(string(response))),
+		Request: request,
+	}, nil
+}
+
+func TestSmartHostsBuilderStoresDoHEndpointIPNotDomainARecord(t *testing.T) {
+	resolverFixtures := []struct {
+		id       string
+		serverIP string
+		answerIP string
+	}{
+		{id: "resolver-a", serverIP: "8.8.8.8", answerIP: "203.0.113.44"},
+		{id: "resolver-b", serverIP: "1.1.1.1", answerIP: "192.0.2.55"},
+	}
+	resolvers := make([]*UpstreamRuntime, 0, len(resolverFixtures))
+	for _, fixture := range resolverFixtures {
+		fixture := fixture
 		resolvers = append(resolvers, &UpstreamRuntime{
-			cfg:    Upstream{ID: answer.id, URL: server.URL},
-			client: server.Client(),
+			cfg: Upstream{ID: fixture.id, URL: "https://doh-" + fixture.id + ".example/dns-query"},
+			client: &http.Client{Transport: smartHostsBuilderEndpointRoundTripper{
+				serverIP: fixture.serverIP, answerIP: fixture.answerIP,
+			}},
 		})
 	}
 
 	builder := &smartHostsBuilder{runtime: &Runtime{}}
-	candidates, err := builder.discoverCandidates(context.Background(), []string{"example.com"}, resolvers)
+	verified, checked, err := builder.discoverCandidates(context.Background(), []string{"2407.pl"}, resolvers)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := make(map[string]bool, len(candidates["example.com"]))
-	for _, ip := range candidates["example.com"] {
+	if checked != 2 {
+		t.Fatalf("DNS checks=%d, want one check per warmed upstream", checked)
+	}
+	got := make(map[string]bool, len(verified["2407.pl"]))
+	for _, ip := range verified["2407.pl"] {
 		got[ip] = true
 	}
 	want := map[string]bool{"8.8.8.8": true, "1.1.1.1": true}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("DoH-discovered candidates=%v, want %v", got, want)
+		t.Fatalf("Smart Hosts addresses=%v, want DoH endpoint IPs %v", got, want)
 	}
-
-	// Feed all addresses discovered through the two independent DoH resolvers
-	// into the pair verifier. One pair deliberately fails: it must not poison
-	// the other address returned for the same hostname.
-	var probeMu sync.Mutex
-	probed := make(map[string]int)
-	builder.manager = &smartHostsManager{
-		probeSem: make(chan struct{}, 2),
-		probe: func(_ context.Context, ip, host string) error {
-			probeMu.Lock()
-			probed[host+"|"+ip]++
-			probeMu.Unlock()
-			if ip == "1.1.1.1" {
-				return errors.New("pair-specific TLS verification failure")
-			}
-			return nil
-		},
+	if got["203.0.113.44"] || got["192.0.2.55"] {
+		t.Fatalf("target domain A records leaked into Smart Hosts: %v", verified)
 	}
-	verified, checked, err := builder.verifyCandidates(context.Background(), candidates)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if checked != 2 || !reflect.DeepEqual(verified["example.com"], []string{"8.8.8.8"}) {
-		t.Fatalf("DoH discovery + independent verification: checked=%d verified=%v", checked, verified)
-	}
-	probeMu.Lock()
-	defer probeMu.Unlock()
-	if len(probed) != 2 || probed["example.com|8.8.8.8"] != 1 || probed["example.com|1.1.1.1"] != 1 {
-		t.Fatalf("candidate pairs were not independently probed: %v", probed)
+	source := string(serializeSmartHostsBuilderSource(verified))
+	for _, expected := range []string{"8.8.8.8 2407.pl", "1.1.1.1 2407.pl"} {
+		if !strings.Contains(source, expected) {
+			t.Errorf("generated source missing %q: %s", expected, source)
+		}
 	}
 }
 
-func TestSmartHostsBuilderRunCycleCombinesChangedSourcesAndSerializesConcurrentCycles(t *testing.T) {
+func TestSmartHostsDoHSelectedIPv4RequiresVerifiedSelectedEndpoint(t *testing.T) {
+	upstream := &UpstreamRuntime{bootstrap: &bootstrapResolver{
+		selectedIP: "8.8.8.8",
+		lastProbe: []DoHIPProbeStatus{
+			{IP: "8.8.8.8", Result: "ok"},
+			{IP: "1.1.1.1", Result: "ok"},
+		},
+	}}
+	if got := smartHostsDoHSelectedIPv4(upstream); got != "8.8.8.8" {
+		t.Fatalf("selected DoH endpoint IP=%q, want 8.8.8.8", got)
+	}
+	upstream.bootstrap.mu.Lock()
+	upstream.bootstrap.lastProbe[0].Result = "error"
+	upstream.bootstrap.mu.Unlock()
+	if got := smartHostsDoHSelectedIPv4(upstream); got != "" {
+		t.Fatalf("unhealthy selected DoH endpoint must be rejected, got %q", got)
+	}
+}
+
+func TestSmartHostsBuilderRunCycleUsesWarmedDoHEndpointIPsAndSerializesConcurrentCycles(t *testing.T) {
 	const mode = smartHostsSourceModeMultiSource
 	dataDir := t.TempDir()
 	specs := []smartHostsSourceSpec{
@@ -493,8 +463,8 @@ func TestSmartHostsBuilderRunCycleCombinesChangedSourcesAndSerializesConcurrentC
 		{ID: "source-b", Repository: "example/catalog-b", Path: "hosts-b.txt", Format: "hosts"},
 	}
 	sourceContent := map[string]string{
-		"hosts-a.txt": "8.8.8.8 alpha.example\n",
-		"hosts-b.txt": "1.1.1.1 beta.example\n",
+		"hosts-a.txt": "192.0.2.10 alpha.example\n",
+		"hosts-b.txt": "203.0.113.20 beta.example\n",
 	}
 	commitForPath := map[string]string{
 		"hosts-a.txt": "commit-a",
@@ -525,9 +495,9 @@ func TestSmartHostsBuilderRunCycleCombinesChangedSourcesAndSerializesConcurrentC
 		}
 		return &http.Response{
 			StatusCode: http.StatusOK,
-			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader(body)),
-			Request:    request,
+			Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(body)),
+			Request: request,
 		}, nil
 	})}
 
@@ -542,57 +512,53 @@ func TestSmartHostsBuilderRunCycleCombinesChangedSourcesAndSerializesConcurrentC
 
 	runtime := &Runtime{}
 	runtime.snapshot.Store(&Snapshot{cfg: Config{
-		SmartHostsEnabled:    true,
+		SmartHostsEnabled: true,
 		SmartHostsSourceMode: mode,
 	}})
-	verifyStarted := make(chan struct{})
-	releaseVerify := make(chan struct{})
-	var verifyOnce sync.Once
+	discoveryStarted := make(chan struct{})
+	releaseDiscovery := make(chan struct{})
+	var discoveryOnce sync.Once
 	var callsMu sync.Mutex
-	var discoveryCalls, verificationCalls int
+	var discoveryCalls int
+	warmed := &UpstreamRuntime{
+		cfg: Upstream{ID: "warmed-test-resolver"},
+		bootstrap: &bootstrapResolver{
+			selectedIP: "8.8.8.8",
+			lastProbe: []DoHIPProbeStatus{{IP: "8.8.8.8", Result: "ok"}},
+			refreshed: time.Now(),
+		},
+	}
 	builder := &smartHostsBuilder{
-		dataDir:             dataDir,
-		runtime:             runtime,
-		manager:             manager,
-		client:              client,
+		dataDir: dataDir,
+		runtime: runtime,
+		manager: manager,
+		client: client,
 		sourceSpecsOverride: specs,
 		warmedResolversFunc: func(snapshot *Snapshot) ([]*UpstreamRuntime, error) {
 			if snapshot != runtime.currentSnapshot() {
 				return nil, errors.New("unexpected Runtime snapshot")
 			}
-			return []*UpstreamRuntime{{cfg: Upstream{ID: "warmed-test-resolver"}}}, nil
+			return []*UpstreamRuntime{warmed}, nil
 		},
-		discoverCandidatesFunc: func(_ context.Context, domains []string, resolvers []*UpstreamRuntime) (map[string][]string, error) {
+		discoverCandidatesFunc: func(ctx context.Context, domains []string, resolvers []*UpstreamRuntime) (map[string][]string, int, error) {
 			callsMu.Lock()
 			discoveryCalls++
 			callsMu.Unlock()
 			if !reflect.DeepEqual(domains, []string{"alpha.example", "beta.example"}) {
-				return nil, errors.New("unexpected combined domain catalog")
+				return nil, 0, errors.New("unexpected combined domain catalog")
 			}
 			if len(resolvers) != 1 || resolvers[0].cfg.ID != "warmed-test-resolver" {
-				return nil, errors.New("Builder did not use the warmed resolver fixture")
+				return nil, 0, errors.New("Builder did not use the warmed resolver fixture")
 			}
-			return map[string][]string{
-				"alpha.example": {"8.8.8.8", "8.8.4.4"},
-				"beta.example":  {"1.1.1.1"},
-			}, nil
-		},
-		verifyCandidatesFunc: func(ctx context.Context, candidates map[string][]string) (map[string][]string, int, error) {
-			callsMu.Lock()
-			verificationCalls++
-			callsMu.Unlock()
-			verifyOnce.Do(func() { close(verifyStarted) })
+			discoveryOnce.Do(func() { close(discoveryStarted) })
 			select {
-			case <-releaseVerify:
+			case <-releaseDiscovery:
 			case <-ctx.Done():
 				return nil, 0, ctx.Err()
 			}
-			if len(candidates["alpha.example"]) != 2 || len(candidates["beta.example"]) != 1 {
-				return nil, 0, errors.New("expected all candidates from both changed sources")
-			}
 			return map[string][]string{
 				"alpha.example": {"8.8.8.8", "8.8.4.4"},
-				"beta.example":  {"1.1.1.1"},
+				"beta.example": {"8.8.8.8"},
 			}, 3, nil
 		},
 	}
@@ -603,9 +569,9 @@ func TestSmartHostsBuilderRunCycleCombinesChangedSourcesAndSerializesConcurrentC
 		close(firstDone)
 	}()
 	select {
-	case <-verifyStarted:
+	case <-discoveryStarted:
 	case <-time.After(2 * time.Second):
-		t.Fatal("first Builder cycle did not reach pair verification")
+		t.Fatal("first Builder cycle did not reach warmed DoH domain verification")
 	}
 
 	secondStarted := make(chan struct{})
@@ -617,7 +583,7 @@ func TestSmartHostsBuilderRunCycleCombinesChangedSourcesAndSerializesConcurrentC
 	}()
 	<-secondStarted
 	time.Sleep(20 * time.Millisecond)
-	close(releaseVerify)
+	close(releaseDiscovery)
 
 	for name, done := range map[string]chan struct{}{"first": firstDone, "second": secondDone} {
 		select {
@@ -628,15 +594,21 @@ func TestSmartHostsBuilderRunCycleCombinesChangedSourcesAndSerializesConcurrentC
 	}
 
 	callsMu.Lock()
-	gotDiscoveryCalls, gotVerificationCalls := discoveryCalls, verificationCalls
+	gotDiscoveryCalls := discoveryCalls
 	callsMu.Unlock()
-	if gotDiscoveryCalls != 1 || gotVerificationCalls != 1 {
-		t.Fatalf("concurrent runCycle calls performed duplicate builds: discovery=%d verification=%d",
-			gotDiscoveryCalls, gotVerificationCalls)
+	if gotDiscoveryCalls != 1 {
+		t.Fatalf("concurrent runCycle calls performed duplicate discovery: calls=%d", gotDiscoveryCalls)
 	}
 	status := manager.status()
 	if status.SourceDomains != 2 || status.CacheDomains != 2 || status.CacheIPv4 != 3 {
-		t.Fatalf("combined verified catalog was not atomically published: %+v", status)
+		t.Fatalf("combined server-mapped catalog was not atomically published: %+v", status)
+	}
+	sourceBytes, err := os.ReadFile(filepath.Join(dataDir, smartHostsSourceFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(sourceBytes), "alpha.example 8.8.8.8") || !strings.Contains(string(sourceBytes), "8.8.8.8 alpha.example") {
+		t.Fatalf("source file did not use server-IP-first format: %s", sourceBytes)
 	}
 	state := builder.loadState()
 	if state.SourceCommits["source-a"] != "commit-a" || state.SourceCommits["source-b"] != "commit-b" {

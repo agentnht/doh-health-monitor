@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,7 +30,6 @@ const (
 	smartHostsBuilderLookupTimeout              = activeDoHLookupTimeout
 	smartHostsBuilderProbeTimeout               = smartHostsProbeTimeout
 	smartHostsBuilderLookupWorkers              = 24
-	smartHostsBuilderVerifyWorkers              = smartHostsMaxProbeWorkers
 	smartHostsBuilderMaxResolvers               = 8
 	smartHostsBuilderMaxCandidates              = 16
 	smartHostsBuilderMaxDomains                 = 20000
@@ -104,8 +104,7 @@ type smartHostsBuilder struct {
 	// production uses the real GitHub, ActiveDoH, and Smart Hosts pipelines.
 	sourceSpecsOverride    []smartHostsSourceSpec
 	warmedResolversFunc    func(*Snapshot) ([]*UpstreamRuntime, error)
-	discoverCandidatesFunc func(context.Context, []string, []*UpstreamRuntime) (map[string][]string, error)
-	verifyCandidatesFunc   func(context.Context, map[string][]string) (map[string][]string, int, error)
+	discoverCandidatesFunc func(context.Context, []string, []*UpstreamRuntime) (map[string][]string, int, error)
 }
 
 func normalizeSmartHostsSourceMode(mode string) string {
@@ -416,18 +415,11 @@ func (b *smartHostsBuilder) warmedDoHResolvers(snapshot *Snapshot) ([]*UpstreamR
 	return b.runtime.smartHostsWarmedDoHResolvers(snapshot)
 }
 
-func (b *smartHostsBuilder) discoverDomainCandidates(ctx context.Context, domains []string, resolvers []*UpstreamRuntime) (map[string][]string, error) {
+func (b *smartHostsBuilder) discoverDomainCandidates(ctx context.Context, domains []string, resolvers []*UpstreamRuntime) (map[string][]string, int, error) {
 	if b != nil && b.discoverCandidatesFunc != nil {
 		return b.discoverCandidatesFunc(ctx, domains, resolvers)
 	}
 	return b.discoverCandidates(ctx, domains, resolvers)
-}
-
-func (b *smartHostsBuilder) verifyDomainCandidates(ctx context.Context, candidates map[string][]string) (map[string][]string, int, error) {
-	if b != nil && b.verifyCandidatesFunc != nil {
-		return b.verifyCandidatesFunc(ctx, candidates)
-	}
-	return b.verifyCandidates(ctx, candidates)
 }
 
 func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
@@ -552,30 +544,30 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		sort.Strings(provenance[domain])
 	}
 	sort.Strings(domains)
-	fingerprint := smartHostsBuilderFingerprint(specs, state.SourceCommits)
-	managerStatus := b.manager.status()
-	if fingerprint == state.LastBuildFingerprint && managerStatus.SourceDomains > 0 && managerStatus.CacheIPv4 > 0 {
-		logLine("INFO", "SMART_HOSTS_BUILDER sources unchanged; full pair verification skipped domains=%d", len(domains))
-		return
-	}
-
 	resolvers, err := b.warmedDoHResolvers(snapshot)
 	if err != nil || len(resolvers) == 0 {
 		logLine("WARN", "SMART_HOSTS_BUILDER cannot build without warmed DoH resolvers: %s", smartHostsSafeRefreshError(err))
 		return
 	}
-	candidates, err := b.discoverDomainCandidates(ctx, domains, resolvers)
-	if err != nil {
-		logLine("WARN", "SMART_HOSTS_BUILDER DNS discovery failed: %s", smartHostsSafeRefreshError(err))
+	resolverIPs := smartHostsBuilderResolverIPs(resolvers)
+	if len(resolverIPs) == 0 {
+		logLine("WARN", "SMART_HOSTS_BUILDER warmed DoH pool has no verified public IPv4 endpoints")
 		return
 	}
-	verified, checkedPairs, err := b.verifyDomainCandidates(ctx, candidates)
+	fingerprint := smartHostsBuilderFingerprint(specs, state.SourceCommits, resolverIPs)
+	managerStatus := b.manager.status()
+	if fingerprint == state.LastBuildFingerprint && managerStatus.SourceDomains > 0 && managerStatus.CacheIPv4 > 0 {
+		logLine("INFO", "SMART_HOSTS_BUILDER sources and warmed DoH endpoints unchanged; full DNS verification skipped domains=%d", len(domains))
+		return
+	}
+
+	verified, checkedPairs, err := b.discoverDomainCandidates(ctx, domains, resolvers)
 	if err != nil {
-		logLine("WARN", "SMART_HOSTS_BUILDER pair verification failed: %s", smartHostsSafeRefreshError(err))
+		logLine("WARN", "SMART_HOSTS_BUILDER DNS verification through warmed DoH failed: %s", smartHostsSafeRefreshError(err))
 		return
 	}
 	if len(verified) == 0 {
-		logLine("WARN", "SMART_HOSTS_BUILDER no verified domain/IP pairs; previous database retained")
+		logLine("WARN", "SMART_HOSTS_BUILDER no domains were successfully resolved through warmed DoH endpoints; previous database retained")
 		return
 	}
 	if b.runtime.currentSnapshot() != snapshot || ctx.Err() != nil {
@@ -706,7 +698,7 @@ func (b *smartHostsBuilder) refreshSource(ctx context.Context, spec smartHostsSo
 	return data, commit, true, nil
 }
 
-func smartHostsBuilderFingerprint(specs []smartHostsSourceSpec, commits map[string]string) string {
+func smartHostsBuilderFingerprint(specs []smartHostsSourceSpec, commits map[string]string, resolverIPs ...map[string]string) string {
 	ids := make([]string, 0, len(specs))
 	for _, spec := range specs {
 		ids = append(ids, spec.ID)
@@ -719,8 +711,58 @@ func smartHostsBuilderFingerprint(specs []smartHostsSourceSpec, commits map[stri
 		canonical.WriteString(commits[id])
 		canonical.WriteByte('\n')
 	}
+	if len(resolverIPs) > 0 {
+		resolverIDs := make([]string, 0, len(resolverIPs[0]))
+		for id := range resolverIPs[0] {
+			resolverIDs = append(resolverIDs, id)
+		}
+		sort.Strings(resolverIDs)
+		for _, id := range resolverIDs {
+			canonical.WriteString("resolver:")
+			canonical.WriteString(id)
+			canonical.WriteByte('=')
+			canonical.WriteString(resolverIPs[0][id])
+			canonical.WriteByte('\n')
+		}
+	}
 	sum := sha256.Sum256([]byte(canonical.String()))
 	return hex.EncodeToString(sum[:])
+}
+
+func smartHostsBuilderResolverIPs(resolvers []*UpstreamRuntime) map[string]string {
+	ips := make(map[string]string, len(resolvers))
+	for _, upstream := range resolvers {
+		if upstream == nil || upstream.cfg.ID == "" {
+			continue
+		}
+		if ip := smartHostsDoHSelectedIPv4(upstream); ip != "" {
+			ips[upstream.cfg.ID] = ip
+		}
+	}
+	return ips
+}
+
+// smartHostsDoHSelectedIPv4 returns the selected public IPv4 of the DoH endpoint
+// itself, never an A record returned for a queried website domain.
+func smartHostsDoHSelectedIPv4(upstream *UpstreamRuntime) string {
+	if upstream == nil || upstream.bootstrap == nil {
+		return ""
+	}
+	status := upstream.bootstrap.status()
+	ip := net.ParseIP(strings.TrimSpace(status.SelectedIP)).To4()
+	if ip == nil || !isPublicSmartHostsIPv4(ip.String()) {
+		return ""
+	}
+	if len(status.LastProbe) > 0 {
+		for _, probe := range status.LastProbe {
+			probeIP := net.ParseIP(strings.TrimSpace(probe.IP)).To4()
+			if probeIP != nil && probeIP.Equal(ip) && probe.Result == "ok" {
+				return ip.String()
+			}
+		}
+		return ""
+	}
+	return ip.String()
 }
 
 func parseSmartHostsImportedDomains(data []byte, format string) ([]string, error) {
@@ -892,7 +934,8 @@ func (r *Runtime) smartHostsWarmedDoHResolvers(snapshot *Snapshot) ([]*UpstreamR
 			continue
 		}
 		status := upstream.bootstrap.status()
-		if status.ResolvedAt.IsZero() || now.Sub(status.ResolvedAt) > 2*activeDoHProbeInterval {
+		if status.ResolvedAt.IsZero() || now.Sub(status.ResolvedAt) > 2*activeDoHProbeInterval ||
+			smartHostsDoHSelectedIPv4(upstream) == "" {
 			continue
 		}
 		resolvers = append(resolvers, upstream)
@@ -918,33 +961,35 @@ type smartHostsBuilderVerifiedPair struct {
 	latency time.Duration
 }
 
-func (b *smartHostsBuilder) discoverCandidates(ctx context.Context, domains []string, resolvers []*UpstreamRuntime) (map[string][]string, error) {
+func (b *smartHostsBuilder) discoverCandidates(ctx context.Context, domains []string, resolvers []*UpstreamRuntime) (map[string][]string, int, error) {
 	jobs := make(chan smartHostsBuilderLookupJob)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	found := make(map[string]map[string]struct{}, len(domains))
+	found := make(map[string]map[string]time.Duration, len(domains))
+	checkedPairs := 0
 	workerCount := smartHostsBuilderLookupWorkers
 	if total := len(domains) * len(resolvers); workerCount > total {
 		workerCount = total
 	}
 	if workerCount == 0 {
-		return nil, errors.New("no DoH lookup jobs")
+		return nil, 0, errors.New("no warmed DoH lookup jobs")
 	}
 	for i := 0; i < workerCount; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for job := range jobs {
-				ips := b.lookupSmartHostsDomain(ctx, job.upstream, job.domain)
-				if len(ips) == 0 {
-					continue
-				}
+				serverIP, latency, ok := lookupSmartHostsDomainViaDoH(ctx, b.runtime, job.upstream, job.domain)
 				mu.Lock()
-				if found[job.domain] == nil {
-					found[job.domain] = map[string]struct{}{}
-				}
-				for _, ip := range ips {
-					found[job.domain][ip] = struct{}{}
+				checkedPairs++
+				if ok {
+					if found[job.domain] == nil {
+						found[job.domain] = map[string]time.Duration{}
+					}
+					previous, exists := found[job.domain][serverIP]
+					if !exists || latency < previous {
+						found[job.domain][serverIP] = latency
+					}
 				}
 				mu.Unlock()
 			}
@@ -963,144 +1008,108 @@ send:
 	close(jobs)
 	wg.Wait()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, checkedPairs, ctx.Err()
 	}
 
-	candidates := make(map[string][]string, len(found))
-	for domain, values := range found {
-		ips := make([]string, 0, len(values))
-		for ip := range values {
-			ips = append(ips, ip)
+	verified := make(map[string][]string, len(found))
+	for domain, servers := range found {
+		type serverResult struct {
+			ip      string
+			latency time.Duration
 		}
-		sort.Strings(ips)
-		if len(ips) > smartHostsBuilderMaxCandidates {
-			ips = ips[:smartHostsBuilderMaxCandidates]
+		entries := make([]serverResult, 0, len(servers))
+		for ip, latency := range servers {
+			entries = append(entries, serverResult{ip: ip, latency: latency})
 		}
-		candidates[domain] = ips
-	}
-	return candidates, nil
-}
-
-func (b *smartHostsBuilder) lookupSmartHostsDomain(ctx context.Context, upstream *UpstreamRuntime, domain string) []string {
-	query := makeDNSQuery(domain, 1)
-	queryCtx, cancel := context.WithTimeout(ctx, smartHostsBuilderLookupTimeout)
-	defer cancel()
-	response, source, err := b.runtime.queryVia(queryCtx, upstream, query)
-	if err != nil {
-		return nil
-	}
-	if err := validateDNSResponse(query, response, source); err != nil || dnsRCode(response) != 0 || dnsTruncated(response) {
-		return nil
-	}
-	records, err := parseActiveDoHAddressRecords(response, 1)
-	if err != nil {
-		return nil
-	}
-	ips := make([]string, 0, len(records))
-	seen := make(map[string]struct{}, len(records))
-	for _, raw := range records {
-		ip := net.ParseIP(raw)
-		if ip == nil || ip.To4() == nil {
-			continue
-		}
-		canonical := ip.To4().String()
-		if !isPublicSmartHostsIPv4(canonical) {
-			continue
-		}
-		if _, exists := seen[canonical]; exists {
-			continue
-		}
-		seen[canonical] = struct{}{}
-		ips = append(ips, canonical)
-	}
-	return ips
-}
-
-func (b *smartHostsBuilder) verifyCandidates(ctx context.Context, candidates map[string][]string) (map[string][]string, int, error) {
-	var pairs []smartHostsBuilderPair
-	domains := make([]string, 0, len(candidates))
-	for domain := range candidates {
-		domains = append(domains, domain)
-	}
-	sort.Strings(domains)
-	for _, domain := range domains {
-		for _, ip := range candidates[domain] {
-			if len(pairs) >= smartHostsBuilderMaxPairs {
-				return nil, len(pairs), fmt.Errorf("candidate pairs exceed safety limit %d", smartHostsBuilderMaxPairs)
-			}
-			pairs = append(pairs, smartHostsBuilderPair{domain: domain, ip: ip})
-		}
-	}
-	if len(pairs) == 0 {
-		return nil, 0, errors.New("DoH resolvers returned no public IPv4 candidates")
-	}
-
-	jobs := make(chan smartHostsBuilderPair)
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	verified := make(map[string][]smartHostsBuilderVerifiedPair)
-	workerCount := smartHostsBuilderVerifyWorkers
-	if workerCount > len(pairs) {
-		workerCount = len(pairs)
-	}
-	for i := 0; i < workerCount; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for pair := range jobs {
-				if ctx.Err() != nil {
-					continue
-				}
-				select {
-				case b.manager.probeSem <- struct{}{}:
-				case <-ctx.Done():
-					continue
-				}
-				probeCtx, cancel := context.WithTimeout(ctx, smartHostsBuilderProbeTimeout)
-				started := time.Now()
-				err := b.manager.probe(probeCtx, pair.ip, pair.domain)
-				latency := time.Since(started)
-				cancel()
-				<-b.manager.probeSem
-				if err != nil {
-					continue
-				}
-				mu.Lock()
-				verified[pair.domain] = append(verified[pair.domain], smartHostsBuilderVerifiedPair{ip: pair.ip, latency: latency})
-				mu.Unlock()
-			}
-		}()
-	}
-send:
-	for _, pair := range pairs {
-		select {
-		case jobs <- pair:
-		case <-ctx.Done():
-			break send
-		}
-	}
-	close(jobs)
-	wg.Wait()
-	if ctx.Err() != nil {
-		return nil, len(pairs), ctx.Err()
-	}
-
-	out := make(map[string][]string, len(verified))
-	for domain, entries := range verified {
 		sort.Slice(entries, func(i, j int) bool {
 			if entries[i].latency == entries[j].latency {
 				return entries[i].ip < entries[j].ip
 			}
 			return entries[i].latency < entries[j].latency
 		})
-		if len(entries) > smartHostsMaxIPsPerDomain {
-			entries = entries[:smartHostsMaxIPsPerDomain]
+		if len(entries) > smartHostsBuilderMaxCandidates {
+			entries = entries[:smartHostsBuilderMaxCandidates]
 		}
 		for _, entry := range entries {
-			out[domain] = append(out[domain], entry.ip)
+			verified[domain] = append(verified[domain], entry.ip)
 		}
 	}
-	return out, len(pairs), nil
+	return verified, checkedPairs, nil
+}
+
+// lookupSmartHostsDomainViaDoH verifies that a warmed DoH upstream resolves
+// the requested domain, then records the remote IP of that DoH connection.
+// The target domain's A records are proof of a usable DNS answer only; they
+// are never published as Smart Hosts addresses.
+func lookupSmartHostsDomainViaDoH(ctx context.Context, runtime *Runtime, upstream *UpstreamRuntime, domain string) (string, time.Duration, bool) {
+	if runtime == nil || upstream == nil || upstream.client == nil {
+		return "", 0, false
+	}
+	query := makeDNSQuery(domain, 1)
+	queryCtx, cancel := context.WithTimeout(ctx, smartHostsBuilderLookupTimeout)
+	defer cancel()
+
+	var remoteMu sync.Mutex
+	remoteAddress := ""
+	trace := &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if info.Conn == nil || info.Conn.RemoteAddr() == nil {
+				return
+			}
+			remoteMu.Lock()
+			remoteAddress = info.Conn.RemoteAddr().String()
+			remoteMu.Unlock()
+		},
+	}
+	queryCtx = httptrace.WithClientTrace(queryCtx, trace)
+	started := time.Now()
+	response, source, err := runtime.queryVia(queryCtx, upstream, query)
+	latency := time.Since(started)
+	if err != nil || validateDNSResponse(query, response, source) != nil ||
+		dnsRCode(response) != 0 || dnsTruncated(response) {
+		return "", latency, false
+	}
+	records, err := parseActiveDoHAddressRecords(response, 1)
+	if err != nil || len(records) == 0 {
+		return "", latency, false
+	}
+
+	remoteMu.Lock()
+	rawRemote := remoteAddress
+	remoteMu.Unlock()
+	host, _, splitErr := net.SplitHostPort(rawRemote)
+	if splitErr != nil {
+		host = strings.TrimSpace(rawRemote)
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]")).To4()
+	if ip == nil || !isPublicSmartHostsIPv4(ip.String()) {
+		return "", latency, false
+	}
+	return ip.String(), latency, true
+}
+
+// probeSmartHostsDoH revalidates a stored domain/server-IP pair by querying
+// that domain through a currently warmed DoH upstream and confirming that the
+// successful DNS connection actually used the stored server IP.
+func (r *Runtime) probeSmartHostsDoH(ctx context.Context, serverIP, domain string) error {
+	if r == nil {
+		return errors.New("Runtime is unavailable")
+	}
+	snapshot := r.currentSnapshot()
+	if snapshot == nil || !snapshot.cfg.SmartHostsEnabled {
+		return errors.New("Smart Hosts is disabled")
+	}
+	resolvers, err := r.smartHostsWarmedDoHResolvers(snapshot)
+	if err != nil {
+		return err
+	}
+	for _, upstream := range resolvers {
+		resolvedServerIP, _, ok := lookupSmartHostsDomainViaDoH(ctx, r, upstream, domain)
+		if ok && resolvedServerIP == serverIP {
+			return nil
+		}
+	}
+	return errors.New("domain did not resolve successfully through the stored warmed DoH endpoint IP")
 }
 
 func serializeSmartHostsBuilderSource(verified map[string][]string) []byte {
