@@ -669,10 +669,10 @@ func (r *Runtime) smartHostsWarmedDoHResolvers(snapshot *Snapshot) ([]*UpstreamR
 	}
 	sort.Strings(ids)
 	sort.SliceStable(ids, func(i, j int) bool {
-		if ids[i] == selectedID {
+		if ids[i] == selectedID && ids[j] != selectedID {
 			return true
 		}
-		if ids[j] == selectedID {
+		if ids[j] == selectedID && ids[i] != selectedID {
 			return false
 		}
 		return ids[i] < ids[j]
