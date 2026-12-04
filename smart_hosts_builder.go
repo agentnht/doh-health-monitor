@@ -554,7 +554,7 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 	}
 	fingerprint := smartHostsBuilderFingerprint(specs, state.SourceCommits, resolverIPs)
 	managerStatus := b.manager.status()
-	if fingerprint == state.LastBuildFingerprint && managerStatus.SourceDomains > 0 && managerStatus.CacheIPv4 > 0 {
+	if fingerprint == state.LastBuildFingerprint && managerStatus.SourceDomains > 0 && managerStatus.SourceIPv4Candidates > 0 {
 		logLine("INFO", "SMART_HOSTS_BUILDER sources and warmed DoH endpoints unchanged; full DNS verification skipped domains=%d", len(domains))
 		return
 	}
