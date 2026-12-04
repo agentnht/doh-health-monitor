@@ -321,6 +321,7 @@ type Runtime struct {
 	activeDoHTrigger       chan struct{}
 	activeDoHSelector      *activedoh.Selector
 	activeDoHForwarder     func(context.Context, activedoh.Candidate, []byte, time.Duration, *activeDoHForwardMetrics) ([]byte, error)
+	smartHostsHTTPSProbe   func(context.Context, string, string) error
 	smartDNSActive         smartDNSActiveState
 	smartHosts             *smartHostsManager
 	smartHostsBuilder      *smartHostsBuilder
