@@ -582,7 +582,7 @@ func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed sm
 	m.mu.Lock()
 	if !m.enabled {
 		m.mu.Unlock()
-		return errors.New("Smart Hosts is disabled")
+		return errors.New("smart hosts is disabled")
 	}
 	sourcePath := filepath.Join(m.dataDir, smartHostsSourceFile)
 	cachePath := filepath.Join(m.dataDir, smartHostsCacheFile)
