@@ -232,6 +232,12 @@ func (b *smartHostsBuilder) triggerNow() {
 	if b == nil {
 		return
 	}
+	b.mu.Lock()
+	enabled := b.enabled
+	b.mu.Unlock()
+	if !enabled {
+		return
+	}
 	select {
 	case b.trigger <- struct{}{}:
 	default:
