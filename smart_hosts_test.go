@@ -150,6 +150,109 @@ func newEnabledSmartHostsForTest(t *testing.T, source smartHostsSource, probe fu
 	return manager
 }
 
+func TestSmartHostsPeriodicCacheRefreshUpdatesCacheWithoutChangingSource(t *testing.T) {
+	rawSource := []byte("8.8.8.8 example.com\n1.1.1.1 example.com\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(_ context.Context, ip, host string) error {
+		if host != "example.com" {
+			return errors.New("unexpected hostname")
+		}
+		if ip == "8.8.8.8" {
+			return nil
+		}
+		return errors.New("candidate is no longer reachable")
+	})
+	manager.cache = map[string][]string{"example.com": {"8.8.8.8", "1.1.1.1"}}
+	sourcePath := filepath.Join(manager.dataDir, smartHostsSourceFile)
+	cachePath := filepath.Join(manager.dataDir, smartHostsCacheFile)
+	if err := writeAtomicFile(sourcePath, rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicFile(cachePath, serializeSmartHostsCache(manager.cache), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	manager.refreshVerifiedCache(manager.ctx, manager.generation)
+
+	manager.mu.RLock()
+	gotCache := append([]string(nil), manager.cache["example.com"]...)
+	gotSource := append([]string(nil), manager.source.domains["example.com"]...)
+	failedState := manager.probeStates[smartHostsProbeKey{host: "example.com", ip: "1.1.1.1"}]
+	manager.mu.RUnlock()
+	if !reflect.DeepEqual(gotCache, []string{"8.8.8.8"}) {
+		t.Fatalf("Runtime cache=%v, want only the reachable IP", gotCache)
+	}
+	if !reflect.DeepEqual(gotSource, []string{"1.1.1.1", "8.8.8.8"}) {
+		t.Fatalf("Builder source candidates changed during cache-only refresh: %v", gotSource)
+	}
+	if failedState.verified || failedState.consecutiveFailures != 1 || failedState.nextProbeAt.IsZero() {
+		t.Fatalf("failed candidate retry state was not retained: %+v", failedState)
+	}
+
+	sourceAfter, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sourceAfter, rawSource) {
+		t.Fatalf("source snapshot was modified by cache-only refresh: %q", sourceAfter)
+	}
+	cacheAfter, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedCache, err := parseSmartHostsCache(cacheAfter, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(parsedCache["example.com"], []string{"8.8.8.8"}) {
+		t.Fatalf("persisted Runtime cache=%v, want only the reachable IP", parsedCache["example.com"])
+	}
+}
+
+func TestSmartHostsPeriodicCacheRefreshKeepsPreviousCacheWhenAllCandidatesFail(t *testing.T) {
+	rawSource := []byte("8.8.8.8 example.com\n1.1.1.1 example.com\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error {
+		return errors.New("temporary network outage")
+	})
+	manager.cache = map[string][]string{"example.com": {"8.8.8.8", "1.1.1.1"}}
+	sourcePath := filepath.Join(manager.dataDir, smartHostsSourceFile)
+	cachePath := filepath.Join(manager.dataDir, smartHostsCacheFile)
+	if err := writeAtomicFile(sourcePath, rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cacheBefore := serializeSmartHostsCache(manager.cache)
+	if err := writeAtomicFile(cachePath, cacheBefore, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	manager.refreshVerifiedCache(manager.ctx, manager.generation)
+
+	if got := smartHostsCacheSnapshot(manager, "example.com"); !reflect.DeepEqual(got, []string{"8.8.8.8", "1.1.1.1"}) {
+		t.Fatalf("previous cache was lost during a fully unsuccessful sweep: %v", got)
+	}
+	cacheAfter, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(cacheAfter, cacheBefore) {
+		t.Fatalf("persisted cache changed after a fully unsuccessful sweep: before=%q after=%q", cacheBefore, cacheAfter)
+	}
+	sourceAfter, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sourceAfter, rawSource) {
+		t.Fatalf("source snapshot changed after failed cache refresh: %q", sourceAfter)
+	}
+}
+
 func TestSmartHostsRetryBackoffMatchesActiveDoH(t *testing.T) {
 	want := []time.Duration{
 		15 * time.Second,
