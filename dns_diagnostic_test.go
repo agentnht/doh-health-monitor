@@ -13,13 +13,13 @@ import (
 
 func appendDNSDiagnosticMarkerForTest(query []byte) []byte {
 	opt := []byte{
-		0,           // root owner name
-		0, 41,       // OPT RR
-		0x04, 0xd0,  // UDP payload size 1232
+		0,     // root owner name
+		0, 41, // OPT RR
+		0x04, 0xd0, // UDP payload size 1232
 		0, 0, 0, 0, // extended RCODE, version, flags
-		0, 12,       // RDATA length
+		0, 12, // RDATA length
 		0xfd, 0xe9, // private/experimental option code 65001
-		0, 8,       // option payload length
+		0, 8, // option payload length
 		'L', 'U', 'C', 'X', 'D', 'N', 'S', '1',
 	}
 	query = append(append([]byte(nil), query...), opt...)
