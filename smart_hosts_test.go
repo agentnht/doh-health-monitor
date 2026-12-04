@@ -150,51 +150,179 @@ func newEnabledSmartHostsForTest(t *testing.T, source smartHostsSource, probe fu
 	return manager
 }
 
-func TestNextSmartHostsCacheRevalidationUsesHourlyUTC05Schedule(t *testing.T) {
-	cases := []struct {
-		name string
-		now  string
-		want string
-	}{
-		{name: "before first run", now: "2026-12-03T00:04:59Z", want: "2026-12-03T00:05:00Z"},
-		{name: "at scheduled minute", now: "2026-12-03T00:05:00Z", want: "2026-12-03T01:05:00Z"},
-		{name: "between runs", now: "2026-12-03T12:37:00Z", want: "2026-12-03T13:05:00Z"},
-		{name: "day rollover", now: "2026-12-03T23:59:00Z", want: "2026-12-04T00:05:00Z"},
+func TestSmartHostsRetryBackoffMatchesActiveDoH(t *testing.T) {
+	want := []time.Duration{
+		15 * time.Second,
+		30 * time.Second,
+		60 * time.Second,
+		120 * time.Second,
+		240 * time.Second,
+		5 * time.Minute,
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			now, err := time.Parse(time.RFC3339, tc.now)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want, err := time.Parse(time.RFC3339, tc.want)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := nextSmartHostsCacheRevalidation(now); !got.Equal(want) {
-				t.Fatalf("nextSmartHostsCacheRevalidation(%s)=%s, want %s", now, got, want)
-			}
-		})
+	for failures, expected := range want {
+		if got := activeDoHRetryDelay(failures + 1); got != expected {
+			t.Fatalf("failure %d retry delay=%s, want %s", failures+1, got, expected)
+		}
 	}
 }
 
-func TestSmartHostsCacheRevalidationRemovesFailedAddressesAndPersists(t *testing.T) {
+func TestSmartHostsRetriesFailedCandidateIndependentlyAndCachesRecovery(t *testing.T) {
 	source, err := parseSmartHostsSource([]byte("8.8.8.8 example.com\n1.1.1.1 example.com\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	var firstCalls atomic.Int32
+	var secondCalls atomic.Int32
 	manager := newEnabledSmartHostsForTest(t, source, func(_ context.Context, ip, _ string) error {
-		if ip == "8.8.8.8" {
+		switch ip {
+		case "8.8.8.8":
+			firstCalls.Add(1)
 			return nil
+		case "1.1.1.1":
+			if secondCalls.Add(1) == 1 {
+				return errors.New("temporary HTTPS failure")
+			}
+			return nil
+		default:
+			return errors.New("unexpected candidate")
 		}
+	})
+
+	addresses, _, ok := manager.resolveA("example.com")
+	if !ok || !reflect.DeepEqual(addresses, []string{"8.8.8.8"}) {
+		t.Fatalf("initial verified addresses=%v ok=%t, want only 8.8.8.8", addresses, ok)
+	}
+	key := smartHostsProbeKey{host: "example.com", ip: "1.1.1.1"}
+	deadline := time.Now().Add(time.Second)
+	for {
+		manager.mu.RLock()
+		_, recorded := manager.probeStates[key]
+		active := manager.operations["example.com"] != nil
+		manager.mu.RUnlock()
+		if recorded && !active {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("initial candidate checks did not finish")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	manager.mu.RLock()
+	failed := manager.probeStates[key]
+	manager.mu.RUnlock()
+	if failed.verified || failed.consecutiveFailures != 1 || failed.lastChecked.IsZero() ||
+		!failed.nextProbeAt.After(time.Now()) {
+		t.Fatalf("failed candidate state was not recorded independently: %+v", failed)
+	}
+
+	// A query during the cooldown still gets the healthy first IP and must not
+	// trigger another request for the failed second IP.
+	addresses, _, ok = manager.resolveA("example.com")
+	if !ok || !reflect.DeepEqual(addresses, []string{"8.8.8.8"}) {
+		t.Fatalf("healthy cached address during cooldown=%v ok=%t", addresses, ok)
+	}
+	if got := secondCalls.Load(); got != 1 {
+		t.Fatalf("failed candidate probed during cooldown: calls=%d, want 1", got)
+	}
+
+	// Simulate the retry deadline passing; the next client request should retry
+	// only the failed IP, without rechecking the still-fresh first IP.
+	manager.mu.Lock()
+	failed = manager.probeStates[key]
+	failed.nextProbeAt = time.Now().Add(-time.Second)
+	manager.probeStates[key] = failed
+	manager.mu.Unlock()
+	addresses, _, ok = manager.resolveA("example.com")
+	if !ok || !reflect.DeepEqual(addresses, []string{"8.8.8.8"}) {
+		t.Fatalf("answer while second candidate retries=%v ok=%t", addresses, ok)
+	}
+
+	deadline = time.Now().Add(time.Second)
+	for {
+		cached := smartHostsCacheSnapshot(manager, "example.com")
+		if reflect.DeepEqual(cached, []string{"1.1.1.1", "8.8.8.8"}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("recovered candidate was not added to cache: %v", cached)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if firstCalls.Load() != 1 || secondCalls.Load() != 2 {
+		t.Fatalf("per-IP probe counts first=%d second=%d, want 1/2", firstCalls.Load(), secondCalls.Load())
+	}
+	addresses, _, ok = manager.resolveA("example.com")
+	if !ok || !reflect.DeepEqual(addresses, []string{"1.1.1.1", "8.8.8.8"}) {
+		t.Fatalf("cache after recovery=%v ok=%t", addresses, ok)
+	}
+	if firstCalls.Load() != 1 || secondCalls.Load() != 2 {
+		t.Fatal("fresh verified addresses were probed again before their success interval elapsed")
+	}
+}
+
+func TestSmartHostsRevalidatesOnlyRequestedDomainAndNeverServesExpiredIP(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 first.example\n1.1.1.1 second.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	manager := newEnabledSmartHostsForTest(t, source, func(_ context.Context, ip, host string) error {
+		calls.Add(1)
+		if ip != "8.8.8.8" || host != "first.example" {
+			t.Errorf("unexpected probe %s/%s; unrequested domains must not be scanned", host, ip)
+		}
+		return nil
+	})
+	manager.mu.Lock()
+	manager.cache = map[string][]string{
+		"first.example":  {"8.8.8.8"},
+		"second.example": {"1.1.1.1"},
+	}
+	manager.probeStates[smartHostsProbeKey{host: "first.example", ip: "8.8.8.8"}] = smartHostsProbeState{
+		lastChecked: time.Now().Add(-smartHostsSuccessRecheckInterval),
+		nextProbeAt: time.Now().Add(-time.Second),
+		verified:    true,
+	}
+	manager.probeStates[smartHostsProbeKey{host: "second.example", ip: "1.1.1.1"}] = smartHostsProbeState{
+		lastChecked: time.Now(),
+		nextProbeAt: time.Now().Add(time.Hour),
+		verified:    true,
+	}
+	manager.mu.Unlock()
+
+	addresses, _, ok := manager.resolveA("first.example")
+	if !ok || !reflect.DeepEqual(addresses, []string{"8.8.8.8"}) {
+		t.Fatalf("revalidated first-domain answer=%v ok=%t", addresses, ok)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("probe calls=%d, want only first.example", calls.Load())
+	}
+	if got := smartHostsCacheSnapshot(manager, "second.example"); !reflect.DeepEqual(got, []string{"1.1.1.1"}) {
+		t.Fatalf("unrequested second domain cache changed: %v", got)
+	}
+}
+
+func TestSmartHostsFailedRevalidationRemovesPersistedAddressAndSchedulesRetry(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 example.com\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error {
 		return errors.New("simulated HTTPS failure")
 	})
-	manager.cache["example.com"] = []string{"8.8.8.8", "1.1.1.1"}
+	manager.cache["example.com"] = []string{"8.8.8.8"}
+	manager.probeStates[smartHostsProbeKey{host: "example.com", ip: "8.8.8.8"}] = smartHostsProbeState{
+		lastChecked: time.Now().Add(-smartHostsSuccessRecheckInterval),
+		nextProbeAt: time.Now().Add(-time.Second),
+		verified:    true,
+	}
 
-	manager.revalidateCache(manager.ctx, manager.generation)
-
-	if got := smartHostsCacheSnapshot(manager, "example.com"); !reflect.DeepEqual(got, []string{"8.8.8.8"}) {
-		t.Fatalf("cache after revalidation=%v, want only healthy IP", got)
+	addresses, _, ok := manager.resolveA("example.com")
+	if ok || len(addresses) != 0 {
+		t.Fatalf("expired failed address was returned to DNS: %v ok=%t", addresses, ok)
+	}
+	if got := smartHostsCacheSnapshot(manager, "example.com"); len(got) != 0 {
+		t.Fatalf("failed address remained in runtime cache: %v", got)
 	}
 	cacheBytes, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsCacheFile))
 	if err != nil {
@@ -204,26 +332,12 @@ func TestSmartHostsCacheRevalidationRemovesFailedAddressesAndPersists(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := persisted["example.com"]; !reflect.DeepEqual(got, []string{"8.8.8.8"}) {
-		t.Fatalf("persisted cache=%v, want only healthy IP", got)
+	if len(persisted["example.com"]) != 0 {
+		t.Fatalf("failed address remained in persisted cache: %v", persisted["example.com"])
 	}
-	if manager.probeSuccesses != 1 || manager.probeFailures != 1 {
-		t.Fatalf("probe counters success=%d failure=%d, want 1/1", manager.probeSuccesses, manager.probeFailures)
-	}
-}
-
-func TestSmartHostsCacheRevalidationKeepsAllHealthyAddresses(t *testing.T) {
-	source, err := parseSmartHostsSource([]byte("8.8.8.8 example.com\n1.1.1.1 example.com\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
-	manager.cache["example.com"] = []string{"8.8.8.8", "1.1.1.1"}
-
-	manager.revalidateCache(manager.ctx, manager.generation)
-
-	if got := smartHostsCacheSnapshot(manager, "example.com"); !reflect.DeepEqual(got, []string{"8.8.8.8", "1.1.1.1"}) {
-		t.Fatalf("cache after revalidation=%v, want both healthy addresses", got)
+	state := manager.probeStates[smartHostsProbeKey{host: "example.com", ip: "8.8.8.8"}]
+	if state.verified || state.consecutiveFailures != 1 || !state.nextProbeAt.After(time.Now()) {
+		t.Fatalf("failure state/backoff not retained: %+v", state)
 	}
 }
 

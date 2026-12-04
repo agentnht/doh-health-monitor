@@ -29,7 +29,8 @@ menu_output="$(show_menu)"
 if grep -Fq 'DNS mode' <<<"$menu_output" || grep -Fq 'run_dns_config' "$SCRIPT_DIR/plugin-management.sh"; then
   fail_test "removed DNS mode confirmation action is still exposed"
 fi
-grep -Fq '3) Управление через LucX-UI API и автозапуск' <<<"$menu_output" || fail_test "main menu was not renumbered"
+grep -Fq '3) Smart Hosts / SmartDNS: включение, отключение и статус' <<<"$menu_output" || fail_test "Smart Hosts / SmartDNS menu entry missing"
+grep -Fq '4) Управление через LucX-UI API и автозапуск' <<<"$menu_output" || fail_test "main menu was not renumbered"
 pass "legacy DNS mode confirmation action is absent"
 
 # Simulate systemd unit states so the menu selects the active process manager.
@@ -124,8 +125,11 @@ unset -f curl
 pass "panel API Host override is sent while the TCP URL stays on loopback"
 pass "panel API response, status, token and webDomain parsers handle valid and rejected input"
 
-grep -Fq '3) Управление через LucX-UI API и автозапуск' <<<"$menu_output" || fail_test "panel API menu entry"
-grep -Fq '3) manage_panel_api_autostart' "$SCRIPT_DIR/plugin-management.sh" || fail_test "panel API menu dispatch"
+grep -Fq '4) Управление через LucX-UI API и автозапуск' <<<"$menu_output" || fail_test "panel API menu entry"
+grep -Fq '3) manage_smart_features' "$SCRIPT_DIR/plugin-management.sh" || fail_test "Smart Hosts / SmartDNS menu dispatch"
+grep -Fq '4) manage_panel_api_autostart' "$SCRIPT_DIR/plugin-management.sh" || fail_test "panel API menu dispatch"
+grep -Fq 'run_feature_cli smart-hosts enable' "$SCRIPT_DIR/plugin-management.sh" || fail_test "Smart Hosts enable action missing"
+grep -Fq 'run_feature_cli smartdns disable' "$SCRIPT_DIR/plugin-management.sh" || fail_test "SmartDNS disable action missing"
 grep -Fq '7) Настроить webDomain (Host) для API панели' "$SCRIPT_DIR/plugin-management.sh" || fail_test "panel webDomain submenu entry"
 grep -Fq '7) configure_panel_api_host' "$SCRIPT_DIR/plugin-management.sh" || fail_test "panel webDomain submenu dispatch"
 pass "panel API lifecycle, autostart and webDomain configuration are reachable from plugin-management menu"

@@ -391,7 +391,14 @@ func main() {
 			logLine("INFO", "HEALTHCHECK ok")
 			return
 		}
-		logLine("ERROR", "CLI supports only read-only check, healthcheck and web; Xray Geosite DNS policy must be configured manually")
+		if action == "features" {
+			if err := runFeaturesCLI(os.Args[1:]); err != nil {
+				logLine("ERROR", "FEATURES: %v", err)
+				os.Exit(1)
+			}
+			return
+		}
+		logLine("ERROR", "CLI supports check, healthcheck, web and features; Xray Geosite DNS policy must be configured manually")
 		os.Exit(2)
 	}
 	dataDir := strings.TrimSpace(os.Getenv("LUCX_PLUGIN_DATA"))

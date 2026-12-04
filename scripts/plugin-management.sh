@@ -943,11 +943,43 @@ run_web_ui() {
   printf 'Web UI остановлен.\n'
 }
 
+run_feature_cli() {
+  LUCX_PLUGIN_DATA="$PLUGIN_DATA_DIR" "$PLUGIN_BIN" features "$@"
+}
+
+manage_smart_features() {
+  local choice
+  while true; do
+    printf '\nSmart Hosts / SmartDNS — управление\n'
+    printf '%s\n' '  1) Показать статус Smart Hosts и SmartDNS'
+    printf '%s\n' '  2) Включить Smart Hosts'
+    printf '%s\n' '  3) Отключить Smart Hosts'
+    printf '%s\n' '  4) Включить SmartDNS'
+    printf '%s\n' '  5) Отключить SmartDNS'
+    printf '%s\n' '  0) Назад'
+    printf 'Выберите действие: '
+    if ! IFS= read -r choice </dev/tty; then
+      printf '\nУправляющий терминал закрыт.\n'
+      return 1
+    fi
+    case "$choice" in
+      1) run_feature_cli status || printf '[WARN] Не удалось получить статус Smart Hosts / SmartDNS.\n' >&2 ;;
+      2) run_feature_cli smart-hosts enable || printf '[WARN] Не удалось включить Smart Hosts.\n' >&2 ;;
+      3) run_feature_cli smart-hosts disable || printf '[WARN] Не удалось отключить Smart Hosts.\n' >&2 ;;
+      4) run_feature_cli smartdns enable || printf '[WARN] Не удалось включить SmartDNS. Проверьте required=1 в tst-domen.txt.\n' >&2 ;;
+      5) run_feature_cli smartdns disable || printf '[WARN] Не удалось отключить SmartDNS.\n' >&2 ;;
+      0) return 0 ;;
+      *) printf 'Неизвестный пункт меню.\n' ;;
+    esac
+  done
+}
+
 show_menu() {
   printf '\nDoH Health Monitor 3.1.1 — управление\n'
   printf '%s\n' '  1) Проверить plugin и утверждённый Xray Geosite DNS path (read-only)'
   printf '%s\n' '  2) Web UI через SSH-туннель (SmartDNS / Smart Hosts / настройки)'
-  printf '%s\n' '  3) Управление через LucX-UI API и автозапуск'
+  printf '%s\n' '  3) Smart Hosts / SmartDNS: включение, отключение и статус'
+  printf '%s\n' '  4) Управление через LucX-UI API и автозапуск'
   printf '%s\n' '  0) Выход'
   printf '%s\n' '  Примечание: Xray DNS policy и Geosite rules настраиваются вручную; подробности см. в README, разделы 2 и 6.'
   printf 'Выберите действие: '
@@ -976,7 +1008,8 @@ main() {
     case "$choice" in
       1) run_check || printf '[WARN] Диагностика завершилась с ошибками.\n' >&2 ;;
       2) run_web_ui || printf '[WARN] Не удалось запустить Web UI.\n' >&2 ;;
-      3) manage_panel_api_autostart || printf '[WARN] Управление LucX-UI API завершилось с ошибкой.\n' >&2 ;;
+      3) manage_smart_features || printf '[WARN] Управление Smart Hosts / SmartDNS завершилось с ошибкой.\n' >&2 ;;
+      4) manage_panel_api_autostart || printf '[WARN] Управление LucX-UI API завершилось с ошибкой.\n' >&2 ;;
       0) printf 'Выход.\n'; break ;;
       *) printf 'Неизвестный пункт меню.\n' ;;
     esac
