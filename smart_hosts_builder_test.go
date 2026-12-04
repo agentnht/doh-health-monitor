@@ -320,7 +320,19 @@ func TestSmartHostsBuilderActiveDoHTriggerOnlyRetriesInitialBuild(t *testing.T) 
 	builder.enabled = true
 	builder.mu.Unlock()
 
-	builder.triggerNow()
+	builder.runMu.Lock()
+	triggerReturned := make(chan struct{})
+	go func() {
+		builder.triggerNow()
+		close(triggerReturned)
+	}()
+	select {
+	case <-triggerReturned:
+	case <-time.After(time.Second):
+		builder.runMu.Unlock()
+		t.Fatal("ActiveDoH trigger blocked behind an active Builder cycle")
+	}
+	builder.runMu.Unlock()
 	if got := len(builder.trigger); got != 1 {
 		t.Fatalf("initial ActiveDoH readiness trigger count=%d, want 1", got)
 	}
