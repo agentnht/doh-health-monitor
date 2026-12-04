@@ -1420,12 +1420,20 @@ func sendDoH(ctx context.Context, u *UpstreamRuntime, packet []byte) ([]byte, er
 	return b, nil
 }
 func (r *Runtime) serveUDP(ctx context.Context, c *net.UDPConn) {
-	r.serveUDPWithHandler(ctx, c, r.handleDNS)
+	r.serveUDPWithPeerHandler(ctx, c, r.handleDNSFromPeer)
 }
 
 // serveUDPWithHandler separates queue/worker scheduling from DNS resolution so
 // the bounded-queue behavior can be tested deterministically.
 func (r *Runtime) serveUDPWithHandler(ctx context.Context, c *net.UDPConn, handle func([]byte) []byte) {
+	r.serveUDPWithPeerHandler(ctx, c, func(packet []byte, _ net.Addr) []byte {
+		return handle(packet)
+	})
+}
+
+// serveUDPWithPeerHandler preserves the client address so loopback-only
+// diagnostic requests can be distinguished from ordinary DNS clients.
+func (r *Runtime) serveUDPWithPeerHandler(ctx context.Context, c *net.UDPConn, handle func([]byte, net.Addr) []byte) {
 	type udpJob struct {
 		addr   *net.UDPAddr
 		packet []byte
@@ -1453,7 +1461,9 @@ func (r *Runtime) serveUDPWithHandler(ctx context.Context, c *net.UDPConn, handl
 					}
 					r.udpQueueDepth.Add(-1)
 					r.activeUDP.Add(1)
-					resp := invokeDNSHandlerSafely("UDP", handle, job.packet)
+					resp := invokeDNSHandlerSafely("UDP", func(packet []byte) []byte {
+						return handle(packet, job.addr)
+					}, job.packet)
 					r.activeUDP.Add(-1)
 					if len(resp) == 0 {
 						continue // dropped on purpose (e.g. QR=1 packet)
@@ -1578,7 +1588,9 @@ func (r *Runtime) handleTCPConn(ctx context.Context, c net.Conn) {
 		if _, err := io.ReadFull(c, q); err != nil {
 			return
 		}
-		resp := invokeDNSHandlerSafely("TCP", r.handleDNS, q)
+		resp := invokeDNSHandlerSafely("TCP", func(packet []byte) []byte {
+			return r.handleDNSFromPeer(packet, c.RemoteAddr())
+		}, q)
 		if len(resp) == 0 || len(resp) > maxDNSMessage {
 			return
 		}
@@ -1598,6 +1610,15 @@ func (r *Runtime) handleTCPConn(ctx context.Context, c net.Conn) {
 func dnsIsResponse(packet []byte) bool { return len(packet) >= 3 && packet[2]&0x80 != 0 }
 
 func (r *Runtime) handleDNS(packet []byte) []byte {
+	return r.handleDNSWithDiagnosticMode(packet, false)
+}
+
+func (r *Runtime) handleDNSFromPeer(packet []byte, peer net.Addr) []byte {
+	diagnostic := isDNSDiagnosticRequest(packet, peer)
+	return r.handleDNSWithDiagnosticMode(packet, diagnostic)
+}
+
+func (r *Runtime) handleDNSWithDiagnosticMode(packet []byte, diagnostic bool) []byte {
 	if dnsIsResponse(packet) {
 		return nil
 	}
@@ -1622,7 +1643,7 @@ func (r *Runtime) handleDNS(packet []byte) []byte {
 	host := normalizeDomain(name)
 	// With Smart Hosts enabled, source/cache membership and manual local-host
 	// membership suppress AAAA before any upstream query.
-	if qtype == 28 && s.cfg.SmartHostsEnabled && r.smartHosts != nil {
+	if !diagnostic && qtype == 28 && s.cfg.SmartHostsEnabled && r.smartHosts != nil {
 		if response, matched := r.smartHosts.aaaaResponse(packet, host, s.localHosts); matched {
 			return response
 		}
@@ -1633,7 +1654,7 @@ func (r *Runtime) handleDNS(packet []byte) []byte {
 			return response
 		}
 	}
-	if qtype == 1 && s.cfg.SmartHostsEnabled && r.smartHosts != nil {
+	if !diagnostic && qtype == 1 && s.cfg.SmartHostsEnabled && r.smartHosts != nil {
 		if addresses, lease, ok := r.smartHosts.resolveA(host); ok {
 			response, published := r.smartHosts.withActiveResponse(lease, func() []byte {
 				current := r.currentSnapshot()
@@ -1647,7 +1668,10 @@ func (r *Runtime) handleDNS(packet []byte) []byte {
 			}
 		}
 	}
-	return r.activeDoHDNSResponse(packet, s)
+	if diagnostic {
+		packet = stripDNSDiagnosticEDNSOption(packet)
+	}
+	return r.activeDoHDNSResponseWithOptions(packet, s, diagnostic)
 }
 
 const localHostsTTL uint32 = 60
