@@ -16,16 +16,23 @@ const activeDoHMaxCacheTTL = 300 * time.Second
 // activeDoHDNSResponse forwards the original A/AAAA query through the healthy
 // DoH endpoint selected by ActiveDoHSelector and returns its DNS response.
 func (r *Runtime) activeDoHDNSResponse(query []byte, snapshot *Snapshot) []byte {
+	return r.activeDoHDNSResponseWithOptions(query, snapshot, false)
+}
+
+// activeDoHDNSResponseWithOptions handles internal diagnostic requests without
+// reading or filling the ordinary DNS response cache.
+func (r *Runtime) activeDoHDNSResponseWithOptions(query []byte, snapshot *Snapshot, bypassCache bool) []byte {
 	if snapshot != nil && snapshot.cfg.SmartDNSEnabled {
 		return r.smartDNSActiveIPResponse(query, snapshot)
 	}
 	if snapshot == nil || r.activeDoHSelector == nil {
-		return r.activeDoHDNSResponseUncoalesced(query, snapshot)
+		return r.activeDoHDNSResponseUncoalescedWithOptions(query, snapshot, bypassCache)
 	}
 	// Serve a fresh cache hit before allocating/looking up a singleflight entry.
 	// The authoritative path repeats the check to handle races with a concurrent
 	// cache fill after this fast-path lookup.
-	if snapshot.cfg.Cache.Enabled && len(query) >= 12 &&
+	cacheEnabled := snapshot.cfg.Cache.Enabled && !bypassCache
+	if cacheEnabled && len(query) >= 12 &&
 		binary.BigEndian.Uint16(query[4:6]) == 1 {
 		_, qtype, questionEnd, err := parseQuestion(query)
 		if err == nil && questionEnd >= 2 && questionEnd <= len(query) &&
@@ -49,12 +56,19 @@ func (r *Runtime) activeDoHDNSResponse(query []byte, snapshot *Snapshot) []byte 
 	}
 	key := fmt.Sprintf("mode1-flight:%d:%d:%s",
 		snapshot.activeDoHGeneration, r.activeDoHSelector.Generation(), activeDoHCacheKey(query, snapshot))
+	if bypassCache {
+		key += "|diagnostic-no-cache"
+	}
 	return r.coalesceDNSResponse(key, query, func() []byte {
-		return r.activeDoHDNSResponseUncoalesced(query, snapshot)
+		return r.activeDoHDNSResponseUncoalescedWithOptions(query, snapshot, bypassCache)
 	})
 }
 
 func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapshot) []byte {
+	return r.activeDoHDNSResponseUncoalescedWithOptions(query, snapshot, false)
+}
+
+func (r *Runtime) activeDoHDNSResponseUncoalescedWithOptions(query []byte, snapshot *Snapshot, bypassCache bool) []byte {
 	if snapshot != nil && snapshot.cfg.SmartDNSEnabled {
 		return r.smartDNSActiveIPResponse(query, snapshot)
 	}
@@ -102,6 +116,9 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 	servfailKey := fmt.Sprintf("mode1-servfail:%d:%d:%s", snapshot.activeDoHGeneration, selection.Generation, activeDoHCacheKey(query, snapshot))
 	key := fmt.Sprintf("mode1:%d:%s", selection.Generation, activeDoHCacheKey(query, snapshot))
 	cacheConfig := snapshot.cfg.Cache
+	if bypassCache {
+		cacheConfig.Enabled = false
+	}
 	if cacheConfig.Enabled {
 		if cached, found := r.cacheGet(key, packetID(query), cacheConfig.StaleTTL); found {
 			r.cacheHits.Add(1)
