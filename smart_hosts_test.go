@@ -212,6 +212,55 @@ func TestSmartHostsPeriodicCacheRefreshUpdatesCacheWithoutChangingSource(t *test
 	}
 }
 
+func TestSmartHostsPeriodicCacheRefreshDoesNotPromoteUnrequestedSourceCandidates(t *testing.T) {
+	rawSource := []byte("8.8.8.8 queried.example\n1.1.1.1 unqueried.example\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var probeCalls atomic.Int32
+	manager := newEnabledSmartHostsForTest(t, source, func(_ context.Context, ip, host string) error {
+		probeCalls.Add(1)
+		if ip != "8.8.8.8" || host != "queried.example" {
+			return errors.New("periodic refresh touched a pair that no client requested")
+		}
+		return nil
+	})
+	manager.cache = map[string][]string{"queried.example": {"8.8.8.8"}}
+	sourcePath := filepath.Join(manager.dataDir, smartHostsSourceFile)
+	cachePath := filepath.Join(manager.dataDir, smartHostsCacheFile)
+	if err := writeAtomicFile(sourcePath, rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicFile(cachePath, serializeSmartHostsCache(manager.cache), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	manager.refreshVerifiedCache(manager.ctx, manager.generation)
+
+	if got := probeCalls.Load(); got != 1 {
+		t.Fatalf("periodic refresh probed %d pairs, want only the one already in Runtime cache", got)
+	}
+	if got := smartHostsCacheSnapshot(manager, "queried.example"); !reflect.DeepEqual(got, []string{"8.8.8.8"}) {
+		t.Fatalf("queried domain cache changed unexpectedly: %v", got)
+	}
+	if got := smartHostsCacheSnapshot(manager, "unqueried.example"); len(got) != 0 {
+		t.Fatalf("periodic refresh promoted an unrequested source candidate into cache: %v", got)
+	}
+	if status := manager.status(); status.SourceDomains != 2 || status.SourceIPv4Candidates != 2 ||
+		status.CacheDomains != 1 || status.CacheIPv4 != 1 {
+		t.Fatalf("periodic cache refresh changed the source/cache separation: %+v", status)
+	}
+
+	sourceAfter, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sourceAfter, rawSource) {
+		t.Fatalf("periodic refresh modified Builder source: %q", sourceAfter)
+	}
+}
+
 func TestSmartHostsPeriodicCacheRefreshKeepsPreviousCacheWhenAllCandidatesFail(t *testing.T) {
 	rawSource := []byte("8.8.8.8 example.com\n1.1.1.1 example.com\n")
 	source, err := parseSmartHostsSource(rawSource)
