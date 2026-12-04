@@ -1093,7 +1093,7 @@ func testWebUIHTTPListener(address string) webUITestResult {
 }
 
 func webUIDigArgs(host, port, domain string, qtype uint16, transport string) []string {
-	args := []string{"+time=2", "+tries=1", "+noall", "+comments", "+answer"}
+	args := []string{"+time=2", "+tries=1", "+noall", "+comments", "+answer", dnsDiagnosticEDNSOptionFlag}
 	if transport == "tcp" {
 		args = append(args, "+tcp")
 	}
