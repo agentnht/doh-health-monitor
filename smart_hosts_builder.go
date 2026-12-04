@@ -28,12 +28,10 @@ const (
 	smartHostsBuilderDefaultPollIntervalMinutes = 60
 	smartHostsBuilderHTTPTimeout                = 20 * time.Second
 	smartHostsBuilderLookupTimeout              = activeDoHLookupTimeout
-	smartHostsBuilderProbeTimeout               = smartHostsProbeTimeout
 	smartHostsBuilderLookupWorkers              = 24
 	smartHostsBuilderMaxResolvers               = 8
 	smartHostsBuilderMaxCandidates              = 16
 	smartHostsBuilderMaxDomains                 = 20000
-	smartHostsBuilderMaxPairs                   = 500000
 	smartHostsBuilderStateFile                  = "smart-hosts-builder-state.json"
 	smartHostsBuilderSourcesDir                 = "smart-hosts-builder-sources"
 	smartHostsBuilderMaxStateBytes              = 2 << 20
