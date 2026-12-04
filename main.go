@@ -2813,7 +2813,7 @@ func (r *Runtime) handleStatus(w http.ResponseWriter, req *http.Request) {
 		ActiveDoH:  r.activeDoHStatus(),
 		SmartDNS:   r.smartDNSStatus(s),
 		SmartHosts: r.smartHosts.status(), SmartHostsBuilder: r.smartHostsBuilder.status(),
-		Queries:    r.queries.Load(), CacheHits: r.cacheHits.Load(),
+		Queries: r.queries.Load(), CacheHits: r.cacheHits.Load(),
 
 		DNSCoalesced: r.resilience.dnsCoalesced.Load(), StaleCacheHits: r.resilience.staleCacheHits.Load(),
 		ExtraAttempts: r.resilience.bootstrapExtraAttempts.Load(), HedgeWins: r.resilience.hedgeWins.Load(),
