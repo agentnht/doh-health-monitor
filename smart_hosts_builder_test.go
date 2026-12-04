@@ -494,6 +494,67 @@ func TestSmartHostsDoHSelectedIPv4RequiresVerifiedSelectedEndpoint(t *testing.T)
 	}
 }
 
+func TestSmartHostsBuilderPreparesLegacyCacheBeforeManagerStartup(t *testing.T) {
+	dataDir := t.TempDir()
+	rawSource := []byte("8.8.8.8 alpha.example\n1.1.1.1 beta.example\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyCache := map[string][]string{
+		"alpha.example": {"8.8.8.8"},
+		"beta.example":  {"1.1.1.1"},
+	}
+	if err := writeAtomicFile(filepath.Join(dataDir, smartHostsSourceFile), rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicFile(filepath.Join(dataDir, smartHostsCacheFile), serializeSmartHostsCache(legacyCache), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	manager := newSmartHostsManager(dataDir)
+	manager.setExternalRefresh(false)
+	builder := &smartHostsBuilder{dataDir: dataDir, manager: manager}
+	state := smartHostsBuilderState{
+		SourceCommits:        map[string]string{"legacy-source": "old-commit"},
+		LastBuildFingerprint: "legacy-eager-builder",
+		LastBuildAt:          time.Now().UTC(),
+	}
+	if err := builder.saveState(state); err != nil {
+		t.Fatal(err)
+	}
+
+	// The migration runs while the manager is still disabled; only after it
+	// succeeds is the persisted source/cache pair restored into Runtime.
+	if err := builder.prepareRuntimeCache(); err != nil {
+		t.Fatal(err)
+	}
+	if manager.status().Enabled {
+		t.Fatal("cache migration unexpectedly enabled Smart Hosts")
+	}
+	cacheBytes, err := os.ReadFile(filepath.Join(dataDir, smartHostsCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(cacheBytes), string(serializeSmartHostsCache(map[string][]string{})); got != want {
+		t.Fatalf("startup migration left a legacy eager cache: got %q want %q", got, want)
+	}
+	sourceBytes, err := os.ReadFile(filepath.Join(dataDir, smartHostsSourceFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sourceBytes, rawSource) {
+		t.Fatalf("startup migration changed Builder source: %q", sourceBytes)
+	}
+
+	manager.start()
+	t.Cleanup(manager.stop)
+	status := manager.status()
+	if !status.Enabled || status.SourceDomains != len(source.domains) || status.CacheDomains != 0 || status.CacheIPv4 != 0 {
+		t.Fatalf("manager startup restored unexpected cache state: %+v", status)
+	}
+}
+
 func TestSmartHostsBuilderMigratesLegacyEagerCacheOnceAndKeepsSource(t *testing.T) {
 	dataDir := t.TempDir()
 	rawSource := []byte("8.8.8.8 alpha.example\n1.1.1.1 beta.example\n")
