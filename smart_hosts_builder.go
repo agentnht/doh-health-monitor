@@ -77,12 +77,12 @@ type SmartHostsBuilderStatus struct {
 }
 
 type smartHostsBuilderState struct {
-	SourceCommits            map[string]string                       `json:"source_commits"`
-	SourceFiles              map[string]smartHostsBuilderSourceState `json:"source_files,omitempty"`
-	LastBuildFingerprint     string                                  `json:"last_build_fingerprint,omitempty"`
-	LastBuildAt              time.Time                               `json:"last_build_at,omitempty"`
-	DomainSources            map[string][]string                     `json:"domain_sources,omitempty"`
-	CachePopulationVersion   int                                     `json:"cache_population_version,omitempty"`
+	SourceCommits          map[string]string                       `json:"source_commits"`
+	SourceFiles            map[string]smartHostsBuilderSourceState `json:"source_files,omitempty"`
+	LastBuildFingerprint   string                                  `json:"last_build_fingerprint,omitempty"`
+	LastBuildAt            time.Time                               `json:"last_build_at,omitempty"`
+	DomainSources          map[string][]string                     `json:"domain_sources,omitempty"`
+	CachePopulationVersion int                                     `json:"cache_population_version,omitempty"`
 }
 
 type smartHostsBuilder struct {
@@ -1087,7 +1087,7 @@ func lookupSmartHostsDomainViaDoH(ctx context.Context, runtime *Runtime, upstrea
 		dnsRCode(response) != 0 || dnsTruncated(response) {
 		return "", latency, false
 	}
-records, err := parseActiveDoHAddressRecords(response, 1)
+	records, err := parseActiveDoHAddressRecords(response, 1)
 	if err != nil || len(records) == 0 {
 		return "", latency, false
 	}
