@@ -587,7 +587,13 @@ func parseSmartHostsImportedDomains(data []byte, format string) ([]string, error
 				continue
 			}
 			first := strings.Trim(fields[0], "[]")
-			if net.ParseIP(first) != nil {
+			if ip := net.ParseIP(first); ip != nil {
+				// Ignore sinkhole/loopback/private mappings. Those rows mean
+				// "block this hostname", not "send it through a proxy".
+				ipv4 := ip.To4()
+				if ipv4 == nil || !isPublicSmartHostsIPv4(ipv4.String()) {
+					continue
+				}
 				for _, field := range fields[1:] {
 					add(field)
 				}
@@ -847,11 +853,17 @@ func (b *smartHostsBuilder) verifyCandidates(ctx context.Context, candidates map
 				if ctx.Err() != nil {
 					continue
 				}
+				select {
+				case b.manager.probeSem <- struct{}{}:
+				case <-ctx.Done():
+					continue
+				}
 				probeCtx, cancel := context.WithTimeout(ctx, smartHostsBuilderProbeTimeout)
 				started := time.Now()
 				err := b.manager.probe(probeCtx, pair.ip, pair.domain)
 				latency := time.Since(started)
 				cancel()
+				<-b.manager.probeSem
 				if err != nil {
 					continue
 				}
