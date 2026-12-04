@@ -569,6 +569,9 @@ func TestWebUIDigArgsSelectTransport(t *testing.T) {
 	if !strings.Contains(tcp, "+tcp") {
 		t.Fatalf("TCP args missing +tcp: %s", tcp)
 	}
+	if !strings.Contains(udp, dnsDiagnosticEDNSOptionFlag) || !strings.Contains(tcp, dnsDiagnosticEDNSOptionFlag) {
+		t.Fatalf("Web UI dig checks must carry the diagnostic no-cache marker: UDP=%s TCP=%s", udp, tcp)
+	}
 }
 
 func TestSaveWebUIGeminiKeyRejectsManagedFileTargets(t *testing.T) {
