@@ -211,7 +211,7 @@ gh attestation verify doh-health-monitor-v3.1.2.zip \
 
 ### Первичная установка
 
-1. Скачайте официальный `doh-health-monitor-v3.1.2.zip` со страницы [GitHub Releases v3.1.1](https://github.com/agentnht/doh-health-monitor/releases/tag/v3.1.2), проверьте SHA-256 и attestation по инструкции выше.
+1. Скачайте официальный `doh-health-monitor-v3.1.2.zip` со страницы [GitHub Releases v3.1.2](https://github.com/agentnht/doh-health-monitor/releases/tag/v3.1.2), проверьте SHA-256 и attestation по инструкции выше.
 2. В LucX-UI откройте менеджер плагинов и установите ZIP.
 3. Запустите плагин из панели.
 4. При первом запуске плагин создаст чистый `config.json`, а при отсутствии источников — `doh-servers.txt`, `tst-domen.txt` и `local-hosts.txt` из встроенных defaults. Автоматического переноса старых настроек и преобразования старых форматов нет. Файл DoH должен быть в формате `id;https-url`; URL-only список не поддерживается.
