@@ -102,10 +102,10 @@ type smartHostsBuilder struct {
 
 	// Optional test seams keep runCycle integration tests deterministic while
 	// production uses the real GitHub, ActiveDoH, and Smart Hosts pipelines.
-	sourceSpecsOverride     []smartHostsSourceSpec
-	warmedResolversFunc     func(*Snapshot) ([]*UpstreamRuntime, error)
-	discoverCandidatesFunc  func(context.Context, []string, []*UpstreamRuntime) (map[string][]string, error)
-	verifyCandidatesFunc    func(context.Context, map[string][]string) (map[string][]string, int, error)
+	sourceSpecsOverride    []smartHostsSourceSpec
+	warmedResolversFunc    func(*Snapshot) ([]*UpstreamRuntime, error)
+	discoverCandidatesFunc func(context.Context, []string, []*UpstreamRuntime) (map[string][]string, error)
+	verifyCandidatesFunc   func(context.Context, map[string][]string) (map[string][]string, int, error)
 }
 
 func normalizeSmartHostsSourceMode(mode string) string {
