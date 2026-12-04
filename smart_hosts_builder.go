@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -544,11 +545,6 @@ func parseSmartHostsImportedDomains(data []byte, format string) ([]string, error
 	}
 	sort.Strings(out)
 	return out, nil
-}
-
-type smartHostsBuilderScanner struct {
-	*bytes.Reader
-	scanner *lineScanner
 }
 
 // newSmartHostsSourceScanner keeps the importer line parser independent of the
