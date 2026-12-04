@@ -57,7 +57,7 @@ type smartHostsBuilderState struct {
 type smartHostsBuilder struct {
 	dataDir string
 	runtime *Runtime
-	manager string
+	manager *smartHostsManager
 	client  *http.Client
 
 	mu      sync.Mutex
