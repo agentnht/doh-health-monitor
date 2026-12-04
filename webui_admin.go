@@ -45,10 +45,10 @@ type webUIEditableConfig struct {
 	BootstrapResolvers     []string        `json:"bootstrap_resolvers"`
 	GeminiAPI              GeminiAPIConfig `json:"gemini_api"`
 	// Pointers: a client that omits these fields must not switch SmartDNS off.
-	SmartDNSEnabled     *bool  `json:"smartdns_enabled,omitempty"`
-	SmartHostsEnabled   *bool  `json:"smart_hosts_enabled,omitempty"`
-	SmartHostsSourceURL string `json:"smart_hosts_source_url"`
-	IPv6Enabled         *bool  `json:"ipv6_enabled,omitempty"`
+	SmartDNSEnabled      *bool  `json:"smartdns_enabled,omitempty"`
+	SmartHostsEnabled    *bool  `json:"smart_hosts_enabled,omitempty"`
+	SmartHostsSourceMode string `json:"smart_hosts_source_mode"`
+	IPv6Enabled          *bool  `json:"ipv6_enabled,omitempty"`
 }
 
 type webUISourceRow struct {
@@ -418,9 +418,9 @@ func editableWebUIConfig(config Config) webUIEditableConfig {
 		ReloadSecs: config.ReloadSecs, DNSQueryTimeoutSeconds: config.DNSQueryTimeoutSeconds,
 		DoHTimeoutSeconds: config.DoHTimeoutSeconds, DNSMaxConcurrent: config.DNSMaxConcurrent,
 		Health: config.Health, Cache: config.Cache,
-		BootstrapResolvers:  append([]string(nil), config.BootstrapResolvers...),
-		GeminiAPI:           config.GeminiAPI,
-		SmartHostsSourceURL: config.SmartHostsSourceURL,
+		BootstrapResolvers:   append([]string(nil), config.BootstrapResolvers...),
+		GeminiAPI:            config.GeminiAPI,
+		SmartHostsSourceMode: config.SmartHostsSourceMode,
 	}
 }
 
@@ -463,10 +463,7 @@ func saveWebUIConfig(dataDir string, view webUIEditableConfig) (bool, error) {
 	if view.IPv6Enabled != nil {
 		config.IPv6Enabled = *view.IPv6Enabled
 	}
-	config.SmartHostsSourceURL = view.SmartHostsSourceURL
-	if !config.SmartHostsEnabled && config.SmartHostsSourceURL != currentConfig.SmartHostsSourceURL {
-		return false, errors.New("enable Smart Hosts before changing its source URL")
-	}
+	config.SmartHostsSourceMode = normalizeSmartHostsSourceMode(view.SmartHostsSourceMode)
 	config.ReloadSecs = view.ReloadSecs
 	config.DNSQueryTimeoutSeconds = view.DNSQueryTimeoutSeconds
 	config.DoHTimeoutSeconds = view.DoHTimeoutSeconds

@@ -276,11 +276,29 @@
     const smartHostsSettings = $("config-smart-hosts");
     addConfigField(smartHostsSettings, "Включить Smart Hosts", "smart_hosts_enabled", config.smart_hosts_enabled, "checkbox");
     const smartHostsToggle = smartHostsSettings.querySelector('input[data-path="smart_hosts_enabled"]');
-    const sourceURLInput = $("smart-hosts-source-url");
-    sourceURLInput.value = config.smart_hosts_source_url || "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts";
-    const syncSourceURLControl = () => { sourceURLInput.disabled = !smartHostsToggle.checked; };
-    smartHostsToggle.addEventListener("change", syncSourceURLControl);
-    syncSourceURLControl();
+    const sourceModeLabel = document.createElement("label");
+    sourceModeLabel.className = "field";
+    sourceModeLabel.textContent = "Режим каталога доменов";
+    const sourceModeSelect = document.createElement("select");
+    sourceModeSelect.dataset.path = "smart_hosts_source_mode";
+    sourceModeSelect.dataset.kind = "text";
+    const sourceModes = [
+      ["multi-source", "Несколько внешних каталогов"],
+      ["russiafancylists", "RussiaFancyLists (альтернатива)"]
+    ];
+    for (const [value, labelText] of sourceModes) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = labelText;
+      sourceModeSelect.append(option);
+    }
+    sourceModeSelect.value = config.smart_hosts_source_mode || "multi-source";
+    sourceModeSelect.disabled = !smartHostsToggle.checked;
+    smartHostsToggle.addEventListener("change", () => {
+      sourceModeSelect.disabled = !smartHostsToggle.checked;
+    });
+    sourceModeLabel.append(sourceModeSelect);
+    smartHostsSettings.append(sourceModeLabel);
 
     const general = $("config-general");
     addConfigField(general, "DNS UDP listener", "dns_listen_udp", config.dns_listen_udp);
@@ -355,13 +373,13 @@
     notice("config-note", "Сохранение…", false);
     try {
       const nextConfig = collectConfig();
-      const sourceURLChanged = configState && nextConfig.smart_hosts_source_url !== configState.smart_hosts_source_url;
+      const sourceModeChanged = configState && nextConfig.smart_hosts_source_mode !== configState.smart_hosts_source_mode;
       const result = await api("/api/v1/config", { method: "POST", body: JSON.stringify(nextConfig) });
       renderConfig(result.config);
       let message = result.restart_required
         ? "Сохранено с резервной копией config.json.bak. Изменение listener/dns_max_concurrent вступит в силу после перезапуска плагина."
         : "Конфигурация сохранена с резервной копией config.json.bak. Новые значения будут применены hot reload " + reloadHint(result) + ".";
-      if (sourceURLChanged) message += " Источник Smart Hosts изменён: прежний source/cache очищен, новая база будет загружена сразу после применения настройки.";
+      if (sourceModeChanged) message += " Режим источников Smart Hosts изменён: Builder загрузит выбранные каталоги и запустит проверку после обнаружения их текущих версий.";
       notice("config-note", message, true);
     } catch (error) {
       notice("config-note", error.message, false);

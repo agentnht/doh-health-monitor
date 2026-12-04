@@ -25,7 +25,7 @@ const (
 	activeDoHProbeWorkers     = 6
 	activeDoHMaxServers       = 64
 	activeDoHMaxWebsiteIPs    = 8
-	activeDoHUserAgent        = "LucX-DoH-HealthMonitor/3.1.2"
+	activeDoHUserAgent        = "LucX-DoH-HealthMonitor/3.2.0"
 )
 
 type activeDoHProbeJob struct {
@@ -276,6 +276,9 @@ sendJobs:
 		return false
 	}
 	r.smartDNSCycle.store(results, selected.Candidate.ServerID, selected.Generation)
+	if r.smartHostsBuilder != nil {
+		r.smartHostsBuilder.triggerNow()
+	}
 	if s.cfg.SmartDNSEnabled {
 		r.setSmartDNSActiveDoHEndpointAddress(s, selected.Candidate, selected.Generation)
 	} else {
