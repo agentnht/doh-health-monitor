@@ -742,10 +742,6 @@ func (m *smartHostsManager) clearLegacyBuilderCache() error {
 	serialized := serializeSmartHostsCache(emptyCache)
 
 	m.mu.Lock()
-	if !m.enabled {
-		m.mu.Unlock()
-		return errors.New("smart hosts is disabled")
-	}
 	cachePath := filepath.Join(m.dataDir, smartHostsCacheFile)
 	if err := writeAtomicFile(cachePath, serialized, 0600); err != nil {
 		m.mu.Unlock()
