@@ -162,14 +162,26 @@ func (r *Runtime) syncSmartHostsLifecycle(enabled bool) {
 	if snapshot := r.currentSnapshot(); snapshot != nil {
 		mode = normalizeSmartHostsSourceMode(snapshot.cfg.SmartHostsSourceMode)
 	}
+	if !enabled {
+		if r.smartHostsBuilder != nil {
+			r.smartHostsBuilder.setEnabled(false)
+		}
+		if r.smartHosts != nil {
+			r.smartHosts.setEnabled(false)
+		}
+		if r.smartHostsBuilder != nil {
+			r.smartHostsBuilder.setMode(mode)
+		}
+		return
+	}
 	if r.smartHostsBuilder != nil {
 		r.smartHostsBuilder.setMode(mode)
 	}
 	if r.smartHosts != nil {
-		r.smartHosts.setEnabled(enabled)
+		r.smartHosts.setEnabled(true)
 	}
 	if r.smartHostsBuilder != nil {
-		r.smartHostsBuilder.setEnabled(enabled)
+		r.smartHostsBuilder.setEnabled(true)
 	}
 }
 
