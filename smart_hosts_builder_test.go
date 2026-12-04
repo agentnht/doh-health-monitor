@@ -172,8 +172,8 @@ func TestSmartHostsBuilderRestoresLastKnownDomainsForUnavailableSource(t *testin
 		"removed-from-b.example": {"source-b"},
 	}
 	current := map[string]map[string]struct{}{
-		"shared.example":      {"source-b": {}},
-		"new-from-b.example":  {"source-b": {}},
+		"shared.example":     {"source-b": {}},
+		"new-from-b.example": {"source-b": {}},
 	}
 	parsed := map[string]bool{"source-b": true}
 	restored := smartHostsBuilderRestoreUnavailableDomains(current, previous, specs, parsed)
