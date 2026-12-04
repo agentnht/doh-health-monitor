@@ -510,6 +510,26 @@ sendJobs:
 		}
 	}
 
+	// A client may populate another pair after this sweep snapshots the cache.
+	// Keep those newer successful entries rather than dropping them at publish.
+	checked := make(map[smartHostsProbeKey]struct{}, len(pairs))
+	for _, pair := range pairs {
+		checked[smartHostsProbeKey(pair)] = struct{}{}
+	}
+	for host, addresses := range m.cache {
+		for _, ip := range addresses {
+			key := smartHostsProbeKey{host: host, ip: ip}
+			if _, wasChecked := checked[key]; wasChecked {
+				continue
+			}
+			state, exists := nextStates[key]
+			if exists && state.verified && smartHostsContains(m.source.domains[host], ip) {
+				nextCache[host] = smartHostsAppendUnique(nextCache[host], ip)
+			}
+		}
+	}
+
+
 	// A completely unsuccessful sweep can indicate a temporary network outage.
 	// Keep both the previous cache and probe timestamps so it remains usable and
 	// eligible for retry instead of turning one outage into an empty cache.
