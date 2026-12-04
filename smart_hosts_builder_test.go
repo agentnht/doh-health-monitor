@@ -451,6 +451,30 @@ func TestSmartHostsBuilderStoresDoHEndpointIPNotDomainARecord(t *testing.T) {
 	}
 }
 
+func TestSmartHostsBuilderRejectsDomainWhenHTTPSAccessCheckFails(t *testing.T) {
+	resolver := &UpstreamRuntime{
+		cfg: Upstream{ID: "resolver-a", URL: "https://doh.example/dns-query"},
+		client: &http.Client{Transport: smartHostsBuilderEndpointRoundTripper{
+			serverIP: "8.8.8.8", answerIP: "93.184.216.34",
+		}},
+	}
+	runtime := &Runtime{smartHostsHTTPSProbe: func(context.Context, string, string) error {
+		return errors.New("target site HTTPS access failed")
+	}}
+	builder := &smartHostsBuilder{runtime: runtime}
+
+	verified, checked, err := builder.discoverCandidates(context.Background(), []string{"2407.pl"}, []*UpstreamRuntime{resolver})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked != 1 {
+		t.Fatalf("DNS/access checks=%d, want one check", checked)
+	}
+	if len(verified) != 0 {
+		t.Fatalf("DoH endpoint was published even though PR #44 HTTPS access validation failed: %v", verified)
+	}
+}
+
 func TestSmartHostsDoHSelectedIPv4RequiresVerifiedSelectedEndpoint(t *testing.T) {
 	upstream := &UpstreamRuntime{bootstrap: &bootstrapResolver{
 		selectedIP: "8.8.8.8",
