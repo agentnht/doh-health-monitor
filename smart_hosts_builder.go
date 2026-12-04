@@ -1085,7 +1085,7 @@ func (r *Runtime) probeSmartHostsDoH(ctx context.Context, serverIP, domain strin
 	}
 	snapshot := r.currentSnapshot()
 	if snapshot == nil || !snapshot.cfg.SmartHostsEnabled {
-		return errors.New("Smart Hosts is disabled")
+		return errors.New("smart hosts is disabled")
 	}
 	resolvers, err := r.smartHostsWarmedDoHResolvers(snapshot)
 	if err != nil {
