@@ -175,14 +175,14 @@ func newSmartHostsManager(dataDir string, sourceURLs ...string) *smartHostsManag
 		dataDir:          dataDir,
 		sourceURL:        sourceURL,
 		externalRefresh: true,
-		source:      smartHostsSource{domains: map[string][]string{}},
-		cache:       map[string][]string{},
-		probeStates: map[smartHostsProbeKey]smartHostsProbeState{},
-		operations:  map[string]*smartHostsOperation{},
-		negative:    map[string]time.Time{},
-		probeSem:    make(chan struct{}, smartHostsMaxProbeWorkers),
-		fetchClient: &http.Client{Timeout: smartHostsFetchTimeout},
-		probe:       probeSmartHostsHTTPS,
+		source:          smartHostsSource{domains: map[string][]string{}},
+		cache:           map[string][]string{},
+		probeStates:     map[smartHostsProbeKey]smartHostsProbeState{},
+		operations:      map[string]*smartHostsOperation{},
+		negative:        map[string]time.Time{},
+		probeSem:        make(chan struct{}, smartHostsMaxProbeWorkers),
+		fetchClient:     &http.Client{Timeout: smartHostsFetchTimeout},
+		probe:           probeSmartHostsHTTPS,
 	}
 }
 
