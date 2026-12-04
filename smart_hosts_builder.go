@@ -1025,10 +1025,10 @@ send:
 	return verified, checkedPairs, nil
 }
 
-// lookupSmartHostsDomainViaDoH verifies that a warmed DoH upstream resolves
-// the requested domain, then records the remote IP of that DoH connection.
-// The target domain's A records are proof of a usable DNS answer only; they
-// are never published as Smart Hosts addresses.
+// lookupSmartHostsDomainViaDoH verifies DNS resolution through a warmed
+// DoH upstream and then performs the PR #44 pinned HTTPS/SNI access check for
+// the target domain. The target A records are used only for that access probe;
+// only the actual remote IP of the DoH connection is returned for publication.
 func lookupSmartHostsDomainViaDoH(ctx context.Context, runtime *Runtime, upstream *UpstreamRuntime, domain string) (string, time.Duration, bool) {
 	if runtime == nil || upstream == nil || upstream.client == nil {
 		return "", 0, false
@@ -1057,7 +1057,7 @@ func lookupSmartHostsDomainViaDoH(ctx context.Context, runtime *Runtime, upstrea
 		dnsRCode(response) != 0 || dnsTruncated(response) {
 		return "", latency, false
 	}
-	records, err := parseActiveDoHAddressRecords(response, 1)
+records, err := parseActiveDoHAddressRecords(response, 1)
 	if err != nil || len(records) == 0 {
 		return "", latency, false
 	}
@@ -1069,11 +1069,36 @@ func lookupSmartHostsDomainViaDoH(ctx context.Context, runtime *Runtime, upstrea
 	if splitErr != nil {
 		host = strings.TrimSpace(rawRemote)
 	}
-	ip := net.ParseIP(strings.Trim(host, "[]")).To4()
-	if ip == nil || !isPublicSmartHostsIPv4(ip.String()) {
+	serverIP := net.ParseIP(strings.Trim(host, "[]")).To4()
+	if serverIP == nil || !isPublicSmartHostsIPv4(serverIP.String()) {
 		return "", latency, false
 	}
-	return ip.String(), latency, true
+
+	// Keep the old Builder's access criterion without confusing the target's
+	// address with the published mapping. At least one public A endpoint must
+	// answer HTTPS with the domain's original Host/SNI and a valid certificate.
+	accessVerified := false
+	for index, rawTargetIP := range records {
+		if index >= activeDoHMaxWebsiteIPs {
+			break
+		}
+		targetIP := net.ParseIP(rawTargetIP).To4()
+		if targetIP == nil || !isPublicSmartHostsIPv4(targetIP.String()) {
+			continue
+		}
+		if err := runtime.probeSmartHostsTargetAccess(queryCtx, targetIP.String(), domain); err == nil {
+			accessVerified = true
+			break
+		}
+		if queryCtx.Err() != nil {
+			return "", time.Since(started), false
+		}
+	}
+	latency = time.Since(started)
+	if !accessVerified {
+		return "", latency, false
+	}
+	return serverIP.String(), latency, true
 }
 
 // probeSmartHostsDoH revalidates a stored domain/server-IP pair by querying
@@ -1096,8 +1121,11 @@ func (r *Runtime) probeSmartHostsDoH(ctx context.Context, serverIP, domain strin
 		if ok && resolvedServerIP == serverIP {
 			return nil
 		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 	}
-	return errors.New("domain did not resolve successfully through the stored warmed DoH endpoint IP")
+	return errors.New("domain did not resolve and pass HTTPS access through the stored warmed DoH endpoint IP")
 }
 
 func serializeSmartHostsBuilderSource(verified map[string][]string) []byte {
