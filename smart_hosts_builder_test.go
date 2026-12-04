@@ -462,8 +462,8 @@ func TestSmartHostsBuilderRunCycleUsesWarmedDoHEndpointIPsAndSerializesConcurren
 		{ID: "source-b", Repository: "example/catalog-b", Path: "hosts-b.txt", Format: "hosts"},
 	}
 	sourceContent := map[string]string{
-		"hosts-a.txt": "192.0.2.10 alpha.example\n",
-		"hosts-b.txt": "203.0.113.20 beta.example\n",
+		"hosts-a.txt": "8.8.8.8 alpha.example\n",
+		"hosts-b.txt": "1.1.1.1 beta.example\n",
 	}
 	commitForPath := map[string]string{
 		"hosts-a.txt": "commit-a",
