@@ -439,7 +439,7 @@ func (m *smartHostsManager) refreshVerifiedCache(ctx context.Context, generation
 					return
 				}
 				resultsMu.Lock()
-				results[smartHostsProbeKey{host: pair.host, ip: pair.ip}] = err == nil
+				results[smartHostsProbeKey(pair)] = err == nil
 				resultsMu.Unlock()
 			}
 		}()
@@ -479,7 +479,7 @@ sendJobs:
 	nextCache := make(map[string][]string)
 	var successCount, failureCount int
 	for _, pair := range pairs {
-		key := smartHostsProbeKey{host: pair.host, ip: pair.ip}
+		key := smartHostsProbeKey(pair)
 		state := nextStates[key]
 		verified := results[key]
 		// Preserve a fresher result from a concurrent on-demand operation that
