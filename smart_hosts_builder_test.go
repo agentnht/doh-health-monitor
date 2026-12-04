@@ -622,9 +622,11 @@ func TestSmartHostsBuilderMigratesLegacyEagerCacheOnceAndKeepsSource(t *testing.
 func TestSmartHostsBuilderSnapshotMatchesHarmlessRuntimeReload(t *testing.T) {
 	start := &Snapshot{
 		cfg: Config{
+			SmartDNSEnabled:      true,
 			SmartHostsEnabled:    true,
 			SmartHostsSourceMode: smartHostsSourceModeMultiSource,
 			DoHTimeoutSeconds:    5,
+			Groups:               []Group{{ID: "default", Upstreams: []string{"resolver-a"}}},
 		},
 		activeDoHGeneration: 7,
 	}
@@ -632,9 +634,11 @@ func TestSmartHostsBuilderSnapshotMatchesHarmlessRuntimeReload(t *testing.T) {
 	// but must not discard the build when its relevant inputs are unchanged.
 	reloaded := &Snapshot{
 		cfg: Config{
+			SmartDNSEnabled:      true,
 			SmartHostsEnabled:    true,
 			SmartHostsSourceMode: smartHostsSourceModeMultiSource,
 			DoHTimeoutSeconds:    5,
+			Groups:               []Group{{ID: "default", Upstreams: []string{"resolver-a"}}},
 		},
 		activeDoHGeneration: 7,
 		loadedAt:             time.Now().UTC(),
@@ -665,6 +669,18 @@ func TestSmartHostsBuilderSnapshotMatchesHarmlessRuntimeReload(t *testing.T) {
 	changedMode.cfg.SmartHostsSourceMode = smartHostsSourceModeRussiaFancy
 	if smartHostsBuilderSnapshotMatches(start, &changedMode, smartHostsSourceModeMultiSource) {
 		t.Fatal("changed source mode must invalidate the Builder result")
+	}
+
+	changedSmartDNS := *reloaded
+	changedSmartDNS.cfg.SmartDNSEnabled = false
+	if smartHostsBuilderSnapshotMatches(start, &changedSmartDNS, smartHostsSourceModeMultiSource) {
+		t.Fatal("changed SmartDNS state must invalidate the Builder result")
+	}
+
+	changedGroups := *reloaded
+	changedGroups.cfg.Groups = []Group{{ID: "other", Upstreams: []string{"resolver-a"}}}
+	if smartHostsBuilderSnapshotMatches(start, &changedGroups, smartHostsSourceModeMultiSource) {
+		t.Fatal("changed DNS groups must invalidate the Builder result")
 	}
 }
 
