@@ -231,6 +231,16 @@ func (r *Runtime) syncSmartHostsLifecycle(enabled bool) {
 	}
 	if r.smartHostsBuilder != nil {
 		r.smartHostsBuilder.setMode(mode)
+		// Clear any legacy eager cache before re-enabling Smart Hosts. On
+		// initial startup this runs before DNS listeners are launched, so no
+		// request can observe a full-catalog cache from the previous Builder.
+		if err := r.smartHostsBuilder.prepareRuntimeCache(); err != nil {
+			logLine("ERROR", "SMART_HOSTS_BUILDER cache migration failed; Smart Hosts remains disabled: %s", smartHostsSafeRefreshError(err))
+			if r.smartHosts != nil {
+				r.smartHosts.setEnabled(false)
+			}
+			return
+		}
 	}
 	if r.smartHosts != nil {
 		r.smartHosts.setEnabled(true)
