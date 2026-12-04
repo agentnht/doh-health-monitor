@@ -47,7 +47,6 @@ type webUIEditableConfig struct {
 	// Pointers: a client that omits these fields must not switch SmartDNS off.
 	SmartDNSEnabled     *bool  `json:"smartdns_enabled,omitempty"`
 	SmartHostsEnabled   *bool  `json:"smart_hosts_enabled,omitempty"`
-	SmartHostsSourceURL  string `json:"smart_hosts_source_url"`
 	SmartHostsSourceMode string `json:"smart_hosts_source_mode"`
 	IPv6Enabled         *bool  `json:"ipv6_enabled,omitempty"`
 }
@@ -421,7 +420,6 @@ func editableWebUIConfig(config Config) webUIEditableConfig {
 		Health: config.Health, Cache: config.Cache,
 		BootstrapResolvers:  append([]string(nil), config.BootstrapResolvers...),
 		GeminiAPI:           config.GeminiAPI,
-		SmartHostsSourceURL: config.SmartHostsSourceURL,
 		SmartHostsSourceMode: config.SmartHostsSourceMode,
 	}
 }
