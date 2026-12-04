@@ -372,8 +372,8 @@ func TestSmartHostsBuilderVerifiesEachDomainIPPairIndependently(t *testing.T) {
 
 func TestSmartHostsBuilderDiscoversCandidatesThroughMultipleDoHResolvers(t *testing.T) {
 	resolverAnswers := []struct {
-		id string
-		ip string
+		id    string
+		ip    string
 		bytes []byte
 	}{
 		{id: "resolver-a", ip: "8.8.8.8", bytes: []byte{8, 8, 8, 8}},
