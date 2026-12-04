@@ -1,7 +1,10 @@
 ## [Unreleased]
 
 ### Smart Hosts Builder
-- Исправлена семантика Builder: Smart Hosts сохраняет IP фактического DoH endpoint-а, успешно ответившего на A-запрос домена; IP из A-ответа целевого домена не копируется в hosts-базу. Runtime on-demand и трёхчасовая перепроверка повторяют DNS-проверку через соответствующий endpoint.
+- Разделены verified source и Runtime cache: Builder записывает все пары DoH endpoint IP + domain, прошедшие DNS и pinned HTTPS/TLS-проверку доступности сайта (с Host/SNI и проверкой сертификата по модели PR #44), только в `smart-hosts-source.txt`; `smart-hosts-cache.txt` после сборки остаётся пустым.
+- Runtime cache заполняется лениво только при A-запросе клиента. Трёхчасовая проверка ограничена уже клиентскими cache-парами и не обходит полный source-каталог.
+- Одноразовая миграция очищает eager cache, созданный предыдущей версией Builder, сохраняя verified source. Per-IP freshness и retry/backoff PR #43 сохранены.
+- DNS-проверки из Web UI помечаются loopback-only EDNS-маркером: тесты обходят Smart Hosts и обычный DNS cache, не попадают в клиентский on-demand cache path; маркер удаляется перед отправкой upstream.
 
 ## [3.2.0] - 2026-12-04
 
