@@ -423,6 +423,16 @@ func (b *smartHostsBuilder) discoverDomainCandidates(ctx context.Context, domain
 	return b.discoverCandidates(ctx, domains, resolvers)
 }
 
+// prepareRuntimeCache applies the one-time cache migration synchronously
+// before DNS listeners are started or Smart Hosts is re-enabled.
+func (b *smartHostsBuilder) prepareRuntimeCache() error {
+	if b == nil {
+		return errors.New("smart hosts Builder migration is unavailable")
+	}
+	state := b.loadState()
+	return b.migrateLegacyRuntimeCache(&state)
+}
+
 // migrateLegacyRuntimeCache recognizes Builder state created before
 // source/cache separation. Older builds eagerly copied every verified pair to
 // smart-hosts-cache.txt; clear that generated cache once while keeping source.
