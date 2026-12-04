@@ -6,8 +6,8 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptrace"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -365,7 +365,7 @@ func (t smartHostsBuilderEndpointRoundTripper) RoundTrip(request *http.Request) 
 	if trace := httptrace.ContextClientTrace(request.Context()); trace != nil && trace.GotConn != nil {
 		client, peer := net.Pipe()
 		trace.GotConn(httptrace.GotConnInfo{Conn: smartHostsRemoteAddrConn{
-			Conn: client,
+			Conn:   client,
 			remote: &net.TCPAddr{IP: net.ParseIP(t.serverIP), Port: 443},
 		}})
 		_ = client.Close()
@@ -383,9 +383,9 @@ func (t smartHostsBuilderEndpointRoundTripper) RoundTrip(request *http.Request) 
 	copy(response[len(response)-4:], answer)
 	return &http.Response{
 		StatusCode: http.StatusOK,
-		Header: http.Header{"Content-Type": []string{"application/dns-message"}},
-		Body: io.NopCloser(strings.NewReader(string(response))),
-		Request: request,
+		Header:     http.Header{"Content-Type": []string{"application/dns-message"}},
+		Body:       io.NopCloser(strings.NewReader(string(response))),
+		Request:    request,
 	}, nil
 }
 
@@ -495,9 +495,9 @@ func TestSmartHostsBuilderRunCycleUsesWarmedDoHEndpointIPsAndSerializesConcurren
 		}
 		return &http.Response{
 			StatusCode: http.StatusOK,
-			Header: make(http.Header),
-			Body: io.NopCloser(strings.NewReader(body)),
-			Request: request,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    request,
 		}, nil
 	})}
 
@@ -512,7 +512,7 @@ func TestSmartHostsBuilderRunCycleUsesWarmedDoHEndpointIPsAndSerializesConcurren
 
 	runtime := &Runtime{}
 	runtime.snapshot.Store(&Snapshot{cfg: Config{
-		SmartHostsEnabled: true,
+		SmartHostsEnabled:    true,
 		SmartHostsSourceMode: mode,
 	}})
 	discoveryStarted := make(chan struct{})
@@ -524,15 +524,15 @@ func TestSmartHostsBuilderRunCycleUsesWarmedDoHEndpointIPsAndSerializesConcurren
 		cfg: Upstream{ID: "warmed-test-resolver"},
 		bootstrap: &bootstrapResolver{
 			selectedIP: "8.8.8.8",
-			lastProbe: []DoHIPProbeStatus{{IP: "8.8.8.8", Result: "ok"}},
-			refreshed: time.Now(),
+			lastProbe:  []DoHIPProbeStatus{{IP: "8.8.8.8", Result: "ok"}},
+			refreshed:  time.Now(),
 		},
 	}
 	builder := &smartHostsBuilder{
-		dataDir: dataDir,
-		runtime: runtime,
-		manager: manager,
-		client: client,
+		dataDir:             dataDir,
+		runtime:             runtime,
+		manager:             manager,
+		client:              client,
 		sourceSpecsOverride: specs,
 		warmedResolversFunc: func(snapshot *Snapshot) ([]*UpstreamRuntime, error) {
 			if snapshot != runtime.currentSnapshot() {
@@ -558,7 +558,7 @@ func TestSmartHostsBuilderRunCycleUsesWarmedDoHEndpointIPsAndSerializesConcurren
 			}
 			return map[string][]string{
 				"alpha.example": {"8.8.8.8", "8.8.4.4"},
-				"beta.example": {"8.8.8.8"},
+				"beta.example":  {"8.8.8.8"},
 			}, 3, nil
 		},
 	}
