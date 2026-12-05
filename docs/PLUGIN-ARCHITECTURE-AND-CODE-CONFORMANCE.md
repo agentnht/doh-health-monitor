@@ -229,7 +229,7 @@ ActiveDoH продолжает выбирать глобальный DoH Upstrea
 
 Таким образом, Smart Hosts имеет приоритет как более точное per-domain соответствие, а SmartDNS является глобальным резервным ответом. При fallback клиент получает IP **глобально выбранного** DoH endpoint-а, а не A-запись запрошенного сайта.
 
-Здесь действуют два согласованных контракта: глобальный SmartDNS определяет происхождение и семантику глобального endpoint IPv4; Runtime Fallback Semantics определяет, разрешено ли использовать этот адрес для конкретного Smart Hosts запроса и как проверить его идентичность (`server_id`, `active_doh_generation`, `selection_generation`, IPv4). Last Known Good SmartDNS не отменяет эти проверки.
+Здесь действуют два согласованных контракта: общий архитектурный контракт DoH/ActiveDoH/SmartDNS определяет происхождение и семантику глобального endpoint IPv4; Runtime Fallback Semantics определяет, разрешено ли использовать этот адрес для конкретного Smart Hosts запроса и как проверить его идентичность (`server_id`, `active_doh_generation`, `selection_generation`, IPv4). Last Known Good глобального SmartDNS не отменяет эти проверки.
 
 **Что происходит сейчас**
 
