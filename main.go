@@ -2333,67 +2333,6 @@ func geminiRegionBlocked(body []byte) bool {
 	return false
 }
 
-func (r *Runtime) httpProbe(ctx context.Context, u *UpstreamRuntime, ch Check) (int, error) {
-	pu, e := url.Parse(ch.HTTPURL)
-	if e != nil {
-		return 0, e
-	}
-	ips, e := r.resolveA(ctx, u, pu.Hostname())
-	if e != nil {
-		return 0, e
-	}
-	if len(ips) == 0 {
-		return 0, errors.New("no A records")
-	}
-	client := newPinnedHTTPClient(ips[0], pu.Hostname(), time.Duration(r.currentSnapshot().cfg.DoHTimeoutSeconds)*time.Second)
-	defer client.CloseIdleConnections()
-	req, e := http.NewRequestWithContext(ctx, http.MethodGet, ch.HTTPURL, nil)
-	if e != nil {
-		return 0, e
-	}
-	req.Header.Set("User-Agent", "LucX-DoH-HealthMonitor/3.2.0")
-	resp, e := client.Do(req)
-	if e != nil {
-		return 0, e
-	}
-	defer resp.Body.Close()
-	body, readErr := readHTTPProbeBody(resp.Body)
-	if readErr != nil {
-		return resp.StatusCode, fmt.Errorf("read HTTP probe response: %w", readErr)
-	}
-	isGemini := strings.EqualFold(ch.Domain, "gemini.google.com")
-	if isGemini && geminiRegionBlocked(body) {
-		return resp.StatusCode, errors.New("gemini regional restriction detected in response body")
-	}
-	ok := len(ch.ExpectedStatus) == 0 && resp.StatusCode >= 200 && resp.StatusCode < 400
-	for _, s := range ch.ExpectedStatus {
-		if s == resp.StatusCode {
-			ok = true
-		}
-	}
-	if isGemini {
-		// A Google-owned HTTPS redirect can be a normal sign-in or consent flow.
-		// Do not follow it with this IP-pinned client; validate and report its target.
-		ok = (resp.StatusCode >= 200 && resp.StatusCode < 300) || geminiRedirectAllowed(resp)
-		if !ok && resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			location := ""
-			if target, err := resp.Location(); err == nil {
-				location = target.String()
-			}
-			return resp.StatusCode, fmt.Errorf("unexpected Gemini redirect to %q", location)
-		}
-	}
-	if !ok {
-		return resp.StatusCode, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
-	}
-	if ch.VerifyOIDC {
-		if err := verifyOIDCIssuer(body, ch.HTTPURL); err != nil {
-			return resp.StatusCode, err
-		}
-	}
-	return resp.StatusCode, nil
-}
-
 func verifyOIDCIssuer(body []byte, discoveryURL string) error {
 	const suffix = "/.well-known/openid-configuration"
 	u, err := url.Parse(discoveryURL)
