@@ -496,8 +496,8 @@ Web UI создаёт `local-hosts.txt.bak` с правами `0600` перед 
 
 #### DNS-поведение
 
-- **A-запрос:** сначала применяется точная ручная запись `local-hosts.txt`. Затем используется `smart-hosts-cache.txt`, где лежат только уже проверенные IPv4. При cache miss плагин параллельно проверяет домен через сохранённые DoH endpoint-ы; клиентский ответ содержит IPv4 endpoint-а, через который домен успешно разрешился.
-- DNS-обработчик ждёт Smart Hosts не более **750 мс**. Успешные к этому моменту IP можно вернуть сразу; незавершённые проверки продолжаются в фоне и заполняют кэш для следующих запросов. Если подтверждённых IP пока нет, запрос сразу переходит на обычный ActiveDoH / SmartDNS. Одна HTTPS-проба ограничена 9 секундами; параллелизм ограничен общим пулом.
+- **A-запрос:** сначала применяется точная ручная запись `local-hosts.txt`. Затем используется свежий `base_verified` из Smart Hosts Source/Runtime cache: это IPv4 проверенного DoH endpoint-а, связанный с конкретным доменом. При отсутствии готовой базовой пары Runtime запускает per-IP проверки; если домен есть в Source, первичное ожидание ограничено **750 мс**, незавершённая работа продолжается в фоне.
+- При SmartDNS ON и отсутствии готовой базовой пары используется только текущий глобально выбранный SmartDNS IPv4, записанный как типизированный per-domain `smartdns_fallback`. Полная identity (server ID, active DoH generation, selection generation и IPv4) перепроверяется при каждом использовании и перед ответом. Валидный fallback cache hit не ждёт повторные 750 мс; базовые проверки продолжаются в фоне, а появившийся `base_verified` всегда имеет приоритет. Если домена нет в Source и SmartDNS активен, fallback возвращается без ожидания несуществующей base-проверки. При SmartDNS OFF и отсутствии `base_verified` возвращается SERVFAIL. Неявный QNAME-specific ActiveDoH forwarding при Smart Hosts ON запрещён; A-запись целевого сайта никогда не выдаётся как fallback.
 - **AAAA-запрос:** пока Smart Hosts включён, имена из удалённого source, автоматического cache или ручного `local-hosts.txt` получают локальный `NOERROR / NODATA` без обращения к upstream. Это правило действует и до первой A-проверки и не зависит от `ipv6_enabled`. Для имён вне этих источников сохраняется прежний путь AAAA.
 - При выключении функции загрузка, фоновые пробы, динамические A-ответы и AAAA suppression прекращаются. Файлы source/cache сохраняются, но не читаются для DNS; прежнее поведение ActiveDoH / SmartDNS возвращается.
 
@@ -508,19 +508,20 @@ Web UI создаёт `local-hosts.txt.bak` с правами `0600` перед 
 | Файл | Назначение |
 |---|---|
 | `smart-hosts-source.txt` | Полный Builder-каталог доменов; для прошедших подогрев хранит один или несколько реальных IPv4 DoH endpoint-ов, для остальных — `0.0.0.0` (внутренний маркер без кандидата) |
-| `smart-hosts-cache.txt` | Ленивая Runtime-выборка DoH endpoint IP только для доменов, запрошенных клиентами; периодически перепроверяется каждые 3 часа |
+| `smart-hosts-runtime-cache.json` | Авторитетный version 2 Runtime cache: отдельные секции `base_verified` и per-domain `smartdns_fallback` с полной identity SmartDNS |
+| `smart-hosts-cache.txt` | Base-only legacy text mirror для совместимости и просмотра; fallback-записи в него не попадают |
 | `smart-hosts-builder-state.json` | SHA, content hash и статус каждого файла-источника, provenance и время последней сборки |
 | `smart-hosts-builder-sources/` | Последние успешно полученные копии файлов источников |
 
-Эти файлы принадлежат плагину: не редактируйте их вручную и не переносите записи в `local-hosts.txt`. Содержимое `smart-hosts-cache.txt` доступно для просмотра в отдельной вкладке Web UI «Smart Hosts cache»; редактирование файла через интерфейс не предусмотрено. В защищённом `/status` объект `smart_hosts` показывает состояние Runtime, размеры source/cache, число успешных/неуспешных проб и активные операции. Объект `smart_hosts_builder` показывает режим, интервал опроса и статус каждого исходного файла: repository/path, commit SHA, content hash, время проверки/последней успешной загрузки и безопасную категорию ошибки. Локальные пути и полный URL источника не публикуются.
+Эти файлы принадлежат плагину: не редактируйте их вручную и не переносите записи в `local-hosts.txt`. Вкладка Web UI «Smart Hosts cache» показывает базовые проверенные пары; typed `smartdns_fallback` — отдельная внутренняя per-domain запись, а не кандидат Source и не результат трёхчасовой HTTPS-перепроверки. В защищённом `/status` объект `smart_hosts` показывает состояние Runtime, размеры source/cache, число успешных/неуспешных проб и активные операции. Объект `smart_hosts_builder` показывает режим, интервал опроса и статус каждого исходного файла: repository/path, commit SHA, content hash, время проверки/последней успешной загрузки и безопасную категорию ошибки. Локальные пути и полный URL источника не публикуются.
 
 Подробнее: [спецификация Smart Hosts Builder](docs/SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md).
 
 ### 5.2 Health-check и ActiveDoHSelector
 
-Обычный health monitor продолжает собирать DNS/HTTP/OIDC результаты по группам `config.json`. Он показывает состояние upstream-ов и не является тем же механизмом, что ActiveDoHSelector.
+Health Monitor и ActiveDoHSelector используют общий `checkExecutor.Execute`: одна DNS/HTTPS-проба на пару Upstream + нормализованный контрольный домен создаёт подробный `ProbeResult`, который одновременно проецируется в Health state и поступает в Selector. Второго независимого набора одинаковых сетевых probes нет. При этом политики остаются раздельными: Health Monitor применяет FailureThreshold/SuccessThreshold к каждой Group/Upstream, а ActiveDoHSelector — собственные score, EWMA, RequiredFailureConfirmCycles, minimum hold и switch cooldown.
 
-ActiveDoHSelector использует все уникальные включённые домены из `tst-domen.txt` и все включённые upstream-кандидаты из `doh-servers.txt`; каждый кандидат является DoH endpoint-ом. DNS probes выполняются через соответствующий endpoint, а HTTPS/TLS-проверки — напрямую к IP полученных доменов с проверкой hostname, SNI, HTTP Host и сертификата.
+Общий CheckExecutor использует настроенные `Check.QTypes` (пустой список — default A+AAAA с учетом IPv4-only SmartDNS policy), DNS validation, pinned HTTPS/TLS с правильными SNI/Host и проверкой сертификата, ExpectedStatus, VerifyOIDC и специальные проверки Gemini. Результат с сайта используется как один и тот же источник наблюдения для Health и ActiveDoHSelector.
 
 Selector учитывает freshness, score, EWMA latency, minimum hold и switch cooldown. Подтверждённые ошибки обязательных проверок учитываются по циклам; переключение здорового текущего endpoint-а ограничено anti-flap policy. Отсутствие всех успешных probes или устаревание endpoint-а допускает экстренное переключение. SmartDNS не выбирает адреса из ответов контрольных доменов: он публикует выбранный bootstrap IP самого активного DoH endpoint-а.
 
