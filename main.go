@@ -1655,19 +1655,26 @@ func (r *Runtime) handleDNSWithDiagnosticMode(packet []byte, diagnostic bool) []
 			return response
 		}
 	}
-	if !diagnostic && qtype == 1 && s.cfg.SmartHostsEnabled && r.smartHosts != nil {
-		if addresses, lease, ok := r.smartHosts.resolveA(host); ok {
-			response, published := r.smartHosts.withActiveResponse(lease, func() []byte {
-				current := r.currentSnapshot()
-				if current == nil || !current.cfg.SmartHostsEnabled {
-					return nil
+	if !diagnostic && qtype == 1 && s.cfg.SmartHostsEnabled {
+		if r.smartHosts != nil {
+			if addresses, lease, ok := r.smartHosts.resolveA(host); ok {
+				response, published := r.smartHosts.withActiveResponse(lease, func() []byte {
+					current := r.currentSnapshot()
+					if current == nil || !current.cfg.SmartHostsEnabled {
+						return nil
+					}
+					return smartHostsDNSResponse(packet, addresses)
+				})
+				if published && response != nil {
+					return response
 				}
-				return smartHostsDNSResponse(packet, addresses)
-			})
-			if published && response != nil {
-				return response
 			}
 		}
+		// Smart Hosts owns the client A-answer path. A miss, timeout, invalid
+		// lease or unavailable manager must not fall through to ordinary
+		// QNAME-specific ActiveDoH forwarding. Until typed smartdns_fallback is
+		// implemented, the only safe outcome without base_verified is SERVFAIL.
+		return servfailResponse(packet)
 	}
 	if diagnostic {
 		packet = stripDNSDiagnosticEDNSOption(packet)
