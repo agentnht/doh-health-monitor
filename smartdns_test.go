@@ -1,9 +1,6 @@
 package main
 
-import (
-	"testing"
-
-)
+import "testing"
 
 func TestActiveDoHCacheKeySeparatesSmartDNSResults(t *testing.T) {
 	query := makeDNSQuery("chatgpt.com", 1)
