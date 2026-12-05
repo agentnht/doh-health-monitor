@@ -860,26 +860,23 @@ func smartHostsBuilderResolverIPs(resolvers []*UpstreamRuntime) map[string]strin
 }
 
 // smartHostsDoHSelectedIPv4 returns the selected public IPv4 of the DoH endpoint
-// itself, never an A record returned for a queried website domain.
+// only when the exact address has a successful endpoint-specific probe.
 func smartHostsDoHSelectedIPv4(upstream *UpstreamRuntime) string {
 	if upstream == nil || upstream.bootstrap == nil {
 		return ""
 	}
 	status := upstream.bootstrap.status()
 	ip := net.ParseIP(strings.TrimSpace(status.SelectedIP)).To4()
-	if ip == nil || !isPublicSmartHostsIPv4(ip.String()) {
+	if ip == nil || !isPublicSmartHostsIPv4(ip.String()) || len(status.LastProbe) == 0 {
 		return ""
 	}
-	if len(status.LastProbe) > 0 {
-		for _, probe := range status.LastProbe {
-			probeIP := net.ParseIP(strings.TrimSpace(probe.IP)).To4()
-			if probeIP != nil && probeIP.Equal(ip) && probe.Result == "ok" {
-				return ip.String()
-			}
+	for _, probe := range status.LastProbe {
+		probeIP := net.ParseIP(strings.TrimSpace(probe.IP)).To4()
+		if probeIP != nil && probeIP.Equal(ip) && probe.Result == "ok" {
+			return ip.String()
 		}
-		return ""
 	}
-	return ip.String()
+	return ""
 }
 
 func parseSmartHostsImportedDomains(data []byte, format string) ([]string, error) {
