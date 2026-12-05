@@ -324,7 +324,7 @@ func TestActiveDoHCheckQTypesAreHonoredByTheDNSExecutor(t *testing.T) {
 				upstream: &UpstreamRuntime{cfg: Upstream{ID: "primary"}},
 				domain:   "example.test",
 				check:    Check{Domain: "example.test", QTypes: test.qtype},
-				plan:     activeDoHProbePlanFor(Config{SmartDNSEnabled: false, IPv6Enabled: false}),
+				plan:     activeDoHProbePlanFor(Config{SmartDNSEnabled: true, IPv6Enabled: false}),
 			}
 			addresses, dnsOK, err := (&Runtime{}).lookupActiveDoHWebsiteIPs(context.Background(), job)
 			if err != nil || !dnsOK || len(addresses) == 0 {
