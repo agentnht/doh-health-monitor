@@ -788,6 +788,11 @@ func (m *smartHostsManager) clearLegacyBuilderCache() error {
 		m.mu.Unlock()
 		return errors.New("could not clear legacy eager Runtime cache")
 	}
+	if err := writeSmartHostsRuntimeCacheFile(m.dataDir, m.source, emptyCache,
+		map[smartHostsProbeKey]smartHostsProbeState{}, m.fallbacks); err != nil {
+		m.mu.Unlock()
+		return errors.New("could not clear typed base Runtime cache")
+	}
 	operations := make([]*smartHostsOperation, 0, len(m.operations))
 	for _, operation := range m.operations {
 		operations = append(operations, operation)
@@ -905,6 +910,21 @@ func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed sm
 		}
 		m.mu.Unlock()
 		return errors.New("could not reset Runtime cache; source update rolled back")
+	}
+	if err := writeSmartHostsRuntimeCacheFile(m.dataDir, parsed, emptyCache,
+		map[smartHostsProbeKey]smartHostsProbeState{}, m.fallbacks); err != nil {
+		if sourceExists {
+			_ = writeAtomicFile(sourcePath, previousSource, 0600)
+		} else {
+			_ = os.Remove(sourcePath)
+		}
+		if cacheExists {
+			_ = writeAtomicFile(cachePath, previousCache, 0600)
+		} else {
+			_ = os.Remove(cachePath)
+		}
+		m.mu.Unlock()
+		return errors.New("could not reset typed Runtime cache; source update rolled back")
 	}
 
 	operations := make([]*smartHostsOperation, 0, len(m.operations))
