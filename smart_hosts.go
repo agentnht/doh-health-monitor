@@ -583,15 +583,9 @@ sendJobs:
 	for host := range nextCache {
 		sort.Strings(nextCache[host])
 	}
-	serialized := serializeSmartHostsCache(nextCache)
-	if len(serialized) > smartHostsMaxCacheBytes {
-		m.lastError = "periodic verified cache exceeds configured size limit"
-		logLine("WARN", "SMART_HOSTS periodic cache refresh exceeds %d bytes; previous cache retained", smartHostsMaxCacheBytes)
-		return
-	}
-	if err := writeAtomicFile(filepath.Join(m.dataDir, smartHostsCacheFile), serialized, 0600); err != nil {
+	if err := m.persistRuntimeCacheLocked(nextCache, nextStates, m.fallbacks); err != nil {
 		m.lastError = "could not persist periodically verified cache"
-		logLine("WARN", "SMART_HOSTS periodic cache refresh could not be persisted; previous cache retained")
+		logLine("WARN", "SMART_HOSTS periodic typed cache refresh could not be persisted; previous cache retained")
 		return
 	}
 	m.cache = nextCache
