@@ -246,17 +246,17 @@ Health Monitor выполняет Checks с интервалом по умолч
 | URL-based manager `refreshLoop/refresh/publishSource` | Сохранён для совместимости, но `externalRefresh` теперь false по умолчанию; включается явно | Изолировано Builder остаётся единственным production owner Source |
 | `SmartHostsSourceURL` | Поле/default/validation сохранены для чтения старых конфигов; помечено legacy compatibility only | Совместимость Не использовать как активный production source |
 | `ContentHash` в Builder state | Байты snapshot сверяются с сохранённым SHA-256; при mismatch/missing hash требуется повторная загрузка | Исправлено Есть regression test на синтаксически валидное tampering |
-| Health Monitor и ActiveDoH probes | По-прежнему два отдельных сетевых цикла; общая реализация CheckExecutor не создана | Открыто Требуется архитектурный рефакторинг с сохранением раздельных Health/Selector policies |
-| `Check.QTypes` в ActiveDoH | ActiveDoH lookup по-прежнему строит фиксированный A/AAAA plan, не исполняя Check.QTypes | Открыто Должно быть решено вместе с единым CheckExecutor |
+| Health Monitor и ActiveDoH probes | Общий `checkExecutor.Execute` выполняет DNS + pinned HTTPS один раз на Upstream/domain; один набор результатов обновляет Health и Selector | Исправлено Раздельные Health thresholds и Selector policies сохранены |
+| `Check.QTypes` в ActiveDoH | Настроенные QTypes исполняются; explicit list authoritative, пустой default зависит от режима SmartDNS/IPv6, duplicate domains объединяют QTypes | Исправлено A-only, AAAA-only, multiple/default и IPv4-only semantics покрыты tests |
 
 Не следует удалять helper только на основании отсутствия прямого вызова в одном файле: перед cleanup нужно проверить все build tags, интерфейсы, CLI/Web UI, тестовые seams и legacy migration. В этом отчёте «неиспользуемый» означает отсутствие вызова в проверенном штатном production path, а не отсутствие символа в тестах.
 
 ## 6. Рекомендуемый порядок исправлений
 
-1. **P1 fail-closed — частично закрыто:** Smart Hosts miss теперь SERVFAIL без неявного QNAME forwarding; SmartDNS raw bootstrap bypass удалён. Typed fallback — отдельный незавершённый пункт 4.
-2. **Checks/probe-plan generation — исправлено:** generation включает Groups/Checks, QTypes, SmartDNS и IPv6; добавлены regression tests, что изменения Checks приводят к новой generation и старый snapshot больше не актуален.
-3. **Общий CheckExecutor — открыто:** Health Monitor и ActiveDoH всё ещё выполняют отдельные сетевые циклы; Check.QTypes в ActiveDoH остаётся неиспользованным. Нужен отдельный согласованный refactor.
-4. **Типизированный SmartDNS fallback — открыто:** identity, generation, cache lifecycle и приоритет base_verified пока не реализованы. До этого Smart Hosts ON использует безопасный SERVFAIL при отсутствии base_verified даже при SmartDNS ON.
+1. **P1 fail-closed и typed fallback — реализовано:** при Smart Hosts ON запрещён неявный QNAME forwarding; при SmartDNS ON miss может использовать только валидный per-domain typed fallback с полной identity, иначе SERVFAIL; при SmartDNS OFF остаётся только base_verified или SERVFAIL. SmartDNS raw bootstrap bypass также удалён.
+2. **Checks/probe-plan generation — исправлено:** generation включает Groups/Checks, QTypes, SmartDNS и IPv6; старый snapshot после изменения inputs отклоняется.
+3. **Общий CheckExecutor — реализован:** Health Monitor и ActiveDoHSelector получают один массив результатов от единственного DNS/HTTPS execution cycle; Health thresholds и Selector hysteresis остаются раздельными.
+4. **Check.QTypes — реализовано:** explicit configured QTypes исполняются, empty default и IPv4-only policy согласованы; результат auxiliary pin lookup не подменяет DNS success/failure настроенного QTYPE.
 5. **Legacy cleanup — в основном выполнено:** старый control-site address selector удалён; cross-probe явно изолирован; URL poller выключен по умолчанию и оставлен только как явный compatibility mode; SmartHostsSourceURL сохранён для чтения старых config.
 6. **Quality — исправления внесены, pipeline ожидает подтверждения:** ContentHash validation добавлен, оба ST1005 error strings исправлены. Требуется полный CI с govulncheck и Linux build; см. §9.
 
