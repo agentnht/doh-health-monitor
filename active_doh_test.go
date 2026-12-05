@@ -384,6 +384,9 @@ func TestSharedCheckExecutorFeedsHealthAndSelectorFromTheSameResults(t *testing.
 	group.Upstreams = []string{"primary"}
 	snapshot.groups["default"] = group
 	snapshot.cfg.Health = HealthConfig{IntervalSeconds: 30, TimeoutSeconds: 5, FailureThreshold: 1, SuccessThreshold: 1}
+	defaultGroup := snapshot.groups["default"]
+	defaultGroup.Upstreams = []string{"primary"}
+	snapshot.groups["default"] = defaultGroup
 
 	var calls atomic.Int32
 	probe := func(_ context.Context, job activeDoHProbeJob, now time.Time) activedoh.ProbeResult {
