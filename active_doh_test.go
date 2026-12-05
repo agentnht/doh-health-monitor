@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -407,5 +408,38 @@ func TestSharedCheckExecutorFeedsHealthAndSelectorFromTheSameResults(t *testing.
 	}
 	if selected, ok := runtime.activeDoHSelector.Current(time.Now()); !ok || selected.Candidate.ServerID != "primary" {
 		t.Fatalf("ActiveDoH did not consume the shared observations: %+v (present=%t)", selected, ok)
+	}
+}
+
+
+func TestExplicitCheckAAAAIsQueriedButNotPublishedByIPv4OnlySmartDNS(t *testing.T) {
+	oldQuery := queryActiveDoHDNSFunc
+	defer func() { queryActiveDoHDNSFunc = oldQuery }()
+	var got []uint16
+	queryActiveDoHDNSFunc = func(_ context.Context, _ *UpstreamRuntime, query []byte) ([]byte, string, error) {
+		_, qtype, _, err := parseQuestion(query)
+		if err != nil {
+			return nil, "", err
+		}
+		got = append(got, qtype)
+		return activeDoHTestDNSAnswer(query, qtype), "primary", nil
+	}
+
+	job := activeDoHProbeJob{
+		serverID: "primary",
+		upstream: &UpstreamRuntime{cfg: Upstream{ID: "primary"}},
+		domain:   "example.test",
+		check:    Check{Domain: "example.test", QTypes: []uint16{28}},
+		plan:     activeDoHProbePlanFor(Config{SmartDNSEnabled: true, IPv6Enabled: false}),
+	}
+	addresses, dnsOK, err := (&Runtime{}).lookupActiveDoHWebsiteIPs(context.Background(), job)
+	if err != nil || !dnsOK {
+		t.Fatalf("explicit AAAA check failed: addresses=%v DNSOK=%t err=%v", addresses, dnsOK, err)
+	}
+	if len(got) != 2 || got[0] != 28 || got[1] != 1 {
+		t.Fatalf("explicit AAAA check plus IPv4 HTTPS pin lookup queried %v, want [28 1]", got)
+	}
+	if !reflect.DeepEqual(addresses, []string{"8.8.8.8"}) {
+		t.Fatalf("IPv4-only SmartDNS must not admit IPv6 pin addresses: %v", addresses)
 	}
 }
