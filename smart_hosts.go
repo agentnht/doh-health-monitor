@@ -195,7 +195,7 @@ func newSmartHostsManager(dataDir string, sourceURLs ...string) *smartHostsManag
 	return &smartHostsManager{
 		dataDir:         dataDir,
 		sourceURL:       sourceURL,
-		externalRefresh: true,
+		externalRefresh: false,
 		source:          smartHostsSource{domains: map[string][]string{}},
 		cache:           map[string][]string{},
 		probeStates:     map[smartHostsProbeKey]smartHostsProbeState{},
@@ -321,9 +321,9 @@ func (m *smartHostsManager) start() {
 	go m.cacheRefreshLoop(ctx, generation)
 }
 
-// setExternalRefresh selects whether the legacy URL poller or an external
-// Builder owns source refreshes. The setting is normally configured before
-// start; changing it while enabled restarts the manager without deleting state.
+// setExternalRefresh explicitly opts into or out of the legacy URL poller.
+// Production leaves it disabled: Smart Hosts Builder owns source refreshes.
+// The legacy mode exists only for compatibility and focused tests.
 func (m *smartHostsManager) setExternalRefresh(enabled bool) {
 	if m == nil {
 		return
