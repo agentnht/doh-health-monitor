@@ -40,14 +40,32 @@ type activeDoHProbeJob struct {
 // from each Check and are not rewritten by the global IPv6/SmartDNS toggles.
 type activeDoHProbePlan struct {
 	stopAtFirstSuccess bool
+	skipIPv6           bool
 }
 
 func activeDoHProbePlanFor(cfg Config) activeDoHProbePlan {
-	return activeDoHProbePlan{stopAtFirstSuccess: !cfg.SmartDNSEnabled}
+	return activeDoHProbePlan{
+		stopAtFirstSuccess: !cfg.SmartDNSEnabled,
+		skipIPv6:           cfg.SmartDNSEnabled && !cfg.IPv6Enabled,
+	}
 }
 
-func (p activeDoHProbePlan) qtypes(check Check) []uint16 {
-	return activeDoHCheckQTypes(check)
+func (p activeDoHProbePlan) qtypes(checks ...Check) []uint16 {
+	check := Check{}
+	if len(checks) > 0 {
+		check = checks[0]
+	}
+	qtypes := activeDoHCheckQTypes(check)
+	if !p.skipIPv6 {
+		return qtypes
+	}
+	filtered := make([]uint16, 0, len(qtypes))
+	for _, qtype := range qtypes {
+		if qtype != 28 {
+			filtered = append(filtered, qtype)
+		}
+	}
+	return filtered
 }
 
 func activeDoHCheckQTypes(check Check) []uint16 {
@@ -616,10 +634,18 @@ func (r *Runtime) lookupActiveDoHWebsiteIPs(ctx context.Context, job activeDoHPr
 	}
 
 	// QTypes are alternatives: one configured type with an answer is enough
-	// for DNS health, but every configured type is queried and observed.
-	for _, qtype := range job.plan.qtypes(job.check) {
+	// for DNS health. All enabled types are queried, unless the address budget
+	// is already full or SmartDNS IPv4-only policy excludes AAAA.
+	configuredQTypes := job.plan.qtypes(job.check)
+	if len(configuredQTypes) == 0 {
+		return nil, false, fmt.Errorf("all configured DNS QTypes are disabled by the IPv4-only SmartDNS policy")
+	}
+	for _, qtype := range configuredQTypes {
 		requested[qtype] = struct{}{}
 		queryType(qtype, true)
+		if len(websiteIPs) >= activeDoHMaxWebsiteIPs {
+			break
+		}
 	}
 	if !dnsOK {
 		return websiteIPs, false, lastErr
@@ -630,6 +656,9 @@ func (r *Runtime) lookupActiveDoHWebsiteIPs(ctx context.Context, job activeDoHPr
 	// address only for pinning; this lookup never changes the configured DNSOK.
 	if len(websiteIPs) == 0 {
 		for _, qtype := range []uint16{1, 28} {
+			if qtype == 28 && job.plan.skipIPv6 {
+				continue
+			}
 			if _, checked := requested[qtype]; checked {
 				continue
 			}
