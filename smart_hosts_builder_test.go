@@ -451,6 +451,57 @@ func TestSmartHostsBuilderStoresDoHEndpointIPNotDomainARecord(t *testing.T) {
 	}
 }
 
+func TestSmartHostsRuntimeProbeChecksOnlyMatchingDoHEndpoint(t *testing.T) {
+	resolverFixtures := []struct {
+		id       string
+		serverIP string
+		answerIP string
+	}{
+		// The first resolver is deliberately not the endpoint stored in the
+		// Smart Hosts pair. It must not trigger a target-site HTTPS probe.
+		{id: "resolver-a", serverIP: "8.8.8.8", answerIP: "93.184.216.34"},
+		{id: "resolver-b", serverIP: "1.1.1.1", answerIP: "142.250.72.14"},
+	}
+	resolvers := make([]*UpstreamRuntime, 0, len(resolverFixtures))
+	for _, fixture := range resolverFixtures {
+		fixture := fixture
+		resolvers = append(resolvers, &UpstreamRuntime{
+			cfg: Upstream{ID: fixture.id, URL: "https://doh-" + fixture.id + ".example/dns-query"},
+			client: &http.Client{Transport: smartHostsBuilderEndpointRoundTripper{
+				serverIP: fixture.serverIP, answerIP: fixture.answerIP,
+			}},
+		})
+	}
+
+	var accessMu sync.Mutex
+	var accessed []string
+	err := probeSmartHostsDoHWithResolvers(
+		context.Background(),
+		&Runtime{},
+		"1.1.1.1",
+		"2407.pl",
+		resolvers,
+		func(_ context.Context, targetIP, domain string) error {
+			if domain != "2407.pl" {
+				return errors.New("target HTTPS probe used the wrong domain")
+			}
+			accessMu.Lock()
+			accessed = append(accessed, targetIP)
+			accessMu.Unlock()
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("runtime Smart Hosts probe failed: %v", err)
+	}
+
+	accessMu.Lock()
+	defer accessMu.Unlock()
+	if !reflect.DeepEqual(accessed, []string{"142.250.72.14"}) {
+		t.Fatalf("target HTTPS checks=%v, want only the matching resolver's target A IP", accessed)
+	}
+}
+
 func TestSmartHostsBuilderRejectsDomainWhenHTTPSAccessCheckFails(t *testing.T) {
 	resolver := &UpstreamRuntime{
 		cfg: Upstream{ID: "resolver-a", URL: "https://doh.example/dns-query"},
