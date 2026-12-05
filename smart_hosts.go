@@ -207,8 +207,9 @@ func newSmartHostsManager(dataDir string, sourceURLs ...string) *smartHostsManag
 	}
 }
 
-// setSourceURL changes the managed source and clears data tied to the previous list.
-// When enabled, the manager restarts and refreshes the new URL immediately.
+// Legacy URL-poller compatibility. The production Builder owns the source and
+// the manager's externalRefresh flag defaults to false.
+// setSourceURL changes the legacy managed source and clears old snapshots.
 func (m *smartHostsManager) setSourceURL(sourceURL string) error {
 	if m == nil {
 		return errors.New("smart hosts manager is unavailable")
@@ -578,6 +579,7 @@ sendJobs:
 		len(pairs), successCount, failureCount, len(nextCache), smartHostsCacheAddressCount(nextCache))
 }
 
+// refreshLoop belongs to the opt-in legacy URL-poller mode; Builder does not call it.
 func (m *smartHostsManager) refreshLoop(ctx context.Context, generation uint64) {
 	m.refresh(ctx, generation)
 	for {
@@ -605,6 +607,7 @@ func nextSmartHostsRefresh(now time.Time) time.Time {
 	return time.Date(day.Year(), day.Month(), day.Day(), nextHour, 0, 0, 0, location)
 }
 
+// refresh performs one legacy URL-based source fetch. It is not the Builder path.
 func (m *smartHostsManager) refresh(ctx context.Context, generation uint64) {
 	m.mu.Lock()
 	if !m.enabled || m.generation != generation {
@@ -680,6 +683,7 @@ func (m *smartHostsManager) recordRefreshFailure(generation uint64, err error) {
 	logLine("WARN", "SMART_HOSTS source refresh failed: %s", safeError)
 }
 
+// publishSource publishes content fetched by the opt-in legacy URL poller.
 func (m *smartHostsManager) publishSource(ctx context.Context, generation uint64, parsed smartHostsSource, raw []byte, etag string) {
 	m.mu.Lock()
 	if !m.enabled || m.generation != generation || ctx.Err() != nil {
