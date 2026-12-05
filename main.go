@@ -51,6 +51,8 @@ type Config struct {
 	LocalHosts                          map[string]LocalHost `json:"local_hosts"`
 	SmartDNSEnabled                     bool                 `json:"smartdns_enabled,omitempty"`
 	SmartHostsEnabled                   bool                 `json:"smart_hosts_enabled"`
+	// SmartHostsSourceURL is retained for legacy config compatibility only.
+	// Production source refresh is exclusively owned by Smart Hosts Builder.
 	SmartHostsSourceURL                 string               `json:"smart_hosts_source_url,omitempty"`
 	SmartHostsSourceMode                string               `json:"smart_hosts_source_mode,omitempty"`
 	SmartHostsSourcePollIntervalMinutes int                  `json:"smart_hosts_source_poll_interval_minutes,omitempty"`
