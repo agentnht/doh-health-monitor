@@ -321,8 +321,18 @@ Health Monitor выполняет Checks с интервалом по умолч
 
 ### 9.4. Проверки CI и ограничения
 
-GitHub Actions PR workflow [#1864, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/47534089458) завершился со статусом **success**. В checkout step workflow явно разрешил branch ref в code SHA `93661f297be6215cf0c9a2de0ff4ae13addc8682`; после него source code не менялся, последующие commits содержали только документационные уточнения. Успешно завершились: dependency verification, `go mod tidy`, gofmt, release metadata, shell/Web UI checks, plugin management checks, `go vet ./...`, `go test ./...` с coverage, critical-path coverage, `go test -race ./...`, DNS fuzz smoke, DNS resilience benchmark smoke, staticcheck, govulncheck и Linux amd64 test-package build; upload-artifact также завершился успешно.
+Полный GitHub Actions PR workflow [#1929](https://github.com/agentnht/doh-health-monitor/actions/runs/47550826979) завершился со статусом **success** на точном code SHA `546dd963988f5bc0813d291cc6d12077c5e96991` (ветка `feature/smart-hosts-builder-v3.2.0-pr46`).
 
-Отдельный локальный запуск Go toolchain в этой среде не выполнялся — проверки выполнены GitHub Actions. Реальный сетевой прогон всех внешних источников и доменов на пользовательском VPS остаётся эксплуатационным тестом вне CI. Успех CI подтверждает тесты и сборку контролируемого окружения, но не закрывает оставшиеся архитектурные функции CheckExecutor / Check.QTypes / typed fallback из §9.3.
+Успешно завершились все этапы:
+- dependency verification, `go mod tidy`, gofmt и release metadata consistency;
+- shell/Web UI syntax, Web UI reload hint, plugin-management helpers и Geosite integration checker;
+- `go vet ./...`, полный `go test ./...` с coverage и critical-path coverage;
+- `go test -race ./...`, DNS fuzz smoke и DNS resilience benchmark smoke;
+- `staticcheck`, `govulncheck`, Linux amd64 test-package build и upload-artifact.
+
+CI test artifact: `doh-health-monitor-v3.2.0-test`, 3,689,177 bytes, SHA-256 `c4a6cd86a74fc9b9e859b43c75aa529d14611f65c0c36c03371dfce1a856d994`, expires 2026-12-19.
+
+Отдельный локальный запуск Go toolchain в этой среде не выполнялся — проверки выполнены GitHub Actions. Реальный сетевой прогон всех внешних источников и доменов на пользовательском VPS остаётся эксплуатационным тестом вне CI. CI подтверждает тесты с контролируемыми transport/probe seams, статический анализ и сборку; он не доказывает актуальную доступность всего живого каталога источников с пользовательского сервера.
+
 
 **Оценка закрытия:** три ранее открытых блока — общий CheckExecutor, применение Check.QTypes в ActiveDoH и typed per-domain SmartDNS fallback — реализованы в feature-ветке и покрыты acceptance/regression tests. Окончательный статус определяется только полным зелёным CI на текущем HEAD; реальные сетевые проверки всех внешних источников и доменов на пользовательском VPS остаются отдельным эксплуатационным тестом.
