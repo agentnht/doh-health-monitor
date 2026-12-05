@@ -24,10 +24,10 @@ type smartHostsBaseVerifiedEntry struct {
 }
 
 type smartHostsFallbackIdentity struct {
-	ServerID              string
-	ActiveDoHGeneration   uint64
-	SelectionGeneration   uint64
-	IPv4                  string
+	ServerID            string
+	ActiveDoHGeneration uint64
+	SelectionGeneration uint64
+	IPv4                string
 }
 
 type smartHostsFallbackEntry struct {
@@ -40,7 +40,7 @@ type smartHostsFallbackEntry struct {
 }
 
 type smartHostsRuntimeCacheDocument struct {
-	Version          int                          `json:"version"`
+	Version          int                           `json:"version"`
 	BaseVerified     []smartHostsBaseVerifiedEntry `json:"base_verified"`
 	SmartDNSFallback []smartHostsFallbackEntry     `json:"smartdns_fallback"`
 }
