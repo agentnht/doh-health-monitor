@@ -943,13 +943,10 @@ func parseSmartHostsImportedDomains(data []byte, format string) ([]string, error
 				continue
 			}
 			first := strings.Trim(fields[0], "[]")
-			if ip := net.ParseIP(first); ip != nil {
-				// Ignore sinkhole/loopback/private mappings. Those rows mean
-				// "block this hostname", not "send it through a proxy".
-				ipv4 := ip.To4()
-				if ipv4 == nil || !isPublicSmartHostsIPv4(ipv4.String()) {
-					continue
-				}
+			if net.ParseIP(first) != nil {
+				// Hosts-file IPs are source-format fields only. Builder imports
+				// the hostnames regardless of whether the source maps them to a
+				// public, private, loopback, sinkhole, or IPv6 address.
 				for _, field := range fields[1:] {
 					add(field)
 				}
