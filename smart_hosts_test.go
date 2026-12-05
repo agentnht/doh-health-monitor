@@ -1466,7 +1466,7 @@ func TestSmartHostsBaseVerificationReplacesPerDomainFallback(t *testing.T) {
 	if _, ok := manager.storeFallback("example.test", identity); !ok {
 		t.Fatal("failed to create initial fallback")
 	}
-	operation := &smartHostsOperation{}
+	operation := &smartHostsOperation{cancel: func() {}}
 	manager.mu.Lock()
 	manager.operations["example.test"] = operation
 	lease := smartHostsLease{generation: manager.generation, sourceGeneration: manager.sourceGeneration}
