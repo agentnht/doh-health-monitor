@@ -2,7 +2,7 @@
 
 **Статус:** архитектурный контракт и план исправления Runtime в PR #46.  
 **Область:** клиентские DNS-запросы типа A и IPv4.  
-**Связанные документы:** [спецификация multi-source Builder](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md), [исторический план Runtime v3.1.x](SMART-HOSTS-AUTO-CACHE-PLAN.md).
+**Связанные документы:** [архитектурный индекс и правила соответствия кода](PLUGIN-ARCHITECTURE-AND-CODE-CONFORMANCE.md), [словарь DoH / ActiveDoH / Upstream](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md), [спецификация multi-source Builder](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md), [контракт SmartDNS](SMARTDNS-MODE1-SPEC.md), [исторический план Runtime v3.1.x](SMART-HOSTS-AUTO-CACHE-PLAN.md).
 
 > Этот документ фиксирует целевое поведение, которое требуется реализовать и покрыть тестами в PR #46. Он не утверждает, что все описанные ниже правила уже реализованы в текущем коде. Раздел «Текущее расхождение» отделяет существующее поведение от целевого.
 
