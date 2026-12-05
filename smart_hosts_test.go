@@ -1359,3 +1359,177 @@ func TestSmartHostsDisabledDoesNotFetchOrAnswerFromSavedDynamicFiles(t *testing.
 		}
 	}
 }
+
+
+func TestTypedSmartHostsRuntimeCacheSeparatesBaseAndFallback(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 base.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	base := map[string][]string{"base.example": {"8.8.8.8"}}
+	states := map[smartHostsProbeKey]smartHostsProbeState{
+		{host: "base.example", ip: "8.8.8.8"}: {
+			verified: true, lastChecked: now, nextProbeAt: now.Add(time.Minute),
+		},
+	}
+	fallbacks := map[string]smartHostsFallbackEntry{
+		"unlisted.example": {
+			Hostname: "unlisted.example", IPv4: "1.1.1.1", ServerID: "selected-id",
+			ActiveDoHGeneration: 7, SelectionGeneration: 3, CreatedAt: now,
+		},
+	}
+	data, err := marshalSmartHostsRuntimeCache(source, base, states, fallbacks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document smartHostsRuntimeCacheDocument
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	if document.Version != smartHostsRuntimeCacheVersion || len(document.BaseVerified) != 1 || len(document.SmartDNSFallback) != 1 {
+		t.Fatalf("unexpected typed cache shape: %+v", document)
+	}
+	parsedBase, parsedFallbacks, err := parseSmartHostsRuntimeCache(data, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(parsedBase["base.example"], []string{"8.8.8.8"}) {
+		t.Fatalf("base_verified addresses=%v", parsedBase)
+	}
+	if _, exists := parsedBase["unlisted.example"]; exists {
+		t.Fatal("SmartDNS fallback was incorrectly admitted as a Source base pair")
+	}
+	entry, exists := parsedFallbacks["unlisted.example"]
+	if !exists || entry.IPv4 != "1.1.1.1" || entry.ServerID != "selected-id" ||
+		entry.ActiveDoHGeneration != 7 || entry.SelectionGeneration != 3 {
+		t.Fatalf("typed fallback identity was not round-tripped: %+v", entry)
+	}
+}
+
+func TestSmartHostsFallbackCacheUsesFullIdentityAndInvalidatesStaleEntries(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 base.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	identity := smartHostsFallbackIdentity{
+		ServerID: "active-a", ActiveDoHGeneration: 11, SelectionGeneration: 5, IPv4: "1.1.1.1",
+	}
+	if _, ok := manager.storeFallback("not-in-source.example", identity); !ok {
+		t.Fatal("valid current SmartDNS identity was not admitted")
+	}
+	if entry, ok := manager.fallbackFor("not-in-source.example", identity, true); !ok || !entry.matches(identity) {
+		t.Fatalf("matching fallback did not hit: %+v, present=%t", entry, ok)
+	}
+	data, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsRuntimeCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, persisted, err := parseSmartHostsRuntimeCache(data, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := persisted["not-in-source.example"]; !ok {
+		t.Fatal("fallback was not persisted outside Source membership")
+	}
+
+	stale := identity
+	stale.SelectionGeneration++
+	if _, ok := manager.fallbackFor("not-in-source.example", stale, true); ok {
+		t.Fatal("fallback with a stale selection generation was accepted")
+	}
+	if _, exists := manager.fallbacks["not-in-source.example"]; exists {
+		t.Fatal("stale fallback remained in the in-memory cache")
+	}
+	data, err = os.ReadFile(filepath.Join(manager.dataDir, smartHostsRuntimeCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, persisted, err = parseSmartHostsRuntimeCache(data, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := persisted["not-in-source.example"]; exists {
+		t.Fatal("stale fallback remained in the persisted cache")
+	}
+}
+
+func TestSmartHostsBaseVerificationReplacesPerDomainFallback(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 example.test\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	identity := smartHostsFallbackIdentity{
+		ServerID: "active-a", ActiveDoHGeneration: 11, SelectionGeneration: 5, IPv4: "1.1.1.1",
+	}
+	if _, ok := manager.storeFallback("example.test", identity); !ok {
+		t.Fatal("failed to create initial fallback")
+	}
+	operation := &smartHostsOperation{}
+	manager.mu.Lock()
+	manager.operations["example.test"] = operation
+	lease := smartHostsLease{generation: manager.generation, sourceGeneration: manager.sourceGeneration}
+	manager.mu.Unlock()
+
+	if !manager.persistVerifiedAddress("example.test", "8.8.8.8", lease, operation) {
+		t.Fatal("successful base verification was not persisted")
+	}
+	if _, exists := manager.fallbacks["example.test"]; exists {
+		t.Fatal("base_verified did not replace smartdns_fallback")
+	}
+	if got := manager.readyAddressesLocked("example.test"); !reflect.DeepEqual(got, []string{"8.8.8.8"}) {
+		t.Fatalf("ready base addresses=%v", got)
+	}
+	data, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsRuntimeCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, fallbacks, err := parseSmartHostsRuntimeCache(data, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(base["example.test"], []string{"8.8.8.8"}) {
+		t.Fatalf("verified base missing from typed cache: %+v", base)
+	}
+	if _, exists := fallbacks["example.test"]; exists {
+		t.Fatal("fallback was not removed from persisted cache after base verification")
+	}
+}
+
+func TestSmartHostsLegacyCacheMigrationNeverCreatesFallbackRecords(t *testing.T) {
+	dataDir := t.TempDir()
+	rawSource := []byte("8.8.8.8 source.example\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, smartHostsSourceFile), rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, smartHostsCacheFile),
+		[]byte("# hostname;ipv4[,ipv4...]\nsource.example;8.8.8.8\nunlisted.example;1.1.1.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager := newSmartHostsManager(dataDir)
+	manager.start()
+	t.Cleanup(manager.stop)
+	if len(manager.fallbacks) != 0 {
+		t.Fatalf("legacy cache was misinterpreted as fallback: %+v", manager.fallbacks)
+	}
+	if !reflect.DeepEqual(manager.cache["source.example"], []string{"8.8.8.8"}) {
+		t.Fatalf("legacy Source candidate was not retained for revalidation: %+v", manager.cache)
+	}
+	data, err := os.ReadFile(filepath.Join(dataDir, smartHostsRuntimeCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, fallbacks, err := parseSmartHostsRuntimeCache(data, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(base) != 0 || len(fallbacks) != 0 {
+		t.Fatalf("legacy cache migration trusted stale entries: base=%+v fallback=%+v", base, fallbacks)
+	}
+}
