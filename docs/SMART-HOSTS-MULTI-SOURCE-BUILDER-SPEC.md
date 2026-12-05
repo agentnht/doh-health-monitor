@@ -1,6 +1,6 @@
-# Спецификация Smart Hosts Builder после PR #44
+# Smart Hosts Multi-Source Builder — спецификация формирования Source (PR #46)
 
-**Статус:** архитектурная спецификация и критерии приёмки реализации Builder в PR #46.
+**Статус:** нормативная спецификация Builder для PR #46. Определяет создание и публикацию Source; жизненный цикл Runtime Cache определён отдельно в AUTO-CACHE Runtime Spec.
 
 ## 1. Что делать с PR #44
 
