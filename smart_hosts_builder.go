@@ -36,7 +36,7 @@ const (
 	smartHostsBuilderSourcesDir                 = "smart-hosts-builder-sources"
 	smartHostsBuilderMaxStateBytes              = 2 << 20
 	smartHostsBuilderCachePopulationVersion     = 1
-	smartHostsBuilderVerificationVersion        = "dns-https-access-v1"
+	smartHostsBuilderVerificationVersion        = "dns-https-access-v2-domain-catalog"
 	smartHostsBuilderMaxSourceFileSize          = smartHostsMaxSourceBytes
 )
 
@@ -338,9 +338,32 @@ func (b *smartHostsBuilder) triggerNow() {
 	}
 	b.mu.Lock()
 	enabled := b.enabled
+	mode := normalizeSmartHostsSourceMode(b.mode)
 	b.mu.Unlock()
-	if !enabled || !b.loadState().LastBuildAt.IsZero() {
+	if !enabled {
 		return
+	}
+	state := b.loadState()
+	// The catalog may be published before the first DoH pool is warm. Retry
+	// after ActiveDoH exposes a different warmed-resolver fingerprint, without
+	// repeatedly rebuilding when the pool has not changed.
+	if !state.LastBuildAt.IsZero() {
+		if b.manager == nil || b.manager.status().SourceIPv4Candidates > 0 {
+			return
+		}
+		snapshot := b.runtime.currentSnapshot()
+		resolvers, err := b.warmedDoHResolvers(snapshot)
+		if err != nil || len(resolvers) == 0 {
+			return
+		}
+		specs := b.sourceSpecsOverride
+		if specs == nil {
+			specs = smartHostsBuilderSources(mode)
+		}
+		fingerprint := smartHostsBuilderFingerprint(specs, state.SourceCommits, smartHostsBuilderResolverIPs(resolvers))
+		if fingerprint == state.LastBuildFingerprint {
+			return
+		}
 	}
 	select {
 	case b.trigger <- struct{}{}:
@@ -616,38 +639,49 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		sort.Strings(provenance[domain])
 	}
 	sort.Strings(domains)
-	resolvers, err := b.warmedDoHResolvers(snapshot)
-	if err != nil || len(resolvers) == 0 {
-		logLine("WARN", "SMART_HOSTS_BUILDER cannot build without warmed DoH resolvers: %s", smartHostsSafeRefreshError(err))
-		return
+	resolvers, resolverErr := b.warmedDoHResolvers(snapshot)
+	if resolverErr != nil || len(resolvers) == 0 {
+		if resolverErr != nil {
+			logLine("WARN", "SMART_HOSTS_BUILDER DoH pool is not ready; publishing the domain catalog without warmed candidates: %s", smartHostsSafeRefreshError(resolverErr))
+		} else {
+			logLine("INFO", "SMART_HOSTS_BUILDER DoH pool is not ready; publishing the domain catalog without warmed candidates")
+		}
+		resolvers = nil
 	}
 	resolverIPs := smartHostsBuilderResolverIPs(resolvers)
-	if len(resolverIPs) == 0 {
-		logLine("WARN", "SMART_HOSTS_BUILDER warmed DoH pool has no verified public IPv4 endpoints")
-		return
+	if len(resolvers) > 0 && len(resolverIPs) == 0 {
+		logLine("WARN", "SMART_HOSTS_BUILDER warmed DoH pool has no verified public IPv4 endpoints; publishing domains without warmed candidates")
+		resolvers = nil
 	}
 	fingerprint := smartHostsBuilderFingerprint(specs, state.SourceCommits, resolverIPs)
 	managerStatus := b.manager.status()
-	if fingerprint == state.LastBuildFingerprint && managerStatus.SourceDomains > 0 && managerStatus.SourceIPv4Candidates > 0 {
+	if fingerprint == state.LastBuildFingerprint && managerStatus.SourceDomains == len(domains) {
 		logLine("INFO", "SMART_HOSTS_BUILDER sources and warmed DoH endpoints unchanged; full DNS verification skipped domains=%d", len(domains))
 		return
 	}
 
-	verified, checkedPairs, err := b.discoverDomainCandidates(ctx, domains, resolvers)
-	if err != nil {
-		logLine("WARN", "SMART_HOSTS_BUILDER DNS verification through warmed DoH failed: %s", smartHostsSafeRefreshError(err))
-		return
-	}
-	if len(verified) == 0 {
-		logLine("WARN", "SMART_HOSTS_BUILDER no domains were successfully resolved through warmed DoH endpoints; previous database retained")
-		return
+	verified := make(map[string][]string)
+	checkedPairs := 0
+	if len(resolvers) > 0 {
+		var discoveryErr error
+		verified, checkedPairs, discoveryErr = b.discoverDomainCandidates(ctx, domains, resolvers)
+		if discoveryErr != nil {
+			logLine("WARN", "SMART_HOSTS_BUILDER DNS verification through warmed DoH failed: %s", smartHostsSafeRefreshError(discoveryErr))
+			return
+		}
+	} else {
+		logLine("INFO", "SMART_HOSTS_BUILDER skipping DoH prewarm; all catalog domains will be published without candidates")
 	}
 	if !smartHostsBuilderSnapshotMatches(snapshot, b.runtime.currentSnapshot(), mode) || ctx.Err() != nil {
 		logLine("INFO", "SMART_HOSTS_BUILDER build discarded because runtime configuration changed")
 		return
 	}
 
-	raw := serializeSmartHostsBuilderSource(verified)
+	// The catalog is authoritative for domain membership. Successful prewarm
+	// results enrich its entries; domains with no usable endpoint remain present
+	// with an empty candidate set and are serialized using the 0.0.0.0 sentinel.
+	catalogCandidates := smartHostsBuilderCatalogCandidates(domains, verified)
+	raw := serializeSmartHostsBuilderSource(catalogCandidates)
 	if len(raw) == 0 || len(raw) > smartHostsMaxSourceBytes {
 		logLine("WARN", "SMART_HOSTS_BUILDER generated source size invalid bytes=%d", len(raw))
 		return
@@ -657,7 +691,7 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		logLine("WARN", "SMART_HOSTS_BUILDER generated source rejected: %s", smartHostsSafeRefreshError(err))
 		return
 	}
-	if err := b.manager.publishVerifiedSource(ctx, parsed, raw, verified); err != nil {
+	if err := b.manager.publishVerifiedSource(ctx, parsed, raw, catalogCandidates); err != nil {
 		logLine("WARN", "SMART_HOSTS_BUILDER publication failed: %s", smartHostsSafeRefreshError(err))
 		return
 	}
@@ -670,8 +704,14 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		logLine("WARN", "SMART_HOSTS_BUILDER could not persist successful-build metadata: %s", smartHostsSafeRefreshError(err))
 		return
 	}
-	logLine("INFO", "SMART_HOSTS_BUILDER published domains=%d verified_domains=%d verified_pairs=%d candidate_pairs=%d resolvers=%d mode=%s",
-		len(domains), len(verified), smartHostsCacheAddressCount(verified), checkedPairs, len(resolvers), mode)
+	verifiedDomains := 0
+	for _, addresses := range catalogCandidates {
+		if len(addresses) > 0 {
+			verifiedDomains++
+		}
+	}
+	logLine("INFO", "SMART_HOSTS_BUILDER published domains=%d warmed_domains=%d verified_pairs=%d checked_pairs=%d resolvers=%d mode=%s",
+		len(domains), verifiedDomains, smartHostsCacheAddressCount(catalogCandidates), checkedPairs, len(resolvers), mode)
 }
 
 // smartHostsBuilderRestoreUnavailableDomains retains the last successful
@@ -1277,17 +1317,35 @@ func probeSmartHostsDoHWithResolvers(
 	return errors.New("domain did not resolve through the stored warmed DoH endpoint IP")
 }
 
-func serializeSmartHostsBuilderSource(verified map[string][]string) []byte {
-	domains := make([]string, 0, len(verified))
-	for domain, ips := range verified {
-		if len(ips) > 0 {
-			domains = append(domains, domain)
+func smartHostsBuilderCatalogCandidates(domains []string, candidates map[string][]string) map[string][]string {
+	catalog := make(map[string][]string, len(domains))
+	for _, domain := range domains {
+		if addresses := candidates[domain]; len(addresses) > 0 {
+			catalog[domain] = append([]string(nil), addresses...)
+		} else {
+			catalog[domain] = []string{}
 		}
+	}
+	return catalog
+}
+
+// serializeSmartHostsBuilderSource writes every catalog domain. A domain with
+// no successful prewarm candidate is represented by 0.0.0.0, which the Source
+// parser treats as domain membership with no usable endpoint candidate.
+func serializeSmartHostsBuilderSource(catalog map[string][]string) []byte {
+	domains := make([]string, 0, len(catalog))
+	for domain := range catalog {
+		domains = append(domains, domain)
 	}
 	sort.Strings(domains)
 	var output strings.Builder
 	for _, domain := range domains {
-		for _, ip := range verified[domain] {
+		addresses := catalog[domain]
+		if len(addresses) == 0 {
+			fmt.Fprintf(&output, "0.0.0.0 %s\n", domain)
+			continue
+		}
+		for _, ip := range addresses {
 			fmt.Fprintf(&output, "%s %s\n", ip, domain)
 		}
 	}
