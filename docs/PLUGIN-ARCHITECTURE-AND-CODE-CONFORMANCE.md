@@ -30,7 +30,7 @@
 | [Smart Hosts AUTO-CACHE Runtime](SMART-HOSTS-AUTO-CACHE-PLAN.md) | Жизненный цикл Runtime Cache базовых пар: on-demand проверки, per-IP freshness/retry, singleflight, 750 ms budget, ограничение параллелизма и периодический cache-only refresh | Нормативный контракт AUTO-CACHE; Source поступает от Builder, а сам AUTO-CACHE не импортирует внешние списки и не строит Source |
 | [Smart Hosts Runtime и SmartDNS fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md) | Политика клиентского A-ответа: local-hosts, base_verified vs smartdns_fallback, identity fallback, typed cache schema/migration, поколения и ошибки | Нормативный целевой контракт Runtime response и fallback; механика freshness/retry базовых пар делегирована AUTO-CACHE Runtime spec |
 
-Если изменение затрагивает больше одной подсистемы, должны быть прочитаны все соответствующие нормативные документы. Например, изменение происхождения IP базовой пары затрагивает как минимум словарь терминов, Builder spec и Runtime semantics.
+Если изменение затрагивает больше одной подсистемы, должны быть прочитаны все соответствующие нормативные документы. Например, изменение происхождения IP базовой пары затрагивает как минимум словарь терминов, Builder spec, AUTO-CACHE Runtime spec и Runtime semantics.
 
 ### 2.2. Операционная и пользовательская документация
 
@@ -543,7 +543,7 @@ AUTO-CACHE Runtime, Builder и Runtime Fallback — отдельные норм�
 - Runtime cache не должен автоматически заполняться полным Source;
 - диагностические Web UI DNS-запросы не должны считаться обычными клиентскими запросами для заполнения Smart Hosts Runtime cache.
 
-Эти ограничения закреплены в [Builder spec](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md) и [Runtime semantics](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md).
+Эти ограничения распределены между [Builder spec](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md), [AUTO-CACHE Runtime spec](SMART-HOSTS-AUTO-CACHE-PLAN.md) и [Runtime semantics](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md).
 
 ## 8. Список документов проекта
 
