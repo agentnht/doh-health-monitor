@@ -203,9 +203,9 @@ ActiveDoH продолжает выбирать глобальный DoH Upstrea
 - Если за бюджет ожидания нет подтверждённого базового адреса, при выключенном SmartDNS целевой ответ — SERVFAIL. Обычная A-запись сайта не должна становиться незаметной подменой Smart Hosts.
 - Если домен отсутствует в Source, базовой пары для него нет; при SmartDNS OFF целевой ответ также SERVFAIL, если нет ручного local-hosts override.
 
-**Текущее поведение после исправления fail-open пути**
+**Текущее поведение после реализации typed fallback**
 
-Для домена с `0.0.0.0` `smartHostsManager.resolveA` не выдаёт sentinel как адрес. При включённом Smart Hosts обычный клиентский A-запрос теперь завершается SERVFAIL, если не получен опубликованный base_verified ответ: отсутствие домена, пустой набор кандидатов, истечение 750 ms, cooldown, отказ проверки, недоступный manager или невалидный/устаревший lease не продолжают путь через обычный QNAME-specific ActiveDoH forwarding. Ручной local-hosts override по-прежнему проверяется раньше; диагностические запросы сохраняют отдельный bypass. Это закрывает небезопасную выдачу обычной A-записи сайта, но типизированный per-domain `smartdns_fallback` ещё не реализован.
+Для домена с `0.0.0.0` sentinel остаётся только признаком членства в Source и никогда не выдаётся как адрес. При Smart Hosts ON путь ответа таков: local-hosts override → свежий `base_verified` → валидный per-domain `smartdns_fallback` при SmartDNS ON → SERVFAIL. При отсутствии fallback cache hit первоначальная base-проверка ждёт не более 750 ms; при повторном валидном fallback hit базовая проверка продолжается в фоне без нового ожидания 750 ms. Перед отправкой fallback ответа Runtime ещё раз проверяет базовый cache под read lease, поэтому появившаяся базовая пара всегда имеет приоритет. Обычный QNAME-specific ActiveDoH forwarding на Smart Hosts miss не вызывается.
 
 **Зависимости и границы**
 
@@ -232,7 +232,7 @@ ActiveDoH продолжает выбирать глобальный DoH Upstrea
 
 **Что происходит сейчас**
 
-Текущий DNS handler после ручного local-hosts и попытки base_verified теперь завершает обычный клиентский A-запрос SERVFAIL, если базовый ответ не опубликован. Он **не** переходит к глобальному SmartDNS IP даже при включённом SmartDNS: это намеренное fail-closed промежуточное поведение, пока не реализован типизированный per-domain `smartdns_fallback`. Поэтому требуемый fallback на глобальный SmartDNS endpoint пока недоступен для Smart Hosts miss. Cache identity (`server_id`, generations, IPv4), перепроверка базовой пары и invalidation остаются открытой работой по Runtime semantics §§6–8.
+DNS handler при base miss получает/проверяет typed per-domain `smartdns_fallback`. Запись хранит `server_id`, `active_doh_generation`, `selection_generation` и IPv4 текущего глобального SmartDNS endpoint-а; полная identity сверяется при каждом использовании, при записи и перед отправкой ответа. При смене любого поля stale fallback инвалидируется. Cache v2 отделяет `base_verified` от `smartdns_fallback`; fallback не попадает в Source, Builder publication или periodic base-pair refresh. Свежий base_verified имеет приоритет над fallback даже при гонке завершения проверки на границе 750 ms. При отсутствии текущей SmartDNS identity handler возвращает SERVFAIL.
 
 **Зависимости и границы**
 
@@ -251,7 +251,7 @@ ActiveDoH продолжает выбирать глобальный DoH Upstrea
 | Обязателен | OFF | OFF | A-ответ запрошенного домена от выбранного DoH endpoint-а; QNAME forwarding |
 | Обязателен | ON | OFF | IPv4 самого глобально выбранного DoH endpoint-а; QNAME игнорируется |
 | Обязателен | OFF | ON | **Текущий код:** base_verified IPv4 для домена; при любом miss/failure — SERVFAIL. Неявный QNAME-specific ActiveDoH fallback отключён |
-| Обязателен | ON | ON | **Целевой контракт:** base_verified IPv4 для домена, затем актуальный типизированный `smartdns_fallback` с глобальным SmartDNS IPv4, иначе SERVFAIL. **Текущий код:** base_verified либо SERVFAIL; typed fallback ещё не реализован |
+| Обязателен | ON | ON | **Текущий код:** base_verified IPv4 для домена, затем валидный typed per-domain `smartdns_fallback` с глобальным SmartDNS IPv4, иначе SERVFAIL |
 
 Таблица описывает только клиентский A path. Она не включает диагностические Web UI DNS-запросы: они используют специальный обход Smart Hosts Runtime cache. Строка SmartDNS ON / Smart Hosts OFF подчиняется глобальному SmartDNS контракту. Для Smart Hosts ON приоритет имеет Runtime Fallback Semantics; фраза о QNAME-specific forwarding при SmartDNS OFF не разрешает обходить Smart Hosts и возвращать A-запись сайта.
 
