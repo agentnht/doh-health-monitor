@@ -31,6 +31,13 @@ func smartHostsCacheSnapshot(manager *smartHostsManager, host string) []string {
 	return append([]string(nil), manager.cache[host]...)
 }
 
+func TestSmartHostsManagerDefaultsToBuilderOwnedRefresh(t *testing.T) {
+	manager := newSmartHostsManager(t.TempDir())
+	if manager.externalRefresh {
+		t.Fatal("legacy URL polling must remain opt-in; production source ownership belongs to Builder")
+	}
+}
+
 func TestValidateSmartHostsSourceURLRequiresSafeHTTPSURL(t *testing.T) {
 	for _, raw := range []string{
 		"http://example.com/hosts",
