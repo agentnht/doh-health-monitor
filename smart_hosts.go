@@ -583,13 +583,20 @@ sendJobs:
 	for host := range nextCache {
 		sort.Strings(nextCache[host])
 	}
-	if err := m.persistRuntimeCacheLocked(nextCache, nextStates, m.fallbacks); err != nil {
+	nextFallbacks := make(map[string]smartHostsFallbackEntry, len(m.fallbacks))
+	for host, fallback := range m.fallbacks {
+		if len(nextCache[host]) == 0 {
+			nextFallbacks[host] = fallback
+		}
+	}
+	if err := m.persistRuntimeCacheLocked(nextCache, nextStates, nextFallbacks); err != nil {
 		m.lastError = "could not persist periodically verified cache"
 		logLine("WARN", "SMART_HOSTS periodic typed cache refresh could not be persisted; previous cache retained")
 		return
 	}
 	m.cache = nextCache
 	m.probeStates = nextStates
+	m.fallbacks = nextFallbacks
 	m.probeSuccesses += uint64(successCount)
 	m.probeFailures += uint64(failureCount)
 	m.lastError = ""
