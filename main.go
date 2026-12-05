@@ -2067,10 +2067,49 @@ func packetID(p []byte) uint16 {
 	}
 	return binary.BigEndian.Uint16(p[:2])
 }
+func sharedCheckCycleInterval(health HealthConfig) time.Duration {
+	// Health.IntervalSeconds may request a faster shared cycle, but the
+	// historical five-minute ActiveDoH cadence remains the upper bound.
+	interval := activeDoHProbeInterval
+	if health.IntervalSeconds > 0 {
+		configured := time.Duration(health.IntervalSeconds) * time.Second
+		if configured < interval {
+			interval = configured
+		}
+	}
+	return interval
+}
+
 func (r *Runtime) monitorLoop(ctx context.Context) {
-	// The shared Health/ActiveDoH cycle keeps ActiveDoH's normal five-minute
-	// cadence and outage backoff; Health has no second independent probe timer.
-	runActiveDoHLoop(ctx, r.healthCheckTrigger, r.runChecks, waitForActiveDoH, logLine)
+	failures := 0
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		healthy := r.runChecks(ctx)
+		snapshot := r.currentSnapshot()
+		health := HealthConfig{}
+		if snapshot != nil {
+			health = snapshot.cfg.Health
+		}
+		delay := sharedCheckCycleInterval(health)
+		if healthy {
+			if failures > 0 {
+				logLine("INFO", "CHECK_EXECUTOR selection recovered; shared cadence restored interval=%s", delay)
+			}
+			failures = 0
+		} else {
+			failures++
+			retry := activeDoHRetryDelay(failures)
+			if retry < delay {
+				delay = retry
+			}
+			logLine("WARN", "CHECK_EXECUTOR no active selection; shared cycle retry scheduled failures=%d delay=%s", failures, delay)
+		}
+		if !waitForActiveDoH(ctx, delay, r.healthCheckTrigger) {
+			return
+		}
+	}
 }
 
 // runChecks is now the sole network CheckExecutor cycle. It returns the ActiveDoH
