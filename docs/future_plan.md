@@ -195,7 +195,7 @@ A-запись самого сайта, полученная в ходе DoH-з�
 Перед реализацией необходимо согласованно пересмотреть:
 
 - [DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md) — определения кандидатного IP и активного SmartDNS endpoint;
-- [SMARTDNS-MODE1-SPEC.md](SMARTDNS-MODE1-SPEC.md) — контракт SmartDNS ответа с учётом доменно-зависимого выбора кандидата и активного fallback;
+- [DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#13-как-из-выбранного-upstream-получается-ipv4-smartdns) — действующий контракт глобального IP-ответа SmartDNS. Предложения этого Future Plan о доменно-зависимом выборе и отдельном fallback являются историческим proposal и не переопределяют текущую Smart Hosts Runtime Fallback Semantics;
 - [SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md) — разделение полного доменного каталога и результата подогрева;
 - [SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md) — приоритеты local-hosts/cache, fallback через активный endpoint, reset Runtime cache и семантика sentinel;
 - [PLUGIN-MANAGEMENT-UI.md](PLUGIN-MANAGEMENT-UI.md) и README — настройки Quad DoH, режимы и эксплуатационное описание;
