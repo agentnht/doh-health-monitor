@@ -239,13 +239,13 @@ Health Monitor выполняет Checks с интервалом по умолч
 
 | Участок | Наблюдение | Рекомендация |
 |---|---|---|
-| `setSmartDNSActiveAddress` и address hysteresis helpers | Удалены из production-файла вместе с отдельными тестами; текущий endpoint-IP путь оставлен единственным | <badge>Выполнено</badge> Не возвращать selector, основанный на IP контрольных сайтов |
-| `crossProbeRequiredIPs` | Остаётся не вызываемым production helper, явно помечен legacy/experimental; тесты проверяют только helper | <badge>Изолировано</badge> Не считать runtime-функцией; удалять отдельным решением, если не появится owner |
-| URL-based manager `refreshLoop/refresh/publishSource` | Сохранён для совместимости, но `externalRefresh` теперь false по умолчанию; включается явно | <badge>Изолировано</badge> Builder остаётся единственным production owner Source |
-| `SmartHostsSourceURL` | Поле/default/validation сохранены для чтения старых конфигов; помечено legacy compatibility only | <badge>Совместимость</badge> Не использовать как активный production source |
-| `ContentHash` в Builder state | Байты snapshot сверяются с сохранённым SHA-256; при mismatch/missing hash требуется повторная загрузка | <badge>Исправлено</badge> Есть regression test на синтаксически валидное tampering |
-| Health Monitor и ActiveDoH probes | По-прежнему два отдельных сетевых цикла; общая реализация CheckExecutor не создана | <badge>Открыто</badge> Требуется архитектурный рефакторинг с сохранением раздельных Health/Selector policies |
-| `Check.QTypes` в ActiveDoH | ActiveDoH lookup по-прежнему строит фиксированный A/AAAA plan, не исполняя Check.QTypes | <badge>Открыто</badge> Должно быть решено вместе с единым CheckExecutor |
+| `setSmartDNSActiveAddress` и address hysteresis helpers | Удалены из production-файла вместе с отдельными тестами; текущий endpoint-IP путь оставлен единственным | Выполнено Не возвращать selector, основанный на IP контрольных сайтов |
+| `crossProbeRequiredIPs` | Остаётся не вызываемым production helper, явно помечен legacy/experimental; тесты проверяют только helper | Изолировано Не считать runtime-функцией; удалять отдельным решением, если не появится owner |
+| URL-based manager `refreshLoop/refresh/publishSource` | Сохранён для совместимости, но `externalRefresh` теперь false по умолчанию; включается явно | Изолировано Builder остаётся единственным production owner Source |
+| `SmartHostsSourceURL` | Поле/default/validation сохранены для чтения старых конфигов; помечено legacy compatibility only | Совместимость Не использовать как активный production source |
+| `ContentHash` в Builder state | Байты snapshot сверяются с сохранённым SHA-256; при mismatch/missing hash требуется повторная загрузка | Исправлено Есть regression test на синтаксически валидное tampering |
+| Health Monitor и ActiveDoH probes | По-прежнему два отдельных сетевых цикла; общая реализация CheckExecutor не создана | Открыто Требуется архитектурный рефакторинг с сохранением раздельных Health/Selector policies |
+| `Check.QTypes` в ActiveDoH | ActiveDoH lookup по-прежнему строит фиксированный A/AAAA plan, не исполняя Check.QTypes | Открыто Должно быть решено вместе с единым CheckExecutor |
 
 Не следует удалять helper только на основании отсутствия прямого вызова в одном файле: перед cleanup нужно проверить все build tags, интерфейсы, CLI/Web UI, тестовые seams и legacy migration. В этом отчёте «неиспользуемый» означает отсутствие вызова в проверенном штатном production path, а не отсутствие символа в тестах.
 
