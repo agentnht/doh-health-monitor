@@ -487,9 +487,9 @@ Fallback-запись не обязана присутствовать в Source
 
 CI должен проверять эти свойства на контролируемых transport/probe seams. Успешный CI не означает, что GitHub runner выполнил реальную сетевую проверку всего живого доменного каталога на пользовательском сервере.
 
-## 14. As-built status после реализации typed SmartDNS fallback (2026-12-05)
+## 14. As-built status после реализации typed SmartDNS fallback
 
-В текущей feature-ветке реализованы оба прежних fail-open/неполных участка клиентского A path: обычный QNAME-specific forwarding при Smart Hosts miss остаётся запрещённым, а SmartDNS fallback реализован как отдельная per-domain типизированная запись.
+Актуальность статуса: 5 декабря 2026 года. В текущей feature-ветке реализованы оба прежних fail-open/неполных участка клиентского A path: обычный QNAME-specific forwarding при Smart Hosts miss остаётся запрещённым, а SmartDNS fallback реализован как отдельная per-domain типизированная запись.
 
 ### 14.1. Фактический порядок клиентского A-ответа
 
