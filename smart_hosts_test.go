@@ -1693,3 +1693,60 @@ func TestSmartHostsFallbackCacheWriteFailureAllowsOnlyCurrentMemoryFallback(t *t
 		t.Fatal("runtime cache unexpectedly persisted beneath a non-directory path")
 	}
 }
+
+func TestSmartHostsValidFallbackHitDoesNotWaitForDueBaseProbe(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 example.test\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	manager := newEnabledSmartHostsForTest(t, source, func(ctx context.Context, _, _ string) error {
+		close(entered)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	identity := smartHostsFallbackIdentity{
+		ServerID: "selected", ActiveDoHGeneration: 4, SelectionGeneration: 2, IPv4: "1.1.1.1",
+	}
+	if _, ok := manager.storeFallback("example.test", identity); !ok {
+		t.Fatal("could not seed valid fallback cache hit")
+	}
+
+	started := time.Now()
+	_, lease, ready := manager.resolveAWithWait("example.test", false)
+	if ready {
+		t.Fatal("unverified base candidate was returned before its probe completed")
+	}
+	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
+		t.Fatalf("fallback cache hit waited for base probe: %s", elapsed)
+	}
+
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("base probe was not started in the background")
+	}
+	manager.mu.RLock()
+	operation := manager.operations["example.test"]
+	manager.mu.RUnlock()
+	if operation == nil {
+		t.Fatal("background base operation disappeared before completion")
+	}
+	close(release)
+	select {
+	case <-operation.done:
+	case <-time.After(time.Second):
+		t.Fatal("background base probe did not finish")
+	}
+	manager.mu.RLock()
+	base := manager.readyAddressesLocked("example.test")
+	manager.mu.RUnlock()
+	if !reflect.DeepEqual(base, []string{"8.8.8.8"}) {
+		t.Fatalf("background base verification did not supersede fallback: %v (lease=%+v)", base, lease)
+	}
+}
