@@ -457,7 +457,12 @@ var probeActiveDoHIPFunc = probeActiveDoHIP
 // queryActiveDoHDNSFunc keeps the CheckExecutor's configured-QType query path
 // deterministic in unit tests while production uses the standard DoH transport.
 var queryActiveDoHDNSFunc = func(ctx context.Context, upstream *UpstreamRuntime, query []byte) ([]byte, string, error) {
-	return sendUpstreamDNS(ctx, upstream, query)
+	response, err := sendUpstreamDNS(ctx, upstream, query)
+	serverID := ""
+	if upstream != nil {
+		serverID = upstream.cfg.ID
+	}
+	return response, serverID, err
 }
 
 // verifyActiveDoHWebsiteIP applies the acceptance rules of one configured
