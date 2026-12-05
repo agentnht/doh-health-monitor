@@ -1,9 +1,9 @@
 # Аудит PR #46: код, runtime-пути и соответствие документации
 
 - **Дата аудита:** 2026-12-05
-- **Репозиторий:** \`agentnht/doh-health-monitor\`
-- **Ветка:** \`feature/smart-hosts-builder-v3.2.0-pr46\`
-- **Проверенный commit кода:** \`8b10953da0f936d7623ffa5b7b3f4b17bf48b91c\`
+- **Репозиторий:** `agentnht/doh-health-monitor`
+- **Ветка:** `feature/smart-hosts-builder-v3.2.0-pr46`
+- **Проверенный commit кода:** `8b10953da0f936d7623ffa5b7b3f4b17bf48b91c`
 - **PR:** [#46](https://github.com/agentnht/doh-health-monitor/pull/46)
 - **Область:** production Go-код, интеграция DNS/ActiveDoH/SmartDNS/Smart Hosts Builder/Runtime cache, конфигурация, тесты, нормативные документы и последний CI для проверенного commit.
 
@@ -13,15 +13,15 @@
 
 **Общий результат: частичное соответствие документации; до устранения критичных расхождений нельзя считать PR полностью соответствующим целевой Runtime-семантике.**
 
-Основной Builder pipeline реализован достаточно последовательно: импортирует каталоги доменов, нормализует их, сохраняет provenance, получает фактический IPv4 DoH-соединения через \`httptrace.GotConn → Conn.RemoteAddr()\`, отдельно проверяет сайт по pinned HTTPS и публикует полный Source. Source и Runtime Cache разделены; Builder не выполняет eager cache fill. AUTO-CACHE использует on-demand проверки, индивидуальные retry-состояния и ограниченный клиентский бюджет.
+Основной Builder pipeline реализован достаточно последовательно: импортирует каталоги доменов, нормализует их, сохраняет provenance, получает фактический IPv4 DoH-соединения через `httptrace.GotConn → Conn.RemoteAddr()`, отдельно проверяет сайт по pinned HTTPS и публикует полный Source. Source и Runtime Cache разделены; Builder не выполняет eager cache fill. AUTO-CACHE использует on-demand проверки, индивидуальные retry-состояния и ограниченный клиентский бюджет.
 
 Проблемы находятся прежде всего на границах компонентов:
 
 1. При промахе Smart Hosts или отсутствии пригодного base-адреса клиентский A-запрос может незаметно перейти в обычный QNAME-specific ActiveDoH и получить A-запись целевого сайта. Это противоречит требованию fail-closed.
 2. SmartDNS и вспомогательный Builder admission helper допускают выбранный bootstrap IP без endpoint-specific probe, когда список probe-результатов пуст. Это противоречит правилу «только проверенный IP».
-3. Результаты ActiveDoH probe cycle не имеют самостоятельной идентичности набора Checks. Изменение \`tst-domen.txt\` может оставить старые результаты формально пригодными для Builder.
-4. ActiveDoH выполняет собственный набор сетевых проверок отдельно от Health Monitor и не использует \`Check.QTypes\` из конфигурации.
-5. Типизированный per-domain \`smartdns_fallback\`, описанный Runtime Fallback контрактом, в текущем коде не реализован: при SmartDNS ON запрос просто получает глобальный ответ через SmartDNS handler.
+3. Результаты ActiveDoH probe cycle не имеют самостоятельной идентичности набора Checks. Изменение `tst-domen.txt` может оставить старые результаты формально пригодными для Builder.
+4. ActiveDoH выполняет собственный набор сетевых проверок отдельно от Health Monitor и не использует `Check.QTypes` из конфигурации.
+5. Типизированный per-domain `smartdns_fallback`, описанный Runtime Fallback контрактом, в текущем коде не реализован: при SmartDNS ON запрос просто получает глобальный ответ через SmartDNS handler.
 
 Дополнительно найдены неиспользуемые в production части старой модели SmartDNS, оставшийся legacy URL-based источник Smart Hosts и провал текущего CI на двух замечаниях staticcheck.
 
@@ -35,64 +35,64 @@
 
 ### P1. Smart Hosts miss не закрывается безопасным отказом
 
-**Код:** [main.go](../main.go), \`Runtime.handleDNSWithDiagnosticMode\`; [active_doh_dns.go](../active_doh_dns.go), \`activeDoHDNSResponseWithOptions\`; [smart_hosts.go](../smart_hosts.go), \`resolveA\`.
+**Код:** [main.go](../main.go), `Runtime.handleDNSWithDiagnosticMode`; [active_doh_dns.go](../active_doh_dns.go), `activeDoHDNSResponseWithOptions`; [smart_hosts.go](../smart_hosts.go), `resolveA`.
 
 Текущая последовательность в обработчике:
 
-1. проверяется ручной \`local-hosts\`;
-2. при включённом Smart Hosts вызывается \`resolveA\`;
-3. если \`resolveA\` не вернул готовый адрес, обработчик продолжает выполнение;
-4. запрос уходит в \`activeDoHDNSResponseWithOptions\`;
+1. проверяется ручной `local-hosts`;
+2. при включённом Smart Hosts вызывается `resolveA`;
+3. если `resolveA` не вернул готовый адрес, обработчик продолжает выполнение;
+4. запрос уходит в `activeDoHDNSResponseWithOptions`;
 5. при выключенном SmartDNS этот путь может переслать исходный QNAME в обычный ActiveDoH и вернуть A-запись запрошенного домена.
 
-\`resolveA\` возвращает отсутствие ответа не только при отсутствии домена в Source, но и при sentinel \`0.0.0.0\`, отсутствии свежего адреса, незавершённой проверке, истечении 750 ms, retry cooldown или отказе операции. Во всех этих случаях код не формирует обязательный для Smart Hosts безопасный отказ.
+`resolveA` возвращает отсутствие ответа не только при отсутствии домена в Source, но и при sentinel `0.0.0.0`, отсутствии свежего адреса, незавершённой проверке, истечении 750 ms, retry cooldown или отказе операции. Во всех этих случаях код не формирует обязательный для Smart Hosts безопасный отказ.
 
-**Почему это важно:** целевой контракт для сочетания Smart Hosts ON / SmartDNS OFF — только \`base_verified\`, иначе SERVFAIL. Переход на обычный DNS-ответ целевого сайта является запрещённым обходом этой политики.
+**Почему это важно:** целевой контракт для сочетания Smart Hosts ON / SmartDNS OFF — только `base_verified`, иначе SERVFAIL. Переход на обычный DNS-ответ целевого сайта является запрещённым обходом этой политики.
 
 **Документация:** [PLUGIN-ARCHITECTURE-AND-CODE-CONFORMANCE.md](PLUGIN-ARCHITECTURE-AND-CODE-CONFORMANCE.md), §2.7.3 и таблица §2.7.5; [SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md), §§5, 11, 14.
 
 **Что требуется:** разделить обычный miss и diagnostic path; для обычного клиентского A-запроса при Smart Hosts ON после неуспешного поиска base-адреса разрешать только актуальный типизированный SmartDNS fallback, если он включён и проходит проверку идентичности. В противном случае возвращать SERVFAIL. Обычный QNAME-specific ActiveDoH не должен быть неявным fallback.
 
-**Недостающие регрессионные сценарии:** Smart Hosts ON + SmartDNS OFF для неизвестного домена; sentinel \`0.0.0.0\`; нет source-кандидатов; все пары на cooldown; превышен 750 ms; cache write failure; disable/config generation change во время проверки. Во всех вариантах без разрешённого результата ожидается SERVFAIL, а не A-ответ сайта.
+**Недостающие регрессионные сценарии:** Smart Hosts ON + SmartDNS OFF для неизвестного домена; sentinel `0.0.0.0`; нет source-кандидатов; все пары на cooldown; превышен 750 ms; cache write failure; disable/config generation change во время проверки. Во всех вариантах без разрешённого результата ожидается SERVFAIL, а не A-ответ сайта.
 
 ### P1. SmartDNS публикует непроверенный bootstrap IP при пустом списке probes
 
-**Код:** [smartdns.go](../smartdns.go), \`smartDNSBootstrapIPForFamily\`; [smartdns_endpoint_test.go](../smartdns_endpoint_test.go).
+**Код:** [smartdns.go](../smartdns.go), `smartDNSBootstrapIPForFamily`; [smartdns_endpoint_test.go](../smartdns_endpoint_test.go).
 
-В \`smartDNSBootstrapIPForFamily\` есть две ветви, разрешающие непроверенный адрес:
+В `smartDNSBootstrapIPForFamily` есть две ветви, разрешающие непроверенный адрес:
 
-- если \`selectedIP\` является публичным и \`len(probes) == 0\`, функция возвращает его сразу;
-- если выбранного адреса нет, но список probes пуст, функция может вернуть первый допустимый IP из \`resolvedIPs\`.
+- если `selectedIP` является публичным и `len(probes) == 0`, функция возвращает его сразу;
+- если выбранного адреса нет, но список probes пуст, функция может вернуть первый допустимый IP из `resolvedIPs`.
 
-Обе ветви используют факт DNS-разрешения как замену успешной endpoint-specific HTTPS/DoH-проверке. При непустом списке probes код ведёт себя строже: выбирает только адрес с \`Result == "ok"\`, а при отсутствии успешных результатов возвращает пустой адрес.
+Обе ветви используют факт DNS-разрешения как замену успешной endpoint-specific HTTPS/DoH-проверке. При непустом списке probes код ведёт себя строже: выбирает только адрес с `Result == "ok"`, а при отсутствии успешных результатов возвращает пустой адрес.
 
 **Почему это важно:** §10.12 и §13.1 общего DoH/SmartDNS контракта теперь прямо запрещают публиковать непроверенный bootstrap IP; при отсутствии успешной проверки и допустимого Last Known Good должен применяться безопасный отказ.
 
 **Документация:** [DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md), §§10.12, 13.1 и аудит §15.5.
 
-**Покрытие тестами:** \`TestSmartDNSBootstrapAddressRequiresSuccessfulEndpointProbe\` проверяет успешный выбранный IP, более быстрый успешный резервный IP и явный \`Result = "error"\`. Сценарий пустого \`probes\` отсутствует, поэтому оба обхода остаются незамеченными тестом.
+**Покрытие тестами:** `TestSmartDNSBootstrapAddressRequiresSuccessfulEndpointProbe` проверяет успешный выбранный IP, более быстрый успешный резервный IP и явный `Result = "error"`. Сценарий пустого `probes` отсутствует, поэтому оба обхода остаются незамеченными тестом.
 
-**Что требуется:** удалить raw-bootstrap fallback. Адрес принимается только при соответствующем успешном endpoint-specific probe. Пустая история probes должна давать пустой результат; сохранение ранее опубликованного адреса допускается только отдельной LKG-логикой для того же selection generation и в пределах 30 минут. Добавить тесты для пустого списка при заполненном и пустом \`selectedIP\`, а также для \`resolvedIPs\` без probes.
+**Что требуется:** удалить raw-bootstrap fallback. Адрес принимается только при соответствующем успешном endpoint-specific probe. Пустая история probes должна давать пустой результат; сохранение ранее опубликованного адреса допускается только отдельной LKG-логикой для того же selection generation и в пределах 30 минут. Добавить тесты для пустого списка при заполненном и пустом `selectedIP`, а также для `resolvedIPs` без probes.
 
 ### P2. Builder admission также допускает SelectedIP без probe history
 
-**Код:** [smart_hosts_builder.go](../smart_hosts_builder.go), \`smartHostsDoHSelectedIPv4\`.
+**Код:** [smart_hosts_builder.go](../smart_hosts_builder.go), `smartHostsDoHSelectedIPv4`.
 
-Функция сначала валидирует публичность \`bootstrap.SelectedIP\`. Если \`LastProbe\` непуст, она требует совпадающий IP с \`Result == "ok"\`; если \`LastProbe\` пуст, функция возвращает SelectedIP напрямую.
+Функция сначала валидирует публичность `bootstrap.SelectedIP`. Если `LastProbe` непуст, она требует совпадающий IP с `Result == "ok"`; если `LastProbe` пуст, функция возвращает SelectedIP напрямую.
 
 Это аналогичный по смыслу fail-open путь на границе допуска Upstream к Builder. В обычном успешном цикле ActiveDoH фактический DoH-запрос обычно приводит к заполнению probe state, но helper сам не гарантирует это предусловие.
 
 **Документация:** [SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md), §6 и §6.1; общий контракт — §13.1 терминологического документа.
 
-**Что требуется:** не считать отсутствие probe history доказательством проверки. Если контракт Builder требует именно endpoint-specific probe, helper должен возвращать пустой адрес без явного успешного результата. Добавить тест на пустой \`LastProbe\`.
+**Что требуется:** не считать отсутствие probe history доказательством проверки. Если контракт Builder требует именно endpoint-specific probe, helper должен возвращать пустой адрес без явного успешного результата. Добавить тест на пустой `LastProbe`.
 
 ### P2. Generation ActiveDoH не включает набор Checks
 
-**Код:** [main.go](../main.go), \`buildSnapshot\`; [active_doh.go](../active_doh.go), \`activeDoHConfigMatches\`; [smart_hosts_builder.go](../smart_hosts_builder.go), \`smartHostsWarmedDoHResolvers\` и \`smartHostsBuilderSnapshotMatches\`.
+**Код:** [main.go](../main.go), `buildSnapshot`; [active_doh.go](../active_doh.go), `activeDoHConfigMatches`; [smart_hosts_builder.go](../smart_hosts_builder.go), `smartHostsWarmedDoHResolvers` и `smartHostsBuilderSnapshotMatches`.
 
-\`Snapshot.activeDoHGeneration\` вычисляется по Upstreams, DoH URLs, bootstrap resolvers, Cache и LocalHosts. Конфигурация \`Groups\` и \`Group.Checks\` в fingerprint не включена. \`activeDoHConfigMatches\` сравнивает только этот generation.
+`Snapshot.activeDoHGeneration` вычисляется по Upstreams, DoH URLs, bootstrap resolvers, Cache и LocalHosts. Конфигурация `Groups` и `Group.Checks` в fingerprint не включена. `activeDoHConfigMatches` сравнивает только этот generation.
 
-При этом Builder получает завершённые результаты из \`smartDNSCycle\` и проверяет совпадение selection generation и ServerID. У самого набора результатов нет отдельной версии/отпечатка списка Checks. Поэтому после изменения \`tst-domen.txt\` старый cycle может оставаться формально совпадающим с текущим ActiveDoH selection. Проверка \`smartHostsBuilderSnapshotMatches\` защищает сборку от изменения Groups между её началом и концом, но не доказывает, что сохранённый \`smartDNSCycle\` был выполнен именно по текущему набору Checks.
+При этом Builder получает завершённые результаты из `smartDNSCycle` и проверяет совпадение selection generation и ServerID. У самого набора результатов нет отдельной версии/отпечатка списка Checks. Поэтому после изменения `tst-domen.txt` старый cycle может оставаться формально совпадающим с текущим ActiveDoH selection. Проверка `smartHostsBuilderSnapshotMatches` защищает сборку от изменения Groups между её началом и концом, но не доказывает, что сохранённый `smartDNSCycle` был выполнен именно по текущему набору Checks.
 
 Аналогичная проблема возникает при изменении параметров Check без смены DoH endpoint identity: Selector generation основан на Candidate identity/address set и config generation, но не на fingerprint проверок.
 
@@ -104,9 +104,9 @@
 
 ### P2. ActiveDoH игнорирует Check.QTypes
 
-**Код:** [config_sources.go](../config_sources.go), \`parseHealthChecks\`; [main.go](../main.go), \`runChecks\`; [active_doh.go](../active_doh.go), \`activeDoHProbePlanFor\`, \`probeActiveDoHDomain\` и \`lookupActiveDoHWebsiteIPs\`.
+**Код:** [config_sources.go](../config_sources.go), `parseHealthChecks`; [main.go](../main.go), `runChecks`; [active_doh.go](../active_doh.go), `activeDoHProbePlanFor`, `probeActiveDoHDomain` и `lookupActiveDoHWebsiteIPs`.
 
-Конфигурационный формат \`tst-domen.txt\` сохраняет \`Check.QTypes\`. Health Monitor использует этот набор (если он пуст — A и AAAA) и пытается выполнить указанные типы DNS-запросов. ActiveDoH вместо этого выбирает фиксированный набор A/AAAA в \`activeDoHProbePlanFor\`, исходя из SmartDNS и глобального IPv6 toggle. Конкретный \`Check.QTypes\` в ActiveDoH probe path не применяется.
+Конфигурационный формат `tst-domen.txt` сохраняет `Check.QTypes`. Health Monitor использует этот набор (если он пуст — A и AAAA) и пытается выполнить указанные типы DNS-запросов. ActiveDoH вместо этого выбирает фиксированный набор A/AAAA в `activeDoHProbePlanFor`, исходя из SmartDNS и глобального IPv6 toggle. Конкретный `Check.QTypes` в ActiveDoH probe path не применяется.
 
 Таким образом, одна и та же Check-конфигурация может иметь разные DNS-проверки в Health Monitor и ActiveDoH. Например, настройка только A или только AAAA не соблюдается ActiveDoH probe path.
 
@@ -116,15 +116,15 @@
 
 ### P2. Health Monitor и ActiveDoH имеют два независимых сетевых исполнителя Checks
 
-**Код:** [main.go](../main.go), \`monitorLoop/runChecks\`; [active_doh.go](../active_doh.go), \`runActiveDoHSelectionWithProbe/probeActiveDoHDomain\`.
+**Код:** [main.go](../main.go), `monitorLoop/runChecks`; [active_doh.go](../active_doh.go), `runActiveDoHSelectionWithProbe/probeActiveDoHDomain`.
 
 Health Monitor выполняет Checks с интервалом по умолчанию 25 минут. ActiveDoH отдельно делает DNS/HTTPS probe cycle каждые 5 минут. Это две серии сетевых обращений к тем же Upstream и контрольным доменам.
 
 Семантика также не полностью совпадает:
 
-- если у Check нет \`HTTPURL\`, Health Monitor выполняет DNS-проверку, а ActiveDoH строит \`https://<domain>/\` и делает pinned HTTPS-проверку сайта;
-- если \`HTTPURL\` задан, механизмы проверки HTTP/HTTPS, набор допустимых адресов и сохраняемые результаты различаются;
-- ActiveDoH сохраняет подробные адреса/latency сайта в \`ProbeResult\`, Health Monitor публикует агрегированный HealthEntry и ProbeStatus;
+- если у Check нет `HTTPURL`, Health Monitor выполняет DNS-проверку, а ActiveDoH строит `https://<domain>/` и делает pinned HTTPS-проверку сайта;
+- если `HTTPURL` задан, механизмы проверки HTTP/HTTPS, набор допустимых адресов и сохраняемые результаты различаются;
+- ActiveDoH сохраняет подробные адреса/latency сайта в `ProbeResult`, Health Monitor публикует агрегированный HealthEntry и ProbeStatus;
 - ActiveDoH, как указано выше, отдельно трактует QTypes.
 
 Это дублирует сетевую нагрузку и позволяет Health state и Selection policy одновременно оценивать один Upstream по разным результатам.
@@ -135,25 +135,25 @@ Health Monitor выполняет Checks с интервалом по умолч
 
 ### P2. SmartDNS fallback не оформлен как типизированная per-domain Runtime cache запись
 
-**Код:** [active_doh_dns.go](../active_doh_dns.go), \`activeDoHDNSResponseWithOptions\`; [main.go](../main.go), \`handleDNSWithDiagnosticMode\`; [smart_hosts.go](../smart_hosts.go).
+**Код:** [active_doh_dns.go](../active_doh_dns.go), `activeDoHDNSResponseWithOptions`; [main.go](../main.go), `handleDNSWithDiagnosticMode`; [smart_hosts.go](../smart_hosts.go).
 
-При включённом SmartDNS \`activeDoHDNSResponseWithOptions\` сразу вызывает \`smartDNSActiveIPResponse\`. То есть для Smart Hosts miss глобальный SmartDNS ответ может быть возвращён клиенту, но он не записывается как отдельная per-domain запись \`smartdns_fallback\` с сохранённой идентичностью и generation.
+При включённом SmartDNS `activeDoHDNSResponseWithOptions` сразу вызывает `smartDNSActiveIPResponse`. То есть для Smart Hosts miss глобальный SmartDNS ответ может быть возвращён клиенту, но он не записывается как отдельная per-domain запись `smartdns_fallback` с сохранённой идентичностью и generation.
 
-Текущий Smart Hosts cache содержит базовые проверенные пары. В нём нет полноценного типизированного fallback, привязанного к \`server_id\`, \`active_doh_generation\`, \`selection_generation\` и IPv4. Не реализованы правила его повторной проверки при каждом использовании и приоритетная перепроверка базовой пары перед отдачей fallback cache hit.
+Текущий Smart Hosts cache содержит базовые проверенные пары. В нём нет полноценного типизированного fallback, привязанного к `server_id`, `active_doh_generation`, `selection_generation` и IPv4. Не реализованы правила его повторной проверки при каждом использовании и приоритетная перепроверка базовой пары перед отдачей fallback cache hit.
 
 **Документация:** [SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md), §§5–8, 11–13; [PLUGIN-ARCHITECTURE-AND-CODE-CONFORMANCE.md](PLUGIN-ARCHITECTURE-AND-CODE-CONFORMANCE.md), §2.7.4. Оба документа уже обозначают эту часть как целевой контракт, который текущим кодом ещё не реализован.
 
 **Оценка:** это не утверждение, что глобальный SmartDNS ответ сейчас всегда неверен. Это незавершённая часть специфицированной модели per-domain fallback/cache и её invalidation semantics.
 
-**Что требуется:** внедрить отдельный тип \`smartdns_fallback\`, сохранять полную identity, повторно валидировать актуальность ActiveDoH при каждом использовании, не допускать записи от старого selection generation и гарантировать, что base_verified имеет приоритет над fallback.
+**Что требуется:** внедрить отдельный тип `smartdns_fallback`, сохранять полную identity, повторно валидировать актуальность ActiveDoH при каждом использовании, не допускать записи от старого selection generation и гарантировать, что base_verified имеет приоритет над fallback.
 
 ### P3. Старый SmartDNS address selector и cross-probe helper не подключены к production path
 
-**Код:** [smartdns.go](../smartdns.go), \`setSmartDNSActiveAddress\`, \`chooseSmartDNSAddress\`, \`bestSmartDNSAddress\`; [smartdns_crossprobe.go](../smartdns_crossprobe.go), \`crossProbeRequiredIPs\`; тесты [smartdns_hysteresis_test.go](../smartdns_hysteresis_test.go) и [smartdns_patch_corrections_test.go](../smartdns_patch_corrections_test.go).
+**Код:** [smartdns.go](../smartdns.go), `setSmartDNSActiveAddress`, `chooseSmartDNSAddress`, `bestSmartDNSAddress`; [smartdns_crossprobe.go](../smartdns_crossprobe.go), `crossProbeRequiredIPs`; тесты [smartdns_hysteresis_test.go](../smartdns_hysteresis_test.go) и [smartdns_patch_corrections_test.go](../smartdns_patch_corrections_test.go).
 
-В текущем runtime после ActiveDoH selection вызывается \`setSmartDNSActiveDoHEndpointAddress\`, который выбирает IP из bootstrap/probe состояния самого DoH endpoint-а. Старый \`setSmartDNSActiveAddress\` не вызывается production path. Он выбирает адреса из \`ProbeResult.Addresses\`, то есть адреса контрольных сайтов, и применяет к ним отдельный hysteresis (2 цикла, 75%, 25 ms).
+В текущем runtime после ActiveDoH selection вызывается `setSmartDNSActiveDoHEndpointAddress`, который выбирает IP из bootstrap/probe состояния самого DoH endpoint-а. Старый `setSmartDNSActiveAddress` не вызывается production path. Он выбирает адреса из `ProbeResult.Addresses`, то есть адреса контрольных сайтов, и применяет к ним отдельный hysteresis (2 цикла, 75%, 25 ms).
 
-\`crossProbeRequiredIPs\` также реализован и имеет unit-тесты, но в production ActiveDoH cycle не вызывается. Он выполняет дополнительные проверки IP контрольных сайтов, а не IP DoH endpoint-а.
+`crossProbeRequiredIPs` также реализован и имеет unit-тесты, но в production ActiveDoH cycle не вызывается. Он выполняет дополнительные проверки IP контрольных сайтов, а не IP DoH endpoint-а.
 
 **Риск:** эти функции выглядят как действующая часть SmartDNS, поскольку находятся в production-пакетах и покрыты тестами. Но тесты доказывают поведение helper-ов, а не их интеграцию. Повторно подключать их к текущему endpoint-IP пути нельзя без отдельного архитектурного решения: они работают с другим типом IP.
 
@@ -163,9 +163,9 @@ Health Monitor выполняет Checks с интервалом по умолч
 
 ### P3. Legacy URL-based Smart Hosts refresh оставлен в коде, но отключён в production
 
-**Код:** [main.go](../main.go), инициализация \`smartHosts.setExternalRefresh(false)\`; [smart_hosts.go](../smart_hosts.go), \`refreshLoop\`, \`refresh\`, \`publishSource\`, \`setSourceURL\`.
+**Код:** [main.go](../main.go), инициализация `smartHosts.setExternalRefresh(false)`; [smart_hosts.go](../smart_hosts.go), `refreshLoop`, `refresh`, `publishSource`, `setSourceURL`.
 
-Менеджер Smart Hosts всё ещё содержит прежний механизм периодического получения одного hosts-файла по \`SmartHostsSourceURL\`, ETag и отдельной публикации. Но production startup явно выключает external refresh; обновление каталога теперь принадлежит Builder. Поле \`SmartHostsSourceURL\` остаётся в Config, получает default и проходит validation, хотя для нового Builder pipeline это не основной источник.
+Менеджер Smart Hosts всё ещё содержит прежний механизм периодического получения одного hosts-файла по `SmartHostsSourceURL`, ETag и отдельной публикации. Но production startup явно выключает external refresh; обновление каталога теперь принадлежит Builder. Поле `SmartHostsSourceURL` остаётся в Config, получает default и проходит validation, хотя для нового Builder pipeline это не основной источник.
 
 Это не полностью мёртвый код: отдельные методы и ветви остаются используемыми тестами/совместимостью. Но в штатном production lifecycle это второй, неактивный способ обновления Source, который усложняет понимание владения данными.
 
@@ -173,34 +173,34 @@ Health Monitor выполняет Checks с интервалом по умолч
 
 ### P3. Builder сохраняет ContentHash, но не использует его для проверки локального snapshot
 
-**Код:** [smart_hosts_builder.go](../smart_hosts_builder.go), \`refreshSource\`, \`smartHostsBuilderFingerprint\`, состояние \`SourceFiles.ContentHash\`.
+**Код:** [smart_hosts_builder.go](../smart_hosts_builder.go), `refreshSource`, `smartHostsBuilderFingerprint`, состояние `SourceFiles.ContentHash`.
 
-При неизменившемся SHA удалённого файла Builder читает сохранённый локальный snapshot и проверяет, что его формат разбирается. Сохранённый \`ContentHash\` при этом не сравнивается с фактически прочитанными байтами. Fingerprint сборки строится на commit SHA файлов и resolver IP, а не на проверенном хеше локального snapshot.
+При неизменившемся SHA удалённого файла Builder читает сохранённый локальный snapshot и проверяет, что его формат разбирается. Сохранённый `ContentHash` при этом не сравнивается с фактически прочитанными байтами. Fingerprint сборки строится на commit SHA файлов и resolver IP, а не на проверенном хеше локального snapshot.
 
 **Риск:** локально изменённый, но синтаксически допустимый snapshot может быть принят как содержимое прежнего удалённого commit, пока commit SHA не изменится. Это прежде всего защита от локальной порчи/подмены данных, а не удалённая атака.
 
-**Что требуется:** вычислять hash прочитанного snapshot и сверять его с сохранённым \`ContentHash\`; при несовпадении повторно загружать содержимое по подтверждённому commit SHA и обновлять snapshot только после валидации. Добавить тест изменения валидного локального hosts-файла при неизменном remote commit SHA.
+**Что требуется:** вычислять hash прочитанного snapshot и сверять его с сохранённым `ContentHash`; при несовпадении повторно загружать содержимое по подтверждённому commit SHA и обновлять snapshot только после валидации. Добавить тест изменения валидного локального hosts-файла при неизменном remote commit SHA.
 
 ### P2. Текущий CI не зелёный: staticcheck выдаёт ST1005
 
-**Проверка:** GitHub Actions [CI run #1847](https://github.com/agentnht/doh-health-monitor/actions/runs/47530088891) для проверенного commit \`8b10953...\`.
+**Проверка:** GitHub Actions [CI run #1847](https://github.com/agentnht/doh-health-monitor/actions/runs/47530088891) для проверенного commit `8b10953...`.
 
 Успешно завершились:
 - проверка зависимостей и tidy;
 - gofmt;
 - проверка release metadata;
 - shell/Web UI syntax checks;
-- \`go vet ./...\`;
+- `go vet ./...`;
 - Go tests и critical-path coverage;
 - race detector;
 - DNS fuzz smoke tests;
 - benchmark smoke tests.
 
-**Завершившийся с ошибкой шаг:** \`staticcheck\`. Сообщения:
-- \`smart_hosts.go:808:10: error strings should not be capitalized (ST1005)\`;
-- \`smart_hosts.go:819:11: error strings should not be capitalized (ST1005)\`.
+**Завершившийся с ошибкой шаг:** `staticcheck`. Сообщения:
+- `smart_hosts.go:808:10: error strings should not be capitalized (ST1005)`;
+- `smart_hosts.go:819:11: error strings should not be capitalized (ST1005)`.
 
-Из-за этого шага \`govulncheck\`, Linux amd64 build и загрузка test artifact были пропущены. Следовательно, нельзя считать, что весь CI pipeline для проверенного commit завершился успешно. Сам файл отчёта после аудита будет новым commit; этот статус относится именно к указанному SHA кода.
+Из-за этого шага `govulncheck`, Linux amd64 build и загрузка test artifact были пропущены. Следовательно, нельзя считать, что весь CI pipeline для проверенного commit завершился успешно. Сам файл отчёта после аудита будет новым commit; этот статус относится именно к указанному SHA кода.
 
 ## 4. Что соответствует документации
 
@@ -210,10 +210,10 @@ Health Monitor выполняет Checks с интервалом по умолч
 
 - Режимы multi-source и RussiaFancyLists разделены; multi-source использует восемь файловых источников, а не смешивает альтернативный RussiaFancyLists с основным набором.
 - Импортируемые hosts IP используются для распознавания формата строки, но не переносятся в Source как готовые назначения.
-- Доменный каталог сохраняет домены, даже если prewarm не дал адресов; отсутствие кандидатов сериализуется sentinel \`0.0.0.0\`.
+- Доменный каталог сохраняет домены, даже если prewarm не дал адресов; отсутствие кандидатов сериализуется sentinel `0.0.0.0`.
 - Сохраняется provenance домена по источникам; временная недоступность источника не считается намеренным удалением его доменов.
 - Builder допускает несколько UpstreamRuntime из завершённого ActiveDoH cycle, если их обязательные Checks прошли; это рабочий пул для Builder, а не несколько глобально активных ActiveDoH серверов.
-- Фактический IPv4 DoH-соединения берётся через \`httptrace.GotConn → Conn.RemoteAddr()\`; A-адрес сайта используется только как pinned destination HTTPS-проверки сайта.
+- Фактический IPv4 DoH-соединения берётся через `httptrace.GotConn → Conn.RemoteAddr()`; A-адрес сайта используется только как pinned destination HTTPS-проверки сайта.
 - Source публикуется атомарно; обновление Source очищает Runtime Cache, увеличивает source generation и отменяет in-flight операции старого поколения.
 - При отсутствии допущенных resolver-ов Builder способен опубликовать каталог с sentinel, не подменяя отсутствие prewarm ошибкой импорта.
 
@@ -239,11 +239,11 @@ Health Monitor выполняет Checks с интервалом по умолч
 
 | Участок | Наблюдение | Рекомендация |
 |---|---|---|
-| \`setSmartDNSActiveAddress\` и address hysteresis helpers | Нет вызова из production SmartDNS path; основаны на IP контрольных сайтов | Удалить/изолировать как legacy; не подключать к endpoint-IP SmartDNS |
-| \`crossProbeRequiredIPs\` | Helper вызывается тестами, но не production cycle | Явно пометить как неинтегрированный legacy helper или удалить |
-| URL-based manager \`refreshLoop/refresh/publishSource\` | Production выключает \`externalRefresh\`, Source принадлежит Builder | Удалить после решения о совместимости либо документировать отдельный режим |
-| \`SmartHostsSourceURL\` | Default/validation/config field остаётся при выключенном production URL poller | Решить, нужен ли он для миграции старых конфигов; иначе убрать из текущей модели |
-| \`ContentHash\` в Builder state | Записывается, но не используется для проверки прочитанного cached snapshot | Использовать для валидации snapshot |
+| `setSmartDNSActiveAddress` и address hysteresis helpers | Нет вызова из production SmartDNS path; основаны на IP контрольных сайтов | Удалить/изолировать как legacy; не подключать к endpoint-IP SmartDNS |
+| `crossProbeRequiredIPs` | Helper вызывается тестами, но не production cycle | Явно пометить как неинтегрированный legacy helper или удалить |
+| URL-based manager `refreshLoop/refresh/publishSource` | Production выключает `externalRefresh`, Source принадлежит Builder | Удалить после решения о совместимости либо документировать отдельный режим |
+| `SmartHostsSourceURL` | Default/validation/config field остаётся при выключенном production URL poller | Решить, нужен ли он для миграции старых конфигов; иначе убрать из текущей модели |
+| `ContentHash` в Builder state | Записывается, но не используется для проверки прочитанного cached snapshot | Использовать для валидации snapshot |
 | Health Monitor и ActiveDoH probes | Два независимых исполнителя одной области контроля | Свести к общему CheckExecutor; оставить разные policy thresholds |
 
 Не следует удалять helper только на основании отсутствия прямого вызова в одном файле: перед cleanup нужно проверить все build tags, интерфейсы, CLI/Web UI, тестовые seams и legacy migration. В этом отчёте «неиспользуемый» означает отсутствие вызова в проверенном штатном production path, а не отсутствие символа в тестах.
@@ -251,7 +251,7 @@ Health Monitor выполняет Checks с интервалом по умолч
 ## 6. Рекомендуемый порядок исправлений
 
 1. **Закрыть два P1:** Smart Hosts miss → разрешённый typed fallback либо SERVFAIL; SmartDNS raw bootstrap bypass → только IP с успешным endpoint-specific probe.
-2. **Ввести generation для Checks/probe plan:** не допускать использования старого ActiveDoH cycle после изменения \`tst-domen.txt\` или параметров, влияющих на checks.
+2. **Ввести generation для Checks/probe plan:** не допускать использования старого ActiveDoH cycle после изменения `tst-domen.txt` или параметров, влияющих на checks.
 3. **Свести Health Monitor и ActiveDoH к общему CheckExecutor:** согласовать QTypes, DNS/HTTPS semantics, Required, ExpectedStatus и OIDC.
 4. **Закончить типизированный SmartDNS fallback:** identity, generation, cache lifecycle и приоритет base_verified.
 5. **Привести legacy-код в порядок:** убрать/изолировать старый address selector, cross-probe и URL-based source refresh после решения о совместимости.
@@ -261,10 +261,10 @@ Health Monitor выполняет Checks с интервалом по умолч
 
 В коде просмотрены ключевые production-пути и связанные тесты: ActiveDoH selection/forwarding, SmartDNS endpoint/LKG/status, Smart Hosts Builder, Source publication, Runtime Cache, migration/reload и selector. Проверялись не только определения функций, но и точки их вызова в startup, reload, DNS handler и ActiveDoH cycle.
 
-Подтверждённый автоматический результат — workflow CI для commit \`8b10953...\` (см. §3). В данной среде отдельный локальный запуск Go test suite не выполнялся; результаты успешных тестов и race detector взяты из лога этого GitHub Actions run. Реальный сетевой прогон по всем внешним источникам и целевым доменам на пользовательском VPS не выполнялся. Содержимое внешних источников в реальном времени не перепроверялось: предмет аудита — код и документация зафиксированной ветки, а не актуальность самих внешних каталогов.
+Подтверждённый автоматический результат — workflow CI для commit `8b10953...` (см. §3). В данной среде отдельный локальный запуск Go test suite не выполнялся; результаты успешных тестов и race detector взяты из лога этого GitHub Actions run. Реальный сетевой прогон по всем внешним источникам и целевым доменам на пользовательском VPS не выполнялся. Содержимое внешних источников в реальном времени не перепроверялось: предмет аудита — код и документация зафиксированной ветки, а не актуальность самих внешних каталогов.
 
 Аудит является глубоким статическим review основных сквозных путей PR #46 и выявленных интеграционных рисков, но не заменяет эксплуатационное тестирование в панели/Xray/Geosite и на пользовательском сервере.
 
 ## 8. Состояние PR
 
-На момент фиксации аудита PR #46 оставался открытым и не слитым в \`main\`. Этот отчёт добавляется только в feature-ветку. В рамках аудита production Go-код, \`main\`, настройки auto-merge, tags и releases не изменялись.
+На момент фиксации аудита PR #46 оставался открытым и не слитым в `main`. Этот отчёт добавляется только в feature-ветку. В рамках аудита production Go-код, `main`, настройки auto-merge, tags и releases не изменялись.
