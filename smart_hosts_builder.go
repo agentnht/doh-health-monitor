@@ -1187,14 +1187,15 @@ func probeSmartHostsTargetAccessRecords(
 // check: the actual DoH endpoint IP is identified first, then the domain's
 // public A records are used only for the pinned HTTPS/SNI access check.
 func lookupSmartHostsDomainViaDoH(ctx context.Context, runtime *Runtime, upstream *UpstreamRuntime, domain string) (string, time.Duration, bool) {
-	serverIP, records, latency, ok := lookupSmartHostsDomainEndpointViaDoH(ctx, runtime, upstream, domain)
+	started := time.Now()
+	serverIP, records, _, ok := lookupSmartHostsDomainEndpointViaDoH(ctx, runtime, upstream, domain)
 	if !ok {
-		return "", latency, false
+		return "", time.Since(started), false
 	}
 	if err := probeSmartHostsTargetAccessRecords(ctx, domain, records, runtime.probeSmartHostsTargetAccess); err != nil {
-		return "", time.Since(time.Now().Add(-latency)), false
+		return "", time.Since(started), false
 	}
-	return serverIP, time.Since(time.Now().Add(-latency)), true
+	return serverIP, time.Since(started), true
 }
 
 // probeSmartHostsDoH revalidates a stored domain/server-IP pair against all
