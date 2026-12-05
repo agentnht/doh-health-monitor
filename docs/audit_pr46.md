@@ -296,26 +296,26 @@ Health Monitor выполняет Checks с интервалом по умолч
 - `smart_hosts_test.go`: при здоровом ActiveDoH selection Smart Hosts miss возвращает SERVFAIL и не вызывает ActiveDoH forwarder; отсутствие manager также даёт SERVFAIL; legacy URL poller выключен по умолчанию и тестируется только через explicit opt-in.
 - `active_doh_generation_test.go`: изменение check domain, Check.QTypes или probe-plan toggle меняет ActiveDoH generation; старый snapshot отвергается после изменения Checks.
 
-**Статус запуска:** сами тесты добавлены в ветку. Результат их исполнения должен подтверждаться GitHub Actions для итогового SHA; не считать добавленный regression test пройденным до успешного запуска.
+**Статус запуска:** все перечисленные regression tests прошли в GitHub Actions run [#1864, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/47534089458), job `test`, checked-out code SHA `93661f297be6215cf0c9a2de0ff4ae13addc8682`.
 
 ### 9.3. Остаток нормативного контракта
 
 | Контракт | Статус после изменений |
 |---|---|
-| SmartDNS: только endpoint IP с успешным probe, safe failure, same-generation LKG | Исправление внесено; regression tests добавлены, CI confirmation pending |
+| SmartDNS: только endpoint IP с успешным probe, safe failure, same-generation LKG | Исправление внесено; regression tests прошли полный CI |
 | Smart Hosts: нет неявного QNAME forwarding при miss | Fail-closed реализован; SmartDNS typed fallback ещё отсутствует |
-| Builder: допуск только проверенного DoH endpoint | Исправление внесено; тест добавлен, CI confirmation pending |
-| Checks/probe-plan generation | Generation включён; тесты добавлены |
+| Builder: допуск только проверенного DoH endpoint | Исправление внесено; regression test прошёл полный CI |
+| Checks/probe-plan generation | Generation включён; tests прошли полный CI |
 | ActiveDoH соблюдает Check.QTypes | Не исправлено |
 | Health Monitor и ActiveDoH используют один общий CheckExecutor/cycle | Не исправлено; остаются отдельные сетевые циклы |
 | Typed per-domain `smartdns_fallback` с server/config/selection identity, validation и base_verified priority | Не реализовано; при Smart Hosts miss сейчас SERVFAIL даже если SmartDNS ON |
 | Legacy selectors / source refresh ownership | Удалено или безопасно изолировано; legacy config сохранён для совместимости |
-| ContentHash и staticcheck findings | Исправления внесены; CI confirmation pending |
+| ContentHash и staticcheck findings | Исправления внесены; ContentHash regression test и staticcheck прошли полный CI |
 
 ### 9.4. Проверки CI и ограничения
 
-На момент последней редакции отчёта GitHub Actions для итогового SHA ещё не подтвердил запуск полного PR workflow. Локальный запуск `go test`, race detector, `go vet`, `staticcheck`, `govulncheck` и Linux build в этой среде недоступен: репозиторий редактировался через GitHub Contents API, а отдельная рабочая копия для выполнения Go toolchain не была получена. Поэтому нельзя заявлять, что все тесты уже прошли.
+GitHub Actions PR workflow [#1864, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/47534089458) завершился со статусом **success**. В checkout step workflow явно разрешил branch ref в code SHA `93661f297be6215cf0c9a2de0ff4ae13addc8682`; после него source code не менялся, последующие commits содержали только документационные уточнения. Успешно завершились: dependency verification, `go mod tidy`, gofmt, release metadata, shell/Web UI checks, plugin management checks, `go vet ./...`, `go test ./...` с coverage, critical-path coverage, `go test -race ./...`, DNS fuzz smoke, DNS resilience benchmark smoke, staticcheck, govulncheck и Linux amd64 test-package build; upload-artifact также завершился успешно.
 
-Полный CI должен подтвердить как минимум: tidy, gofmt, `go vet ./...`, `go test ./...`, critical-path coverage, `go test -race ./...`, fuzz smoke, benchmark smoke, staticcheck, govulncheck и Linux amd64 build. Реальный сетевой прогон на пользовательском VPS остаётся эксплуатационным тестом вне GitHub CI.
+Отдельный локальный запуск Go toolchain в этой среде не выполнялся — проверки выполнены GitHub Actions. Реальный сетевой прогон всех внешних источников и доменов на пользовательском VPS остаётся эксплуатационным тестом вне CI. Успех CI подтверждает тесты и сборку контролируемого окружения, но не закрывает оставшиеся архитектурные функции CheckExecutor / Check.QTypes / typed fallback из §9.3.
 
 **Оценка закрытия:** рекомендации §5 по очистке/качеству выполнены или безопасно изолированы, кроме общего CheckExecutor и QTypes. Полный нормативный контракт архитектуры не закрыт из-за отсутствия typed SmartDNS fallback и общего CheckExecutor; безопасное fail-closed поведение уже есть, но fallback-функциональность пока сознательно отключена для Smart Hosts miss.
