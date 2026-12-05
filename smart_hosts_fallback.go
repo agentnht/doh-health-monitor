@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -287,6 +286,9 @@ func (m *smartHostsManager) storeFallback(host string, identity smartHostsFallba
 	if !m.enabled || m.ctx == nil {
 		return smartHostsFallbackEntry{}, false
 	}
+	if m.fallbacks == nil {
+		m.fallbacks = make(map[string]smartHostsFallbackEntry)
+	}
 	if _, exists := m.fallbacks[host]; !exists && len(m.fallbacks) >= smartHostsMaxCacheDomains {
 		// Current validated SmartDNS may still answer this request, but this
 		// QNAME is not admitted when the bounded per-domain fallback cache is full.
@@ -326,5 +328,3 @@ func (m *smartHostsManager) readyAddressesLocked(host string) []string {
 	sort.Strings(ready)
 	return ready
 }
-
-var _ = os.ErrNotExist
