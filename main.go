@@ -2555,6 +2555,9 @@ func (r *Runtime) updateHealth(gid, uid string, ok bool, lat time.Duration, last
 			return
 		}
 	}
+	if r.health == nil {
+		r.health = make(map[string]map[string]HealthEntry)
+	}
 	if r.health[gid] == nil {
 		r.health[gid] = map[string]HealthEntry{}
 	}
