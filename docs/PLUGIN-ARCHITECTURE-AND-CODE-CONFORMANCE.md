@@ -167,14 +167,24 @@ Runtime cache: base_verified
         +-- актуален --> вернуть базовый IPv4
         |
         v
+Runtime cache: smartdns_fallback
+        |
+        +-- совпадает с текущим SmartDNS selection --> вернуть сразу;
+        |   due-проверки базовых кандидатов продолжить в фоне
+        |
+        +-- отсутствует или устарел
+        |
+        v
 Source candidates + on-demand per-IP проверки
         |
         +-- успех в пределах 750 ms --> base_verified
         |
+        +-- нет успеха за 750 ms
+        |
         v
 Текущий SmartDNS endpoint (если SmartDNS включён и активен)
         |
-        +-- пригоден --> smartdns_fallback
+        +-- пригоден --> сохранить/вернуть smartdns_fallback
         |
         +-- отсутствует --> SERVFAIL
 ```
