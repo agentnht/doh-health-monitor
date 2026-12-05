@@ -765,13 +765,13 @@ func (m *smartHostsManager) clearLegacyBuilderCache() error {
 	return nil
 }
 
-// publishVerifiedSource atomically installs a Builder-produced source.
+// publishVerifiedSource atomically installs a Builder-produced domain catalog.
 //
-// Builder discovery verifies the DoH endpoint candidates before writing them
-// to smart-hosts-source.txt. That file is the full preverified candidate
-// catalog. Runtime cache is deliberately lazy: a pair is copied to
-// smart-hosts-cache.txt only after a client asks for that domain and the
-// corresponding endpoint is rechecked by the Runtime probe.
+// Every imported domain must be present in parsed.domains and verified. The
+// candidate slice may be empty when none of the warmed DoH endpoints passed
+// prewarm; serialization represents that membership-only entry as 0.0.0.0.
+// The sentinel is parsed as an empty candidate set and is never admitted to
+// Runtime cache or returned as a client address.
 func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed smartHostsSource, raw []byte, verified map[string][]string) error {
 	if m == nil {
 		return errors.New("smart hosts manager is unavailable")
@@ -785,19 +785,19 @@ func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed sm
 	if len(raw) == 0 || len(raw) > smartHostsMaxSourceBytes || len(parsed.domains) == 0 {
 		return errors.New("verified Smart Hosts source is empty or exceeds the configured limit")
 	}
-	if len(verified) == 0 || len(verified) > smartHostsMaxDomains {
-		return errors.New("verified Smart Hosts discovery contains no domains or exceeds the configured limit")
+	if len(verified) == 0 || len(verified) > smartHostsMaxDomains || len(verified) != len(parsed.domains) {
+		return errors.New("Builder catalog does not match the published Smart Hosts source")
 	}
 
 	verifiedPairs := 0
 	for host, addresses := range verified {
 		normalized := normalizeDomain(host)
-		if !validDNSHostname(normalized) || len(addresses) == 0 || len(addresses) > smartHostsMaxIPsPerDomain {
-			return fmt.Errorf("invalid verified candidate entry for %q", host)
+		if !validDNSHostname(normalized) || len(addresses) > smartHostsMaxIPsPerDomain {
+			return fmt.Errorf("invalid Builder catalog entry for %q", host)
 		}
 		sourceAddresses, exists := parsed.domains[normalized]
 		if !exists {
-			return fmt.Errorf("verified candidate hostname %s is absent from source", normalized)
+			return fmt.Errorf("Builder catalog hostname %s is absent from source", normalized)
 		}
 		seen := make(map[string]struct{}, len(addresses))
 		for _, rawIP := range addresses {
