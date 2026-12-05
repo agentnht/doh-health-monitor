@@ -2,19 +2,19 @@
 
 Разберём от исходной конфигурации до IP-адреса, который получает клиент.
 
-## 1. Список DoH-серверов — \`doh-servers.txt\`
+## 1. Список DoH-серверов — `doh-servers.txt`
 
 Это исходный перечень серверов, из которого приложение формирует кандидатов для глобального выбора ActiveDoH.
 
 Формат каждой активной строки:
 
-\`\`\`text
+```text
 id;https-url
-\`\`\`
+```
 
 Например, в поставляемом списке есть:
 
-\`\`\`text
+```text
 # id;url
 geohide-eu;https://eu.geohide.ru/dns-query
 dagami;https://dns.dagami.ru/dns-query
@@ -22,7 +22,7 @@ comss-one;https://dns.comss.one/dns-query
 bezmezhau;https://dns.bezmezhau.com/dns-query
 zapret;https://dns.zapret.moe/dns-query
 pereval;https://free.pereval.top/dns-query
-\`\`\`
+```
 
 Каждая строка представляет **одного кандидата DoH**.
 
@@ -30,8 +30,8 @@ pereval;https://free.pereval.top/dns-query
 
 | Поле | Пример | Значение |
 |---|---|---|
-| \`id\` | \`geohide-eu\` | Стабильный идентификатор кандидата |
-| \`https-url\` | \`https://eu.geohide.ru/dns-query\` | Адрес DoH endpoint, куда отправляются DNS-запросы по HTTPS |
+| `id` | `geohide-eu` | Стабильный идентификатор кандидата |
+| `https-url` | `https://eu.geohide.ru/dns-query` | Адрес DoH endpoint, куда отправляются DNS-запросы по HTTPS |
 
 См. [список серверов](../defaults/doh-servers.txt) и [парсер списка](../config_sources.go).
 
@@ -39,21 +39,21 @@ pereval;https://free.pereval.top/dns-query
 
 Здесь нужно закрепить терминологию.
 
-**DoH-провайдер** — организация или сервис, предоставляющий DNS over HTTPS. Например, сервис, представленный в конфигурации как \`geohide-eu\`.
+**DoH-провайдер** — организация или сервис, предоставляющий DNS over HTTPS. Например, сервис, представленный в конфигурации как `geohide-eu`.
 
 **DoH endpoint** — конкретная точка этого сервиса, принимающая DNS-запросы по HTTPS.
 
 В примере:
 
-**DoH-кандидат: \`geohide-eu\`**
+**DoH-кандидат: `geohide-eu`**
 
-- **DoH endpoint:** \`https://eu.geohide.ru/dns-query\`
-- **Hostname endpoint-а:** \`eu.geohide.ru\`
-- **Порт:** \`443\` — стандартный HTTPS-порт, если другой не указан в URL.
+- **DoH endpoint:** `https://eu.geohide.ru/dns-query`
+- **Hostname endpoint-а:** `eu.geohide.ru`
+- **Порт:** `443` — стандартный HTTPS-порт, если другой не указан в URL.
 
 Важное уточнение: текущая модель приложения не описывает организацию-провайдера как отдельную сущность с вложенным списком endpoint-ов.
 
-Вместо этого каждая строка \`doh-servers.txt\` самостоятельно становится кандидатом. Структура \`DoHProvider\` содержит только \`ID\` и \`URL\`.
+Вместо этого каждая строка `doh-servers.txt` самостоятельно становится кандидатом. Структура `DoHProvider` содержит только `ID` и `URL`.
 
 Поэтому в документации приложения правильнее называть её **DoH-сервером-кандидатом**, а не подразумевать, что один ID обязательно представляет целую организацию с несколькими endpoint-ами.
 
@@ -63,27 +63,27 @@ pereval;https://free.pereval.top/dns-query
 
 Возьмём:
 
-\`https://eu.geohide.ru/dns-query\`
+`https://eu.geohide.ru/dns-query`
 
-В URL указан hostname \`eu.geohide.ru\`, а не IPv4. Чтобы установить HTTPS-соединение, приложению сначала нужно определить IPv4 этого hostname.
+В URL указан hostname `eu.geohide.ru`, а не IPv4. Чтобы установить HTTPS-соединение, приложению сначала нужно определить IPv4 этого hostname.
 
-Для этого используются \`bootstrap_resolvers\`.
+Для этого используются `bootstrap_resolvers`.
 
 Например:
 
-\`\`\`text
+```text
 bootstrap_resolvers:
   - 1.1.1.1
   - 8.8.8.8
-\`\`\`
+```
 
 Это DNS-серверы, используемые для разрешения hostname самого DoH endpoint-а.
 
-Они **не являются DoH-кандидатами из \`doh-servers.txt\`** и не являются серверами, которые ActiveDoH выбирает для клиентских DNS-запросов.
+Они **не являются DoH-кандидатами из `doh-servers.txt`** и не являются серверами, которые ActiveDoH выбирает для клиентских DNS-запросов.
 
 Схема:
 
-\`\`\`text
+```text
 DoH endpoint
 https://eu.geohide.ru/dns-query
         |
@@ -100,7 +100,7 @@ IP-A / IP-B / IP-C
         | выбор адреса для HTTPS-соединения
         v
 Фактическое соединение с одним из IPv4
-\`\`\`
+```
 
 Пример IP-A / IP-B / IP-C условный; это не реальные результаты DNS-разрешения.
 
@@ -116,34 +116,34 @@ IP-A / IP-B / IP-C
 
 В приложении он определяется через:
 
-\`\`\`go
+```go
 httptrace.GotConn
     → Conn.RemoteAddr()
-\`\`\`
+```
 
-Допустим, для \`eu.geohide.ru\` bootstrap resolver получил три адреса:
+Допустим, для `eu.geohide.ru` bootstrap resolver получил три адреса:
 
-\`\`\`text
+```text
 IP-A
 IP-B
 IP-C
-\`\`\`
+```
 
-При подключении приложение выбрало \`IP-B\`.
+При подключении приложение выбрало `IP-B`.
 
 Тогда:
 
-\`\`\`text
+```text
 Фактический IPv4 DoH endpoint = IP-B
-\`\`\`
+```
 
-При следующем соединении может быть выбран \`IP-C\`. Поэтому нельзя автоматически считать, что hostname всегда соответствует одному фиксированному IPv4.
+При следующем соединении может быть выбран `IP-C`. Поэтому нельзя автоматически считать, что hostname всегда соответствует одному фиксированному IPv4.
 
 Это особенно важно для Smart Hosts Builder:
 
 - DNS-запрос сайта выполняется через DoH endpoint;
 - из DoH-ответа отдельно извлекается A-запись сайта;
-- через \`RemoteAddr\` фиксируется реальный IPv4 DoH-соединения;
+- через `RemoteAddr` фиксируется реальный IPv4 DoH-соединения;
 - именно последний, а не A-запись сайта, является адресом базовой пары Smart Hosts.
 
 ## 5. Что такое активный DoH endpoint
@@ -152,11 +152,11 @@ IP-C
 
 ActiveDoH периодически:
 
-1. Берёт включённых кандидатов из \`doh-servers.txt\`.
+1. Берёт включённых кандидатов из `doh-servers.txt`.
 2. Определяет актуальные bootstrap IP каждого endpoint-а.
-3. Проверяет кандидатов по доменам из \`tst-domen.txt\`.
+3. Проверяет кандидатов по доменам из `tst-domen.txt`.
 4. Выполняет DNS и HTTPS/TLS-проверки.
-5. Передаёт результаты механизму \`ActiveDoHSelector\`.
+5. Передаёт результаты механизму `ActiveDoHSelector`.
 6. Selector выбирает один глобальный активный кандидат с учётом обязательных проверок, рейтинга, задержки и правил защиты от частых переключений.
 
 Таким образом, **активный DoH endpoint — это выбранный DoH-сервер-кандидат, а не просто один IPv4 из списка**.
@@ -165,18 +165,18 @@ ActiveDoH периодически:
 
 | Поле | Значение |
 |---|---|
-| \`ServerID\` | ID выбранного сервера из \`doh-servers.txt\` |
-| \`URL\` | URL его DoH endpoint |
-| \`Hostname\` | hostname endpoint-а |
-| \`IPv4[]\` | набор актуальных bootstrap IPv4 |
-| \`Generation\` | поколение выбора ActiveDoH |
+| `ServerID` | ID выбранного сервера из `doh-servers.txt` |
+| `URL` | URL его DoH endpoint |
+| `Hostname` | hostname endpoint-а |
+| `IPv4[]` | набор актуальных bootstrap IPv4 |
+| `Generation` | поколение выбора ActiveDoH |
 
 См. [формирование кандидатов](../active_doh.go) и [модель Selector](../internal/activedoh/selector.go).
 
 То есть:
 
-- \`geohide-eu\` может быть кандидатом;
-- \`dagami\` может быть кандидатом;
+- `geohide-eu` может быть кандидатом;
+- `dagami` может быть кандидатом;
 - после очередного цикла ActiveDoH выбирает одного из них;
 - выбранный сервер становится активным DoH endpoint-ом на период действия выбора.
 
@@ -199,7 +199,7 @@ DNS-запросы клиентов сами по себе не выбирают
 
 В результате:
 
-\`\`\`text
+```text
 ActiveDoH selection
 geohide-eu
 https://eu.geohide.ru/dns-query
@@ -211,7 +211,7 @@ https://eu.geohide.ru/dns-query
         v
 SmartDNS active IPv4
 один глобальный IPv4
-\`\`\`
+```
 
 Этот адрес является IPv4 самого активного DoH endpoint-а. Он не является A-записью сайта и не обязан совпадать с адресом, который использовался при проверке конкретной базовой пары Smart Hosts.
 
@@ -221,38 +221,38 @@ SmartDNS active IPv4
 
 Здесь есть два понятия, которые особенно важно не путать.
 
-**Первое — \`Group.Upstreams\` в конфигурации.**
+**Первое — `Group.Upstreams` в конфигурации.**
 
-В текущей модели приложения \`Group\` содержит:
+В текущей модели приложения `Group` содержит:
 
 - ID группы;
 - список ID Upstream;
-- список проверок (\`Checks\`).
+- список проверок (`Checks`).
 
-В \`applyConfigSources\` список DoH-серверов переносится в \`Upstreams\`, а их ID записываются в \`Group.Upstreams\`. Проверки из \`tst-domen.txt\` связываются с группой.
+В `applyConfigSources` список DoH-серверов переносится в `Upstreams`, а их ID записываются в `Group.Upstreams`. Проверки из `tst-domen.txt` связываются с группой.
 
-В текущей модели это не означает, что каждая группа самостоятельно выбирает свой ActiveDoH endpoint. Функция \`activeDoHCandidates\` собирает кандидатов из \`snapshot.upstreams\`, а проверки берутся из групп через \`activeDoHChecks\`.
+В текущей модели это не означает, что каждая группа самостоятельно выбирает свой ActiveDoH endpoint. Функция `activeDoHCandidates` собирает кандидатов из `snapshot.upstreams`, а проверки берутся из групп через `activeDoHChecks`.
 
-**Второе — \`groups\` и \`active_upstream\` в Status.**
+**Второе — `groups` и `active_upstream` в Status.**
 
-Это состояние существующего Health Monitor. Там отображаются состояние upstream-ов внутри группы и её поле \`active_upstream\`.
+Это состояние существующего Health Monitor. Там отображаются состояние upstream-ов внутри группы и её поле `active_upstream`.
 
-Но оно не является источником глобального выбора \`ActiveDoHSelector\`.
+Но оно не является источником глобального выбора `ActiveDoHSelector`.
 
-В частности, UI специально показывает ActiveDoHSelector отдельно от \`groups.google.active_upstream\`.
+В частности, UI специально показывает ActiveDoHSelector отдельно от `groups.google.active_upstream`.
 
 Это означает:
 
-- **ActiveDoHSelector** выбирает один глобальный DoH-кандидат из актуального списка \`doh-servers.txt\`. Его результат используется ActiveDoH и SmartDNS.
-- **Health Monitor · Upstream-группы** показывают состояние upstream-ов, проверки и собственное поле \`active_upstream\`. Это отдельное состояние мониторинга группы, а не глобальный выбор ActiveDoH.
+- **ActiveDoHSelector** выбирает один глобальный DoH-кандидат из актуального списка `doh-servers.txt`. Его результат используется ActiveDoH и SmartDNS.
+- **Health Monitor · Upstream-группы** показывают состояние upstream-ов, проверки и собственное поле `active_upstream`. Это отдельное состояние мониторинга группы, а не глобальный выбор ActiveDoH.
 
-То есть при просмотре Web UI нельзя считать, что значение \`groups.google.active_upstream\` обязательно и во всех случаях является тем сервером, который сейчас выбран \`ActiveDoHSelector\`.
+То есть при просмотре Web UI нельзя считать, что значение `groups.google.active_upstream` обязательно и во всех случаях является тем сервером, который сейчас выбран `ActiveDoHSelector`.
 
 Это прямо оговорено в [документации Web UI](PLUGIN-MANAGEMENT-UI.md).
 
 ## 8. Вся цепочка целиком
 
-\`\`\`text
+```text
 doh-servers.txt
 Список DoH-кандидатов: ID + HTTPS URL
         |
@@ -276,11 +276,11 @@ ActiveDoHSelector
 SmartDNS
 Выбирает конкретный проверенный IPv4 активного endpoint-а
 для глобального ответа A
-\`\`\`
+```
 
 А параллельно при построении Smart Hosts действует другая цепочка:
 
-\`\`\`text
+```text
 DoH upstream
     |
     v
@@ -297,7 +297,7 @@ RemoteAddr = фактический IPv4 DoH endpoint
     |
     v
 Source: домен → фактический IPv4 DoH endpoint
-\`\`\`
+```
 
 Эти две цепочки связаны общей инфраструктурой DoH upstream-ов, но их результаты имеют разное назначение.
 
@@ -307,15 +307,15 @@ Source: домен → фактический IPv4 DoH endpoint
 
 | Неоднозначное название | Точное название |
 |---|---|
-| DoH-провайдер | DoH-сервер-кандидат из \`doh-servers.txt\` |
+| DoH-провайдер | DoH-сервер-кандидат из `doh-servers.txt` |
 | DoH endpoint | Настроенный HTTPS URL конкретного DoH-сервера |
 | IPv4 DoH endpoint | Bootstrap IPv4 hostname-а конкретного endpoint-а |
-| Фактический IPv4 DoH endpoint | IPv4 реального соединения, полученный из \`RemoteAddr\` |
-| Активный DoH endpoint | Кандидат, выбранный глобальным \`ActiveDoHSelector\` |
+| Фактический IPv4 DoH endpoint | IPv4 реального соединения, полученный из `RemoteAddr` |
+| Активный DoH endpoint | Кандидат, выбранный глобальным `ActiveDoHSelector` |
 | IPv4 активного DoH endpoint | IPv4 выбранного endpoint-а, прошедший проверку и опубликованный SmartDNS |
 | Upstream-группа | Группа конфигурации с перечнем Upstream ID и проверками; не глобальный выбор ActiveDoH |
-| \`active_upstream\` группы | Отдельное состояние Health Monitor, не эквивалентное ActiveDoH selection |
+| `active_upstream` группы | Отдельное состояние Health Monitor, не эквивалентное ActiveDoH selection |
 
-**Самое важное уточнение для нашей спецификации:** выражение «IPv4 активного DoH endpoint» не должно означать «любой \`RemoteAddr\`, который встретился в последнем запросе». Это адрес из bootstrap/проверенного состояния именно выбранного ActiveDoH-кандидата. А «фактический IPv4 DoH endpoint» — конкретный IP реально установленного HTTP-соединения. Они могут совпадать, но это не одно и то же понятие.
+**Самое важное уточнение для нашей спецификации:** выражение «IPv4 активного DoH endpoint» не должно означать «любой `RemoteAddr`, который встретился в последнем запросе». Это адрес из bootstrap/проверенного состояния именно выбранного ActiveDoH-кандидата. А «фактический IPv4 DoH endpoint» — конкретный IP реально установленного HTTP-соединения. Они могут совпадать, но это не одно и то же понятие.
 
-Дальше стоит отдельно зафиксировать, должна ли базовая пара Smart Hosts хранить только фактический \`RemoteAddr\` или ещё и ID DoH-кандидата, через который этот адрес был получен. Сейчас формат Source хранит домен и IPv4, а не ID провайдера. Это архитектурное решение существенно для последующей диагностики и изменения списка серверов.
+Дальше стоит отдельно зафиксировать, должна ли базовая пара Smart Hosts хранить только фактический `RemoteAddr` или ещё и ID DoH-кандидата, через который этот адрес был получен. Сейчас формат Source хранит домен и IPv4, а не ID провайдера. Это архитектурное решение существенно для последующей диагностики и изменения списка серверов.
