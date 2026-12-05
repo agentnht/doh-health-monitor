@@ -655,13 +655,15 @@ func verifyActiveDoHWebsiteIPsDetailed(ctx context.Context, check Check, domain,
 		}
 		started := time.Now()
 		probeStatus, err := verifyActiveDoHWebsiteIPStatus(ctx, check, domain, probeURL, host, ip)
+		if probeStatus > 0 {
+			status = probeStatus
+		}
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		addresses = append(addresses, ip)
 		latencies = append(latencies, time.Since(started))
-		status = probeStatus
 		if stopAtFirst {
 			break
 		}
