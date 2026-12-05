@@ -1438,7 +1438,10 @@ func TestSmartHostsFallbackCacheUsesFullIdentityAndInvalidatesStaleEntries(t *te
 	if _, ok := manager.fallbackFor("not-in-source.example", stale, true); ok {
 		t.Fatal("fallback with a stale selection generation was accepted")
 	}
-	if _, exists := manager.fallbacks["not-in-source.example"]; exists {
+	manager.mu.RLock()
+	_, staleFallbackRemains := manager.fallbacks["not-in-source.example"]
+	manager.mu.RUnlock()
+	if staleFallbackRemains {
 		t.Fatal("stale fallback remained in the in-memory cache")
 	}
 	data, err = os.ReadFile(filepath.Join(manager.dataDir, smartHostsRuntimeCacheFile))
@@ -1683,7 +1686,10 @@ func TestSmartHostsFallbackCacheWriteFailureAllowsOnlyCurrentMemoryFallback(t *t
 	if !ok || !entry.matches(identity) {
 		t.Fatal("validated current fallback was not retained in memory after disk write failure")
 	}
-	if manager.lastError == "" {
+	manager.mu.RLock()
+	lastError := manager.lastError
+	manager.mu.RUnlock()
+	if lastError == "" {
 		t.Fatal("cache write failure was not surfaced operationally")
 	}
 	if _, ok := manager.fallbackFor("qname.example", identity, true); !ok {
