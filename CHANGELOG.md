@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### Health Monitor, ActiveDoH и Smart Hosts Runtime
+
+- Health Monitor и ActiveDoH selection используют общий CheckExecutor: одна DNS/pinned HTTPS-проба создаёт подробный результат для обоих потребителей; собственные Health thresholds и Selector hysteresis сохранены.
+- ActiveDoH исполняет настроенные `Check.QTypes`; пустой список использует A+AAAA default с учётом SmartDNS IPv4-only policy. Изменение QTypes инвалидирует старый ActiveDoH generation.
+- Добавлен typed Smart Hosts Runtime cache v2 с раздельными `base_verified` и per-domain `smartdns_fallback`; fallback связан с server ID, ActiveDoH config/selection generations и IPv4, перепроверяется перед ответом и уступает успешной base-проверке.
+- При Smart Hosts miss запрещён неявный QNAME-specific forwarding: SmartDNS ON может ответить только текущим проверенным глобальным IPv4; без подходящей base/fallback записи возвращается SERVFAIL.
+
+
 ### Smart Hosts Builder
 - Разделены verified source и Runtime cache: Builder записывает все пары DoH endpoint IP + domain, прошедшие DNS и pinned HTTPS/TLS-проверку доступности сайта (с Host/SNI и проверкой сертификата по модели PR #44), только в `smart-hosts-source.txt`; `smart-hosts-cache.txt` после сборки остаётся пустым.
 - Runtime cache заполняется лениво только при A-запросе клиента. Трёхчасовая проверка ограничена уже клиентскими cache-парами и не обходит полный source-каталог.
