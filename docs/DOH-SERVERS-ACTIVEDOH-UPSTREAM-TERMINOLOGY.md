@@ -958,54 +958,54 @@ activeDoHLoop имеет собственный интервал и вызыва
 
 HealthEntry после этого может оставаться агрегированной проекцией для UI и API, но не должен быть единственным источником входных данных Selector.
 
-#### 15.4.1.1. Почему нельзя просто переиспользовать текущий HealthEntry
+#### 15.4.1.1. Реализованный общий CheckExecutor
 
-Сейчас Health Monitor и ActiveDoH не только записывают результаты в разные структуры — их сетевые проверки не полностью эквивалентны.
+В production используется один общий сетевой цикл. Планировщик Health Monitor вызывает `runChecks`, который запускает ActiveDoH selection cycle; стандартный probe path делегирует работу `checkExecutor.Execute`. Отдельный сетевой ActiveDoH loop не запускается.
 
-| Поведение | Текущий Health Monitor: runChecks | Текущий ActiveDoH: probeActiveDoHDomain |
-|---|---|---|
-| DNS-проверка контрольного домена | Выполняет DNS-запрос по настроенным Check параметрам | Разрешает адреса домена через проверяемый Upstream |
-| HTTPS, если HTTPURL пустой | Не запускает HTTP-проверку | Строит HTTPS URL по умолчанию из контрольного домена и проверяет сайт |
-| HTTPS, если HTTPURL задан | Запускает httpProbe | Проверяет адреса домена с pinned HTTPS, SNI/Host и правилами Check |
-| Адреса сайта | В ProbeStatus не сохраняет полный набор адресов | Сохраняет адреса сайта, которые прошли pinned HTTPS |
-| Задержка | HealthEntry.CheckDurationMS отражает длительность всего прохода одного Upstream | ProbeResult.Duration измеряет отдельную пару «Upstream + домен»; AddressLatencies — отдельные адресные HTTPS-проверки |
-| Результат | Агрегированный HealthEntry плюс ProbeStatus | Подробный ProbeResult для каждого домена |
+Для каждой пары «Upstream-кандидат + нормализованный контрольный домен» общий исполнитель один раз:
 
-Отсюда следует важное требование к рефакторингу: нельзя оставить текущий runChecks как есть, а затем просто передать его HealthEntry в ActiveDoHSelector. В таком варианте изменится критерий пригодности кандидатов: часть HTTPS-проверок, которые сейчас влияют на ActiveDoH, исчезнет или будет выполняться иначе.
+1. отправляет DNS-запросы через проверяемый Upstream по QTypes конкретного Check;
+2. проверяет DNS-ответы, включая RCODE, truncation и наличие ответа;
+3. получает публичный адрес сайта для pinned HTTPS destination, если он ещё не был получен из настроенных A/AAAA;
+4. выполняет pinned HTTPS с нужными SNI/Host, HTTPURL или HTTPS URL по умолчанию;
+5. применяет ExpectedStatus, VerifyOIDC и специальные правила ответа, включая Gemini region-block detection;
+6. возвращает подробный `activedoh.ProbeResult`: DNS/HTTP status, итог Success/Error, CheckedAt, Duration, проверенные адреса сайта и AddressLatencies.
 
-Нужно выделить общий CheckExecutor, который один раз выполняет полный согласованный контракт проверки для пары «Upstream + Check». Он должен:
+Один и тот же массив результатов после завершения сетевых задач передаётся в два независимых потребителя: Health projection и ActiveDoHSelector. HealthEntry остаётся агрегированной моделью статуса группы/UI; Selector получает подробные per-domain результаты и не пытается восстановить их из HealthEntry.
 
-1. Выполнить DNS-проверку контрольного домена через данный Upstream.
-2. Выполнить предусмотренную контрактом pinned HTTPS-проверку сайта, в том числе когда HTTPURL не задан и применяется HTTPS URL по умолчанию.
-3. Применить одинаковые правила Required, ExpectedStatus, VerifyOIDC и специальные проверки ответа.
-4. Вернуть подробный результат одного Check.
-5. На основании того же результата обновить Health state и передать его в оценку/выбор ActiveDoH.
+Дублирующийся нормализованный домен выполняется один раз на Upstream. Для таких записей объединяются QTypes с удалением повторов, Required агрегируется через OR, VerifyOIDC — через OR; HTTPURL и ExpectedStatus берутся из первого непустого/заданного определения в стабильном порядке групп. Поэтому одинаковый домен следует конфигурировать с согласованными HTTP-параметрами во всех группах; различающиеся политики одного домена не следует задавать как взаимоисключающие определения.
 
-Так сохраняется прежняя строгость ActiveDoH, но сетевой запрос выполняется только один раз. Health Monitor и ActiveDoH больше не могут независимо трактовать один и тот же контрольный домен по разным правилам.
+#### 15.4.1.2. Раздельные Health и Selection policies
 
-Проверки runChecks, httpProbe, probeActiveDoHDomain и verifyActiveDoHWebsiteIPs — отправные точки реализации этого общего исполнителя. Их поведение нужно свести в одну реализацию и покрыть тестами на одинаковый результат для Health state и Selection policy.
+Общий CheckExecutor унифицирует сетевое наблюдение, но не объединяет политики принятия решений.
 
-#### 15.4.2. Два счётчика отказа должны остаться разными
+- Health Monitor использует собственные FailureThreshold и SuccessThreshold для состояния каждой пары Group/Upstream. Результат общего CheckExecutor проецируется в HealthEntry без повторного DNS/HTTPS запроса.
+- ActiveDoHSelector получает тот же полный набор ProbeResult и сохраняет собственные Score, EWMA, RequiredFailureConfirmCycles, MinimumHold, SwitchCooldown и аварийный failover при Score = 0.
+- Необязательный Check участвует в оценке Selector, но не обязан переводить соответствующую группу Health в down; Required агрегируется для selection policy.
+- Gemini API health probe, если он включён конфигурацией группы, остаётся отдельной прикладной проверкой Gemini API и не дублирует DNS/HTTPS CheckExecutor для контрольного домена.
 
-Текущий Health Monitor по умолчанию имеет FailureThreshold = 1 и SuccessThreshold = 1. ActiveDoHSelector отдельно использует RequiredFailureConfirmCycles = 2.
+Первая ошибка может немедленно изменить Health state в соответствии с его порогом, тогда как Selector отдельно учитывает подтверждение последовательных отказов. Объединяется только измерение, а не state machine.
 
-При объединении исполнителя это не означает, что один из порогов нужно удалить:
+#### 15.4.1.3. Check.QTypes в общем цикле
 
-- Health Monitor немедленно обновляет Health state по своему настроенному порогу;
-- Selection policy отдельно считает последовательные циклы отказа обязательных проверок активного сервера;
-- первая ошибка может перевести Health state в down, но Selection state ещё удерживает сервер;
-- вторая последовательная ошибка подтверждает отказ для обычного переключения, после чего дополнительно учитываются MinimumHold и SwitchCooldown;
-- аварийное условие Score = 0 по-прежнему обходит обычные временные ограничения.
+`Check.QTypes` является частью сетевого контракта и ActiveDoH config generation.
 
-Так сохраняется различие между честной диагностикой здоровья и защитой маршрутизации от кратковременного сбоя.
+- Непустой список QTypes исполняется именно как заданный набор типов, с удалением нулевых и повторяющихся значений.
+- Пустой список сохраняет default A + AAAA.
+- Типы трактуются как альтернативы для DNS health: достаточно хотя бы одного настроенного QTYPE с валидным DNS-ответом и answer RRset; остальные настроенные типы также проверяются, пока не исчерпан лимит адресов.
+- Auxiliary A/AAAA query может быть выполнен только для получения pinned HTTPS destination, если настроенный QTYPE не вернул адрес. Такой дополнительный запрос не превращает неуспешный настроенный Check в DNS success.
+- Явный Check.QTypes имеет приоритет над неявным default: IPv4-only SmartDNS не отменяет явно заданный AAAA DNS Check. При этом IPv6-адреса не допускаются в IPv4-only набор адресов SmartDNS; вспомогательный A lookup может дать IPv4 destination для pinned HTTPS.
+- В конфигурации SmartDNS IPv4-only пустой default QTypes сужается до A. При выключенном SmartDNS default остаётся A + AAAA независимо от глобального IPv6 режима.
 
-#### 15.4.3. Backoff переносится в планировщик, а не в сетевой probe
+Изменение QTypes меняет activeDoHGeneration, поэтому результат предыдущего цикла не используется после изменения списка Checks/QTypes.
 
-Текущий ActiveDoH loop после снятия выбора ускоряет следующую попытку по схеме 15, 30, 60, 120, 240 секунд, затем максимум до 5 минут. При восстановлении выбора возвращается обычный пятиминутный интервал.
+#### 15.4.1.4. Расписание общего цикла
 
-В целевой архитектуре эта логика может остаться как расписание повторного запуска **общего** цикла Health Monitor. Она не должна вызывать собственный ActiveDoH DNS/HTTPS probe. Все кандидаты снова проходят один полный общий цикл, а Selector повторно получает его результаты.
+Отдельного сетевого ActiveDoH scheduler/probe больше нет. Планировщик Health Monitor запускает один общий CheckExecutor cycle. Обычный интервал равен меньшему из настроенного положительного Health.IntervalSeconds и стандартного пятиминутного ActiveDoH интервала; нулевой/отсутствующий Health interval использует пять минут. После неудачного выбора цикл ускоряется по backoff 15, 30, 60, 120, 240 секунд с ограничением пять минут; успешный выбор сбрасывает backoff. Health trigger может запустить цикл раньше.
 
-См. [Health Monitor](../main.go), [текущий ActiveDoH loop и отдельный probe path](../active_doh.go), [алгоритм selector](../internal/activedoh/selector.go) и [тесты selector](../internal/activedoh/selector_test.go).
+Это сохраняет отзывчивость ActiveDoH, но не порождает второй набор DNS/HTTPS probes. Изменения закреплены тестами `TestSharedCheckExecutorFeedsHealthAndSelectorFromTheSameResults`, `TestSharedCheckCycleIntervalUsesHealthIntervalWithFiveMinuteUpperBound` и существующими selector tests.
+
+См. [общий CheckExecutor и планировщик](../active_doh.go), [проекцию результата в Health](../main.go), [структуру ProbeResult и Selector policy](../internal/activedoh/selector.go).
 
 
 ### 15.5. Глобальный SmartDNS endpoint IP: фактический путь и расхождения
