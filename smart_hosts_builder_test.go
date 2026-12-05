@@ -718,6 +718,12 @@ func TestSmartHostsDoHSelectedIPv4RequiresVerifiedSelectedEndpoint(t *testing.T)
 	if got := smartHostsDoHSelectedIPv4(upstream); got != "" {
 		t.Fatalf("unhealthy selected DoH endpoint must be rejected, got %q", got)
 	}
+	upstream.bootstrap.mu.Lock()
+	upstream.bootstrap.lastProbe = nil
+	upstream.bootstrap.mu.Unlock()
+	if got := smartHostsDoHSelectedIPv4(upstream); got != "" {
+		t.Fatalf("selected DoH endpoint without probe history must be rejected, got %q", got)
+	}
 }
 
 func TestSmartHostsBuilderPreparesLegacyCacheBeforeManagerStartup(t *testing.T) {
