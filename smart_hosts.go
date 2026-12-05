@@ -938,6 +938,12 @@ func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed sm
 }
 
 func (m *smartHostsManager) resolveA(rawHost string) ([]string, smartHostsLease, bool) {
+	return m.resolveAWithWait(rawHost, true)
+}
+
+// resolveAWithWait starts all due base checks but may skip the 750 ms client
+// wait when a currently matching per-domain SmartDNS fallback is already cached.
+func (m *smartHostsManager) resolveAWithWait(rawHost string, waitForBase bool) ([]string, smartHostsLease, bool) {
 	if m == nil {
 		return nil, smartHostsLease{}, false
 	}
@@ -1016,6 +1022,10 @@ func (m *smartHostsManager) resolveA(rawHost string) ([]string, smartHostsLease,
 		return nil, lease, false
 	}
 
+	if !waitForBase {
+		m.mu.Unlock()
+		return nil, lease, false
+	}
 	waitCtx := m.ctx
 	m.mu.Unlock()
 
