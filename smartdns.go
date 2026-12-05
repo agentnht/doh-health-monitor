@@ -271,11 +271,10 @@ func bestSmartDNSAddress(scores map[string]*smartDNSAddressScore, wantIPv4 bool)
 	return candidates[0].ip
 }
 
-// smartDNSBootstrapIPForFamily returns the IP of the DoH endpoint itself.
-// Prefer the selected bootstrap IP when its pinned HTTPS probe passed; otherwise
-// choose the fastest successful endpoint probe in the requested family. Raw
-// resolved addresses are used only before any endpoint probe results exist.
-func smartDNSBootstrapIPForFamily(selectedIP string, probes []DoHIPProbeStatus, resolvedIPs []string, wantIPv4 bool) string {
+// smartDNSBootstrapIPForFamily returns only an IP with a successful
+// endpoint-specific HTTPS/DoH probe. Bootstrap DNS results are candidates, not
+// evidence of endpoint reachability, and are never published on their own.
+func smartDNSBootstrapIPForFamily(selectedIP string, probes []DoHIPProbeStatus, _ []string, wantIPv4 bool) string {
 	parse := func(raw string) string {
 		ip := net.ParseIP(strings.TrimSpace(raw))
 		if !isPublicDoHIP(ip) || (ip.To4() != nil) != wantIPv4 {
@@ -284,9 +283,6 @@ func smartDNSBootstrapIPForFamily(selectedIP string, probes []DoHIPProbeStatus, 
 		return ip.String()
 	}
 	if selected := parse(selectedIP); selected != "" {
-		if len(probes) == 0 {
-			return selected
-		}
 		for _, probe := range probes {
 			if probe.Result == "ok" && parse(probe.IP) == selected {
 				return selected
@@ -308,17 +304,7 @@ func smartDNSBootstrapIPForFamily(selectedIP string, probes []DoHIPProbeStatus, 
 			bestIP, bestLatency = ip, probe.ResponseMS
 		}
 	}
-	if bestIP != "" {
-		return bestIP
-	}
-	if len(probes) == 0 {
-		for _, raw := range resolvedIPs {
-			if ip := parse(raw); ip != "" {
-				return ip
-			}
-		}
-	}
-	return ""
+	return bestIP
 }
 
 // smartDNSActiveDoHEndpointIPs reads only the selected upstream bootstrap state.
