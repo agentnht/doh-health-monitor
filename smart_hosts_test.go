@@ -1689,7 +1689,7 @@ func TestSmartHostsFallbackCacheWriteFailureAllowsOnlyCurrentMemoryFallback(t *t
 	if _, ok := manager.fallbackFor("qname.example", identity, true); !ok {
 		t.Fatal("disk write failure incorrectly discarded the current in-memory fallback")
 	}
-	if _, err := os.Stat(filepath.Join(blockingPath, smartHostsRuntimeCacheFile)); !os.IsNotExist(err) {
-		t.Fatalf("runtime cache unexpectedly persisted beneath a non-directory path: %v", err)
+	if _, err := os.Stat(filepath.Join(blockingPath, smartHostsRuntimeCacheFile)); err == nil {
+		t.Fatal("runtime cache unexpectedly persisted beneath a non-directory path")
 	}
 }
