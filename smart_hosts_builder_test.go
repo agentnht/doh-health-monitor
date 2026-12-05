@@ -372,19 +372,19 @@ func TestSmartHostsBuilderActiveDoHTriggerRetriesCatalogWithUnwarmedDomains(t *t
 		},
 	}
 	builder := &smartHostsBuilder{
-		dataDir:             t.TempDir(),
-		runtime:             runtime,
-		manager:             manager,
-		trigger:             make(chan struct{}, 1),
-		mode:                smartHostsSourceModeMultiSource,
+		dataDir: t.TempDir(),
+		runtime: runtime,
+		manager: manager,
+		trigger: make(chan struct{}, 1),
+		mode:    smartHostsSourceModeMultiSource,
 		warmedResolversFunc: func(*Snapshot) ([]*UpstreamRuntime, error) {
 			return []*UpstreamRuntime{warmed}, nil
 		},
 	}
 	if err := builder.saveState(smartHostsBuilderState{
-		SourceCommits: map[string]string{},
+		SourceCommits:        map[string]string{},
 		LastBuildFingerprint: emptyFingerprint,
-		LastBuildAt: time.Now().UTC(),
+		LastBuildAt:          time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
 	}
