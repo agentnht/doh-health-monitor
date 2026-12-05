@@ -1218,14 +1218,9 @@ func (m *smartHostsManager) recordProbeFailure(host, ip string, lease smartHosts
 		} else {
 			next[host] = retained
 		}
-		serialized := serializeSmartHostsCache(next)
-		if len(serialized) <= smartHostsMaxCacheBytes {
-			if err := writeAtomicFile(filepath.Join(m.dataDir, smartHostsCacheFile), serialized, 0600); err != nil {
-				m.lastError = "could not persist verified cache after failed probe"
-				logLine("WARN", "SMART_HOSTS failed-address cache update could not be persisted")
-			}
-		} else {
-			m.lastError = "verified cache exceeds configured size limit"
+		if err := m.persistRuntimeCacheLocked(next, m.probeStates, m.fallbacks); err != nil {
+			m.lastError = "could not persist verified cache after failed probe"
+			logLine("WARN", "SMART_HOSTS typed failed-address cache update could not be persisted")
 		}
 		m.cache = next
 	}
