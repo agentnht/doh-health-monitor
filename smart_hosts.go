@@ -395,7 +395,9 @@ func (m *smartHostsManager) stop() {
 	for _, operation := range operations {
 		operation.cancel()
 	}
-	m.fetchClient.CloseIdleConnections()
+	if m.fetchClient != nil {
+		m.fetchClient.CloseIdleConnections()
+	}
 	logLine("INFO", "SMART_HOSTS disabled; active source fetches and candidate probes cancelled")
 }
 
