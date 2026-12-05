@@ -856,13 +856,22 @@ func normalizeDomain(s string) string {
 }
 func buildSnapshot(c Config, dohURLs map[string]string) (*Snapshot, error) {
 	s := &Snapshot{cfg: c, upstreams: map[string]*UpstreamRuntime{}, groups: map[string]Group{}, localHosts: map[string]LocalHost{}, loadedAt: time.Now().UTC()}
+	// ActiveDoH generation covers both endpoint configuration and every input
+	// that changes the probe plan. A changed Check/QType or address-family plan
+	// invalidates completed cycles so Builder cannot consume stale health results.
 	s.activeDoHGeneration = configGeneration(struct {
-		Upstreams  []Upstream
-		DoHURLs    map[string]string
-		Bootstrap  []string
-		Cache      CacheConfig
-		LocalHosts map[string]LocalHost
-	}{c.Upstreams, dohURLs, c.BootstrapResolvers, c.Cache, c.LocalHosts})
+		Upstreams       []Upstream
+		DoHURLs         map[string]string
+		Bootstrap       []string
+		Cache           CacheConfig
+		LocalHosts      map[string]LocalHost
+		Groups          []Group
+		SmartDNSEnabled bool
+		IPv6Enabled     bool
+	}{
+		c.Upstreams, dohURLs, c.BootstrapResolvers, c.Cache, c.LocalHosts,
+		c.Groups, c.SmartDNSEnabled, c.IPv6Enabled,
+	})
 	for host, entry := range c.LocalHosts {
 		s.localHosts[normalizeDomain(host)] = entry
 	}
