@@ -497,7 +497,7 @@ CI должен проверять эти свойства на контроли
 2. `smartHostsManager.resolveAWithWait` пытается получить свежий `base_verified` адрес из Source. Готовая базовая пара возвращается сразу; новые проверки запускаются по per-IP freshness/backoff/singleflight, а первоначальное ожидание ограничено 750 ms.
 3. При отсутствии base результата handler проверяет per-domain `smartdns_fallback` и полную идентичность текущего SmartDNS endpoint-а.
 4. Валидный fallback cache hit не ждёт ещё 750 ms: due-проверки базовых кандидатов запускаются/продолжаются в фоне, а перед отправкой ответа Runtime ещё раз проверяет базовый cache.
-5. Если fallback cache miss, Runtime дожидается результата базовой проверки не более 750 ms. Если base не появился, записывает fallback для конкретного QNAME и повторно сверяет текущую идентичность SmartDNS.
+5. Если fallback cache miss и домен присутствует в Source, Runtime дожидается результата базовой проверки не более 750 ms. Если домена в Source нет, ожидать нечего: текущий SmartDNS fallback разрешается сразу. После отсутствия base результата Runtime записывает fallback для конкретного QNAME и повторно сверяет текущую идентичность SmartDNS.
 6. В `withActiveResponse` под read lease ещё раз проверяется готовый base_verified. Он всегда побеждает fallback, в том числе если базовая проверка завершилась на границе таймаута.
 7. Если нет допустимого base_verified и нет текущего SmartDNS IPv4/валидной идентичности fallback, ответ — SERVFAIL. Обычный QNAME-specific ActiveDoH forwarding не вызывается.
 
