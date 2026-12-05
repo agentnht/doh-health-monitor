@@ -52,7 +52,7 @@ func TestParseSmartHostsImportedDomainsFromHostsAndDomainLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"apex.example", "example.com", "wild.example", "www.example.com"}
+	want := []string{"apex.example", "example.com", "ipv6-only.example", "private.example", "tracking.example", "wild.example", "www.example.com"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("domains=%v want %v", got, want)
 	}
