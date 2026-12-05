@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"lucx-doh-health-monitor/internal/activedoh"
 )
 
 func smartHostsCacheSnapshot(manager *smartHostsManager, host string) []string {
@@ -1132,6 +1134,55 @@ func TestSmartHostsManualLocalAOverrideHasPriorityOverDynamicCache(t *testing.T)
 	}
 	if !reflect.DeepEqual(addresses, []string{"192.0.2.55"}) {
 		t.Fatalf("manual local-hosts A answer=%v, want manual override [192.0.2.55]", addresses)
+	}
+}
+
+func TestSmartHostsClientAMissFailsClosedInsteadOfForwardingQNAME(t *testing.T) {
+	runtime, snapshot := sdFixture("primary")
+	snapshot.cfg.SmartDNSEnabled = false
+	snapshot.cfg.SmartHostsEnabled = true
+	runtime.snapshot.Store(snapshot)
+	runtime.dnsSem = make(chan struct{}, 1)
+	runtime.smartHosts = newSmartHostsManager(t.TempDir())
+
+	var forwardCalls atomic.Int32
+	runtime.activeDoHForwarder = func(_ context.Context, _ activedoh.Candidate, query []byte, _ time.Duration, _ *activeDoHForwardMetrics) ([]byte, error) {
+		forwardCalls.Add(1)
+		return smartHostsDNSResponse(query, []string{"142.250.1.1"}), nil
+	}
+
+	var probeMu sync.Mutex
+	runtime.runActiveDoHSelectionWithProbe(context.Background(), sdProbe(
+		map[string]sdPlan{"primary": sdGreen("142.250.1.1")}, &probeMu,
+	))
+	if _, ok := runtime.activeDoHSelector.Current(time.Now()); !ok {
+		t.Fatal("fixture did not establish a healthy ActiveDoH selection")
+	}
+
+	// Prove the forwarding seam would return a normal QNAME-specific answer.
+	control := runtime.activeDoHDNSResponse(makeDNSQuery("control.example", 1), snapshot)
+	if dnsRCode(control) != 0 || dnsAnswerCount(control) == 0 || forwardCalls.Load() != 1 {
+		t.Fatalf("ActiveDoH forwarding fixture failed: rcode=%d answers=%d calls=%d",
+			dnsRCode(control), dnsAnswerCount(control), forwardCalls.Load())
+	}
+	forwardCalls.Store(0)
+
+	response := runtime.handleDNS(makeDNSQuery("not-in-smart-hosts.example", 1))
+	if dnsRCode(response) != 2 {
+		t.Fatalf("Smart Hosts miss must return SERVFAIL, rcode=%d", dnsRCode(response))
+	}
+	if calls := forwardCalls.Load(); calls != 0 {
+		t.Fatalf("Smart Hosts miss fell through to QNAME-specific ActiveDoH forwarding: calls=%d", calls)
+	}
+
+	// An unavailable manager is the same safe-failure condition.
+	runtime.smartHosts = nil
+	response = runtime.handleDNS(makeDNSQuery("manager-unavailable.example", 1))
+	if dnsRCode(response) != 2 {
+		t.Fatalf("missing Smart Hosts manager must return SERVFAIL, rcode=%d", dnsRCode(response))
+	}
+	if calls := forwardCalls.Load(); calls != 0 {
+		t.Fatalf("missing Smart Hosts manager fell through to ActiveDoH: calls=%d", calls)
 	}
 }
 
