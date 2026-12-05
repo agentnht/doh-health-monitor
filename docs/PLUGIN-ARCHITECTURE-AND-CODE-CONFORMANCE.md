@@ -215,7 +215,7 @@ ActiveDoH продолжает выбирать глобальный DoH Upstrea
 - Smart Hosts не меняет глобальный ActiveDoH selection и не меняет глобальный SmartDNS IP.
 - local-hosts IPv4 override имеет приоритет над Smart Hosts.
 
-Подробности: [источники и алгоритм Builder](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md#2-целевая-архитектура), [DoH-проверка и фиксация RemoteAddr](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md#6-проверка-через-прогретый-doh-и-выбор-ip-сервера), [Runtime-порядок ответа](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#5-целевой-алгоритм-обработки-клиентского-a-запроса), [текущее расхождение](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#14-текущее-расхождение-которое-исправляет-этот-план).
+Подробности: [источники и алгоритм Builder](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md#2-целевая-архитектура), [DoH-проверка и фиксация RemoteAddr](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md#6-проверка-через-прогретый-doh-и-выбор-ip-сервера), [Runtime-порядок ответа](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#5-целевой-алгоритм-обработки-клиентского-a-запроса), [as-built статус и оставшийся typed fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#14-as-built-status-и-текущее-расхождение-после-fail-closed-remediation).
 
 ##### 2.7.4. Smart Hosts + SmartDNS — оба переключателя ON
 
@@ -469,6 +469,7 @@ smartdns_fallback
 
 - Источники конфигурации и связь ID/URL: config_sources_test.go, webui_admin_test.go.
 - Snapshot, UpstreamRuntime и bootstrap: main_test.go и тесты bootstrap/DoH.
+- ActiveDoH config/check generation: `active_doh_generation_test.go` — смена domain, `Check.QTypes` и probe-plan flags должна менять generation и делать старый snapshot неактуальным.
 - ActiveDoH selection и устойчивость выбора: active_doh_test.go, active_doh_dns_test.go, active_doh_resilience_audit_test.go, тесты в internal/activedoh.
 - SmartDNS: `smartdns_*_test.go` и `active_doh_dns_test.go` — глобальный QNAME-независимый A/AAAA-ответ, выбор endpoint IP, required checks, Last Known Good, SERVFAIL/NODATA и реакция на смену ActiveDoH selection generation. `smartdns_endpoint_test.go` проверяет явный `Result = error`, пустой `LastProbe` и интеграционный случай, когда непроверенный IP остаётся в Candidate IPv4, но не публикуется; Builder admission отдельно тестирует пустой `LastProbe`.
 - Builder и происхождение IP: smart_hosts_builder_test.go.
