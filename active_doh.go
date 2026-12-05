@@ -43,8 +43,8 @@ type checkExecutor struct {
 	runtime *Runtime
 }
 
-// activeDoHProbePlan bounds the work one domain probe may do. Check supplies the
-// requested DNS QTypes; SmartDNS IPv4-only policy may additionally suppress AAAA.
+// activeDoHProbePlan bounds the work one domain probe may do. Explicit Check.QTypes
+// remain authoritative; IPv4-only SmartDNS narrows only the implicit A+AAAA default.
 type activeDoHProbePlan struct {
 	stopAtFirstSuccess bool
 	skipIPv6           bool
