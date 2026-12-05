@@ -530,7 +530,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	rt.syncSmartHostsLifecycle(cfg.SmartHostsEnabled)
 	var wg sync.WaitGroup
-	wg.Add(6)
+	wg.Add(5)
 	go func() { defer wg.Done(); rt.serveUDP(ctx, udpConn) }()
 	go func() { defer wg.Done(); rt.serveTCP(ctx, tcpLn) }()
 	go func() {
@@ -541,7 +541,6 @@ func main() {
 		}
 	}()
 	go func() { defer wg.Done(); rt.monitorLoop(ctx) }()
-	go func() { defer wg.Done(); rt.activeDoHLoop(ctx) }()
 	go func() { defer wg.Done(); rt.reloadLoop(ctx) }()
 	sigc := make(chan os.Signal, 2)
 	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
@@ -1988,125 +1987,176 @@ func packetID(p []byte) uint16 {
 	return binary.BigEndian.Uint16(p[:2])
 }
 func (r *Runtime) monitorLoop(ctx context.Context) {
+	failures := 0
 	for {
-		r.runChecks(ctx)
-		s := r.currentSnapshot()
-		t := time.NewTimer(time.Duration(s.cfg.Health.IntervalSeconds) * time.Second)
+		if ctx.Err() != nil {
+			return
+		}
+		healthy := r.runChecks(ctx)
+		snapshot := r.currentSnapshot()
+		delay := activeDoHProbeInterval
+		if snapshot != nil {
+			delay = time.Duration(snapshot.cfg.Health.IntervalSeconds) * time.Second
+		}
+		if healthy {
+			if failures > 0 {
+				logLine("INFO", "CHECK_EXECUTOR selection recovered; shared health/selection cadence restored interval=%s", delay)
+			}
+			failures = 0
+		} else {
+			failures++
+			delay = activeDoHRetryDelay(failures)
+			logLine("WARN", "CHECK_EXECUTOR no active selection; shared cycle retry scheduled failures=%d delay=%s", failures, delay)
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
-			t.Stop()
+			timer.Stop()
 			return
 		case <-r.healthCheckTrigger:
-			if !t.Stop() {
+			if !timer.Stop() {
 				select {
-				case <-t.C:
+				case <-timer.C:
 				default:
 				}
 			}
-		case <-t.C:
+		case <-timer.C:
 		}
 	}
 }
-func (r *Runtime) runChecks(ctx context.Context) {
-	s := r.currentSnapshot()
-	sem := make(chan struct{}, 12)
-	var wg sync.WaitGroup
-	for gid, g := range s.groups {
-		for _, uid := range g.Upstreams {
-			u := s.upstreams[uid]
-			if u == nil {
-				continue
-			}
-			wg.Add(1)
-			go func(gid string, g Group, uid string, u *UpstreamRuntime) {
-				defer wg.Done()
-				select {
-				case sem <- struct{}{}:
-					defer func() { <-sem }()
-				case <-ctx.Done():
-					return
-				}
-				start := time.Now()
-				ok := true
-				lastErr := ""
-				httpStatus := 0
-				probeResults := make([]ProbeStatus, 0, len(g.Checks))
-				for _, ch := range g.Checks {
-					pr := ProbeStatus{Domain: ch.Domain, Required: ch.Required}
-					qtypes := ch.QTypes
-					if len(qtypes) == 0 {
-						qtypes = []uint16{1, 28}
-					}
-					dnsOK := false
-					var dnsErr error
-					for _, qt := range qtypes {
-						cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.Health.TimeoutSeconds)*time.Second)
-						resp, _, err := r.queryVia(cctx, u, makeDNSQuery(ch.Domain, qt))
-						cancel()
-						if err == nil && dnsRCode(resp) == 0 && dnsAnswerCount(resp) > 0 {
-							dnsOK = true
-							break
-						}
-						if err != nil {
-							dnsErr = err
-						} else {
-							dnsErr = fmt.Errorf("DNS qtype=%d rcode=%d answers=%d", qt, dnsRCode(resp), dnsAnswerCount(resp))
-						}
-					}
-					pr.DNSOK = dnsOK
-					if !dnsOK {
-						pr.Error = "DNS: " + fmt.Sprint(dnsErr)
-						if ch.Required {
-							ok = false
-							lastErr = ch.Domain + ": " + pr.Error
-						}
-						probeResults = append(probeResults, pr)
-						continue
-					}
-					if ch.HTTPURL != "" {
-						pr.HTTPChecked = true
-						probeCtx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.Health.TimeoutSeconds)*time.Second)
-						hs, he := r.httpProbe(probeCtx, u, ch)
-						cancel()
-						httpStatus = hs
-						pr.HTTPStatus = hs
-						pr.HTTPOK = he == nil
-						if he != nil {
-							pr.Error = "HTTP: " + he.Error()
-							if ch.Required {
-								ok = false
-								lastErr = ch.Domain + ": " + pr.Error
-							}
-						}
-					}
-					probeResults = append(probeResults, pr)
-				}
-				gemState := "disabled"
-				if s.cfg.GeminiAPI.Enabled && s.cfg.GeminiAPI.GroupID == gid {
-					if r.geminiDue(uid, s.cfg.GeminiAPI.IntervalSeconds) {
-						apiCtx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.DoHTimeoutSeconds+5)*time.Second)
-						_, ge := r.geminiProbe(apiCtx, u, s.cfg.GeminiAPI)
-						cancel()
-						if ge != nil {
-							gemState = "failed"
-							logLine("WARN", "Gemini API probe failed group=%s upstream=%s error=%s", gid, uid, ge.Error())
-							if s.cfg.GeminiAPI.RequiredForGroup && !geminiAuthOrQuotaError(ge) {
-								ok = false
-								lastErr = "Gemini API: " + ge.Error()
-							}
-						} else {
-							gemState = "ok"
-						}
-					} else {
-						gemState = "not_due"
-					}
-				}
-				r.updateHealth(gid, uid, ok, time.Since(start), lastErr, httpStatus, gemState, probeResults, s.cfg.Health)
-			}(gid, g, uid, u)
+
+// runChecks is now the sole network CheckExecutor cycle. It returns the ActiveDoH
+// selection health for cadence control; the same ProbeResult values update Health
+// Monitor and ActiveDoHSelector, so a candidate/domain is never probed twice.
+func (r *Runtime) runChecks(ctx context.Context) bool {
+	return r.runActiveDoHSelectionWithProbe(ctx, nil)
+}
+
+// publishHealthFromCheckResults applies the Health Monitor's own thresholds to
+// the observations already produced by the shared CheckExecutor. Selector
+// hysteresis and scoring are applied separately to the same observations.
+func (r *Runtime) publishHealthFromCheckResults(snapshot *Snapshot, candidates []activedoh.Candidate, results []activedoh.ProbeResult) {
+	if r == nil || snapshot == nil || !r.activeDoHConfigMatches(snapshot) {
+		return
+	}
+	candidateIDs := make(map[string]struct{}, len(candidates))
+	for _, candidate := range candidates {
+		candidateIDs[candidate.ServerID] = struct{}{}
+	}
+	byKey := make(map[string]activedoh.ProbeResult, len(results))
+	for _, result := range results {
+		byKey[result.ServerID+"\x00"+normalizeDomain(result.Domain)] = result
+	}
+
+	type healthJob struct {
+		groupID string
+		group   Group
+		server  string
+	}
+	var jobs []healthJob
+	for groupID, group := range snapshot.groups {
+		for _, serverID := range group.Upstreams {
+			jobs = append(jobs, healthJob{groupID: groupID, group: group, server: serverID})
 		}
 	}
+
+	sem := make(chan struct{}, 12)
+	var wg sync.WaitGroup
+	for _, item := range jobs {
+		job := item
+		upstream := snapshot.upstreams[job.server]
+		if upstream == nil {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctxDoneOrBackground(ctx):
+				return
+			}
+
+			started := time.Now()
+			ok := true
+			lastErr := ""
+			httpStatus := 0
+			probeStatuses := make([]ProbeStatus, 0, len(job.group.Checks))
+			for _, check := range job.group.Checks {
+				domain := normalizeDomain(check.Domain)
+				if domain == "" {
+					continue
+				}
+				probe := ProbeStatus{Domain: domain, Required: check.Required}
+				result, found := byKey[job.server+"\x00"+domain]
+				if !found {
+					probe.Error = "CheckExecutor did not produce an observation"
+					if _, eligible := candidateIDs[job.server]; !eligible {
+						probe.Error = "DoH endpoint was not eligible for the shared check cycle"
+					}
+				} else {
+					probe.DNSOK = result.DNSOK
+					probe.HTTPChecked = result.HTTPChecked
+					probe.HTTPOK = result.HTTPOK
+					probe.HTTPStatus = result.HTTPStatus
+					probe.Error = result.Error
+					started = started.Add(-result.Duration)
+					if result.HTTPStatus > 0 {
+						httpStatus = result.HTTPStatus
+					}
+				}
+				if check.Required && (!probe.DNSOK || !probe.HTTPChecked || !probe.HTTPOK) {
+					ok = false
+					lastErr = domain + ": " + probe.Error
+					if probe.Error == "" {
+						lastErr = domain + ": required DNS/HTTPS check failed"
+					}
+				}
+				probeStatuses = append(probeStatuses, probe)
+			}
+			if !r.activeDoHConfigMatches(snapshot) {
+				return
+			}
+			gemState := "disabled"
+			if snapshot.cfg.GeminiAPI.Enabled && snapshot.cfg.GeminiAPI.GroupID == job.groupID {
+				if r.geminiDue(job.server, snapshot.cfg.GeminiAPI.IntervalSeconds) {
+					apiCtx, cancel := context.WithTimeout(ctx, time.Duration(snapshot.cfg.DoHTimeoutSeconds+5)*time.Second)
+					_, geminiErr := r.geminiProbe(apiCtx, upstream, snapshot.cfg.GeminiAPI)
+					cancel()
+					if geminiErr != nil {
+						gemState = "failed"
+						logLine("WARN", "Gemini API probe failed group=%s upstream=%s error=%s", job.groupID, job.server, geminiErr.Error())
+						if snapshot.cfg.GeminiAPI.RequiredForGroup && !geminiAuthOrQuotaError(geminiErr) {
+							ok = false
+							lastErr = "Gemini API: " + geminiErr.Error()
+						}
+					} else {
+						gemState = "ok"
+					}
+				} else {
+					gemState = "not_due"
+				}
+			}
+			if !r.activeDoHConfigMatches(snapshot) {
+				return
+			}
+			duration := time.Since(started)
+			r.updateHealth(job.groupID, job.server, ok, duration, lastErr, httpStatus, gemState, probeStatuses, snapshot.cfg.Health)
+		}()
+	}
 	wg.Wait()
-	r.publishHealthState()
+	if r.activeDoHConfigMatches(snapshot) {
+		r.publishHealthState()
+	}
+}
+
+// ctxDoneOrBackground returns ctx.Done(), or a never-closed channel for a nil context.
+func ctxDoneOrBackground(ctx context.Context) <-chan struct{} {
+	if ctx == nil {
+		return make(chan struct{})
+	}
+	return ctx.Done()
 }
 
 func (r *Runtime) queryVia(ctx context.Context, u *UpstreamRuntime, q []byte) ([]byte, string, error) {
@@ -2677,10 +2727,6 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 		// Run health checks immediately against the newly applied source files.
 		select {
 		case r.healthCheckTrigger <- struct{}{}:
-		default:
-		}
-		select {
-		case r.activeDoHTrigger <- struct{}{}:
 		default:
 		}
 		logLine("INFO", "CONFIG reloaded upstreams=%d groups=%d checks=%d local_hosts=%d sources_sha256=%s", len(cfg.Upstreams), len(cfg.Groups), len(sources.Checks), len(sources.LocalHosts), sources.Checksums.Combined)
