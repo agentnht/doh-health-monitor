@@ -87,6 +87,7 @@ type smartHostsManager struct {
 	cancel           context.CancelFunc
 	source           smartHostsSource
 	cache            map[string][]string
+	fallbacks        map[string]smartHostsFallbackEntry
 	probeStates      map[smartHostsProbeKey]smartHostsProbeState
 	operations       map[string]*smartHostsOperation
 	negative         map[string]time.Time
@@ -198,6 +199,7 @@ func newSmartHostsManager(dataDir string, sourceURLs ...string) *smartHostsManag
 		externalRefresh: false,
 		source:          smartHostsSource{domains: map[string][]string{}},
 		cache:           map[string][]string{},
+		fallbacks:       map[string]smartHostsFallbackEntry{},
 		probeStates:     map[smartHostsProbeKey]smartHostsProbeState{},
 		operations:      map[string]*smartHostsOperation{},
 		negative:        map[string]time.Time{},
@@ -287,24 +289,41 @@ func (m *smartHostsManager) start() {
 	}
 
 	cache := map[string][]string{}
-	cachePath := filepath.Join(m.dataDir, smartHostsCacheFile)
-	if data, err := readRegularPluginFileNoFollow(cachePath, smartHostsMaxCacheBytes); err == nil {
-		if parsed, parseErr := parseSmartHostsCache(data, source); parseErr == nil {
-			cache = parsed
+	fallbacks := map[string]smartHostsFallbackEntry{}
+	runtimeCachePath := filepath.Join(m.dataDir, smartHostsRuntimeCacheFile)
+	typedCachePresent := false
+	if data, err := readRegularPluginFileNoFollow(runtimeCachePath, smartHostsMaxCacheBytes); err == nil {
+		typedCachePresent = true
+		if parsedBase, parsedFallbacks, parseErr := parseSmartHostsRuntimeCache(data, source); parseErr == nil {
+			cache, fallbacks = parsedBase, parsedFallbacks
 		} else {
-			logLine("WARN", "SMART_HOSTS saved cache rejected: validation failed")
+			logLine("WARN", "SMART_HOSTS typed runtime cache rejected: validation failed")
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		logLine("WARN", "SMART_HOSTS saved cache unavailable: read failed")
+	} else if errors.Is(err, os.ErrNotExist) {
+		// One-time migration: the legacy text format can represent base
+		// candidates only. It never contains evidence for smartdns_fallback.
+		cachePath := filepath.Join(m.dataDir, smartHostsCacheFile)
+		if data, readErr := readRegularPluginFileNoFollow(cachePath, smartHostsMaxCacheBytes); readErr == nil {
+			if parsed, parseErr := parseSmartHostsCache(data, source); parseErr == nil {
+				cache = parsed
+			} else {
+				logLine("WARN", "SMART_HOSTS legacy cache rejected: validation failed")
+			}
+		} else if !errors.Is(readErr, os.ErrNotExist) {
+			logLine("WARN", "SMART_HOSTS legacy cache unavailable: read failed")
+		}
+	} else {
+		typedCachePresent = true
+		logLine("WARN", "SMART_HOSTS typed runtime cache unavailable: read failed; cache rejected")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	m.generation++
 	m.sourceGeneration++
 	m.ctx, m.cancel = ctx, cancel
-	m.source, m.cache = source, cache
-	// Persisted cache entries have no trustworthy per-IP check timestamp.
-	// They are revalidated on the first client request after process start.
+	m.source, m.cache, m.fallbacks = source, cache, fallbacks
+	// Persisted base entries have no trustworthy in-memory probe state after
+	// restart. They are revalidated before they can become a client answer.
 	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
 	m.operations = map[string]*smartHostsOperation{}
 	m.negative = map[string]time.Time{}
@@ -312,6 +331,11 @@ func (m *smartHostsManager) start() {
 	m.enabled = true
 	generation := m.generation
 	refreshExternal := m.externalRefresh
+	if !typedCachePresent {
+		if err := writeSmartHostsRuntimeCacheFile(m.dataDir, source, cache, m.probeStates, fallbacks); err != nil {
+			logLine("WARN", "SMART_HOSTS legacy runtime cache migration could not be persisted")
+		}
+	}
 	m.mu.Unlock()
 
 	logLine("INFO", "SMART_HOSTS enabled source_domains=%d source_ipv4=%d cached_domains=%d cached_ipv4=%d sha256=%s",
