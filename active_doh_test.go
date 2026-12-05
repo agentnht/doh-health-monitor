@@ -380,6 +380,9 @@ func TestActiveDoHDuplicateChecksMergeRequiredAndQTypes(t *testing.T) {
 
 func TestSharedCheckExecutorFeedsHealthAndSelectorFromTheSameResults(t *testing.T) {
 	runtime, snapshot := activeDoHTestFixture()
+	group := snapshot.groups["default"]
+	group.Upstreams = []string{"primary"}
+	snapshot.groups["default"] = group
 	snapshot.cfg.Health = HealthConfig{IntervalSeconds: 30, TimeoutSeconds: 5, FailureThreshold: 1, SuccessThreshold: 1}
 
 	var calls atomic.Int32
