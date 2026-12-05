@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
+	"net"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -288,5 +290,123 @@ func TestActiveDoHCandidatesRejectMalformedAndNonPublicAddresses(t *testing.T) {
 	}}
 	if got := (&Runtime{}).activeDoHCandidates(context.Background(), snapshot); len(got) != 0 {
 		t.Fatalf("private or malformed bootstrap addresses must not become candidates: %+v", got)
+	}
+}
+
+
+func TestActiveDoHCheckQTypesAreHonoredByTheDNSExecutor(t *testing.T) {
+	tests := []struct {
+		name  string
+		qtype []uint16
+		want  []uint16
+	}{
+		{name: "A only", qtype: []uint16{1}, want: []uint16{1}},
+		{name: "AAAA only", qtype: []uint16{28}, want: []uint16{28}},
+		{name: "multiple and deduplicated", qtype: []uint16{28, 1, 28}, want: []uint16{28, 1}},
+		{name: "empty defaults to A and AAAA", qtype: nil, want: []uint16{1, 28}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			oldQuery := queryActiveDoHDNSFunc
+			defer func() { queryActiveDoHDNSFunc = oldQuery }()
+			var got []uint16
+			queryActiveDoHDNSFunc = func(_ context.Context, _ *UpstreamRuntime, query []byte) ([]byte, string, error) {
+				_, qtype, _, err := parseQuestion(query)
+				if err != nil {
+					return nil, "", err
+				}
+				got = append(got, qtype)
+				return activeDoHTestDNSAnswer(query, qtype), "primary", nil
+			}
+
+			job := activeDoHProbeJob{
+				serverID: "primary",
+				upstream: &UpstreamRuntime{cfg: Upstream{ID: "primary"}},
+				domain:   "example.test",
+				check:    Check{Domain: "example.test", QTypes: test.qtype},
+				plan:     activeDoHProbePlanFor(Config{SmartDNSEnabled: true, IPv6Enabled: false}),
+			}
+			addresses, dnsOK, err := (&Runtime{}).lookupActiveDoHWebsiteIPs(context.Background(), job)
+			if err != nil || !dnsOK || len(addresses) == 0 {
+				t.Fatalf("lookup addresses=%v dnsOK=%t err=%v", addresses, dnsOK, err)
+			}
+			if len(got) != len(test.want) {
+				t.Fatalf("queried QTypes=%v, want %v", got, test.want)
+			}
+			for i := range test.want {
+				if got[i] != test.want[i] {
+					t.Fatalf("queried QTypes=%v, want %v", got, test.want)
+				}
+			}
+		})
+	}
+}
+
+func activeDoHTestDNSAnswer(query []byte, qtype uint16) []byte {
+	_, _, questionEnd, err := parseQuestion(query)
+	if err != nil {
+		return nil
+	}
+	response := append([]byte(nil), query...)
+	binary.BigEndian.PutUint16(response[2:4], 0x8180)
+	binary.BigEndian.PutUint16(response[6:8], 1)
+	var address []byte
+	switch qtype {
+	case 1:
+		address = net.ParseIP("8.8.8.8").To4()
+	case 28:
+		address = net.ParseIP("2001:4860:4860::8888").To16()
+	default:
+		return nil
+	}
+	record := []byte{0xc0, 0x0c, byte(qtype >> 8), byte(qtype), 0, 1, 0, 0, 0, 60, 0, 0}
+	binary.BigEndian.PutUint16(record[10:12], uint16(len(address)))
+	response = append(response[:questionEnd], record...)
+	response = append(response, address...)
+	return response
+}
+
+func TestActiveDoHDuplicateChecksMergeRequiredAndQTypes(t *testing.T) {
+	snapshot := &Snapshot{groups: map[string]Group{
+		"first": {Checks: []Check{{Domain: "Example.Test.", QTypes: []uint16{1}}}},
+		"second": {Checks: []Check{{Domain: "example.test", QTypes: []uint16{28}, Required: true}}},
+	}}
+	checks := activeDoHChecks(snapshot)
+	got, exists := checks["example.test"]
+	if !exists || !got.Required || len(got.QTypes) != 2 || got.QTypes[0] != 1 || got.QTypes[1] != 28 {
+		t.Fatalf("duplicate check did not preserve required/qtype union: %+v", got)
+	}
+}
+
+func TestSharedCheckExecutorFeedsHealthAndSelectorFromTheSameResults(t *testing.T) {
+	runtime, snapshot := activeDoHTestFixture()
+	snapshot.cfg.Health = HealthConfig{IntervalSeconds: 30, TimeoutSeconds: 5, FailureThreshold: 1, SuccessThreshold: 1}
+
+	var calls atomic.Int32
+	probe := func(_ context.Context, job activeDoHProbeJob, now time.Time) activedoh.ProbeResult {
+		calls.Add(1)
+		return activedoh.ProbeResult{
+			ServerID: job.serverID, Domain: job.domain, Required: job.check.Required,
+			Success: true, DNSOK: true, HTTPChecked: true, HTTPOK: true, HTTPStatus: 200,
+			CheckedAt: now, Duration: 12 * time.Millisecond,
+		}
+	}
+	if !runtime.runActiveDoHSelectionWithProbe(context.Background(), probe) {
+		t.Fatal("shared successful CheckExecutor cycle should select the healthy candidate")
+	}
+	if want := int32(len(activeDoHTestDomains)); calls.Load() != want {
+		t.Fatalf("network observations=%d, want %d (one per candidate/check)", calls.Load(), want)
+	}
+	entry := runtime.health["default"]["primary"]
+	if entry.State != "up" || len(entry.Checks) != len(activeDoHTestDomains) {
+		t.Fatalf("same observations were not published to Health Monitor: %+v", entry)
+	}
+	for _, check := range entry.Checks {
+		if !check.DNSOK || !check.HTTPChecked || !check.HTTPOK || check.HTTPStatus != 200 {
+			t.Fatalf("Health Monitor lost shared DNS/HTTPS observations: %+v", check)
+		}
+	}
+	if selected, ok := runtime.activeDoHSelector.Current(time.Now()); !ok || selected.Candidate.ServerID != "primary" {
+		t.Fatalf("ActiveDoH did not consume the shared observations: %+v (present=%t)", selected, ok)
 	}
 }
