@@ -36,6 +36,13 @@ type activeDoHProbeJob struct {
 	plan     activeDoHProbePlan
 }
 
+// checkExecutor is the single network executor shared by Health Monitor and
+// ActiveDoH selection. Its observations are projected independently into Health
+// thresholds and Selector scoring/hysteresis; the DNS/HTTPS work itself runs once.
+type checkExecutor struct {
+	runtime *Runtime
+}
+
 // activeDoHProbePlan bounds the work one domain probe may do. Check supplies the
 // requested DNS QTypes; SmartDNS IPv4-only policy may additionally suppress AAAA.
 type activeDoHProbePlan struct {
@@ -198,7 +205,7 @@ func (r *Runtime) runActiveDoHSelection(parent context.Context) bool {
 
 func (r *Runtime) runActiveDoHSelectionWithProbe(parent context.Context, probeActive func(context.Context, activeDoHProbeJob, time.Time) activedoh.ProbeResult) bool {
 	if probeActive == nil {
-		probeActive = r.probeActiveDoHDomain
+		probeActive = (checkExecutor{runtime: r}).Execute
 	}
 	if r.activeDoHSelector == nil {
 		return true
@@ -533,9 +540,18 @@ func (r *Runtime) verifyActiveDoHIP(ctx context.Context, check Check, domain, ip
 	return time.Since(started), err
 }
 
-func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJob, now time.Time) (result activedoh.ProbeResult) {
+func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJob, now time.Time) activedoh.ProbeResult {
+	return (checkExecutor{runtime: r}).Execute(ctx, job, now)
+}
+
+func (executor checkExecutor) Execute(ctx context.Context, job activeDoHProbeJob, now time.Time) (result activedoh.ProbeResult) {
+	r := executor.runtime
 	result = activedoh.ProbeResult{
 		ServerID: job.serverID, Domain: job.domain, Required: job.check.Required, CheckedAt: now,
+	}
+	if r == nil {
+		result.Error = "CheckExecutor runtime is unavailable"
+		return result
 	}
 	started := time.Now()
 	defer func() { result.Duration = time.Since(started) }()
