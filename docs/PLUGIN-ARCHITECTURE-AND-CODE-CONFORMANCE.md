@@ -86,7 +86,7 @@
 
 ### 4.1. Выбор активного DoH endpoint-а и SmartDNS
 
-\`\`\`text
+```text
 doh-servers.txt
   ID + HTTPS URL каждого DoH-кандидата
         |
@@ -113,13 +113,13 @@ smartdns.go
         v
 Клиентский A-запрос в режиме SmartDNS
   Глобальный IPv4 активного SmartDNS endpoint-а
-\`\`\`
+```
 
 Контракт: [SMARTDNS-MODE1-SPEC.md](SMARTDNS-MODE1-SPEC.md).
 
 ### 4.2. Smart Hosts Builder
 
-\`\`\`text
+```text
 Источники доменных имён
         |
         v
@@ -147,13 +147,13 @@ DoH HTTP-соединения                 только для HTTPS probe
                         |
                         v
 smart-hosts-source.txt
-\`\`\`
+```
 
 Контракт: [SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md).
 
 ### 4.3. Smart Hosts Runtime для клиентского A-запроса
 
-\`\`\`text
+```text
 Клиентский A-запрос
         |
         v
@@ -177,7 +177,7 @@ Source candidates + on-demand per-IP проверки
         +-- пригоден --> smartdns_fallback
         |
         +-- отсутствует --> SERVFAIL
-\`\`\`
+```
 
 Валидный fallback cache hit возвращается без повторного ожидания 750 ms, пока due-проверки базовых кандидатов продолжаются в фоне. При появлении base_verified он имеет приоритет над fallback.
 
