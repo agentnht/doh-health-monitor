@@ -453,9 +453,9 @@ func TestExplicitCheckAAAAIsQueriedButNotPublishedByIPv4OnlySmartDNS(t *testing.
 
 func TestSharedCheckCycleIntervalUsesHealthIntervalWithFiveMinuteUpperBound(t *testing.T) {
 	tests := []struct {
-		name string
+		name   string
 		health HealthConfig
-		want time.Duration
+		want   time.Duration
 	}{
 		{name: "fast health interval", health: HealthConfig{IntervalSeconds: 30}, want: 30 * time.Second},
 		{name: "default slow health interval preserves ActiveDoH cadence", health: HealthConfig{IntervalSeconds: 25 * 60}, want: activeDoHProbeInterval},
