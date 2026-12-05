@@ -1029,6 +1029,8 @@ HealthEntry после этого может оставаться агрегир
 Документы, связанные с этим контрактом:
 
 - [Главный индекс архитектуры и соответствия кода](PLUGIN-ARCHITECTURE-AND-CODE-CONFORMANCE.md)
+- [Smart Hosts Multi-Source Builder — формирование Source](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md)
+- [Smart Hosts AUTO-CACHE Runtime — проверка и жизненный цикл базовых пар](SMART-HOSTS-AUTO-CACHE-PLAN.md)
 - [Runtime-семантика Smart Hosts и fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md)
 - [SmartDNS Mode 1](SMARTDNS-MODE1-SPEC.md)
 - [README проекта](../README.md)
