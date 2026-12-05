@@ -2074,11 +2074,11 @@ func (r *Runtime) publishHealthFromCheckResults(snapshot *Snapshot, candidates [
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
-			case <-ctxDoneOrBackground(ctx):
+			case <-ctx.Done():
 				return
 			}
 
-			started := time.Now()
+			var probeDuration time.Duration
 			ok := true
 			lastErr := ""
 			httpStatus := 0
@@ -2101,7 +2101,7 @@ func (r *Runtime) publishHealthFromCheckResults(snapshot *Snapshot, candidates [
 					probe.HTTPOK = result.HTTPOK
 					probe.HTTPStatus = result.HTTPStatus
 					probe.Error = result.Error
-					started = started.Add(-result.Duration)
+					probeDuration += result.Duration
 					if result.HTTPStatus > 0 {
 						httpStatus = result.HTTPStatus
 					}
@@ -2121,9 +2121,11 @@ func (r *Runtime) publishHealthFromCheckResults(snapshot *Snapshot, candidates [
 			gemState := "disabled"
 			if snapshot.cfg.GeminiAPI.Enabled && snapshot.cfg.GeminiAPI.GroupID == job.groupID {
 				if r.geminiDue(job.server, snapshot.cfg.GeminiAPI.IntervalSeconds) {
+					geminiStarted := time.Now()
 					apiCtx, cancel := context.WithTimeout(ctx, time.Duration(snapshot.cfg.DoHTimeoutSeconds+5)*time.Second)
 					_, geminiErr := r.geminiProbe(apiCtx, upstream, snapshot.cfg.GeminiAPI)
 					cancel()
+					probeDuration += time.Since(geminiStarted)
 					if geminiErr != nil {
 						gemState = "failed"
 						logLine("WARN", "Gemini API probe failed group=%s upstream=%s error=%s", job.groupID, job.server, geminiErr.Error())
@@ -2141,22 +2143,13 @@ func (r *Runtime) publishHealthFromCheckResults(snapshot *Snapshot, candidates [
 			if !r.activeDoHConfigMatches(snapshot) {
 				return
 			}
-			duration := time.Since(started)
-			r.updateHealth(job.groupID, job.server, ok, duration, lastErr, httpStatus, gemState, probeStatuses, snapshot.cfg.Health)
+			r.updateHealth(job.groupID, job.server, ok, probeDuration, lastErr, httpStatus, gemState, probeStatuses, snapshot.cfg.Health)
 		}()
 	}
 	wg.Wait()
 	if r.activeDoHConfigMatches(snapshot) {
 		r.publishHealthState()
 	}
-}
-
-// ctxDoneOrBackground returns ctx.Done(), or a never-closed channel for a nil context.
-func ctxDoneOrBackground(ctx context.Context) <-chan struct{} {
-	if ctx == nil {
-		return make(chan struct{})
-	}
-	return ctx.Done()
 }
 
 func (r *Runtime) queryVia(ctx context.Context, u *UpstreamRuntime, q []byte) ([]byte, string, error) {
