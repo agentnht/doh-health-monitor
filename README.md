@@ -6,6 +6,8 @@
 **Режим Gemini API:** необязательный, управляется параметром `gemini_api.enabled`
 **Smart Hosts:** необязательные динамические привязки доменов к IPv4 ответивших DoH endpoint-ов; по умолчанию выключен
 
+**Архитектурная документация и правила соответствия кода:** [главный индекс спецификаций](docs/PLUGIN-ARCHITECTURE-AND-CODE-CONFORMANCE.md).
+
 ## Навигация по README
 
 <details open>
