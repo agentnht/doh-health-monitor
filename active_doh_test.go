@@ -450,3 +450,22 @@ func TestExplicitCheckAAAAIsQueriedButNotPublishedByIPv4OnlySmartDNS(t *testing.
 		t.Fatalf("IPv4-only SmartDNS must not admit IPv6 pin addresses: %v", addresses)
 	}
 }
+
+func TestSharedCheckCycleIntervalUsesHealthIntervalWithFiveMinuteUpperBound(t *testing.T) {
+	tests := []struct {
+		name string
+		health HealthConfig
+		want time.Duration
+	}{
+		{name: "fast health interval", health: HealthConfig{IntervalSeconds: 30}, want: 30 * time.Second},
+		{name: "default slow health interval preserves ActiveDoH cadence", health: HealthConfig{IntervalSeconds: 25 * 60}, want: activeDoHProbeInterval},
+		{name: "missing health interval uses ActiveDoH cadence", health: HealthConfig{}, want: activeDoHProbeInterval},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := sharedCheckCycleInterval(test.health); got != test.want {
+				t.Fatalf("shared cycle interval=%s, want %s", got, test.want)
+			}
+		})
+	}
+}
