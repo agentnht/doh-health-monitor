@@ -1733,6 +1733,10 @@ func (r *Runtime) handleDNSWithDiagnosticMode(packet []byte, diagnostic bool) []
 				return servfailResponse(packet)
 			}
 		}
+		if !r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
+			manager.fallbackFor(host, identity, false)
+			return servfailResponse(packet)
+		}
 
 		response, published := manager.withActiveResponse(lease, func() []byte {
 			// A base pair which finished after the wait budget always wins over
@@ -1757,6 +1761,9 @@ func (r *Runtime) handleDNSWithDiagnosticMode(packet []byte, diagnostic bool) []
 		})
 		if published && response != nil {
 			return response
+		}
+		if !r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
+			manager.fallbackFor(host, identity, false)
 		}
 		return servfailResponse(packet)
 	}
