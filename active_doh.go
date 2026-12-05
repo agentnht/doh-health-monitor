@@ -683,7 +683,7 @@ func (r *Runtime) lookupActiveDoHWebsiteIPs(ctx context.Context, job activeDoHPr
 		}
 	}
 	if len(websiteIPs) == 0 && lastErr == nil {
-		lastErr = fmt.Errorf("configured DNS QTypes succeeded but no public A/AAAA address was available for HTTPS verification")
+		lastErr = fmt.Errorf("DNS returned no globally routable address for pinned HTTPS verification (configured QTypes succeeded but no public A/AAAA address was available)")
 	}
 	return websiteIPs, dnsOK, lastErr
 }
