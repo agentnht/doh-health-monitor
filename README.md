@@ -704,7 +704,7 @@ accounts.google.com;A,AAAA;1;https://accounts.google.com/.well-known/openid-conf
 
 ## 6. Подключение к панели / Xray
 
-Архитектура DNS-потока показана на схеме в [разделе 2](#2-схема-работы). Единственный режим ActiveDoH и поведение SmartDNS описаны в [разделе 5.1.1](#511-единственный-режим-dns-activedoh-и-smartdns); контракт адреса SmartDNS приведён в [`docs/SMARTDNS-MODE1-SPEC.md`](docs/SMARTDNS-MODE1-SPEC.md). Xray JSON настраивается оператором вручную с учётом версии Xray, встроенной в LucX-UI.
+Архитектура DNS-потока показана на схеме в [разделе 2](#2-схема-работы). Единственный ActiveDoH DNS path и поведение SmartDNS описаны в [разделе 5.1.1](#511-единственный-режим-dns-activedoh-и-smartdns); архитектурный контракт DoH/ActiveDoH и глобального IP-ответа SmartDNS приведён в [`docs/DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md`](docs/DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#13-как-из-выбранного-upstream-получается-ipv4-smartdns). Xray JSON настраивается оператором вручную с учётом версии Xray, встроенной в LucX-UI.
 
 Для утверждённой схемы DNS path такой:
 
