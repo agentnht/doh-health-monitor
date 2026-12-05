@@ -2083,7 +2083,10 @@ func (r *Runtime) runChecks(ctx context.Context) bool {
 // publishHealthFromCheckResults applies the Health Monitor's own thresholds to
 // the observations already produced by the shared CheckExecutor. Selector
 // hysteresis and scoring are applied separately to the same observations.
-func (r *Runtime) publishHealthFromCheckResults(snapshot *Snapshot, candidates []activedoh.Candidate, results []activedoh.ProbeResult) {
+func (r *Runtime) publishHealthFromCheckResults(ctx context.Context, snapshot *Snapshot, candidates []activedoh.Candidate, results []activedoh.ProbeResult) {
+	if ctx == nil {
+		return
+	}
 	if r == nil || snapshot == nil || !r.activeDoHConfigMatches(snapshot) {
 		return
 	}
