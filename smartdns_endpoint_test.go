@@ -51,4 +51,10 @@ func TestSmartDNSBootstrapAddressRequiresSuccessfulEndpointProbe(t *testing.T) {
 	if got := smartDNSBootstrapIPForFamily("45.8.146.108", []DoHIPProbeStatus{{IP: "45.8.146.108", Result: "error"}}, []string{"45.8.146.108"}, true); got != "" {
 		t.Fatalf("failed bootstrap probe was accepted: %s", got)
 	}
+	if got := smartDNSBootstrapIPForFamily("45.8.146.108", nil, []string{"45.8.146.108"}, true); got != "" {
+		t.Fatalf("selected bootstrap IP without probe history was accepted: %s", got)
+	}
+	if got := smartDNSBootstrapIPForFamily("", nil, []string{"45.8.146.108"}, true); got != "" {
+		t.Fatalf("raw resolved bootstrap IP without probe history was accepted: %s", got)
+	}
 }
