@@ -215,7 +215,7 @@ ActiveDoH продолжает выбирать глобальный DoH Upstrea
 - Smart Hosts не меняет глобальный ActiveDoH selection и не меняет глобальный SmartDNS IP.
 - local-hosts IPv4 override имеет приоритет над Smart Hosts.
 
-Подробности: [источники и алгоритм Builder](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md#2-целевая-архитектура), [DoH-проверка и фиксация RemoteAddr](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md#6-проверка-через-прогретый-doh-и-выбор-ip-сервера), [Runtime-порядок ответа](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#5-целевой-алгоритм-обработки-клиентского-a-запроса), [as-built статус и реализованный typed fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#14-as-built-status-и-текущее-расхождение-после-fail-closed-remediation).
+Подробности: [источники и алгоритм Builder](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md#2-целевая-архитектура), [DoH-проверка и фиксация RemoteAddr](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md#6-проверка-через-прогретый-doh-и-выбор-ip-сервера), [Runtime-порядок ответа](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#5-целевой-алгоритм-обработки-клиентского-a-запроса), [as-built статус и реализованный typed fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#14-as-built-status-после-реализации-typed-smartdns-fallback).
 
 ##### 2.7.4. Smart Hosts + SmartDNS — оба переключателя ON
 
