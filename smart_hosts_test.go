@@ -1606,7 +1606,7 @@ func TestSmartHostsFallbackRejectsEveryChangedIdentityField(t *testing.T) {
 		ServerID: "server-a", ActiveDoHGeneration: 21, SelectionGeneration: 8, IPv4: "1.1.1.1",
 	}
 	mutations := []struct {
-		name string
+		name  string
 		apply func(*smartHostsFallbackIdentity)
 	}{
 		{name: "server_id", apply: func(identity *smartHostsFallbackIdentity) { identity.ServerID = "server-b" }},
