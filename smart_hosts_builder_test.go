@@ -451,6 +451,108 @@ func TestSmartHostsBuilderStoresDoHEndpointIPNotDomainARecord(t *testing.T) {
 	}
 }
 
+func TestSmartHostsBuilderSourceRetainsDomainsWithoutWarmCandidates(t *testing.T) {
+	catalog := smartHostsBuilderCatalogCandidates(
+		[]string{"ready.example", "cold.example"},
+		map[string][]string{"ready.example": {"8.8.8.8"}},
+	)
+	raw := serializeSmartHostsBuilderSource(catalog)
+	text := string(raw)
+	if !strings.Contains(text, "8.8.8.8 ready.example") {
+		t.Fatalf("warmed candidate missing from source: %s", text)
+	}
+	if !strings.Contains(text, "0.0.0.0 cold.example") {
+		t.Fatalf("unwarmed catalog domain missing sentinel entry: %s", text)
+	}
+
+	parsed, err := parseSmartHostsSource(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, exists := parsed.domains["cold.example"]; !exists || len(got) != 0 {
+		t.Fatalf("unwarmed domain must remain in catalog without usable candidates: %v (exists=%t)", got, exists)
+	}
+	if got := parsed.domains["ready.example"]; !reflect.DeepEqual(got, []string{"8.8.8.8"}) {
+		t.Fatalf("warmed candidates changed during source round-trip: %v", got)
+	}
+}
+
+func TestSmartHostsBuilderPublishesCatalogWithoutWarmedResolvers(t *testing.T) {
+	dataDir := t.TempDir()
+	specs := []smartHostsSourceSpec{
+		{ID: "source-a", Repository: "example/catalog", Path: "hosts.txt", Format: "hosts"},
+	}
+	client := &http.Client{Transport: smartHostsBuilderRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		body := ""
+		switch request.URL.Host {
+		case "api.github.com":
+			body = "[{\"sha\":\"catalog-commit\"}]"
+		case "raw.githubusercontent.com":
+			body = "8.8.8.8 alpha.example\n1.1.1.1 beta.example\n"
+		default:
+			return nil, errors.New("unexpected source request host " + request.URL.Host)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    request,
+		}, nil
+	})}
+
+	initialSource, err := parseSmartHostsSource([]byte("8.8.8.8 previous.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, initialSource, func(context.Context, string, string) error {
+		t.Fatal("a domain without a warmed candidate must not trigger an endpoint probe")
+		return nil
+	})
+	manager.dataDir = dataDir
+
+	runtime := &Runtime{}
+	runtime.snapshot.Store(&Snapshot{cfg: Config{
+		SmartHostsEnabled:    true,
+		SmartHostsSourceMode: smartHostsSourceModeMultiSource,
+	}})
+	builder := &smartHostsBuilder{
+		dataDir:             dataDir,
+		runtime:             runtime,
+		manager:             manager,
+		client:              client,
+		sourceSpecsOverride: specs,
+		warmedResolversFunc: func(*Snapshot) ([]*UpstreamRuntime, error) {
+			return nil, errors.New("no fresh ActiveDoH selection")
+		},
+	}
+
+	builder.runCycle(context.Background(), smartHostsSourceModeMultiSource)
+
+	status := manager.status()
+	if status.SourceDomains != 2 || status.SourceIPv4Candidates != 0 || status.CacheDomains != 0 {
+		t.Fatalf("domain-only catalog was not published cleanly: %+v", status)
+	}
+	sourceBytes, err := os.ReadFile(filepath.Join(dataDir, smartHostsSourceFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, domain := range []string{"alpha.example", "beta.example"} {
+		if !strings.Contains(string(sourceBytes), "0.0.0.0 "+domain) {
+			t.Errorf("domain %s was lost or assigned a non-sentinel address: %s", domain, sourceBytes)
+		}
+	}
+	for _, domain := range []string{"previous.example"} {
+		if strings.Contains(string(sourceBytes), domain) {
+			t.Errorf("removed domain %s remained in new catalog: %s", domain, sourceBytes)
+		}
+	}
+	for _, domain := range []string{"alpha.example", "beta.example"} {
+		if addresses, _, ok := manager.resolveA(domain); ok || len(addresses) != 0 {
+			t.Errorf("sentinel for %s was treated as a client address: %v (ok=%t)", domain, addresses, ok)
+		}
+	}
+}
+
 func TestSmartHostsRuntimeProbeChecksOnlyMatchingDoHEndpoint(t *testing.T) {
 	resolverFixtures := []struct {
 		id       string
