@@ -1759,7 +1759,8 @@ func (r *Runtime) handleDNSWithDiagnosticMode(packet []byte, diagnostic bool) []
 			}
 			return smartDNSAddressDNSResponse(packet, questionEnd, 1, identity.IPv4)
 		})
-		if published && response != nil {
+		if published && response != nil &&
+			r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
 			return response
 		}
 		if !r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
