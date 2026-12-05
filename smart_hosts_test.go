@@ -1360,7 +1360,6 @@ func TestSmartHostsDisabledDoesNotFetchOrAnswerFromSavedDynamicFiles(t *testing.
 	}
 }
 
-
 func TestTypedSmartHostsRuntimeCacheSeparatesBaseAndFallback(t *testing.T) {
 	source, err := parseSmartHostsSource([]byte("8.8.8.8 base.example\n"))
 	if err != nil {
@@ -1537,7 +1536,6 @@ func TestSmartHostsLegacyCacheMigrationNeverCreatesFallbackRecords(t *testing.T)
 	}
 }
 
-
 func TestSmartHostsClientAMissUsesAndPersistsCurrentSmartDNSFallback(t *testing.T) {
 	runtime, snapshot := sdFixture("primary")
 	snapshot.cfg.SmartHostsEnabled = true
@@ -1591,11 +1589,13 @@ func TestSmartHostsClientAMissUsesAndPersistsCurrentSmartDNSFallback(t *testing.
 	if dnsRCode(response) != 2 {
 		t.Fatalf("disabled SmartDNS must invalidate fallback and return SERVFAIL, rcode=%d", dnsRCode(response))
 	}
-	if _, exists := manager.fallbacks["not-in-source.example"]; exists {
+	manager.mu.RLock()
+	_, fallbackRemains := manager.fallbacks["not-in-source.example"]
+	manager.mu.RUnlock()
+	if fallbackRemains {
 		t.Fatal("fallback survived SmartDNS disablement")
 	}
 }
-
 
 func TestSmartHostsFallbackRejectsEveryChangedIdentityField(t *testing.T) {
 	source, err := parseSmartHostsSource([]byte("8.8.8.8 source.example\n"))
