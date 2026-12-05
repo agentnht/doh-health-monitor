@@ -239,7 +239,7 @@ func TestSmartHostsBuilderRefreshSourceUsesFileCommitSHAAndReusesUnchangedSnapsh
 		t.Fatal(err)
 	}
 
-	first, firstSHA, firstFetched, err := builder.refreshSource(context.Background(), spec, "")
+	first, firstSHA, firstFetched, err := builder.refreshSource(context.Background(), spec, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestSmartHostsBuilderRefreshSourceUsesFileCommitSHAAndReusesUnchangedSnapsh
 		t.Fatalf("initial refresh requests: API=%d raw=%d, want 1 each", apiCalls, rawCalls)
 	}
 
-	second, secondSHA, secondFetched, err := builder.refreshSource(context.Background(), spec, firstSHA)
+	second, secondSHA, secondFetched, err := builder.refreshSource(context.Background(), spec, firstSHA, smartHostsContentHash(first))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,16 +261,35 @@ func TestSmartHostsBuilderRefreshSourceUsesFileCommitSHAAndReusesUnchangedSnapsh
 		t.Fatalf("unchanged SHA should only query the file commit: API=%d raw=%d", apiCalls, rawCalls)
 	}
 
+	// A syntactically valid but locally modified snapshot must not be trusted
+	// merely because the remote commit SHA has not changed.
+	tampered := []byte("1.1.1.1 injected.example\n")
+	if err := os.WriteFile(builder.sourceSnapshotPath(spec.ID), tampered, 0600); err != nil {
+		t.Fatal(err)
+	}
+	recovered, recoveredSHA, recoveredFetched, err := builder.refreshSource(
+		context.Background(), spec, secondSHA, smartHostsContentHash(second),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recoveredSHA != secondSHA || !recoveredFetched || string(recovered) != rawContent {
+		t.Fatalf("tampered snapshot was not replaced: sha=%q fetched=%t content=%q", recoveredSHA, recoveredFetched, recovered)
+	}
+	if apiCalls != 3 || rawCalls != 2 {
+		t.Fatalf("tampered snapshot must trigger a source re-fetch: API=%d raw=%d", apiCalls, rawCalls)
+	}
+
 	commitSHA = "commit-two"
 	rawContent = "1.1.1.1 example.com\n"
-	third, thirdSHA, thirdFetched, err := builder.refreshSource(context.Background(), spec, secondSHA)
+	third, thirdSHA, thirdFetched, err := builder.refreshSource(context.Background(), spec, secondSHA, smartHostsContentHash(second))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if thirdSHA != commitSHA || !thirdFetched || string(third) != rawContent {
 		t.Fatalf("changed refresh returned sha=%q fetched=%t content=%q", thirdSHA, thirdFetched, third)
 	}
-	if apiCalls != 3 || rawCalls != 2 {
+	if apiCalls != 4 || rawCalls != 3 {
 		t.Fatalf("changed SHA should download one new snapshot: API=%d raw=%d", apiCalls, rawCalls)
 	}
 	snapshot, err := os.ReadFile(builder.sourceSnapshotPath(spec.ID))
