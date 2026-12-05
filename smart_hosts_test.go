@@ -1595,3 +1595,98 @@ func TestSmartHostsClientAMissUsesAndPersistsCurrentSmartDNSFallback(t *testing.
 		t.Fatal("fallback survived SmartDNS disablement")
 	}
 }
+
+
+func TestSmartHostsFallbackRejectsEveryChangedIdentityField(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 source.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := smartHostsFallbackIdentity{
+		ServerID: "server-a", ActiveDoHGeneration: 21, SelectionGeneration: 8, IPv4: "1.1.1.1",
+	}
+	mutations := []struct {
+		name string
+		apply func(*smartHostsFallbackIdentity)
+	}{
+		{name: "server_id", apply: func(identity *smartHostsFallbackIdentity) { identity.ServerID = "server-b" }},
+		{name: "active_doh_generation", apply: func(identity *smartHostsFallbackIdentity) { identity.ActiveDoHGeneration++ }},
+		{name: "selection_generation", apply: func(identity *smartHostsFallbackIdentity) { identity.SelectionGeneration++ }},
+		{name: "ipv4", apply: func(identity *smartHostsFallbackIdentity) { identity.IPv4 = "8.8.8.8" }},
+	}
+	for _, mutation := range mutations {
+		t.Run(mutation.name, func(t *testing.T) {
+			manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+			if _, ok := manager.storeFallback("qname.example", base); !ok {
+				t.Fatal("could not store the baseline fallback")
+			}
+			changed := base
+			mutation.apply(&changed)
+			if _, ok := manager.fallbackFor("qname.example", changed, true); ok {
+				t.Fatalf("fallback was accepted after changing %s", mutation.name)
+			}
+		})
+	}
+}
+
+func TestSmartHostsFallbackSurvivesRestartButMustMatchTheNewRuntimeIdentity(t *testing.T) {
+	dataDir := t.TempDir()
+	rawSource := []byte("8.8.8.8 source.example\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, smartHostsSourceFile), rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	first := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	first.dataDir = dataDir
+	identity := smartHostsFallbackIdentity{
+		ServerID: "server-a", ActiveDoHGeneration: 21, SelectionGeneration: 8, IPv4: "1.1.1.1",
+	}
+	if _, ok := first.storeFallback("qname.example", identity); !ok {
+		t.Fatal("could not persist fallback before restart")
+	}
+	first.stop()
+
+	reloaded := newSmartHostsManager(dataDir)
+	reloaded.start()
+	t.Cleanup(reloaded.stop)
+	if entry, ok := reloaded.fallbackFor("qname.example", identity, true); !ok || !entry.matches(identity) {
+		t.Fatalf("valid persisted fallback did not survive restart: %+v, present=%t", entry, ok)
+	}
+	changed := identity
+	changed.ActiveDoHGeneration++
+	if _, ok := reloaded.fallbackFor("qname.example", changed, true); ok {
+		t.Fatal("fallback loaded after restart survived an ActiveDoH config generation change")
+	}
+}
+
+func TestSmartHostsFallbackCacheWriteFailureAllowsOnlyCurrentMemoryFallback(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 source.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	blockingPath := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blockingPath, []byte("file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager.dataDir = blockingPath
+	identity := smartHostsFallbackIdentity{
+		ServerID: "server-a", ActiveDoHGeneration: 21, SelectionGeneration: 8, IPv4: "1.1.1.1",
+	}
+	entry, ok := manager.storeFallback("qname.example", identity)
+	if !ok || !entry.matches(identity) {
+		t.Fatal("validated current fallback was not retained in memory after disk write failure")
+	}
+	if manager.lastError == "" {
+		t.Fatal("cache write failure was not surfaced operationally")
+	}
+	if _, ok := manager.fallbackFor("qname.example", identity, true); !ok {
+		t.Fatal("disk write failure incorrectly discarded the current in-memory fallback")
+	}
+	if _, err := os.Stat(filepath.Join(blockingPath, smartHostsRuntimeCacheFile)); !os.IsNotExist(err) {
+		t.Fatalf("runtime cache unexpectedly persisted beneath a non-directory path: %v", err)
+	}
+}
