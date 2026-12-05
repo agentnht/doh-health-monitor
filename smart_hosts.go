@@ -119,6 +119,25 @@ type SmartHostsStatus struct {
 	ActiveProbes         int       `json:"active_probes"`
 }
 
+// hasSourceDomainsWithoutCandidates reports whether the published Builder
+// catalog still contains domains that have not obtained a warmed endpoint IP.
+func (m *smartHostsManager) hasSourceDomainsWithoutCandidates() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(m.source.domains) == 0 {
+		return false
+	}
+	for _, candidates := range m.source.domains {
+		if len(candidates) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *smartHostsManager) status() SmartHostsStatus {
 	if m == nil {
 		return SmartHostsStatus{}
