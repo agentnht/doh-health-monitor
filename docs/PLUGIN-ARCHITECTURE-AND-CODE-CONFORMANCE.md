@@ -35,7 +35,7 @@
 
 | Документ | Назначение | Как использовать |
 |---|---|---|
-| [README](../README.md) | Назначение плагина, установка, конфигурация, эксплуатация, диагностика и обзор основных режимов | Основной операторский вход в проект. Краткое описание не заменяет профильную спецификацию |
+| [README](../README.md) | Назначение плагина, установка, конфигурация, эксплуатация, диагностика и обзор основных сценариев | Основной операторский вход в проект. Краткое описание не заменяет профильную спецификацию |
 | [Web UI и управление плагином](PLUGIN-MANAGEMENT-UI.md) | Страницы Web UI, редактируемые файлы, API, диагностика, отображение ActiveDoH и групп Health Monitor | Нормативен для описанного пользовательского интерфейса и административных операций; архитектурные DNS-контракты определяются профильными спецификациями |
 | [Общая схема архитектуры](architecture.svg) | Визуальное представление основных частей плагина | Иллюстрация. Если схема расходится с нормативной спецификацией, приоритет у текста спецификации; схему нужно исправить |
 | [Схема Smart Hosts](smart-hosts.svg) | Визуальное представление потока Smart Hosts | Иллюстрация. Не заменяет Builder spec и Runtime semantics |
@@ -54,14 +54,14 @@
 **Поток данных и границы контрактов:**
 
 1. ActiveDoH выбирает один глобальный DoH-кандидат по правилам и состояниям из терминологии.
-2. глобальный SmartDNS использует этот глобальный выбор и публикует адрес самого выбранного endpoint-а для глобального QNAME-независимого ответа.
+2. SmartDNS использует этот глобальный выбор и публикует адрес самого выбранного endpoint-а для QNAME-независимого DNS-ответа.
 3. Независимо от глобального SmartDNS-ответа Builder формирует per-domain Source из нескольких допущенных UpstreamRuntime; в Source сохраняется фактический RemoteAddr конкретного DoH-соединения.
 4. AUTO-CACHE потребляет Source и наполняет Runtime Cache только после клиентского обращения, повторно проверяя базовые пары.
 5. Runtime Fallback определяет допустимый ответ конкретному клиентскому A-запросу: base_verified имеет приоритет; глобальный SmartDNS IPv4 может использоваться только по правилам fallback identity и generation checks.
 
-**Два значения Last Known Good не являются одной записью.** Last Known Good в глобальный SmartDNS — состояние глобального адреса выбранного ActiveDoH endpoint-а. `smartdns_fallback` — отдельная типизированная запись Smart Hosts Runtime Cache, связанная с доменом и идентичностью SmartDNS/ActiveDoH. Правила 30-минутного SmartDNS Last Known Good сами по себе не заменяют проверку `server_id`, `active_doh_generation` и `selection_generation` для Runtime fallback.
+**Два значения Last Known Good не являются одной записью.** Last Known Good глобального SmartDNS — состояние глобального адреса выбранного ActiveDoH endpoint-а. `smartdns_fallback` — отдельная типизированная запись Smart Hosts Runtime Cache, связанная с доменом и идентичностью SmartDNS/ActiveDoH. Правила 30-минутного SmartDNS Last Known Good сами по себе не заменяют проверку `server_id`, `active_doh_generation` и `selection_generation` для Runtime fallback.
 
-**Граница совместимости:** утверждение глобальный SmartDNS о сохранении обычного QNAME-specific forwarding при выключенном SmartDNS относится к базовому режиму, когда Smart Hosts выключен. Если Smart Hosts включён, допустимость и порядок ответа определяются Runtime Fallback Semantics: при SmartDNS OFF отсутствие base_verified ведёт к SERVFAIL, а не к обычной A-записи сайта.
+**Граница совместимости:** правило о сохранении обычного QNAME-specific forwarding при выключенном SmartDNS относится к базовому сценарию, когда Smart Hosts выключен. Если Smart Hosts включён, допустимость и порядок ответа определяются Runtime Fallback Semantics: при SmartDNS OFF отсутствие base_verified ведёт к SERVFAIL, а не к обычной A-записи сайта.
 
 Исторические PR, changelog и закрытые прототипы могут объяснять происхождение решений, но не изменяют действующие нормативные контракты сами по себе.
 
@@ -129,7 +129,7 @@
 Ключевое разграничение:
 
 - **ActiveDoH — обязательная базовая подсистема DNS.** Это не дополнительный независимый resolver, который включают поверх другого режима. ActiveDoH выбирает один глобальный DoH endpoint и предоставляет DoH-пул для рабочих операций.
-- **SmartDNS** — необязательный режим ответа поверх ActiveDoH. Он меняет смысл клиентского ответа: вместо A-записи запрошенного домена отдаёт IP выбранного DoH endpoint-а.
+- **SmartDNS** — необязательный вариант глобального DNS-ответа поверх ActiveDoH. Он меняет смысл клиентского ответа: вместо A-записи запрошенного домена отдаёт IP выбранного DoH endpoint-а.
 - **Smart Hosts** — необязательный per-domain слой поверх ActiveDoH. Он пытается вернуть IP фактического DoH endpoint-а, через который конкретный домен был разрешён и проверен. При включённом SmartDNS может использовать глобальный SmartDNS IP как fallback.
 - **local-hosts.txt** — отдельный ручной слой приоритета. Совпадающая ручная IPv4-запись проверяется раньше динамических Smart Hosts, SmartDNS и обычного DoH forwarding.
 
@@ -173,7 +173,11 @@ ActiveDoH продолжает выбирать глобальный DoH Upstrea
 
 Если пригодного адреса выбранного endpoint-а временно нет, может использоваться Last Known Good того же поколения ActiveDoH не более 30 минут. При отсутствии действующего ActiveDoH selection или пригодного/ещё допустимого Last Known Good клиент получает SERVFAIL.
 
-Этот 30-минутный Last Known Good относится к глобальному состоянию глобальный SmartDNS. Он не является per-domain записью `smartdns_fallback` в Smart Hosts Runtime Cache и не подменяет identity/generation checks из Runtime Fallback Semantics.
+Этот 30-минутный Last Known Good относится к глобальному состоянию SmartDNS. Он не является per-domain записью `smartdns_fallback` в Smart Hosts Runtime Cache и не подменяет identity/generation checks из Runtime Fallback Semantics.
+
+**Что происходит сейчас**
+
+Обычный ActiveDoH transport получает результаты endpoint-specific probe до публикации выбранного IP, а SmartDNS проверяет успешность этих проб. Однако в `smartDNSBootstrapIPForFamily` остаётся обход: при пустом `LastProbe` функция может вернуть `SelectedIP` либо первый адрес из `ResolvedIPs` без успешной endpoint-проверки. Поэтому требование «только проверенный IP, иначе безопасный отказ» не обеспечено для этого пограничного состояния. Детали production path и недостающего теста зафиксированы в [as-built аудите SmartDNS](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#155-глобальный-smartdns-endpoint-ip-фактический-путь-и-расхождения). Код пока не изменён.
 
 **Зависимости и границы**
 
@@ -331,7 +335,7 @@ smartdns.go
   Выбор/публикация IPv4 выбранного endpoint-а
         |
         v
-Клиентский A-запрос в при включённом SmartDNS
+Клиентский A-запрос при включённом SmartDNS
   Глобальный IPv4 активного SmartDNS endpoint-а
 ```
 
@@ -449,15 +453,15 @@ smartdns_fallback
 
 | Область | Нормативный документ | Основные файлы реализации |
 |---|---|---|
-| Чтение списка DoH-серверов, ID и URL | Terminology spec; глобальный SmartDNS для требований к входному списку режима | config_sources.go, dns_config_management.go, webui_admin.go |
+| Чтение списка DoH-серверов, ID и URL | Общий архитектурный контракт DoH/ActiveDoH/SmartDNS (включая входные списки) | config_sources.go, dns_config_management.go, webui_admin.go |
 | Конфигурационные Upstream, Snapshot и HTTP-клиент | Terminology spec | main.go, config_sources.go |
-| Bootstrap resolution hostname-ов endpoint-ов | Terminology spec; глобальный SmartDNS для правил использования bootstrap-адреса в глобальном ответе | main.go (bootstrapResolver, newDoHClient) |
-| Health checks, ActiveDoH candidate и глобальный выбор | Terminology spec (модель, политика выбора и текущие/целевые циклы); глобальный SmartDNS (ограничения режима и required checks) | active_doh.go, internal/activedoh/selector.go, main.go (Health Monitor) |
-| Глобальный SmartDNS IPv4/AAAA, Last Known Good и generation | глобальный SmartDNS + Terminology spec (типы IP и поколения) | smartdns.go, active_doh.go, internal/activedoh/selector.go, active_doh_dns.go |
+| Bootstrap resolution hostname-ов endpoint-ов | Общий архитектурный контракт DoH/ActiveDoH/SmartDNS | main.go (bootstrapResolver, newDoHClient) |
+| Health checks, ActiveDoH candidate и глобальный выбор | Общий архитектурный контракт DoH/ActiveDoH/SmartDNS (модель проверок, required checks, политика выбора и глобальный ответ) | active_doh.go, internal/activedoh/selector.go, main.go (Health Monitor) |
+| Глобальный SmartDNS IPv4/AAAA, Last Known Good и generation | Общий архитектурный контракт DoH/ActiveDoH/SmartDNS | smartdns.go, active_doh.go, internal/activedoh/selector.go, active_doh_dns.go |
 | Builder: источники, DoH lookup, RemoteAddr, target HTTPS probe, Source publication | Builder spec и терминология | smart_hosts_builder.go, smart_hosts_builder_test.go |
 | AUTO-CACHE: потребление Source, проверки базовых пар, cache, freshness, backoff и cache-only refresh | AUTO-CACHE Runtime spec и терминология; Builder spec для смысла Source candidate | smart_hosts.go, smart_hosts_builder.go (Runtime probe adapter), smart_hosts_test.go |
-| Runtime response policy: base_verified, SmartDNS fallback identity и SERVFAIL | Runtime Fallback Semantics + Terminology spec (идентификаторы и поколения); глобальный SmartDNS — только источник/семантика глобального IP | main.go, active_doh_dns.go, smartdns.go, smart_hosts.go |
-| Клиентский DNS path, local-hosts, Smart Hosts и SmartDNS routing | Runtime Fallback Semantics для Smart Hosts ON; глобальный SmartDNS для Smart Hosts OFF / SmartDNS ON | main.go, active_doh_dns.go, smartdns.go |
+| Runtime response policy: base_verified, SmartDNS fallback identity и SERVFAIL | Runtime Fallback Semantics для приоритета и identity; общий архитектурный контракт для происхождения и семантики глобального IP | main.go, active_doh_dns.go, smartdns.go, smart_hosts.go |
+| Клиентский DNS path, local-hosts, Smart Hosts и SmartDNS routing | Runtime Fallback Semantics для Smart Hosts ON; общий архитектурный контракт для Smart Hosts OFF / SmartDNS ON | main.go, active_doh_dns.go, smartdns.go |
 | Административные файлы, API и Web UI | PLUGIN-MANAGEMENT-UI.md | webui_admin.go, webui.go, webui/app.js, webui/index.html |
 
 ### 5.1. Связанные тесты
@@ -467,10 +471,10 @@ smartdns_fallback
 - Источники конфигурации и связь ID/URL: config_sources_test.go, webui_admin_test.go.
 - Snapshot, UpstreamRuntime и bootstrap: main_test.go и тесты bootstrap/DoH.
 - ActiveDoH selection и устойчивость выбора: active_doh_test.go, active_doh_dns_test.go, active_doh_resilience_audit_test.go, тесты в internal/activedoh.
-- глобальный SmartDNS: `smartdns_*_test.go` и `active_doh_dns_test.go` — глобальный QNAME-независимый A/AAAA-ответ, источник endpoint IP, Last Known Good и реакция на смену ActiveDoH selection generation.
+- SmartDNS: `smartdns_*_test.go` и `active_doh_dns_test.go` — глобальный QNAME-независимый A/AAAA-ответ, выбор endpoint IP, required checks, Last Known Good, SERVFAIL/NODATA и реакция на смену ActiveDoH selection generation. В частности, `smartdns_endpoint_test.go` проверяет отказ от IP с явным `Result = error`, но не случай пустого `LastProbe` — для найденного обхода нужен отдельный regression test.
 - Builder и происхождение IP: smart_hosts_builder_test.go.
 - AUTO-CACHE: per-IP state, freshness/backoff, singleflight, 750 ms, semaphore, cache-only refresh, restore и source-generation invalidation: smart_hosts_test.go и related DNS/Builder tests.
-- Runtime response/fallback priority, `smartdns_fallback` identity (server ID, config/selection generations и IPv4), приоритет base_verified и SERVFAIL: Runtime semantics acceptance tests и DNS path tests. Эти тесты не заменяются тестами глобального глобальный SmartDNS.
+- Runtime response/fallback priority, `smartdns_fallback` identity (server ID, config/selection generations и IPv4), приоритет base_verified и SERVFAIL: Runtime semantics acceptance tests и DNS path tests. Эти тесты не заменяются тестами глобального SmartDNS.
 - Web UI и диагностический обход: webui_test.go, webui_admin_test.go, dns_diagnostic_test.go.
 
 Список тестов может расширяться. При добавлении нового поведения должен добавляться тест, который проверяет его контракт, а не только внутренний вызов конкретной функции.
@@ -491,7 +495,7 @@ smartdns_fallback
 - конфигурационная Upstream-группа;
 - глобальный выбор ActiveDoHSelector;
 - глобальный опубликованный IPv4 SmartDNS;
-- Last Known Good глобального состояния глобальный SmartDNS;
+- Last Known Good глобального состояния SmartDNS;
 - отдельная per-domain запись `smartdns_fallback` в Smart Hosts Runtime Cache;
 - отдельное состояние Health Monitor.
 
@@ -501,7 +505,7 @@ smartdns_fallback
 
 - Bootstrap IPv4 endpoint-а не автоматически равен фактическому RemoteAddr конкретного запроса.
 - Фактический RemoteAddr базовой пары не автоматически равен глобальному SmartDNS IPv4.
-- Last Known Good глобальный SmartDNS не тождественен per-domain `smartdns_fallback` в Runtime Cache.
+- Last Known Good глобального SmartDNS не тождественен per-domain `smartdns_fallback` в Runtime Cache.
 - A-запись целевого сайта не является ни одним из этих адресов.
 - groups.<group>.active_upstream не является источником глобального ActiveDoH selection.
 - ID DoH-кандидата, URL endpoint-а и IPv4 endpoint-а — три разных поля/понятия.
@@ -532,7 +536,7 @@ smartdns_fallback
 
 Если нормативная спецификация противоречит README или иллюстрации, профильная нормативная спецификация имеет приоритет, а README/иллюстрация должны быть приведены в соответствие.
 
-AUTO-CACHE Runtime, Builder и Runtime Fallback — отдельные нормативные спецификации. Builder Spec определяет Source, AUTO-CACHE Spec — жизненный цикл проверенных базовых пар, Runtime Fallback Semantics — приоритет и допустимость клиентского ответа. глобальный SmartDNS определяет глобальный endpoint IP и QNAME-независимый ответ режима; он не определяет per-domain fallback cache. При включённом Smart Hosts правила ответа и применения SmartDNS IP берутся из Runtime Fallback Semantics, а не из общего compatibility-пункта глобальный SmartDNS о выключенном SmartDNS. Ни один документ не заменяет другой; при изменении границы ответственности нужно согласованно обновить все затронутые документы и тесты.
+AUTO-CACHE Runtime, Builder и Runtime Fallback — отдельные нормативные спецификации. Builder Spec определяет Source, AUTO-CACHE Spec — жизненный цикл проверенных базовых пар, Runtime Fallback Semantics — приоритет и допустимость клиентского ответа. общий архитектурный контракт DoH/ActiveDoH/SmartDNS определяет глобальный endpoint IP и QNAME-независимый ответ; он не определяет per-domain fallback cache. При включённом Smart Hosts правила ответа и применения SmartDNS IP берутся из Runtime Fallback Semantics, а не из общего правила о QNAME-specific forwarding при выключенном SmartDNS. Ни один документ не заменяет другой; при изменении границы ответственности нужно согласованно обновить все затронутые документы и тесты.
 
 ### 6.5. Разделять документированное целевое поведение и фактическую реализацию
 
@@ -556,7 +560,7 @@ AUTO-CACHE Runtime, Builder и Runtime Fallback — отдельные норм�
 - SmartDNS fallback — отдельный тип runtime-ответа, не базовая пара Builder;
 - Runtime cache не должен автоматически заполняться полным Source;
 - диагностические Web UI DNS-запросы не должны считаться обычными клиентскими запросами для заполнения Smart Hosts Runtime cache;
-- ограничения A/IPv4 относятся к изменениям Smart Hosts PR #46 и не сужают самостоятельный контракт глобальный SmartDNS, который описывает глобальные A/AAAA-ответы IPv4/IPv6.
+- ограничения A/IPv4 относятся к изменениям Smart Hosts PR #46 и не сужают глобальный SmartDNS контракт, который описывает глобальные A/AAAA-ответы IPv4/IPv6.
 
 Эти ограничения распределены между [Builder spec](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md), [AUTO-CACHE Runtime spec](SMART-HOSTS-AUTO-CACHE-PLAN.md) и [Runtime semantics](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md).
 
@@ -566,13 +570,13 @@ AUTO-CACHE Runtime, Builder и Runtime Fallback — отдельные норм�
 
 1. [Архитектура плагина и соответствие кода спецификациям — этот документ](PLUGIN-ARCHITECTURE-AND-CODE-CONFORMANCE.md)
 2. [Терминология DoH servers, ActiveDoH и Upstream](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md)
-4. [Smart Hosts Multi-Source Builder](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md)
-5. [Smart Hosts AUTO-CACHE Runtime](SMART-HOSTS-AUTO-CACHE-PLAN.md)
-6. [Smart Hosts Runtime и SmartDNS fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md)
-7. [Web UI и управление плагином](PLUGIN-MANAGEMENT-UI.md)
-8. [README — эксплуатация и установка](../README.md)
-9. [Общая схема архитектуры](architecture.svg)
-10. [Схема Smart Hosts](smart-hosts.svg)
+3. [Smart Hosts Multi-Source Builder](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md)
+4. [Smart Hosts AUTO-CACHE Runtime](SMART-HOSTS-AUTO-CACHE-PLAN.md)
+5. [Smart Hosts Runtime и SmartDNS fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md)
+6. [Web UI и управление плагином](PLUGIN-MANAGEMENT-UI.md)
+7. [README — эксплуатация и установка](../README.md)
+8. [Общая схема архитектуры](architecture.svg)
+9. [Схема Smart Hosts](smart-hosts.svg)
 
 ---
 
