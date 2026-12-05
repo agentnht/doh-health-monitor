@@ -41,6 +41,8 @@ func activeDoHTestFixture() (*Runtime, *Snapshot) {
 	runtime := &Runtime{
 		activeDoHSelector: activedoh.NewSelector(activedoh.DefaultPolicy()),
 		cache:             make(map[string]cacheItem),
+		health:            make(map[string]map[string]HealthEntry),
+		active:            make(map[string]string),
 	}
 	runtime.snapshot.Store(snapshot)
 	return runtime, snapshot
