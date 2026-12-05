@@ -1479,8 +1479,11 @@ func TestSmartHostsBaseVerificationReplacesPerDomainFallback(t *testing.T) {
 	if _, exists := manager.fallbacks["example.test"]; exists {
 		t.Fatal("base_verified did not replace smartdns_fallback")
 	}
-	if got := manager.readyAddressesLocked("example.test"); !reflect.DeepEqual(got, []string{"8.8.8.8"}) {
-		t.Fatalf("ready base addresses=%v", got)
+	manager.mu.RLock()
+	ready := manager.readyAddressesLocked("example.test")
+	manager.mu.RUnlock()
+	if !reflect.DeepEqual(ready, []string{"8.8.8.8"}) {
+		t.Fatalf("ready base addresses=%v", ready)
 	}
 	data, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsRuntimeCacheFile))
 	if err != nil {
