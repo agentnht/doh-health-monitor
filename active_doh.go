@@ -204,7 +204,7 @@ func (r *Runtime) runActiveDoHSelectionWithProbe(parent context.Context, probeAc
 	// have refreshed ResolvedAt during candidate collection, so it must not appear future-dated.
 	now := time.Now().UTC()
 	if len(candidates) == 0 {
-		r.publishHealthFromCheckResults(s, nil, nil)
+		r.publishHealthFromCheckResults(ctx, s, nil, nil)
 		r.smartDNSActive.clear()
 		previousGeneration := r.activeDoHSelector.Generation()
 		_, _ = r.activeDoHSelector.Select(nil, nil, now)
@@ -222,7 +222,7 @@ func (r *Runtime) runActiveDoHSelectionWithProbe(parent context.Context, probeAc
 	}
 	sort.Strings(domains)
 	if len(domains) == 0 {
-		r.publishHealthFromCheckResults(s, candidates, nil)
+		r.publishHealthFromCheckResults(ctx, s, candidates, nil)
 		r.smartDNSActive.clear()
 		previousGeneration := r.activeDoHSelector.Generation()
 		_, _ = r.activeDoHSelector.Select(nil, nil, now)
@@ -293,7 +293,7 @@ sendJobs:
 		logLine("INFO", "ACTIVE_DOH selection cycle discarded: configuration changed during probes")
 		return true
 	}
-	r.publishHealthFromCheckResults(s, candidates, results)
+	r.publishHealthFromCheckResults(ctx, s, candidates, results)
 	previousGeneration := r.activeDoHSelector.Generation()
 	selected, ok := r.activeDoHSelector.Select(candidates, results, now)
 	if r.activeDoHSelector.Generation() != previousGeneration {
