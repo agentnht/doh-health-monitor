@@ -34,7 +34,7 @@ import (
 
 const (
 	pluginID             = "doh-health-monitor"
-	pluginVersion        = "3.1.2"
+	pluginVersion        = "3.2.0"
 	statusAPITokenFile   = "status-api.token"
 	maxDNSMessage        = 65535
 	maxHTTPBody          = 2 << 20
@@ -48,24 +48,28 @@ const (
 )
 
 type Config struct {
-	LocalHosts             map[string]LocalHost `json:"local_hosts"`
-	SmartDNSEnabled        bool                 `json:"smartdns_enabled,omitempty"`
-	SmartHostsEnabled      bool                 `json:"smart_hosts_enabled"`
-	SmartHostsSourceURL    string               `json:"smart_hosts_source_url,omitempty"`
-	IPv6Enabled            bool                 `json:"ipv6_enabled,omitempty"`
-	DNSListenUDP           string               `json:"dns_listen_udp"`
-	DNSListenTCP           string               `json:"dns_listen_tcp"`
-	HTTPListen             string               `json:"http_listen"`
-	ReloadSecs             int                  `json:"reload_interval_seconds"`
-	DNSQueryTimeoutSeconds int                  `json:"dns_query_timeout_seconds"`
-	DoHTimeoutSeconds      int                  `json:"doh_timeout_seconds"`
-	DNSMaxConcurrent       int                  `json:"dns_max_concurrent"`
-	Health                 HealthConfig         `json:"health"`
-	Cache                  CacheConfig          `json:"cache"`
-	Upstreams              []Upstream           `json:"upstreams"`
-	BootstrapResolvers     []string             `json:"bootstrap_resolvers,omitempty"`
-	Groups                 []Group              `json:"groups"`
-	GeminiAPI              GeminiAPIConfig      `json:"gemini_api"`
+	LocalHosts        map[string]LocalHost `json:"local_hosts"`
+	SmartDNSEnabled   bool                 `json:"smartdns_enabled,omitempty"`
+	SmartHostsEnabled bool                 `json:"smart_hosts_enabled"`
+	// SmartHostsSourceURL is retained for legacy config compatibility only.
+	// Production source refresh is exclusively owned by Smart Hosts Builder.
+	SmartHostsSourceURL                 string          `json:"smart_hosts_source_url,omitempty"`
+	SmartHostsSourceMode                string          `json:"smart_hosts_source_mode,omitempty"`
+	SmartHostsSourcePollIntervalMinutes int             `json:"smart_hosts_source_poll_interval_minutes,omitempty"`
+	IPv6Enabled                         bool            `json:"ipv6_enabled,omitempty"`
+	DNSListenUDP                        string          `json:"dns_listen_udp"`
+	DNSListenTCP                        string          `json:"dns_listen_tcp"`
+	HTTPListen                          string          `json:"http_listen"`
+	ReloadSecs                          int             `json:"reload_interval_seconds"`
+	DNSQueryTimeoutSeconds              int             `json:"dns_query_timeout_seconds"`
+	DoHTimeoutSeconds                   int             `json:"doh_timeout_seconds"`
+	DNSMaxConcurrent                    int             `json:"dns_max_concurrent"`
+	Health                              HealthConfig    `json:"health"`
+	Cache                               CacheConfig     `json:"cache"`
+	Upstreams                           []Upstream      `json:"upstreams"`
+	BootstrapResolvers                  []string        `json:"bootstrap_resolvers,omitempty"`
+	Groups                              []Group         `json:"groups"`
+	GeminiAPI                           GeminiAPIConfig `json:"gemini_api"`
 }
 type LocalHost struct {
 	IPv4 []string `json:"ipv4"`
@@ -243,6 +247,7 @@ type Status struct {
 	ActiveDoH         *ActiveDoHStatus              `json:"active_doh,omitempty"`
 	SmartDNS          SmartDNSStatus                `json:"smartdns"`
 	SmartHosts        SmartHostsStatus              `json:"smart_hosts"`
+	SmartHostsBuilder SmartHostsBuilderStatus       `json:"smart_hosts_builder"`
 	GeminiAPI         string                        `json:"gemini_api"`
 	Queries           uint64                        `json:"queries"`
 	CacheHits         uint64                        `json:"cache_hits"`
@@ -318,8 +323,10 @@ type Runtime struct {
 	activeDoHTrigger       chan struct{}
 	activeDoHSelector      *activedoh.Selector
 	activeDoHForwarder     func(context.Context, activedoh.Candidate, []byte, time.Duration, *activeDoHForwardMetrics) ([]byte, error)
+	smartHostsHTTPSProbe   func(context.Context, string, string) error
 	smartDNSActive         smartDNSActiveState
 	smartHosts             *smartHostsManager
+	smartHostsBuilder      *smartHostsBuilder
 	smartDNSCycle          smartDNSCycleMemory
 	activeDoHIPVerifier    func(context.Context, Check, string, string) (time.Duration, error)
 	statusToken            string
@@ -454,10 +461,12 @@ func main() {
 	if fi, e := os.Stat(configPath); e == nil {
 		snap.configMod = fi.ModTime()
 	}
+	smartHosts := newSmartHostsManager(dataDir, cfg.SmartHostsSourceURL)
+	smartHosts.setExternalRefresh(false)
 	rt := &Runtime{
 		dataDir: dataDir, configPath: configPath, dohPath: dohPath, checksPath: checksPath,
 		sourceHashes:       sources.Checksums,
-		smartHosts:         newSmartHostsManager(dataDir, cfg.SmartHostsSourceURL),
+		smartHosts:         smartHosts,
 		healthCheckTrigger: make(chan struct{}, 1),
 		activeDoHTrigger:   make(chan struct{}, 1),
 		activeDoHSelector:  activedoh.NewSelector(activedoh.DefaultPolicy()),
@@ -467,6 +476,8 @@ func main() {
 		dnsSem: make(chan struct{}, cfg.DNSMaxConcurrent),
 	}
 	rt.snapshot.Store(snap)
+	smartHosts.probe = rt.probeSmartHostsDoH
+	rt.smartHostsBuilder = newSmartHostsBuilder(dataDir, rt, rt.smartHosts, cfg.SmartHostsSourceMode)
 	rt.initHealth(snap)
 	startupConfigUnlock()
 	logLine("INFO", "CONFIG loaded path=%s doh_list=%s checks_list=%s groups=%d upstreams=%d checks=%d dns_udp=%s dns_tcp=%s gemini_api=%t", configPath, dohPath, checksPath, len(cfg.Groups), len(cfg.Upstreams), len(sources.Checks), cfg.DNSListenUDP, cfg.DNSListenTCP, cfg.GeminiAPI.Enabled)
@@ -517,7 +528,7 @@ func main() {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	rt.smartHosts.setEnabled(cfg.SmartHostsEnabled)
+	rt.syncSmartHostsLifecycle(cfg.SmartHostsEnabled)
 	var wg sync.WaitGroup
 	wg.Add(6)
 	go func() { defer wg.Done(); rt.serveUDP(ctx, udpConn) }()
@@ -541,7 +552,7 @@ func main() {
 
 	sig := <-sigc
 	logLine("INFO", "STOP signal=%s received", sig)
-	rt.smartHosts.setEnabled(false)
+	rt.syncSmartHostsLifecycle(false)
 	cancel()
 	_ = udpConn.Close()
 	_ = tcpLn.Close()
@@ -605,6 +616,10 @@ func normalizeConfigDefaults(config Config) Config {
 	if config.SmartHostsSourceURL == "" {
 		config.SmartHostsSourceURL = smartHostsSourceURL
 	}
+	config.SmartHostsSourceMode = normalizeSmartHostsSourceMode(config.SmartHostsSourceMode)
+	if config.SmartHostsSourcePollIntervalMinutes == 0 {
+		config.SmartHostsSourcePollIntervalMinutes = smartHostsBuilderDefaultPollIntervalMinutes
+	}
 	return config
 }
 
@@ -624,12 +639,14 @@ func defaultConfig() Config {
 	c := Config{
 		DNSListenUDP: "127.0.0.1:5355", DNSListenTCP: "127.0.0.1:5355", HTTPListen: "127.0.0.1:18765", ReloadSecs: 5,
 		DNSQueryTimeoutSeconds: 15, DoHTimeoutSeconds: 10, DNSMaxConcurrent: 256,
-		Health:              HealthConfig{IntervalSeconds: 25 * 60, TimeoutSeconds: 5, FailureThreshold: 1, SuccessThreshold: 1},
-		Cache:               CacheConfig{Enabled: true, MinTTL: 5, MaxTTL: 300, NegativeTTL: 15, StaleTTL: 1800, MaxEntries: 8192, MaxBytes: defaultCacheMaxBytes},
-		SmartDNSEnabled:     false,
-		SmartHostsEnabled:   false,
-		SmartHostsSourceURL: smartHostsSourceURL,
-		IPv6Enabled:         false,
+		Health:                              HealthConfig{IntervalSeconds: 25 * 60, TimeoutSeconds: 5, FailureThreshold: 1, SuccessThreshold: 1},
+		Cache:                               CacheConfig{Enabled: true, MinTTL: 5, MaxTTL: 300, NegativeTTL: 15, StaleTTL: 1800, MaxEntries: 8192, MaxBytes: defaultCacheMaxBytes},
+		SmartDNSEnabled:                     false,
+		SmartHostsEnabled:                   false,
+		SmartHostsSourceURL:                 smartHostsSourceURL,
+		SmartHostsSourceMode:                smartHostsSourceModeMultiSource,
+		SmartHostsSourcePollIntervalMinutes: smartHostsBuilderDefaultPollIntervalMinutes,
+		IPv6Enabled:                         false,
 
 		LocalHosts:         map[string]LocalHost{},
 		BootstrapResolvers: []string{"1.1.1.1", "8.8.8.8"},
@@ -685,6 +702,12 @@ func validateConfig(c Config) error {
 		if err := validateSmartHostsSourceURL(c.SmartHostsSourceURL); err != nil {
 			return err
 		}
+	}
+	if !validSmartHostsSourceMode(c.SmartHostsSourceMode) {
+		return fmt.Errorf("smart_hosts_source_mode must be %q or %q", smartHostsSourceModeMultiSource, smartHostsSourceModeRussiaFancy)
+	}
+	if c.SmartHostsSourcePollIntervalMinutes < 30 || c.SmartHostsSourcePollIntervalMinutes > 60 {
+		return errors.New("smart_hosts_source_poll_interval_minutes must be 30..60")
 	}
 	if len(c.Upstreams) == 0 {
 		return errors.New("at least one upstream is required")
@@ -833,13 +856,22 @@ func normalizeDomain(s string) string {
 }
 func buildSnapshot(c Config, dohURLs map[string]string) (*Snapshot, error) {
 	s := &Snapshot{cfg: c, upstreams: map[string]*UpstreamRuntime{}, groups: map[string]Group{}, localHosts: map[string]LocalHost{}, loadedAt: time.Now().UTC()}
+	// ActiveDoH generation covers both endpoint configuration and every input
+	// that changes the probe plan. A changed Check/QType or address-family plan
+	// invalidates completed cycles so Builder cannot consume stale health results.
 	s.activeDoHGeneration = configGeneration(struct {
-		Upstreams  []Upstream
-		DoHURLs    map[string]string
-		Bootstrap  []string
-		Cache      CacheConfig
-		LocalHosts map[string]LocalHost
-	}{c.Upstreams, dohURLs, c.BootstrapResolvers, c.Cache, c.LocalHosts})
+		Upstreams       []Upstream
+		DoHURLs         map[string]string
+		Bootstrap       []string
+		Cache           CacheConfig
+		LocalHosts      map[string]LocalHost
+		Groups          []Group
+		SmartDNSEnabled bool
+		IPv6Enabled     bool
+	}{
+		c.Upstreams, dohURLs, c.BootstrapResolvers, c.Cache, c.LocalHosts,
+		c.Groups, c.SmartDNSEnabled, c.IPv6Enabled,
+	})
 	for host, entry := range c.LocalHosts {
 		s.localHosts[normalizeDomain(host)] = entry
 	}
@@ -1400,12 +1432,20 @@ func sendDoH(ctx context.Context, u *UpstreamRuntime, packet []byte) ([]byte, er
 	return b, nil
 }
 func (r *Runtime) serveUDP(ctx context.Context, c *net.UDPConn) {
-	r.serveUDPWithHandler(ctx, c, r.handleDNS)
+	r.serveUDPWithPeerHandler(ctx, c, r.handleDNSFromPeer)
 }
 
 // serveUDPWithHandler separates queue/worker scheduling from DNS resolution so
 // the bounded-queue behavior can be tested deterministically.
 func (r *Runtime) serveUDPWithHandler(ctx context.Context, c *net.UDPConn, handle func([]byte) []byte) {
+	r.serveUDPWithPeerHandler(ctx, c, func(packet []byte, _ net.Addr) []byte {
+		return handle(packet)
+	})
+}
+
+// serveUDPWithPeerHandler preserves the client address so loopback-only
+// diagnostic requests can be distinguished from ordinary DNS clients.
+func (r *Runtime) serveUDPWithPeerHandler(ctx context.Context, c *net.UDPConn, handle func([]byte, net.Addr) []byte) {
 	type udpJob struct {
 		addr   *net.UDPAddr
 		packet []byte
@@ -1433,7 +1473,9 @@ func (r *Runtime) serveUDPWithHandler(ctx context.Context, c *net.UDPConn, handl
 					}
 					r.udpQueueDepth.Add(-1)
 					r.activeUDP.Add(1)
-					resp := invokeDNSHandlerSafely("UDP", handle, job.packet)
+					resp := invokeDNSHandlerSafely("UDP", func(packet []byte) []byte {
+						return handle(packet, job.addr)
+					}, job.packet)
 					r.activeUDP.Add(-1)
 					if len(resp) == 0 {
 						continue // dropped on purpose (e.g. QR=1 packet)
@@ -1558,7 +1600,9 @@ func (r *Runtime) handleTCPConn(ctx context.Context, c net.Conn) {
 		if _, err := io.ReadFull(c, q); err != nil {
 			return
 		}
-		resp := invokeDNSHandlerSafely("TCP", r.handleDNS, q)
+		resp := invokeDNSHandlerSafely("TCP", func(packet []byte) []byte {
+			return r.handleDNSFromPeer(packet, c.RemoteAddr())
+		}, q)
 		if len(resp) == 0 || len(resp) > maxDNSMessage {
 			return
 		}
@@ -1578,6 +1622,15 @@ func (r *Runtime) handleTCPConn(ctx context.Context, c net.Conn) {
 func dnsIsResponse(packet []byte) bool { return len(packet) >= 3 && packet[2]&0x80 != 0 }
 
 func (r *Runtime) handleDNS(packet []byte) []byte {
+	return r.handleDNSWithDiagnosticMode(packet, false)
+}
+
+func (r *Runtime) handleDNSFromPeer(packet []byte, peer net.Addr) []byte {
+	diagnostic := isDNSDiagnosticRequest(packet, peer)
+	return r.handleDNSWithDiagnosticMode(packet, diagnostic)
+}
+
+func (r *Runtime) handleDNSWithDiagnosticMode(packet []byte, diagnostic bool) []byte {
 	if dnsIsResponse(packet) {
 		return nil
 	}
@@ -1602,7 +1655,7 @@ func (r *Runtime) handleDNS(packet []byte) []byte {
 	host := normalizeDomain(name)
 	// With Smart Hosts enabled, source/cache membership and manual local-host
 	// membership suppress AAAA before any upstream query.
-	if qtype == 28 && s.cfg.SmartHostsEnabled && r.smartHosts != nil {
+	if !diagnostic && qtype == 28 && s.cfg.SmartHostsEnabled && r.smartHosts != nil {
 		if response, matched := r.smartHosts.aaaaResponse(packet, host, s.localHosts); matched {
 			return response
 		}
@@ -1613,21 +1666,31 @@ func (r *Runtime) handleDNS(packet []byte) []byte {
 			return response
 		}
 	}
-	if qtype == 1 && s.cfg.SmartHostsEnabled && r.smartHosts != nil {
-		if addresses, lease, ok := r.smartHosts.resolveA(host); ok {
-			response, published := r.smartHosts.withActiveResponse(lease, func() []byte {
-				current := r.currentSnapshot()
-				if current == nil || !current.cfg.SmartHostsEnabled {
-					return nil
+	if !diagnostic && qtype == 1 && s.cfg.SmartHostsEnabled {
+		if r.smartHosts != nil {
+			if addresses, lease, ok := r.smartHosts.resolveA(host); ok {
+				response, published := r.smartHosts.withActiveResponse(lease, func() []byte {
+					current := r.currentSnapshot()
+					if current == nil || !current.cfg.SmartHostsEnabled {
+						return nil
+					}
+					return smartHostsDNSResponse(packet, addresses)
+				})
+				if published && response != nil {
+					return response
 				}
-				return smartHostsDNSResponse(packet, addresses)
-			})
-			if published && response != nil {
-				return response
 			}
 		}
+		// Smart Hosts owns the client A-answer path. A miss, timeout, invalid
+		// lease or unavailable manager must not fall through to ordinary
+		// QNAME-specific ActiveDoH forwarding. Until typed smartdns_fallback is
+		// implemented, the only safe outcome without base_verified is SERVFAIL.
+		return servfailResponse(packet)
 	}
-	return r.activeDoHDNSResponse(packet, s)
+	if diagnostic {
+		packet = stripDNSDiagnosticEDNSOption(packet)
+	}
+	return r.activeDoHDNSResponseWithOptions(packet, s, diagnostic)
 }
 
 const localHostsTTL uint32 = 60
@@ -2154,7 +2217,7 @@ func (r *Runtime) httpProbe(ctx context.Context, u *UpstreamRuntime, ch Check) (
 	if e != nil {
 		return 0, e
 	}
-	req.Header.Set("User-Agent", "LucX-DoH-HealthMonitor/3.1.2")
+	req.Header.Set("User-Agent", "LucX-DoH-HealthMonitor/3.2.0")
 	resp, e := client.Do(req)
 	if e != nil {
 		return 0, e
@@ -2589,9 +2652,6 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 		if fi, err := os.Stat(r.configPath); err == nil {
 			ns.configMod = fi.ModTime()
 		}
-		if old.cfg.SmartHostsEnabled && !ns.cfg.SmartHostsEnabled && r.smartHosts != nil {
-			r.smartHosts.setEnabled(false)
-		}
 		r.snapshot.Store(ns)
 		if !old.cfg.SmartDNSEnabled && ns.cfg.SmartDNSEnabled {
 			go r.primeSmartDNSFromLastCycle(ns)
@@ -2613,14 +2673,7 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 			r.setError("")
 		}
 		unlockConfigWrite()
-		if old.cfg.SmartHostsSourceURL != ns.cfg.SmartHostsSourceURL && r.smartHosts != nil {
-			if err := r.smartHosts.setSourceURL(ns.cfg.SmartHostsSourceURL); err != nil {
-				logLine("ERROR", "SMART_HOSTS source URL update failed: %s", smartHostsSafeRefreshError(err))
-			}
-		}
-		if !old.cfg.SmartHostsEnabled && ns.cfg.SmartHostsEnabled && r.smartHosts != nil {
-			r.smartHosts.setEnabled(true)
-		}
+		r.syncSmartHostsLifecycle(ns.cfg.SmartHostsEnabled)
 		// Run health checks immediately against the newly applied source files.
 		select {
 		case r.healthCheckTrigger <- struct{}{}:
@@ -2803,8 +2856,8 @@ func (r *Runtime) handleStatus(w http.ResponseWriter, req *http.Request) {
 		Groups: map[string]GroupStatus{}, DoHBootstrap: map[string]DoHBootstrapStatus{},
 		ActiveDoH:  r.activeDoHStatus(),
 		SmartDNS:   r.smartDNSStatus(s),
-		SmartHosts: r.smartHosts.status(),
-		Queries:    r.queries.Load(), CacheHits: r.cacheHits.Load(),
+		SmartHosts: r.smartHosts.status(), SmartHostsBuilder: r.smartHostsBuilder.status(),
+		Queries: r.queries.Load(), CacheHits: r.cacheHits.Load(),
 
 		DNSCoalesced: r.resilience.dnsCoalesced.Load(), StaleCacheHits: r.resilience.staleCacheHits.Load(),
 		ExtraAttempts: r.resilience.bootstrapExtraAttempts.Load(), HedgeWins: r.resilience.hedgeWins.Load(),

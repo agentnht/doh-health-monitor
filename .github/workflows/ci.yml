@@ -33,6 +33,9 @@ jobs:
           unformatted="$(gofmt -l $files)"
           if [ -n "$unformatted" ]; then
             printf '%s\n' "Go files must be formatted with gofmt:" "$unformatted"
+            while IFS= read -r file; do
+              [ -n "$file" ] && gofmt -d "$file"
+            done <<< "$unformatted"
             exit 1
           fi
       - name: Verify release metadata consistency

@@ -65,7 +65,6 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 		`id="smartdns"`,
 		`id="smart-hosts"`,
 		`id="config-smart-hosts"`,
-		`id="smart-hosts-source-url"`,
 		`class="dashboard-column dashboard-overview"`,
 		`class="dashboard-column dashboard-upstreams"`,
 		`class="metric-list"`,
@@ -389,8 +388,16 @@ func TestWebUIAppScriptMakesManagementPagesMutuallyExclusive(t *testing.T) {
 		`button.setAttribute("aria-expanded", String(selected))`,
 		`renderActiveDoH(status.active_doh)`,
 		`active.generation`,
-		`sourceURLInput.disabled = !smartHostsToggle.checked`,
-		`smartHostsToggle.addEventListener("change", syncSourceURLControl)`,
+		`sourceModeSelect.dataset.path = "smart_hosts_source_mode"`,
+		`smart_hosts_source_poll_interval_minutes`,
+		`status.smart_hosts_builder`,
+		`source.last_checked_at`,
+		`source.file_path`,
+		`sourcePollInput.min = "30"`,
+		`sourcePollInput.max = "60"`,
+		`sourceModeSelect.disabled = !smartHostsToggle.checked`,
+		`["multi-source", "Несколько внешних каталогов"]`,
+		`["russiafancylists", "RussiaFancyLists (альтернатива)"]`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("app.js is missing exclusive tab behaviour %q", want)

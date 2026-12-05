@@ -28,6 +28,8 @@ const (
 	smartHostsProbeTimeout           = activeDoHProbeTimeout
 	smartHostsWaitBudget             = 750 * time.Millisecond
 	smartHostsSuccessRecheckInterval = 10 * time.Minute
+	smartHostsCacheRefreshInterval   = 3 * time.Hour
+	smartHostsCacheRefreshTimeout    = 2 * time.Hour
 	smartHostsNegativeTTL            = time.Minute
 	smartHostsMaxSourceBytes         = 8 << 20
 	smartHostsMaxCacheBytes          = 4 << 20
@@ -77,6 +79,7 @@ type smartHostsManager struct {
 	mu               sync.RWMutex
 	dataDir          string
 	sourceURL        string
+	externalRefresh  bool
 	enabled          bool
 	generation       uint64
 	sourceGeneration uint64
@@ -114,6 +117,25 @@ type SmartHostsStatus struct {
 	ProbeFailures        uint64    `json:"probe_failures"`
 	ActiveOperations     int       `json:"active_operations"`
 	ActiveProbes         int       `json:"active_probes"`
+}
+
+// hasSourceDomainsWithoutCandidates reports whether the published Builder
+// catalog still contains domains that have not obtained a warmed endpoint IP.
+func (m *smartHostsManager) hasSourceDomainsWithoutCandidates() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(m.source.domains) == 0 {
+		return false
+	}
+	for _, candidates := range m.source.domains {
+		if len(candidates) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *smartHostsManager) status() SmartHostsStatus {
@@ -171,21 +193,23 @@ func newSmartHostsManager(dataDir string, sourceURLs ...string) *smartHostsManag
 		sourceURL = strings.TrimSpace(sourceURLs[0])
 	}
 	return &smartHostsManager{
-		dataDir:     dataDir,
-		sourceURL:   sourceURL,
-		source:      smartHostsSource{domains: map[string][]string{}},
-		cache:       map[string][]string{},
-		probeStates: map[smartHostsProbeKey]smartHostsProbeState{},
-		operations:  map[string]*smartHostsOperation{},
-		negative:    map[string]time.Time{},
-		probeSem:    make(chan struct{}, smartHostsMaxProbeWorkers),
-		fetchClient: &http.Client{Timeout: smartHostsFetchTimeout},
-		probe:       probeSmartHostsHTTPS,
+		dataDir:         dataDir,
+		sourceURL:       sourceURL,
+		externalRefresh: false,
+		source:          smartHostsSource{domains: map[string][]string{}},
+		cache:           map[string][]string{},
+		probeStates:     map[smartHostsProbeKey]smartHostsProbeState{},
+		operations:      map[string]*smartHostsOperation{},
+		negative:        map[string]time.Time{},
+		probeSem:        make(chan struct{}, smartHostsMaxProbeWorkers),
+		fetchClient:     &http.Client{Timeout: smartHostsFetchTimeout},
+		probe:           probeSmartHostsHTTPS,
 	}
 }
 
-// setSourceURL changes the managed source and clears data tied to the previous list.
-// When enabled, the manager restarts and refreshes the new URL immediately.
+// Legacy URL-poller compatibility. The production Builder owns the source and
+// the manager's externalRefresh flag defaults to false.
+// setSourceURL changes the legacy managed source and clears old snapshots.
 func (m *smartHostsManager) setSourceURL(sourceURL string) error {
 	if m == nil {
 		return errors.New("smart hosts manager is unavailable")
@@ -287,11 +311,39 @@ func (m *smartHostsManager) start() {
 	m.etag = ""
 	m.enabled = true
 	generation := m.generation
+	refreshExternal := m.externalRefresh
 	m.mu.Unlock()
 
 	logLine("INFO", "SMART_HOSTS enabled source_domains=%d source_ipv4=%d cached_domains=%d cached_ipv4=%d sha256=%s",
 		len(source.domains), smartHostsCandidateCount(source), len(cache), smartHostsCacheAddressCount(cache), smartHostsShortHash(source.hash))
-	go m.refreshLoop(ctx, generation)
+	if refreshExternal {
+		go m.refreshLoop(ctx, generation)
+	}
+	go m.cacheRefreshLoop(ctx, generation)
+}
+
+// setExternalRefresh explicitly opts into or out of the legacy URL poller.
+// Production leaves it disabled: Smart Hosts Builder owns source refreshes.
+// The legacy mode exists only for compatibility and focused tests.
+func (m *smartHostsManager) setExternalRefresh(enabled bool) {
+	if m == nil {
+		return
+	}
+	m.mu.RLock()
+	current, wasEnabled := m.externalRefresh, m.enabled
+	m.mu.RUnlock()
+	if current == enabled {
+		return
+	}
+	if wasEnabled {
+		m.stop()
+	}
+	m.mu.Lock()
+	m.externalRefresh = enabled
+	m.mu.Unlock()
+	if wasEnabled {
+		m.start()
+	}
 }
 
 func (m *smartHostsManager) stop() {
@@ -323,6 +375,211 @@ func (m *smartHostsManager) stop() {
 	logLine("INFO", "SMART_HOSTS disabled; active source fetches and candidate probes cancelled")
 }
 
+// cacheRefreshLoop periodically revalidates the IPs already present in the
+// Builder-produced source. It never contacts GitHub, performs DNS discovery, or
+// changes smart-hosts-source.txt; only the active verified cache is refreshed.
+func (m *smartHostsManager) cacheRefreshLoop(ctx context.Context, generation uint64) {
+	for {
+		timer := time.NewTimer(smartHostsCacheRefreshInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+			cycleCtx, cancel := context.WithTimeout(ctx, smartHostsCacheRefreshTimeout)
+			m.refreshVerifiedCache(cycleCtx, generation)
+			cancel()
+		}
+	}
+}
+
+type smartHostsCacheRefreshPair struct {
+	host string
+	ip   string
+}
+
+// refreshVerifiedCache rechecks only the domain/IP pairs already recorded in
+// source and atomically replaces the Runtime cache with the successful results.
+// The source snapshot remains untouched so failed candidates can be retried by
+// later periodic sweeps or by the normal on-demand Runtime path.
+func (m *smartHostsManager) refreshVerifiedCache(ctx context.Context, generation uint64) {
+	if m == nil || ctx == nil || ctx.Err() != nil {
+		return
+	}
+
+	m.mu.Lock()
+	if !m.enabled || m.generation != generation {
+		m.mu.Unlock()
+		return
+	}
+	sourceGeneration := m.sourceGeneration
+	cycleStarted := time.Now().UTC()
+	// Refresh only pairs already admitted to Runtime cache by client lookups.
+	// Never promote the Builder's full source catalog into the lazy cache.
+	pairs := make([]smartHostsCacheRefreshPair, 0, smartHostsCacheAddressCount(m.cache))
+	for host, addresses := range m.cache {
+		for _, ip := range addresses {
+			if smartHostsContains(m.source.domains[host], ip) {
+				pairs = append(pairs, smartHostsCacheRefreshPair{host: host, ip: ip})
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	if len(pairs) == 0 {
+		logLine("INFO", "SMART_HOSTS periodic cache refresh skipped: Runtime cache has no client-requested pairs")
+		return
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].host == pairs[j].host {
+			return pairs[i].ip < pairs[j].ip
+		}
+		return pairs[i].host < pairs[j].host
+	})
+
+	jobs := make(chan smartHostsCacheRefreshPair)
+	var workers sync.WaitGroup
+	var resultsMu sync.Mutex
+	results := make(map[smartHostsProbeKey]bool, len(pairs))
+	workerCount := smartHostsMaxProbeWorkers
+	if workerCount > len(pairs) {
+		workerCount = len(pairs)
+	}
+	for i := 0; i < workerCount; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for pair := range jobs {
+				select {
+				case m.probeSem <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				probeCtx, cancel := context.WithTimeout(ctx, smartHostsProbeTimeout)
+				err := m.probe(probeCtx, pair.ip, pair.host)
+				cancel()
+				<-m.probeSem
+				if ctx.Err() != nil {
+					return
+				}
+				resultsMu.Lock()
+				results[smartHostsProbeKey(pair)] = err == nil
+				resultsMu.Unlock()
+			}
+		}()
+	}
+
+sendJobs:
+	for _, pair := range pairs {
+		select {
+		case jobs <- pair:
+		case <-ctx.Done():
+			break sendJobs
+		}
+	}
+	close(jobs)
+	workers.Wait()
+	if ctx.Err() != nil {
+		logLine("WARN", "SMART_HOSTS periodic cache refresh cancelled; previous cache retained")
+		return
+	}
+	if len(results) != len(pairs) {
+		logLine("WARN", "SMART_HOSTS periodic cache refresh incomplete; previous cache retained")
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.enabled || m.generation != generation || m.sourceGeneration != sourceGeneration || ctx.Err() != nil {
+		logLine("INFO", "SMART_HOSTS periodic cache refresh discarded because source or Runtime generation changed")
+		return
+	}
+
+	now := time.Now().UTC()
+	nextStates := make(map[smartHostsProbeKey]smartHostsProbeState, len(m.probeStates)+len(pairs))
+	for key, state := range m.probeStates {
+		nextStates[key] = state
+	}
+	nextCache := make(map[string][]string)
+	var successCount, failureCount int
+	for _, pair := range pairs {
+		key := smartHostsProbeKey(pair)
+		state := nextStates[key]
+		verified := results[key]
+		// Preserve a fresher result from a concurrent on-demand operation that
+		// completed after this sweep began.
+		if state.lastChecked.After(cycleStarted) {
+			verified = state.verified
+		} else {
+			state.lastChecked = now
+			if verified {
+				state.nextProbeAt = now.Add(smartHostsSuccessRecheckInterval)
+				state.consecutiveFailures = 0
+				state.verified = true
+				successCount++
+			} else {
+				state.consecutiveFailures++
+				state.nextProbeAt = now.Add(activeDoHRetryDelay(state.consecutiveFailures))
+				state.verified = false
+				failureCount++
+			}
+			nextStates[key] = state
+		}
+		if verified {
+			nextCache[pair.host] = smartHostsAppendUnique(nextCache[pair.host], pair.ip)
+		}
+	}
+
+	// A client may populate another pair after this sweep snapshots the cache.
+	// Keep those newer successful entries rather than dropping them at publish.
+	checked := make(map[smartHostsProbeKey]struct{}, len(pairs))
+	for _, pair := range pairs {
+		checked[smartHostsProbeKey(pair)] = struct{}{}
+	}
+	for host, addresses := range m.cache {
+		for _, ip := range addresses {
+			key := smartHostsProbeKey{host: host, ip: ip}
+			if _, wasChecked := checked[key]; wasChecked {
+				continue
+			}
+			state, exists := nextStates[key]
+			if exists && state.verified && smartHostsContains(m.source.domains[host], ip) {
+				nextCache[host] = smartHostsAppendUnique(nextCache[host], ip)
+			}
+		}
+	}
+
+	// A completely unsuccessful sweep can indicate a temporary network outage.
+	// Keep both the previous cache and probe timestamps so it remains usable and
+	// eligible for retry instead of turning one outage into an empty cache.
+	if len(nextCache) == 0 {
+		logLine("WARN", "SMART_HOSTS periodic cache refresh found no reachable candidates; previous cache retained")
+		return
+	}
+	for host := range nextCache {
+		sort.Strings(nextCache[host])
+	}
+	serialized := serializeSmartHostsCache(nextCache)
+	if len(serialized) > smartHostsMaxCacheBytes {
+		m.lastError = "periodic verified cache exceeds configured size limit"
+		logLine("WARN", "SMART_HOSTS periodic cache refresh exceeds %d bytes; previous cache retained", smartHostsMaxCacheBytes)
+		return
+	}
+	if err := writeAtomicFile(filepath.Join(m.dataDir, smartHostsCacheFile), serialized, 0600); err != nil {
+		m.lastError = "could not persist periodically verified cache"
+		logLine("WARN", "SMART_HOSTS periodic cache refresh could not be persisted; previous cache retained")
+		return
+	}
+	m.cache = nextCache
+	m.probeStates = nextStates
+	m.probeSuccesses += uint64(successCount)
+	m.probeFailures += uint64(failureCount)
+	m.lastError = ""
+	logLine("INFO", "SMART_HOSTS periodic cache refresh completed candidates=%d verified=%d failed=%d cached_domains=%d cached_ipv4=%d; source snapshot unchanged",
+		len(pairs), successCount, failureCount, len(nextCache), smartHostsCacheAddressCount(nextCache))
+}
+
+// refreshLoop belongs to the opt-in legacy URL-poller mode; Builder does not call it.
 func (m *smartHostsManager) refreshLoop(ctx context.Context, generation uint64) {
 	m.refresh(ctx, generation)
 	for {
@@ -350,6 +607,7 @@ func nextSmartHostsRefresh(now time.Time) time.Time {
 	return time.Date(day.Year(), day.Month(), day.Day(), nextHour, 0, 0, 0, location)
 }
 
+// refresh performs one legacy URL-based source fetch. It is not the Builder path.
 func (m *smartHostsManager) refresh(ctx context.Context, generation uint64) {
 	m.mu.Lock()
 	if !m.enabled || m.generation != generation {
@@ -425,6 +683,7 @@ func (m *smartHostsManager) recordRefreshFailure(generation uint64, err error) {
 	logLine("WARN", "SMART_HOSTS source refresh failed: %s", safeError)
 }
 
+// publishSource publishes content fetched by the opt-in legacy URL poller.
 func (m *smartHostsManager) publishSource(ctx context.Context, generation uint64, parsed smartHostsSource, raw []byte, etag string) {
 	m.mu.Lock()
 	if !m.enabled || m.generation != generation || ctx.Err() != nil {
@@ -493,6 +752,165 @@ func (m *smartHostsManager) publishSource(ctx context.Context, generation uint64
 	}
 	logLine("INFO", "SMART_HOSTS source updated domains=%d ipv4_candidates=%d sha256=%s; verified cache cleared",
 		len(parsed.domains), smartHostsCandidateCount(parsed), smartHostsShortHash(parsed.hash))
+}
+
+// clearLegacyBuilderCache removes the eager full-catalog cache written by
+// the pre-lazy Builder. The verified source database is retained; requested
+// domains refill Runtime cache only through subsequent client lookups.
+func (m *smartHostsManager) clearLegacyBuilderCache() error {
+	if m == nil {
+		return errors.New("smart hosts manager is unavailable")
+	}
+	emptyCache := map[string][]string{}
+	serialized := serializeSmartHostsCache(emptyCache)
+
+	m.mu.Lock()
+	cachePath := filepath.Join(m.dataDir, smartHostsCacheFile)
+	if err := writeAtomicFile(cachePath, serialized, 0600); err != nil {
+		m.mu.Unlock()
+		return errors.New("could not clear legacy eager Runtime cache")
+	}
+	operations := make([]*smartHostsOperation, 0, len(m.operations))
+	for _, operation := range m.operations {
+		operations = append(operations, operation)
+	}
+	m.operations = map[string]*smartHostsOperation{}
+	m.cache = emptyCache
+	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
+	m.sourceGeneration++
+	m.negative = map[string]time.Time{}
+	m.mu.Unlock()
+
+	for _, operation := range operations {
+		operation.cancel()
+	}
+	logLine("INFO", "SMART_HOSTS legacy Builder cache cleared; verified source retained and Runtime cache will refill on client requests")
+	return nil
+}
+
+// publishVerifiedSource atomically installs a Builder-produced domain catalog.
+//
+// Every imported domain must be present in parsed.domains and verified. The
+// candidate slice may be empty when none of the warmed DoH endpoints passed
+// prewarm; serialization represents that membership-only entry as 0.0.0.0.
+// The sentinel is parsed as an empty candidate set and is never admitted to
+// Runtime cache or returned as a client address.
+func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed smartHostsSource, raw []byte, verified map[string][]string) error {
+	if m == nil {
+		return errors.New("smart hosts manager is unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if len(raw) == 0 || len(raw) > smartHostsMaxSourceBytes || len(parsed.domains) == 0 {
+		return errors.New("verified Smart Hosts source is empty or exceeds the configured limit")
+	}
+	if len(verified) == 0 || len(verified) > smartHostsMaxDomains || len(verified) != len(parsed.domains) {
+		return errors.New("builder catalog does not match the published Smart Hosts source")
+	}
+
+	verifiedPairs := 0
+	for host, addresses := range verified {
+		normalized := normalizeDomain(host)
+		if !validDNSHostname(normalized) || len(addresses) > smartHostsMaxIPsPerDomain {
+			return fmt.Errorf("invalid Builder catalog entry for %q", host)
+		}
+		sourceAddresses, exists := parsed.domains[normalized]
+		if !exists {
+			return fmt.Errorf("builder catalog hostname %s is absent from source", normalized)
+		}
+		seen := make(map[string]struct{}, len(addresses))
+		for _, rawIP := range addresses {
+			ip := net.ParseIP(rawIP)
+			if ip == nil || ip.To4() == nil || !isPublicSmartHostsIPv4(ip.To4().String()) {
+				return fmt.Errorf("verified candidate has invalid public IPv4 for %s", normalized)
+			}
+			address := ip.To4().String()
+			if !smartHostsContains(sourceAddresses, address) {
+				return fmt.Errorf("verified candidate %s for %s is absent from source", address, normalized)
+			}
+			if _, duplicate := seen[address]; duplicate {
+				return fmt.Errorf("verified candidate has duplicate address for %s", normalized)
+			}
+			seen[address] = struct{}{}
+			verifiedPairs++
+		}
+	}
+
+	// Builder discovery is not a client lookup. Always publish an empty Runtime
+	// cache alongside the new source, even though the source pairs were verified.
+	emptyCache := map[string][]string{}
+	serializedCache := serializeSmartHostsCache(emptyCache)
+	if len(serializedCache) > smartHostsMaxCacheBytes {
+		return errors.New("empty Smart Hosts cache exceeds the configured size limit")
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	m.mu.Lock()
+	if !m.enabled {
+		m.mu.Unlock()
+		return errors.New("smart hosts is disabled")
+	}
+	sourcePath := filepath.Join(m.dataDir, smartHostsSourceFile)
+	cachePath := filepath.Join(m.dataDir, smartHostsCacheFile)
+	previousSource, sourceErr := readRegularPluginFileNoFollow(sourcePath, smartHostsMaxSourceBytes)
+	sourceExists := sourceErr == nil
+	if sourceErr != nil && !errors.Is(sourceErr, os.ErrNotExist) {
+		m.mu.Unlock()
+		return errors.New("previous Smart Hosts source snapshot is unavailable")
+	}
+	previousCache, cacheErr := readRegularPluginFileNoFollow(cachePath, smartHostsMaxCacheBytes)
+	cacheExists := cacheErr == nil
+	if cacheErr != nil && !errors.Is(cacheErr, os.ErrNotExist) {
+		m.mu.Unlock()
+		return errors.New("previous Smart Hosts cache snapshot is unavailable")
+	}
+	if err := writeAtomicFile(sourcePath, raw, 0600); err != nil {
+		m.mu.Unlock()
+		return errors.New("could not persist generated Smart Hosts source")
+	}
+	if err := writeAtomicFile(cachePath, serializedCache, 0600); err != nil {
+		if sourceExists {
+			_ = writeAtomicFile(sourcePath, previousSource, 0600)
+		} else {
+			_ = os.Remove(sourcePath)
+		}
+		if cacheExists {
+			_ = writeAtomicFile(cachePath, previousCache, 0600)
+		} else {
+			_ = os.Remove(cachePath)
+		}
+		m.mu.Unlock()
+		return errors.New("could not reset Runtime cache; source update rolled back")
+	}
+
+	operations := make([]*smartHostsOperation, 0, len(m.operations))
+	for _, operation := range m.operations {
+		operations = append(operations, operation)
+	}
+	m.operations = map[string]*smartHostsOperation{}
+	m.source = parsed
+	m.cache = emptyCache
+	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
+	m.sourceGeneration++
+	m.negative = map[string]time.Time{}
+	m.etag = ""
+	now := time.Now().UTC()
+	m.lastSuccess, m.lastAttempt = now, now
+	m.lastError = ""
+	m.mu.Unlock()
+
+	for _, operation := range operations {
+		operation.cancel()
+	}
+	logLine("INFO", "SMART_HOSTS verified source published domains=%d verified_pairs=%d runtime_cache=empty sha256=%s",
+		len(parsed.domains), verifiedPairs, smartHostsShortHash(parsed.hash))
+	return nil
 }
 
 func (m *smartHostsManager) resolveA(rawHost string) ([]string, smartHostsLease, bool) {
@@ -999,6 +1417,30 @@ func isPublicSmartHostsIPv4(raw string) bool {
 		}
 	}
 	return true
+}
+
+// probeSmartHostsTargetAccess preserves the PR #44 reachability check: the
+// domain's A answer is used only as the pinned destination for HTTPS/SNI
+// validation. It is never returned or written into Smart Hosts source/cache.
+func (r *Runtime) probeSmartHostsTargetAccess(ctx context.Context, targetIP, domain string) error {
+	if r == nil {
+		return errors.New("runtime is unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !validDNSHostname(normalizeDomain(domain)) || !isPublicSmartHostsIPv4(targetIP) {
+		return errors.New("target access probe requires a valid domain and public IPv4 address")
+	}
+	if r.smartHostsHTTPSProbe != nil {
+		return r.smartHostsHTTPSProbe(ctx, targetIP, domain)
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, smartHostsProbeTimeout)
+	defer cancel()
+	return probeSmartHostsHTTPS(probeCtx, targetIP, domain)
 }
 
 func probeSmartHostsHTTPS(ctx context.Context, ip, domain string) error {

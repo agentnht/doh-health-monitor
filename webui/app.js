@@ -175,19 +175,33 @@
     addMetric("TTL ответа", number(smart.answer_ttl_seconds) + " с");
   }
 
-  function renderSmartHosts(smart) {
+  function renderSmartHosts(smart, builder) {
     const root = $("smart-hosts");
     root.replaceChildren();
     const addMetric = (label, value) => appendMetric(root, label, value);
     if (!smart || !smart.enabled) { addMetric("Состояние", "Выключен"); return; }
     addMetric("Состояние", smart.last_error ? "Работает с предупреждением" : "Активен");
     addMetric("Домены источника", number(smart.source_domains));
-    addMetric("IPv4-кандидаты", number(smart.source_ipv4_candidates));
+    addMetric("IP DoH-серверов в source", number(smart.source_ipv4_candidates));
     addMetric("Кэшированные домены", number(smart.cache_domains));
-    addMetric("Проверенные IPv4", number(smart.cache_ipv4));
+    addMetric("IP DoH-серверов в cache", number(smart.cache_ipv4));
     addMetric("Успешные / неуспешные пробы", number(smart.probe_successes) + " / " + number(smart.probe_failures));
     addMetric("Последнее обновление", when(smart.last_success));
     if (smart.last_error) addMetric("Последняя ошибка", smart.last_error);
+    if (builder) {
+      addMetric("Проверка списков", "каждые " + number(builder.poll_interval_minutes) + " мин.");
+      addMetric("Последняя полная сборка", when(builder.last_build_at));
+      for (const source of (builder.sources || [])) {
+        const sha = source.last_commit_sha ? source.last_commit_sha.slice(0, 12) : "ещё не получен";
+        const contentHash = source.content_hash ? source.content_hash.slice(0, 12) : "нет";
+        const fetched = source.last_successful_fetch ? when(source.last_successful_fetch) : "нет успешной загрузки";
+        const checked = source.last_checked_at ? when(source.last_checked_at) : "не проверялся";
+        addMetric("Источник " + source.source_id, sha + " · " + fetched);
+        addMetric("Файл " + source.source_id, (source.repository || "") + "/" + (source.file_path || ""));
+        addMetric("Проверка " + source.source_id, checked + " · SHA256 " + contentHash);
+        if (source.last_error) addMetric("Ошибка " + source.source_id, source.last_error);
+      }
+    }
   }
 
   async function loadStatus() {
@@ -219,7 +233,7 @@
       text("updated", when(status.updated_at));
       renderActiveDoH(status.active_doh);
       renderSmartDNS(status.smartdns);
-      renderSmartHosts(status.smart_hosts);
+      renderSmartHosts(status.smart_hosts, status.smart_hosts_builder);
       renderGroups(status.groups);
       $("error").textContent = "";
     } catch (error) {
@@ -276,11 +290,40 @@
     const smartHostsSettings = $("config-smart-hosts");
     addConfigField(smartHostsSettings, "Включить Smart Hosts", "smart_hosts_enabled", config.smart_hosts_enabled, "checkbox");
     const smartHostsToggle = smartHostsSettings.querySelector('input[data-path="smart_hosts_enabled"]');
-    const sourceURLInput = $("smart-hosts-source-url");
-    sourceURLInput.value = config.smart_hosts_source_url || "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts";
-    const syncSourceURLControl = () => { sourceURLInput.disabled = !smartHostsToggle.checked; };
-    smartHostsToggle.addEventListener("change", syncSourceURLControl);
-    syncSourceURLControl();
+    const sourceModeLabel = document.createElement("label");
+    sourceModeLabel.className = "field";
+    sourceModeLabel.textContent = "Режим каталога доменов";
+    const sourceModeSelect = document.createElement("select");
+    sourceModeSelect.dataset.path = "smart_hosts_source_mode";
+    sourceModeSelect.dataset.kind = "text";
+    const sourceModes = [
+      ["multi-source", "Несколько внешних каталогов"],
+      ["russiafancylists", "RussiaFancyLists (альтернатива)"]
+    ];
+    for (const [value, labelText] of sourceModes) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = labelText;
+      sourceModeSelect.append(option);
+    }
+    sourceModeSelect.value = config.smart_hosts_source_mode || "multi-source";
+    sourceModeSelect.disabled = !smartHostsToggle.checked;
+    smartHostsToggle.addEventListener("change", () => {
+      sourceModeSelect.disabled = !smartHostsToggle.checked;
+    });
+    sourceModeLabel.append(sourceModeSelect);
+    smartHostsSettings.append(sourceModeLabel);
+    addConfigField(smartHostsSettings, "Проверять файлы источников каждые (мин., 30–60)", "smart_hosts_source_poll_interval_minutes", config.smart_hosts_source_poll_interval_minutes || 60, "number");
+    const sourcePollInput = smartHostsSettings.querySelector('input[data-path="smart_hosts_source_poll_interval_minutes"]');
+    sourcePollInput.min = "30";
+    sourcePollInput.max = "60";
+    sourcePollInput.step = "1";
+    const syncSmartHostsControls = () => {
+      sourceModeSelect.disabled = !smartHostsToggle.checked;
+      sourcePollInput.disabled = !smartHostsToggle.checked;
+    };
+    smartHostsToggle.addEventListener("change", syncSmartHostsControls);
+    syncSmartHostsControls();
 
     const general = $("config-general");
     addConfigField(general, "DNS UDP listener", "dns_listen_udp", config.dns_listen_udp);
@@ -355,13 +398,13 @@
     notice("config-note", "Сохранение…", false);
     try {
       const nextConfig = collectConfig();
-      const sourceURLChanged = configState && nextConfig.smart_hosts_source_url !== configState.smart_hosts_source_url;
+      const sourceModeChanged = configState && nextConfig.smart_hosts_source_mode !== configState.smart_hosts_source_mode;
       const result = await api("/api/v1/config", { method: "POST", body: JSON.stringify(nextConfig) });
       renderConfig(result.config);
       let message = result.restart_required
         ? "Сохранено с резервной копией config.json.bak. Изменение listener/dns_max_concurrent вступит в силу после перезапуска плагина."
         : "Конфигурация сохранена с резервной копией config.json.bak. Новые значения будут применены hot reload " + reloadHint(result) + ".";
-      if (sourceURLChanged) message += " Источник Smart Hosts изменён: прежний source/cache очищен, новая база будет загружена сразу после применения настройки.";
+      if (sourceModeChanged) message += " Режим источников Smart Hosts изменён: Builder загрузит выбранные каталоги и запустит проверку после обнаружения их текущих версий.";
       notice("config-note", message, true);
     } catch (error) {
       notice("config-note", error.message, false);
