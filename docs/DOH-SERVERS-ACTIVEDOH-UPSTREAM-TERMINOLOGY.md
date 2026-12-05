@@ -663,7 +663,7 @@ ActiveDoHSelector выбирает **Upstream**, то есть DoH-сервер-
 
 Это не второй выбор Upstream. Это выбор адреса внутри выбранного endpoint-а.
 
-В текущем runtime-пути последовательность следующая:
+Нормативная последовательность выбора и публикации IP следующая:
 
 1. ActiveDoHSelector выбирает Upstream и выдаёт Selection с Generation.
 2. SmartDNS получает bootstrap-состояние именно этого Upstream.
