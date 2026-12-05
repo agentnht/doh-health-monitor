@@ -454,6 +454,12 @@ func activeDoHProbeTarget(check Check, domain string) (probeURL, host string, er
 // probeActiveDoHIPFunc is a seam so the acceptance rules can be tested without the network.
 var probeActiveDoHIPFunc = probeActiveDoHIP
 
+// queryActiveDoHDNSFunc keeps the CheckExecutor's configured-QType query path
+// deterministic in unit tests while production uses the standard DoH transport.
+var queryActiveDoHDNSFunc = func(ctx context.Context, upstream *UpstreamRuntime, query []byte) ([]byte, string, error) {
+	return sendUpstreamDNS(ctx, upstream, query)
+}
+
 // verifyActiveDoHWebsiteIP applies the acceptance rules of one configured
 // check (status, Gemini region/redirect rules, OIDC issuer) to one website IP.
 func verifyActiveDoHWebsiteIP(ctx context.Context, check Check, domain, probeURL, host, ip string) error {
@@ -550,10 +556,8 @@ func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJo
 	return result
 }
 
-// lookupActiveDoHWebsiteIPs resolves the checked domain through the candidate DoH
-// server and returns at most activeDoHMaxWebsiteIPs globally routable addresses,
-// IPv4 first. The AAAA lookup is skipped when the plan excludes IPv6 or when the
-// IPv4 answers already filled the budget.
+// lookupActiveDoHWebsiteIPs executes the Check's configured DNS QTypes and, when
+// needed, performs auxiliary A/AAAA discovery solely to pin the required HTTPS check.
 func (r *Runtime) lookupActiveDoHWebsiteIPs(ctx context.Context, job activeDoHProbeJob) ([]string, bool, error) {
 	websiteIPs := make([]string, 0, activeDoHMaxWebsiteIPs)
 	requested := make(map[uint16]struct{})
@@ -567,7 +571,7 @@ func (r *Runtime) lookupActiveDoHWebsiteIPs(ctx context.Context, job activeDoHPr
 		}
 		query := makeDNSQuery(job.domain, qtype)
 		queryCtx, cancel := context.WithTimeout(ctx, activeDoHLookupTimeout)
-		response, _, queryErr := r.queryVia(queryCtx, job.upstream, query)
+		response, _, queryErr := queryActiveDoHDNSFunc(queryCtx, job.upstream, query)
 		cancel()
 		if queryErr != nil {
 			lastErr = fmt.Errorf("upstream DNS qtype=%d query: %w", qtype, queryErr)
