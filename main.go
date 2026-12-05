@@ -2068,42 +2068,9 @@ func packetID(p []byte) uint16 {
 	return binary.BigEndian.Uint16(p[:2])
 }
 func (r *Runtime) monitorLoop(ctx context.Context) {
-	failures := 0
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		healthy := r.runChecks(ctx)
-		snapshot := r.currentSnapshot()
-		delay := activeDoHProbeInterval
-		if snapshot != nil {
-			delay = time.Duration(snapshot.cfg.Health.IntervalSeconds) * time.Second
-		}
-		if healthy {
-			if failures > 0 {
-				logLine("INFO", "CHECK_EXECUTOR selection recovered; shared health/selection cadence restored interval=%s", delay)
-			}
-			failures = 0
-		} else {
-			failures++
-			delay = activeDoHRetryDelay(failures)
-			logLine("WARN", "CHECK_EXECUTOR no active selection; shared cycle retry scheduled failures=%d delay=%s", failures, delay)
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-r.healthCheckTrigger:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-		case <-timer.C:
-		}
-	}
+	// The shared Health/ActiveDoH cycle keeps ActiveDoH's normal five-minute
+	// cadence and outage backoff; Health has no second independent probe timer.
+	runActiveDoHLoop(ctx, r.healthCheckTrigger, r.runChecks, waitForActiveDoH, logLine)
 }
 
 // runChecks is now the sole network CheckExecutor cycle. It returns the ActiveDoH
