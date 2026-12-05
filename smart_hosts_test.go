@@ -1475,7 +1475,10 @@ func TestSmartHostsBaseVerificationReplacesPerDomainFallback(t *testing.T) {
 	if !manager.persistVerifiedAddress("example.test", "8.8.8.8", lease, operation) {
 		t.Fatal("successful base verification was not persisted")
 	}
-	if _, exists := manager.fallbacks["example.test"]; exists {
+	manager.mu.RLock()
+	_, fallbackRemains := manager.fallbacks["example.test"]
+	manager.mu.RUnlock()
+	if fallbackRemains {
 		t.Fatal("base_verified did not replace smartdns_fallback")
 	}
 	manager.mu.RLock()
