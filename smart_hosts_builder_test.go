@@ -47,7 +47,7 @@ func TestSmartHostsBuilderSourceModes(t *testing.T) {
 }
 
 func TestParseSmartHostsImportedDomainsFromHostsAndDomainLists(t *testing.T) {
-	hosts := []byte("\ufeff# comment\n127.0.0.1 localhost\n217.60.179.6 Example.COM www.example.com\n# inline\n*.wild.example +.apex.example\n0.0.0.0 tracking.example\n")
+	hosts := []byte("\ufeff# comment\n127.0.0.1 localhost\n217.60.179.6 Example.COM www.example.com\n10.0.0.1 private.example\n2001:db8::1 ipv6-only.example\n# inline\n*.wild.example +.apex.example\n0.0.0.0 tracking.example\n")
 	got, err := parseSmartHostsImportedDomains(hosts, "hosts")
 	if err != nil {
 		t.Fatal(err)
@@ -348,6 +348,56 @@ func TestSmartHostsBuilderActiveDoHTriggerOnlyRetriesInitialBuild(t *testing.T) 
 	}
 }
 
+func TestSmartHostsBuilderActiveDoHTriggerRetriesCatalogWithoutCandidates(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("0.0.0.0 cold.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error {
+		return errors.New("no candidate should be probed")
+	})
+	runtime := &Runtime{}
+	runtime.snapshot.Store(&Snapshot{cfg: Config{
+		SmartHostsEnabled:    true,
+		SmartHostsSourceMode: smartHostsSourceModeMultiSource,
+	}})
+	specs := smartHostsBuilderSources(smartHostsSourceModeMultiSource)
+	emptyFingerprint := smartHostsBuilderFingerprint(specs, map[string]string{}, map[string]string{})
+	warmed := &UpstreamRuntime{
+		cfg: Upstream{ID: "warmed-resolver"},
+		bootstrap: &bootstrapResolver{
+			selectedIP: "8.8.8.8",
+			lastProbe:  []DoHIPProbeStatus{{IP: "8.8.8.8", Result: "ok"}},
+			refreshed:  time.Now(),
+		},
+	}
+	builder := &smartHostsBuilder{
+		dataDir:             t.TempDir(),
+		runtime:             runtime,
+		manager:             manager,
+		trigger:             make(chan struct{}, 1),
+		mode:                smartHostsSourceModeMultiSource,
+		warmedResolversFunc: func(*Snapshot) ([]*UpstreamRuntime, error) {
+			return []*UpstreamRuntime{warmed}, nil
+		},
+	}
+	if err := builder.saveState(smartHostsBuilderState{
+		SourceCommits: map[string]string{},
+		LastBuildFingerprint: emptyFingerprint,
+		LastBuildAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	builder.mu.Lock()
+	builder.enabled = true
+	builder.mu.Unlock()
+
+	builder.triggerNow()
+	if got := len(builder.trigger); got != 1 {
+		t.Fatalf("ActiveDoH readiness event did not schedule candidate warmup retry: queued=%d", got)
+	}
+}
+
 type smartHostsRemoteAddrConn struct {
 	net.Conn
 	remote net.Addr
@@ -504,9 +554,10 @@ func TestSmartHostsBuilderPublishesCatalogWithoutWarmedResolvers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var unexpectedProbeCalls int
 	manager := newEnabledSmartHostsForTest(t, initialSource, func(context.Context, string, string) error {
-		t.Fatal("a domain without a warmed candidate must not trigger an endpoint probe")
-		return nil
+		unexpectedProbeCalls++
+		return errors.New("domain without a warmed candidate must not trigger an endpoint probe")
 	})
 	manager.dataDir = dataDir
 
@@ -550,6 +601,9 @@ func TestSmartHostsBuilderPublishesCatalogWithoutWarmedResolvers(t *testing.T) {
 		if addresses, _, ok := manager.resolveA(domain); ok || len(addresses) != 0 {
 			t.Errorf("sentinel for %s was treated as a client address: %v (ok=%t)", domain, addresses, ok)
 		}
+	}
+	if unexpectedProbeCalls != 0 {
+		t.Fatalf("domains without candidates unexpectedly triggered %d endpoint probes", unexpectedProbeCalls)
 	}
 }
 
