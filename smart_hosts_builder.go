@@ -558,7 +558,7 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		if previous.LastCommitSHA == "" {
 			previous.LastCommitSHA = state.SourceCommits[spec.ID]
 		}
-		raw, commit, fetched, err := b.refreshSource(ctx, spec, previous.LastCommitSHA)
+		raw, commit, fetched, err := b.refreshSource(ctx, spec, previous.LastCommitSHA, previous.ContentHash)
 		checkedAt := time.Now().UTC()
 		previous.LastCheckedAt = checkedAt
 		if err != nil {
@@ -566,18 +566,17 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 			state.SourceFiles[spec.ID] = previous
 			logLine("WARN", "SMART_HOSTS_BUILDER source skipped id=%s error=%s", spec.ID, previous.LastError)
 			if cached, readErr := readRegularPluginFileNoFollow(b.sourceSnapshotPath(spec.ID), smartHostsBuilderMaxSourceFileSize); readErr == nil {
-				if _, parseErr := parseSmartHostsImportedDomains(cached, spec.Format); parseErr == nil {
+				if smartHostsSnapshotMatchesContentHash(cached, previous.ContentHash, spec.Format) {
 					rawByID[spec.ID] = cached
 				} else {
-					previous.LastError = "source snapshot validation failed"
+					previous.LastError = "source snapshot integrity check failed"
 					state.SourceFiles[spec.ID] = previous
 				}
 			}
 			continue
 		}
 		previous.LastCommitSHA = commit
-		digest := sha256.Sum256(raw)
-		previous.ContentHash = hex.EncodeToString(digest[:])
+		previous.ContentHash = smartHostsContentHash(raw)
 		if fetched {
 			previous.LastSuccessfulFetch = checkedAt
 		}
@@ -747,7 +746,24 @@ func smartHostsBuilderRestoreUnavailableDomains(
 	return restored
 }
 
-func (b *smartHostsBuilder) refreshSource(ctx context.Context, spec smartHostsSourceSpec, previousCommit string) ([]byte, string, bool, error) {
+func smartHostsContentHash(data []byte) string {
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
+}
+
+// smartHostsSnapshotMatchesContentHash accepts a persisted source snapshot only
+// when its bytes match the checkpoint hash and its declared format still parses.
+// Missing hashes are treated as untrusted legacy state and force a re-fetch.
+func smartHostsSnapshotMatchesContentHash(data []byte, expectedHash, format string) bool {
+	expectedHash = strings.ToLower(strings.TrimSpace(expectedHash))
+	if len(data) == 0 || expectedHash == "" || smartHostsContentHash(data) != expectedHash {
+		return false
+	}
+	_, err := parseSmartHostsImportedDomains(data, format)
+	return err == nil
+}
+
+func (b *smartHostsBuilder) refreshSource(ctx context.Context, spec smartHostsSourceSpec, previousCommit, previousContentHash string) ([]byte, string, bool, error) {
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/commits?path=%s&per_page=1", spec.Repository, url.QueryEscape(spec.Path))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
@@ -776,10 +792,9 @@ func (b *smartHostsBuilder) refreshSource(ctx context.Context, spec smartHostsSo
 	commit := commits[0].SHA
 	snapshotPath := b.sourceSnapshotPath(spec.ID)
 	cached, cacheErr := readRegularPluginFileNoFollow(snapshotPath, smartHostsBuilderMaxSourceFileSize)
-	if commit == previousCommit && cacheErr == nil {
-		if _, parseErr := parseSmartHostsImportedDomains(cached, spec.Format); parseErr == nil {
-			return cached, commit, false, nil
-		}
+	if commit == previousCommit && cacheErr == nil &&
+		smartHostsSnapshotMatchesContentHash(cached, previousContentHash, spec.Format) {
+		return cached, commit, false, nil
 	}
 
 	rawURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s", spec.Repository, commit, spec.Path)
