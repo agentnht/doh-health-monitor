@@ -33,6 +33,8 @@
 
 ## 3. Найденные проблемы
 
+> **Исторический baseline аудита.** §§3–8 фиксируют состояние ветки на момент первичного аудита до remediation. Формулировки «не реализовано», «открыто» и результаты тестов в этих разделах относятся к тому baseline-снимку. Актуальное состояние после выполненных изменений, acceptance tests и CI следует читать в §9; он имеет приоритет над baseline findings.
+
 ### P1. Smart Hosts miss не закрывается безопасным отказом
 
 **Код:** [main.go](../main.go), `Runtime.handleDNSWithDiagnosticMode`; [active_doh_dns.go](../active_doh_dns.go), `activeDoHDNSResponseWithOptions`; [smart_hosts.go](../smart_hosts.go), `resolveA`.
