@@ -805,7 +805,7 @@ func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed sm
 		return errors.New("verified Smart Hosts source is empty or exceeds the configured limit")
 	}
 	if len(verified) == 0 || len(verified) > smartHostsMaxDomains || len(verified) != len(parsed.domains) {
-		return errors.New("Builder catalog does not match the published Smart Hosts source")
+		return errors.New("builder catalog does not match the published Smart Hosts source")
 	}
 
 	verifiedPairs := 0
@@ -816,7 +816,7 @@ func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed sm
 		}
 		sourceAddresses, exists := parsed.domains[normalized]
 		if !exists {
-			return fmt.Errorf("Builder catalog hostname %s is absent from source", normalized)
+			return fmt.Errorf("builder catalog hostname %s is absent from source", normalized)
 		}
 		seen := make(map[string]struct{}, len(addresses))
 		for _, rawIP := range addresses {
