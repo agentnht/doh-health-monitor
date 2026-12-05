@@ -869,6 +869,7 @@ func TestSmartHostsStartRestoresPersistedSourceAndCacheBeforeRefreshFailure(t *t
 
 	manager := newSmartHostsManager(dataDir)
 	manager.sourceURL = server.URL
+	manager.setExternalRefresh(true) // explicitly exercise the legacy URL-poller mode
 	manager.start()
 	t.Cleanup(manager.stop)
 	select {
