@@ -1,13 +1,13 @@
 # Аудит PR #46: код, runtime-пути и соответствие документации
 
-- **Дата аудита:** 2026-12-05
+- **Дата первичного аудита:** 2026-12-05
 - **Репозиторий:** `agentnht/doh-health-monitor`
 - **Ветка:** `feature/smart-hosts-builder-v3.2.0-pr46`
 - **Проверенный commit кода:** `8b10953da0f936d7623ffa5b7b3f4b17bf48b91c`
 - **PR:** [#46](https://github.com/agentnht/doh-health-monitor/pull/46)
 - **Область:** production Go-код, интеграция DNS/ActiveDoH/SmartDNS/Smart Hosts Builder/Runtime cache, конфигурация, тесты, нормативные документы и последний CI для проверенного commit.
 
-> Важно: это аудит состояния кода на указанном commit. Сам файл аудита добавляется отдельным последующим commit и не меняет SHA проверенного кода. В рамках аудита Go-код не исправлялся.
+> Важно: §§1–8 фиксируют baseline первичного аудита на указанном commit. Исправления после аудита и их проверки отражены отдельно в §9; исходные findings сохранены, чтобы осталась трассируемость от проблемы к remediation.
 
 ## 1. Итог
 
@@ -239,23 +239,24 @@ Health Monitor выполняет Checks с интервалом по умолч
 
 | Участок | Наблюдение | Рекомендация |
 |---|---|---|
-| `setSmartDNSActiveAddress` и address hysteresis helpers | Нет вызова из production SmartDNS path; основаны на IP контрольных сайтов | Удалить/изолировать как legacy; не подключать к endpoint-IP SmartDNS |
-| `crossProbeRequiredIPs` | Helper вызывается тестами, но не production cycle | Явно пометить как неинтегрированный legacy helper или удалить |
-| URL-based manager `refreshLoop/refresh/publishSource` | Production выключает `externalRefresh`, Source принадлежит Builder | Удалить после решения о совместимости либо документировать отдельный режим |
-| `SmartHostsSourceURL` | Default/validation/config field остаётся при выключенном production URL poller | Решить, нужен ли он для миграции старых конфигов; иначе убрать из текущей модели |
-| `ContentHash` в Builder state | Записывается, но не используется для проверки прочитанного cached snapshot | Использовать для валидации snapshot |
-| Health Monitor и ActiveDoH probes | Два независимых исполнителя одной области контроля | Свести к общему CheckExecutor; оставить разные policy thresholds |
+| `setSmartDNSActiveAddress` и address hysteresis helpers | Удалены из production-файла вместе с отдельными тестами; текущий endpoint-IP путь оставлен единственным | <badge>Выполнено</badge> Не возвращать selector, основанный на IP контрольных сайтов |
+| `crossProbeRequiredIPs` | Остаётся не вызываемым production helper, явно помечен legacy/experimental; тесты проверяют только helper | <badge>Изолировано</badge> Не считать runtime-функцией; удалять отдельным решением, если не появится owner |
+| URL-based manager `refreshLoop/refresh/publishSource` | Сохранён для совместимости, но `externalRefresh` теперь false по умолчанию; включается явно | <badge>Изолировано</badge> Builder остаётся единственным production owner Source |
+| `SmartHostsSourceURL` | Поле/default/validation сохранены для чтения старых конфигов; помечено legacy compatibility only | <badge>Совместимость</badge> Не использовать как активный production source |
+| `ContentHash` в Builder state | Байты snapshot сверяются с сохранённым SHA-256; при mismatch/missing hash требуется повторная загрузка | <badge>Исправлено</badge> Есть regression test на синтаксически валидное tampering |
+| Health Monitor и ActiveDoH probes | По-прежнему два отдельных сетевых цикла; общая реализация CheckExecutor не создана | <badge>Открыто</badge> Требуется архитектурный рефакторинг с сохранением раздельных Health/Selector policies |
+| `Check.QTypes` в ActiveDoH | ActiveDoH lookup по-прежнему строит фиксированный A/AAAA plan, не исполняя Check.QTypes | <badge>Открыто</badge> Должно быть решено вместе с единым CheckExecutor |
 
 Не следует удалять helper только на основании отсутствия прямого вызова в одном файле: перед cleanup нужно проверить все build tags, интерфейсы, CLI/Web UI, тестовые seams и legacy migration. В этом отчёте «неиспользуемый» означает отсутствие вызова в проверенном штатном production path, а не отсутствие символа в тестах.
 
 ## 6. Рекомендуемый порядок исправлений
 
-1. **Закрыть два P1:** Smart Hosts miss → разрешённый typed fallback либо SERVFAIL; SmartDNS raw bootstrap bypass → только IP с успешным endpoint-specific probe.
-2. **Ввести generation для Checks/probe plan:** не допускать использования старого ActiveDoH cycle после изменения `tst-domen.txt` или параметров, влияющих на checks.
-3. **Свести Health Monitor и ActiveDoH к общему CheckExecutor:** согласовать QTypes, DNS/HTTPS semantics, Required, ExpectedStatus и OIDC.
-4. **Закончить типизированный SmartDNS fallback:** identity, generation, cache lifecycle и приоритет base_verified.
-5. **Привести legacy-код в порядок:** убрать/изолировать старый address selector, cross-probe и URL-based source refresh после решения о совместимости.
-6. **Закрыть quality issues:** ContentHash validation и оба staticcheck ST1005; затем повторно прогнать полный CI, включая govulncheck и Linux build.
+1. **P1 fail-closed — частично закрыто:** Smart Hosts miss теперь SERVFAIL без неявного QNAME forwarding; SmartDNS raw bootstrap bypass удалён. Typed fallback — отдельный незавершённый пункт 4.
+2. **Checks/probe-plan generation — исправлено:** generation включает Groups/Checks, QTypes, SmartDNS и IPv6; добавлены regression tests, что изменения Checks приводят к новой generation и старый snapshot больше не актуален.
+3. **Общий CheckExecutor — открыто:** Health Monitor и ActiveDoH всё ещё выполняют отдельные сетевые циклы; Check.QTypes в ActiveDoH остаётся неиспользованным. Нужен отдельный согласованный refactor.
+4. **Типизированный SmartDNS fallback — открыто:** identity, generation, cache lifecycle и приоритет base_verified пока не реализованы. До этого Smart Hosts ON использует безопасный SERVFAIL при отсутствии base_verified даже при SmartDNS ON.
+5. **Legacy cleanup — в основном выполнено:** старый control-site address selector удалён; cross-probe явно изолирован; URL poller выключен по умолчанию и оставлен только как явный compatibility mode; SmartHostsSourceURL сохранён для чтения старых config.
+6. **Quality — исправления внесены, pipeline ожидает подтверждения:** ContentHash validation добавлен, оба ST1005 error strings исправлены. Требуется полный CI с govulncheck и Linux build; см. §9.
 
 ## 7. Проверенные тесты и ограничения аудита
 
@@ -268,3 +269,53 @@ Health Monitor выполняет Checks с интервалом по умолч
 ## 8. Состояние PR
 
 На момент фиксации аудита PR #46 оставался открытым и не слитым в `main`. Этот отчёт добавляется только в feature-ветку. В рамках аудита production Go-код, `main`, настройки auto-merge, tags и releases не изменялись.
+
+## 9. Remediation после первичного аудита
+
+**Ветка:** `feature/smart-hosts-builder-v3.2.0-pr46`  
+**Основа:** §§1–8 этого отчёта, а также нормативный [архитектурный индекс](PLUGIN-ARCHITECTURE-AND-CODE-CONFORMANCE.md).
+
+### 9.1. Исправления в production code
+
+| Finding | Изменение | Внешний инвариант |
+|---|---|---|
+| P1 SmartDNS raw bootstrap bypass | `smartDNSBootstrapIPForFamily` принимает только SelectedIP + LastProbe + family; сырые `ResolvedIPs`/Candidate IP исключены из fallback | Публикуется только точный IP с `Result=ok`; empty LastProbe/нет успешных probe → пусто, далее только допустимый LKG или SERVFAIL/NODATA |
+| P1 Smart Hosts miss → QNAME forwarding | Клиентский A handler при Smart Hosts ON завершает miss/failure SERVFAIL вместо обычного ActiveDoH forwarding | Sentinel, absent domain, нет кандидата/manager/lease и timeout не превращаются в обычную A-запись сайта |
+| Builder endpoint admission | `smartHostsDoHSelectedIPv4` требует matching `LastProbe.Result=ok`; пустая история запрещает допуск | Builder не использует непроверенный endpoint bootstrap |
+| Stale Checks/probe plan | `activeDoHGeneration` включает Groups/Checks, QTypes, SmartDNS и IPv6 | Изменение набора Checks/probe inputs делает старый ActiveDoH snapshot несовместимым |
+| ContentHash | Snapshot hash пересчитывается и сравнивается с сохранённым ContentHash; повреждённый или старый snapshot повторно загружается по подтверждённому commit SHA | Локальная валидная по формату подмена snapshot не принимается под старым remote commit |
+| Мёртвый SmartDNS selector | Удалён старый selector контрольных IP и его изолированные hysteresis tests | Не остаётся второго набора функций, похожего на production SmartDNS, но использующего другой тип IP |
+| Cross-probe helper | Явно помечен legacy/experimental и неинтегрированным | Unit test helper не трактуется как доказательство runtime-интеграции |
+| Старый URL Source poller | По умолчанию disabled; explicit opt-in только для compatibility/tests; комментарии фиксируют Builder как единственного production owner | В штатном lifecycle два конкурирующих Source owner не запускаются |
+| Staticcheck ST1005 | Два сообщения об ошибке приведены к lower-case | Исправлены оба исходных замечания staticcheck |
+
+### 9.2. Добавленные регрессионные проверки
+
+- `smartdns_endpoint_test.go`: SelectedIP + пустой LastProbe → no address; пустой SelectedIP + пустой LastProbe → no address; candidate IPv4 не публикуется без endpoint probe.
+- `smart_hosts_builder_test.go`: Builder rejects selected endpoint при пустом LastProbe; синтаксически корректное изменение локального snapshot при неизменном remote commit приводит к повторной загрузке оригинального содержимого.
+- `smart_hosts_test.go`: при здоровом ActiveDoH selection Smart Hosts miss возвращает SERVFAIL и не вызывает ActiveDoH forwarder; отсутствие manager также даёт SERVFAIL; legacy URL poller выключен по умолчанию и тестируется только через explicit opt-in.
+- `active_doh_generation_test.go`: изменение check domain, Check.QTypes или probe-plan toggle меняет ActiveDoH generation; старый snapshot отвергается после изменения Checks.
+
+**Статус запуска:** сами тесты добавлены в ветку. Результат их исполнения должен подтверждаться GitHub Actions для итогового SHA; не считать добавленный regression test пройденным до успешного запуска.
+
+### 9.3. Остаток нормативного контракта
+
+| Контракт | Статус после изменений |
+|---|---|
+| SmartDNS: только endpoint IP с успешным probe, safe failure, same-generation LKG | Исправление внесено; regression tests добавлены, CI confirmation pending |
+| Smart Hosts: нет неявного QNAME forwarding при miss | Fail-closed реализован; SmartDNS typed fallback ещё отсутствует |
+| Builder: допуск только проверенного DoH endpoint | Исправление внесено; тест добавлен, CI confirmation pending |
+| Checks/probe-plan generation | Generation включён; тесты добавлены |
+| ActiveDoH соблюдает Check.QTypes | Не исправлено |
+| Health Monitor и ActiveDoH используют один общий CheckExecutor/cycle | Не исправлено; остаются отдельные сетевые циклы |
+| Typed per-domain `smartdns_fallback` с server/config/selection identity, validation и base_verified priority | Не реализовано; при Smart Hosts miss сейчас SERVFAIL даже если SmartDNS ON |
+| Legacy selectors / source refresh ownership | Удалено или безопасно изолировано; legacy config сохранён для совместимости |
+| ContentHash и staticcheck findings | Исправления внесены; CI confirmation pending |
+
+### 9.4. Проверки CI и ограничения
+
+На момент последней редакции отчёта GitHub Actions для итогового SHA ещё не подтвердил запуск полного PR workflow. Локальный запуск `go test`, race detector, `go vet`, `staticcheck`, `govulncheck` и Linux build в этой среде недоступен: репозиторий редактировался через GitHub Contents API, а отдельная рабочая копия для выполнения Go toolchain не была получена. Поэтому нельзя заявлять, что все тесты уже прошли.
+
+Полный CI должен подтвердить как минимум: tidy, gofmt, `go vet ./...`, `go test ./...`, critical-path coverage, `go test -race ./...`, fuzz smoke, benchmark smoke, staticcheck, govulncheck и Linux amd64 build. Реальный сетевой прогон на пользовательском VPS остаётся эксплуатационным тестом вне GitHub CI.
+
+**Оценка закрытия:** рекомендации §5 по очистке/качеству выполнены или безопасно изолированы, кроме общего CheckExecutor и QTypes. Полный нормативный контракт архитектуры не закрыт из-за отсутствия typed SmartDNS fallback и общего CheckExecutor; безопасное fail-closed поведение уже есть, но fallback-функциональность пока сознательно отключена для Smart Hosts miss.
