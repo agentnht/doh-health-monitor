@@ -1103,13 +1103,12 @@ send:
 	return verified, checkedPairs, nil
 }
 
-// lookupSmartHostsDomainViaDoH verifies DNS resolution through a warmed
-// DoH upstream and then performs the PR #44 pinned HTTPS/SNI access check for
-// the target domain. The target A records are used only for that access probe;
-// only the actual remote IP of the DoH connection is returned for publication.
-func lookupSmartHostsDomainViaDoH(ctx context.Context, runtime *Runtime, upstream *UpstreamRuntime, domain string) (string, time.Duration, bool) {
+// lookupSmartHostsDomainEndpointViaDoH verifies the DNS response and returns
+// the actual remote IPv4 endpoint used by the DoH HTTP connection, plus the
+// target domain's A records for the independent HTTPS/SNI access check.
+func lookupSmartHostsDomainEndpointViaDoH(ctx context.Context, runtime *Runtime, upstream *UpstreamRuntime, domain string) (string, []string, time.Duration, bool) {
 	if runtime == nil || upstream == nil || upstream.client == nil {
-		return "", 0, false
+		return "", nil, 0, false
 	}
 	query := makeDNSQuery(domain, 1)
 	queryCtx, cancel := context.WithTimeout(ctx, smartHostsBuilderLookupTimeout)
@@ -1133,11 +1132,11 @@ func lookupSmartHostsDomainViaDoH(ctx context.Context, runtime *Runtime, upstrea
 	latency := time.Since(started)
 	if err != nil || validateDNSResponse(query, response, source) != nil ||
 		dnsRCode(response) != 0 || dnsTruncated(response) {
-		return "", latency, false
+		return "", nil, latency, false
 	}
 	records, err := parseActiveDoHAddressRecords(response, 1)
 	if err != nil || len(records) == 0 {
-		return "", latency, false
+		return "", nil, latency, false
 	}
 
 	remoteMu.Lock()
@@ -1149,13 +1148,23 @@ func lookupSmartHostsDomainViaDoH(ctx context.Context, runtime *Runtime, upstrea
 	}
 	serverIP := net.ParseIP(strings.Trim(host, "[]")).To4()
 	if serverIP == nil || !isPublicSmartHostsIPv4(serverIP.String()) {
-		return "", latency, false
+		return "", nil, latency, false
 	}
+	return serverIP.String(), records, latency, true
+}
 
-	// Keep the old Builder's access criterion without confusing the target's
-	// address with the published mapping. At least one public A endpoint must
-	// answer HTTPS with the domain's original Host/SNI and a valid certificate.
-	accessVerified := false
+// probeSmartHostsTargetAccessRecords checks the target site's A records using
+// pinned HTTPS with the original Host/SNI. It is intentionally called only
+// after the DoH endpoint IP has been matched to the candidate being rechecked.
+func probeSmartHostsTargetAccessRecords(
+	ctx context.Context,
+	domain string,
+	records []string,
+	probe func(context.Context, string, string) error,
+) error {
+	if probe == nil {
+		return errors.New("target HTTPS probe is unavailable")
+	}
 	for index, rawTargetIP := range records {
 		if index >= activeDoHMaxWebsiteIPs {
 			break
@@ -1164,24 +1173,33 @@ func lookupSmartHostsDomainViaDoH(ctx context.Context, runtime *Runtime, upstrea
 		if targetIP == nil || !isPublicSmartHostsIPv4(targetIP.String()) {
 			continue
 		}
-		if err := runtime.probeSmartHostsTargetAccess(ctx, targetIP.String(), domain); err == nil {
-			accessVerified = true
-			break
+		if err := probe(ctx, targetIP.String(), domain); err == nil {
+			return nil
 		}
 		if ctx.Err() != nil {
-			return "", time.Since(started), false
+			return ctx.Err()
 		}
 	}
-	latency = time.Since(started)
-	if !accessVerified {
-		return "", latency, false
-	}
-	return serverIP.String(), latency, true
+	return errors.New("target domain has no reachable public HTTPS A endpoint")
 }
 
-// probeSmartHostsDoH revalidates a stored domain/server-IP pair by querying
-// that domain through a currently warmed DoH upstream and confirming that the
-// successful DNS connection actually used the stored server IP.
+// lookupSmartHostsDomainViaDoH is the Builder's full candidate discovery
+// check: the actual DoH endpoint IP is identified first, then the domain's
+// public A records are used only for the pinned HTTPS/SNI access check.
+func lookupSmartHostsDomainViaDoH(ctx context.Context, runtime *Runtime, upstream *UpstreamRuntime, domain string) (string, time.Duration, bool) {
+	serverIP, records, latency, ok := lookupSmartHostsDomainEndpointViaDoH(ctx, runtime, upstream, domain)
+	if !ok {
+		return "", latency, false
+	}
+	if err := probeSmartHostsTargetAccessRecords(ctx, domain, records, runtime.probeSmartHostsTargetAccess); err != nil {
+		return "", time.Since(time.Now().Add(-latency)), false
+	}
+	return serverIP, time.Since(time.Now().Add(-latency)), true
+}
+
+// probeSmartHostsDoH revalidates a stored domain/server-IP pair against all
+// recently warmed resolvers concurrently. Non-matching endpoints are discarded
+// immediately, without spending the HTTPS budget on the target website.
 func (r *Runtime) probeSmartHostsDoH(ctx context.Context, serverIP, domain string) error {
 	if r == nil {
 		return errors.New("runtime is unavailable")
@@ -1194,16 +1212,68 @@ func (r *Runtime) probeSmartHostsDoH(ctx context.Context, serverIP, domain strin
 	if err != nil {
 		return err
 	}
+	return probeSmartHostsDoHWithResolvers(ctx, r, serverIP, domain, resolvers, r.probeSmartHostsTargetAccess)
+}
+
+// probeSmartHostsDoHWithResolvers avoids a serial resolver scan within the
+// short Runtime probe deadline. Every warmed resolver reports the actual
+// connected endpoint; only a resolver whose remote IP matches the stored pair
+// performs the target HTTPS/SNI check.
+func probeSmartHostsDoHWithResolvers(
+	ctx context.Context,
+	runtime *Runtime,
+	serverIP string,
+	domain string,
+	resolvers []*UpstreamRuntime,
+	targetProbe func(context.Context, string, string) error,
+) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	targetIP := net.ParseIP(serverIP).To4()
+	if targetIP == nil || !isPublicSmartHostsIPv4(targetIP.String()) {
+		return errors.New("stored DoH endpoint is not a public IPv4 address")
+	}
+	if len(resolvers) == 0 {
+		return errors.New("no warmed DoH resolvers available")
+	}
+
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan error, len(resolvers))
 	for _, upstream := range resolvers {
-		resolvedServerIP, _, ok := lookupSmartHostsDomainViaDoH(ctx, r, upstream, domain)
-		if ok && resolvedServerIP == serverIP {
-			return nil
-		}
-		if ctx.Err() != nil {
+		upstream := upstream
+		go func() {
+			resolvedIP, records, _, ok := lookupSmartHostsDomainEndpointViaDoH(probeCtx, runtime, upstream, domain)
+			if !ok {
+				results <- errors.New("warmed DoH resolver lookup failed")
+				return
+			}
+			if resolvedIP != targetIP.String() {
+				results <- errors.New("warmed DoH resolver used a different endpoint IP")
+				return
+			}
+			results <- probeSmartHostsTargetAccessRecords(probeCtx, domain, records, targetProbe)
+		}()
+	}
+
+	var lastErr error
+	for range resolvers {
+		select {
+		case resultErr := <-results:
+			if resultErr == nil {
+				cancel()
+				return nil
+			}
+			lastErr = resultErr
+		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	return errors.New("domain did not resolve and pass HTTPS access through the stored warmed DoH endpoint IP")
+	if lastErr != nil {
+		return lastErr
+	}
+	return errors.New("domain did not resolve through the stored warmed DoH endpoint IP")
 }
 
 func serializeSmartHostsBuilderSource(verified map[string][]string) []byte {
