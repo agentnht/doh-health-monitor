@@ -28,4 +28,3 @@ func TestSmartDNSActiveAddressIsIndependentOfClientQNAME(t *testing.T) {
 		}
 	}
 }
-
