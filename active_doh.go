@@ -36,8 +36,8 @@ type activeDoHProbeJob struct {
 	plan     activeDoHProbePlan
 }
 
-// activeDoHProbePlan bounds the work one domain probe may do. DNS QTypes come
-// from each Check and are not rewritten by the global IPv6/SmartDNS toggles.
+// activeDoHProbePlan bounds the work one domain probe may do. Check supplies the
+// requested DNS QTypes; SmartDNS IPv4-only policy may additionally suppress AAAA.
 type activeDoHProbePlan struct {
 	stopAtFirstSuccess bool
 	skipIPv6           bool
