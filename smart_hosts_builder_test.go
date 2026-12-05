@@ -348,8 +348,8 @@ func TestSmartHostsBuilderActiveDoHTriggerOnlyRetriesInitialBuild(t *testing.T) 
 	}
 }
 
-func TestSmartHostsBuilderActiveDoHTriggerRetriesCatalogWithoutCandidates(t *testing.T) {
-	source, err := parseSmartHostsSource([]byte("0.0.0.0 cold.example\n"))
+func TestSmartHostsBuilderActiveDoHTriggerRetriesCatalogWithUnwarmedDomains(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 warm.example\n0.0.0.0 cold.example\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +394,7 @@ func TestSmartHostsBuilderActiveDoHTriggerRetriesCatalogWithoutCandidates(t *tes
 
 	builder.triggerNow()
 	if got := len(builder.trigger); got != 1 {
-		t.Fatalf("ActiveDoH readiness event did not schedule candidate warmup retry: queued=%d", got)
+		t.Fatalf("ActiveDoH readiness event did not retry the catalog while an unwarmed domain remained: queued=%d", got)
 	}
 }
 
