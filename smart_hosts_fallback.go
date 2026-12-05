@@ -52,13 +52,6 @@ func (entry smartHostsFallbackEntry) matches(identity smartHostsFallbackIdentity
 		entry.IPv4 == identity.IPv4
 }
 
-func (entry smartHostsFallbackEntry) identity() smartHostsFallbackIdentity {
-	return smartHostsFallbackIdentity{
-		ServerID: entry.ServerID, ActiveDoHGeneration: entry.ActiveDoHGeneration,
-		SelectionGeneration: entry.SelectionGeneration, IPv4: entry.IPv4,
-	}
-}
-
 func parseSmartHostsRuntimeCache(data []byte, source smartHostsSource) (map[string][]string, map[string]smartHostsFallbackEntry, error) {
 	if len(data) == 0 || len(data) > smartHostsMaxCacheBytes {
 		return nil, nil, fmt.Errorf("typed cache is empty or exceeds %d bytes", smartHostsMaxCacheBytes)
@@ -125,8 +118,8 @@ func parseSmartHostsRuntimeCache(data []byte, source smartHostsSource) (map[stri
 
 func marshalSmartHostsRuntimeCache(source smartHostsSource, base map[string][]string, states map[smartHostsProbeKey]smartHostsProbeState, fallbacks map[string]smartHostsFallbackEntry) ([]byte, error) {
 	document := smartHostsRuntimeCacheDocument{
-		Version: smartHostsRuntimeCacheVersion,
-		BaseVerified: make([]smartHostsBaseVerifiedEntry, 0),
+		Version:          smartHostsRuntimeCacheVersion,
+		BaseVerified:     make([]smartHostsBaseVerifiedEntry, 0),
 		SmartDNSFallback: make([]smartHostsFallbackEntry, 0, len(fallbacks)),
 	}
 	for host, addresses := range base {
@@ -148,7 +141,10 @@ func marshalSmartHostsRuntimeCache(source smartHostsSource, base map[string][]st
 				continue
 			}
 			document.BaseVerified = append(document.BaseVerified, smartHostsBaseVerifiedEntry{
-				Hostname: host, IPv4: address, SourceHash: source.hash, VerifiedAt: state.lastChecked.UTC(),
+				Hostname:   host,
+				IPv4:       address,
+				SourceHash: source.hash,
+				VerifiedAt: state.lastChecked.UTC(),
 			})
 		}
 	}
@@ -227,8 +223,10 @@ func (r *Runtime) smartDNSFallbackIdentity(snapshot *Snapshot) (smartHostsFallba
 		return smartHostsFallbackIdentity{}, false
 	}
 	return smartHostsFallbackIdentity{
-		ServerID: selection.Candidate.ServerID, ActiveDoHGeneration: snapshot.activeDoHGeneration,
-		SelectionGeneration: selection.Generation, IPv4: net.ParseIP(active.IPv4).To4().String(),
+		ServerID:            selection.Candidate.ServerID,
+		ActiveDoHGeneration: snapshot.activeDoHGeneration,
+		SelectionGeneration: selection.Generation,
+		IPv4:                net.ParseIP(active.IPv4).To4().String(),
 	}, true
 }
 
@@ -277,9 +275,12 @@ func (m *smartHostsManager) storeFallback(host string, identity smartHostsFallba
 		return smartHostsFallbackEntry{}, false
 	}
 	entry := smartHostsFallbackEntry{
-		Hostname: host, IPv4: ip.To4().String(), ServerID: identity.ServerID,
+		Hostname:            host,
+		IPv4:                ip.To4().String(),
+		ServerID:            identity.ServerID,
 		ActiveDoHGeneration: identity.ActiveDoHGeneration,
-		SelectionGeneration: identity.SelectionGeneration, CreatedAt: time.Now().UTC(),
+		SelectionGeneration: identity.SelectionGeneration,
+		CreatedAt:           time.Now().UTC(),
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
