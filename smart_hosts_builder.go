@@ -349,7 +349,7 @@ func (b *smartHostsBuilder) triggerNow() {
 	// after ActiveDoH exposes a different warmed-resolver fingerprint, without
 	// repeatedly rebuilding when the pool has not changed.
 	if !state.LastBuildAt.IsZero() {
-		if b.manager == nil || b.runtime == nil || b.manager.status().SourceIPv4Candidates > 0 {
+		if b.manager == nil || b.runtime == nil || !b.manager.hasSourceDomainsWithoutCandidates() {
 			return
 		}
 		snapshot := b.runtime.currentSnapshot()
