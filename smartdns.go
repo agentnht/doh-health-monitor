@@ -81,7 +81,7 @@ func (s *smartDNSActiveState) get(generation uint64) (smartDNSActiveAddress, boo
 // smartDNSBootstrapIPForFamily returns only an IP with a successful
 // endpoint-specific HTTPS/DoH probe. Bootstrap DNS results are candidates, not
 // evidence of endpoint reachability, and are never published on their own.
-func smartDNSBootstrapIPForFamily(selectedIP string, probes []DoHIPProbeStatus, _ []string, wantIPv4 bool) string {
+func smartDNSBootstrapIPForFamily(selectedIP string, probes []DoHIPProbeStatus, wantIPv4 bool) string {
 	parse := func(raw string) string {
 		ip := net.ParseIP(strings.TrimSpace(raw))
 		if !isPublicDoHIP(ip) || (ip.To4() != nil) != wantIPv4 {
@@ -125,15 +125,10 @@ func smartDNSActiveDoHEndpointIPs(snapshot *Snapshot, candidate activedoh.Candid
 		return "", ""
 	}
 	bootstrap := upstream.bootstrap.status()
-	resolved := append([]string(nil), candidate.IPv4...)
-	resolved = append(resolved, candidate.IPv6...)
-	if len(resolved) == 0 {
-		resolved = append(resolved, bootstrap.ResolvedIPs...)
-	}
-	ipv4 := smartDNSBootstrapIPForFamily(bootstrap.SelectedIP, bootstrap.LastProbe, resolved, true)
+	ipv4 := smartDNSBootstrapIPForFamily(bootstrap.SelectedIP, bootstrap.LastProbe, true)
 	ipv6 := ""
 	if snapshot.cfg.IPv6Enabled {
-		ipv6 = smartDNSBootstrapIPForFamily(bootstrap.SelectedIP, bootstrap.LastProbe, resolved, false)
+		ipv6 = smartDNSBootstrapIPForFamily(bootstrap.SelectedIP, bootstrap.LastProbe, false)
 	}
 	return ipv4, ipv6
 }
