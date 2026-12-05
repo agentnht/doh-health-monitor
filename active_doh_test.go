@@ -293,7 +293,6 @@ func TestActiveDoHCandidatesRejectMalformedAndNonPublicAddresses(t *testing.T) {
 	}
 }
 
-
 func TestActiveDoHCheckQTypesAreHonoredByTheDNSExecutor(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -368,7 +367,7 @@ func activeDoHTestDNSAnswer(query []byte, qtype uint16) []byte {
 
 func TestActiveDoHDuplicateChecksMergeRequiredAndQTypes(t *testing.T) {
 	snapshot := &Snapshot{groups: map[string]Group{
-		"first": {Checks: []Check{{Domain: "Example.Test.", QTypes: []uint16{1}}}},
+		"first":  {Checks: []Check{{Domain: "Example.Test.", QTypes: []uint16{1}}}},
 		"second": {Checks: []Check{{Domain: "example.test", QTypes: []uint16{28}, Required: true}}},
 	}}
 	checks := activeDoHChecks(snapshot)
