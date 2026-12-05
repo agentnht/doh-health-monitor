@@ -1533,3 +1533,62 @@ func TestSmartHostsLegacyCacheMigrationNeverCreatesFallbackRecords(t *testing.T)
 		t.Fatalf("legacy cache migration trusted stale entries: base=%+v fallback=%+v", base, fallbacks)
 	}
 }
+
+
+func TestSmartHostsClientAMissUsesAndPersistsCurrentSmartDNSFallback(t *testing.T) {
+	runtime, snapshot := sdFixture("primary")
+	snapshot.cfg.SmartHostsEnabled = true
+	runtime.snapshot.Store(snapshot)
+	runtime.dnsSem = make(chan struct{}, 1)
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 listed.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	runtime.smartHosts = manager
+
+	var probeMu sync.Mutex
+	if !runtime.runActiveDoHSelectionWithProbe(context.Background(),
+		sdProbe(map[string]sdPlan{"primary": sdGreen(sdEndpointIPv4)}, &probeMu)) {
+		t.Fatal("fixture did not establish the ActiveDoH/SmartDNS selection")
+	}
+	identity, ok := runtime.smartDNSFallbackIdentity(snapshot)
+	if !ok {
+		t.Fatal("fixture did not publish a current IPv4 SmartDNS identity")
+	}
+
+	query := makeDNSQuery("not-in-source.example", 1)
+	response := runtime.handleDNS(query)
+	addresses, err := parseARecords(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dnsRCode(response) != 0 || !reflect.DeepEqual(addresses, []string{identity.IPv4}) {
+		t.Fatalf("SmartDNS fallback answer rcode=%d addresses=%v, want %s", dnsRCode(response), addresses, identity.IPv4)
+	}
+	if entry, hit := manager.fallbackFor("not-in-source.example", identity, true); !hit || !entry.matches(identity) {
+		t.Fatalf("client fallback was not stored under its full endpoint identity: %+v hit=%t", entry, hit)
+	}
+	cacheBytes, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsRuntimeCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, persisted, err := parseSmartHostsRuntimeCache(cacheBytes, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry, exists := persisted["not-in-source.example"]; !exists || !entry.matches(identity) {
+		t.Fatalf("fallback was not persisted in the typed per-domain section: %+v", persisted)
+	}
+
+	// A persisted fallback is no longer applicable as soon as SmartDNS is
+	// disabled, even though its old numeric IPv4 remains unchanged.
+	snapshot.cfg.SmartDNSEnabled = false
+	response = runtime.handleDNS(query)
+	if dnsRCode(response) != 2 {
+		t.Fatalf("disabled SmartDNS must invalidate fallback and return SERVFAIL, rcode=%d", dnsRCode(response))
+	}
+	if _, exists := manager.fallbacks["not-in-source.example"]; exists {
+		t.Fatal("fallback survived SmartDNS disablement")
+	}
+}
