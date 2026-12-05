@@ -63,16 +63,14 @@ func (p activeDoHProbePlan) qtypes(checks ...Check) []uint16 {
 		check = checks[0]
 	}
 	qtypes := activeDoHCheckQTypes(check)
-	if !p.skipIPv6 {
+	// An explicit Check.QTypes list is authoritative, including AAAA in
+	// IPv4-only SmartDNS mode: DNS health semantics are independent of which
+	// address families SmartDNS is allowed to publish. The legacy default plan
+	// still suppresses AAAA when SmartDNS is configured IPv4-only.
+	if len(check.QTypes) > 0 || !p.skipIPv6 {
 		return qtypes
 	}
-	filtered := make([]uint16, 0, len(qtypes))
-	for _, qtype := range qtypes {
-		if qtype != 28 {
-			filtered = append(filtered, qtype)
-		}
-	}
-	return filtered
+	return []uint16{1}
 }
 
 func activeDoHCheckQTypes(check Check) []uint16 {
@@ -632,6 +630,9 @@ func (r *Runtime) lookupActiveDoHWebsiteIPs(ctx context.Context, job activeDoHPr
 			dnsOK = true
 		}
 		if qtype != 1 && qtype != 28 {
+			return
+		}
+		if qtype == 28 && job.plan.skipIPv6 {
 			return
 		}
 		ips, parseErr := parseActiveDoHAddressRecords(response, qtype)
