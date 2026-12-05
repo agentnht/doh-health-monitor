@@ -27,6 +27,7 @@
 | [Терминология DoH servers, ActiveDoH и Upstream](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md) | Единые определения списка DoH-серверов, DoH-кандидата, провайдера, HTTPS endpoint, bootstrap resolver, bootstrap IPv4, фактического RemoteAddr, Upstream-групп и глобального ActiveDoH selection | Обязательный словарь терминов для всей архитектуры; термины нельзя переопределять в профильных документах |
 | [SmartDNS Mode 1 — контракт глобального IP-ответа](SMARTDNS-MODE1-SPEC.md) | Выбор активного DoH-кандидата, проверки endpoint-а, получение и публикация его bootstrap IP, глобальный ответ SmartDNS и поведение при отсутствии активного выбора | Нормативный контракт ActiveDoH/SmartDNS |
 | [Smart Hosts Multi-Source Builder](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md) | Источники доменов, полный объединённый каталог, подогрев DoH-кандидатов, фиксация фактического RemoteAddr, HTTPS-проверка целевого сайта и публикация доменов с кандидатами либо sentinel `0.0.0.0` | Нормативный контракт Builder и формата/смысла Source в PR #46 |
+| [Smart Hosts AUTO-CACHE Runtime](SMART-HOSTS-AUTO-CACHE-PLAN.md) | Жизненный цикл Runtime Cache базовых пар: on-demand проверки, per-IP freshness/retry, singleflight, 750 ms budget, ограничение параллелизма и периодический cache-only refresh | Нормативный контракт AUTO-CACHE; Source поступает от Builder, а сам AUTO-CACHE не импортирует внешние списки и не строит Source |
 | [Smart Hosts Runtime и SmartDNS fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md) | Приоритет local-hosts, обработка клиентского A-запроса, base_verified, smartdns_fallback, Runtime cache, миграция, freshness, retry/backoff, поколения и ошибки | Нормативный целевой контракт Runtime Smart Hosts в PR #46; документ отдельно отмечает текущее расхождение реализации и требуемого поведения |
 
 Если изменение затрагивает больше одной подсистемы, должны быть прочитаны все соответствующие нормативные документы. Например, изменение происхождения IP базовой пары затрагивает как минимум словарь терминов, Builder spec и Runtime semantics.
@@ -40,13 +41,20 @@
 | [Общая схема архитектуры](architecture.svg) | Визуальное представление основных частей плагина | Иллюстрация. Если схема расходится с нормативной спецификацией, приоритет у текста спецификации; схему нужно исправить |
 | [Схема Smart Hosts](smart-hosts.svg) | Визуальное представление потока Smart Hosts | Иллюстрация. Не заменяет Builder spec и Runtime semantics |
 
-### 2.3. Исторический документ — не использовать как текущий контракт
+### 2.3. Разделение ответственности между Smart Hosts спецификациями
 
-| Документ | Статус | Ограничение |
+Три спецификации описывают разные слои одного потока и не заменяют друг друга:
+
+| Спецификация | Единственный владелец ответственности | Что не должно дублироваться в других спецификациях |
 |---|---|---|
-| [Исторический план Smart Hosts Runtime v3.1.x](SMART-HOSTS-AUTO-CACHE-PLAN.md) | Исторический план прежней реализации | Не является нормативной спецификацией текущего multi-source Builder и Runtime PR #46. Его старые предположения о проверяемых IP и кэше не должны переноситься в текущую реализацию без явного повторного утверждения в актуальных спецификациях |
+| [Smart Hosts Multi-Source Builder](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md) | Формирование Source: импорт внешних файлов, source checkpoints, provenance, объединение доменов, допуск UpstreamRuntime, первичный prewarm, получение RemoteAddr, pinned HTTPS проверка сайта, ранжирование и атомарная публикация | Не определяет on-demand Runtime Cache, per-IP freshness/backoff, singleflight, ожидание клиентского запроса или cache-only refresh |
+| [Smart Hosts AUTO-CACHE Runtime](SMART-HOSTS-AUTO-CACHE-PLAN.md) | Потребление Source: проверка отдельных опубликованных базовых пар, Runtime Cache, per-IP freshness/backoff, singleflight, concurrency limits, ожидание 750 ms и трёхчасовой cache-only refresh | Не импортирует источники, не объединяет домены/provenance, не обнаруживает и не публикует новые Source candidates, не выбирает ActiveDoH |
+| [Smart Hosts Runtime и SmartDNS fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md) | Приоритет клиентского ответа, local-hosts override, base_verified vs smartdns_fallback, fallback identity, поколения ответа, SERVFAIL и целевая модель typed Runtime cache | Не определяет импорт Source и не дублирует подробное расписание/on-demand state machine AUTO-CACHE |
+| [Терминология DoH / ActiveDoH / Upstream](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md) | Общий нормативный словарь и различия типов endpoint/IP/Upstream/Selection | Не заменяет алгоритмы Builder, AUTO-CACHE или Runtime Fallback |
 
-Исторические PR, changelog и закрытые прототипы могут объяснять происхождение решения, но не изменяют действующий контракт сами по себе.
+Граница данных: Builder публикует Source; AUTO-CACHE потребляет Source и заполняет только Runtime Cache; Runtime Fallback решает, какой из допустимых результатов использовать для клиентского DNS-ответа. Термины RemoteAddr, Bootstrap IP, A-запись целевого сайта и SmartDNS active IPv4 имеют значения из общего словаря и не могут подменять друг друга.
+
+Исторические PR, changelog и закрытые прототипы могут объяснять происхождение решений, но не изменяют действующие нормативные контракты сами по себе.
 
 ### 2.4. Два независимых статуса: сила документа и реализация
 
@@ -86,19 +94,18 @@
 |---|---|---|---|---|
 | [Терминология DoH, ActiveDoH и Upstream](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md) | Смешанный документ: обязательный словарь плюс описание существующего алгоритма и целевой интеграции | Разделы [6–10](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#6-health-monitor-единый-исполнитель-проверок), [13](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#13-как-из-выбранного-upstream-получается-ipv4-smartdns), [15.1–15.3](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#15-текущее-состояние-кода-pr-46-и-целевой-контракт) описывают действующие раздельные Health Monitor и ActiveDoH, текущий Selector и фактическую разницу путей | Разделы [1–5](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#1-краткая-модель) и [16–17](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#16-нормативный-словарь) закрепляют термины; [10](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#10-политика-выбора-и-гистерезис-activedoh) задаёт точную политику выбора; [11–12](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#11-единый-цикл-проверок-что-именно-должно-происходить) описывают целевое объединение исполнителя и Selection state; [13.1](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#131-нормативный-контракт-клиентского-dns-ответа-в-smartdns-mode-1) — обязательный SmartDNS ответ; [15.4](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#154-какие-части-существующего-activedoh-сохраняются) — требования к интеграции | Алгоритм удержания/переключения уже существует в ActiveDoHSelector; единый исполнитель проверок и единый выбор для группы описаны как целевое состояние. Нельзя объявлять всю целевую интеграцию реализованной по факту наличия Selector |
 | [SmartDNS Mode 1](SMARTDNS-MODE1-SPEC.md) | Нормативный контракт поведения SmartDNS Mode 1 | Разделы Selection и DNS request handling описывают рабочую модель выбора endpoint-а и ответа клиенту; связанный текущий код — active_doh.go, active_doh_dns.go, smartdns.go | Весь документ задаёт контракт режима: клиент получает адрес выбранного DoH endpoint-а, а не A-запись запрошенного домена; QNAME не используется для выбора ответа; отсутствие действующего выбора обрабатывается безопасно | Это отдельный контракт SmartDNS, а не спецификация Smart Hosts Runtime. Область PR #46 для Smart Hosts остаётся A/IPv4-only; её ограничения не следует переносить на другие, не затронутые режимы |
-| [Smart Hosts Multi-Source Builder](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md) | Нормативная спецификация Builder для PR #46 | Текущее поведение реализуют `smart_hosts_builder.go`, `smart_hosts.go` и относящиеся к ним тесты: импорт объединяет домены независимо от IP; публикация сохраняет каждый домен, а для домена без успешного подогрева записывает `0.0.0.0`, который загружается как пустой список кандидатов | Разделы [2–8](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md#2-целевая-архитектура) задают импорт, объединение, подогрев, sentinel и атомарную публикацию; [10–11](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md#10-критерии-приёмки) — критерии и тесты; [12](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md#12-границы-реализации-и-выпуска) — границы PR | Разделение полного каталога и кандидатов реализовано в Builder path; соответствие остальным критериям спецификации оценивается отдельно по коду и тестам |
-| [Smart Hosts Runtime и SmartDNS fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md) | Нормативный целевой контракт Runtime и план устранения расхождений | Только [раздел 14](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#14-текущее-расхождение-которое-исправляет-этот-план) фиксирует известное текущее поведение и конкретные пробелы реализации на момент аудита | [Разделы 1–13](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#1-главный-контракт) и [15](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#15-что-не-следует-менять-в-рамках-этой-спецификации) задают целевые ответы, приоритеты, cache, поколения, обработку отказов и критерии приёмки | Пока расхождения раздела 14 не устранены и требования раздела 13 не подтверждены тестами, весь Runtime-контракт нельзя обозначать как полностью реализованный |
+| [Smart Hosts Multi-Source Builder](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md) | Нормативная спецификация формирования и публикации Source | Текущее поведение реализуют `smart_hosts_builder.go`, `smart_hosts.go` и Builder tests: импорт объединяет домены независимо от IP; публикация сохраняет полный каталог, а при отсутствии кандидатов использует `0.0.0.0` | Разделы [2–7](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md#2-целевая-архитектура) задают import, provenance, допуск UpstreamRuntime, prewarm, RemoteAddr и публикацию; [7.1](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md#71-передача-source-в-auto-cache) определяет передачу Source в AUTO-CACHE; [10–11](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md#10-критерии-приёмки) — критерии и тесты | Формирование полного каталога и публикация Source реализованы; остальные критерии подтверждаются отдельно тестами Builder |
+| [Smart Hosts Runtime и SmartDNS fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md) | Приоритет клиентского A-ответа, local-hosts override, base_verified / smartdns_fallback, fallback identity, поколения и SERVFAIL | Нормативный целевой контракт ответа и typed cache model; базовая проверка и жизненный цикл base cache делегированы AUTO-CACHE spec | Разделы [1–13](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#1-главный-контракт) и [15](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#15-что-не-следует-менять-в-рамках-этой-спецификации) задают политику ответа, fallback identity, generation checks и целевую модель cache; раздел [14](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#14-текущее-расхождение-которое-исправляет-этот-план) фиксирует расхождение реализации | Runtime response contract остаётся целевым, пока различия раздела 14 не устранены и критерии приёмки не подтверждены тестами |
 | [Web UI и управление плагином](PLUGIN-MANAGEMENT-UI.md) | Операционная документация; нормативна только для описанных UI/API и административных действий | Весь документ описывает текущие SSH/Web UI, API, диагностику и ограничения интерфейса | Не задаёт алгоритмы выбора DoH, SmartDNS или Smart Hosts DNS-ответов; по этим вопросам следует переходить к профильным спецификациям | Использовать для работы оператора и изменения UI, но не как источник DNS-семантики |
 | [README](../README.md) | Пользовательская и эксплуатационная документация | Описывает назначение, конфигурацию и наблюдаемое использование плагина на пользовательском уровне | Не является полным архитектурным контрактом; краткое описание режимов подчиняется профильным документам | Если текст README расходится с профильной спецификацией, исправляется README |
-| [Исторический план Smart Hosts Runtime v3.1.x](SMART-HOSTS-AUTO-CACHE-PLAN.md) | Исторический документ | Может объяснять старую реализацию и происхождение решений | Не задаёт требований PR #46 | Не использовать для вывода о текущем или целевом поведении PR #46 |
-| [architecture.svg](architecture.svg), [smart-hosts.svg](smart-hosts.svg) | Иллюстрации | Показывают упрощённые потоки | Не устанавливают обязательных условий или алгоритмов | При расхождении исправляется схема; текстовые контракты имеют приоритет |
+| [Smart Hosts AUTO-CACHE Runtime](SMART-HOSTS-AUTO-CACHE-PLAN.md) | Нормативная спецификация жизненного цикла Runtime Cache | `smart_hosts.go` реализует Source/Cache restore, on-demand проверки, per-IP состояния, singleflight, concurrency limits и трёхчасовой cache-only refresh; `smart_hosts_builder.go` предоставляет Runtime probe adapter | Разделы [3–9](SMART-HOSTS-AUTO-CACHE-PLAN.md#3-входные-данные-и-формат-runtime-cache) задают вход Source, кэш, on-demand state machine, endpoint/site revalidation, freshness/backoff и periodic cache-only refresh; [12–13](SMART-HOSTS-AUTO-CACHE-PLAN.md#12-критерии-приёмки-auto-cache) — приёмку и карту кода | Основной механизм реализован; backoff metadata текущей реализацией не переживает рестарт, а typed fallback cache относится к отдельному Runtime Fallback контракту || [architecture.svg](architecture.svg), [smart-hosts.svg](smart-hosts.svg) | Иллюстрации | Показывают упрощённые потоки | Не устанавливают обязательных условий или алгоритмов | При расхождении исправляется схема; текстовые контракты имеют приоритет |
 
 ### 2.6. Как определить, соответствует ли конкретная функция плагина документации
 
 Для проверки конкретного поведения использовать следующий порядок:
 
 1. **Сначала выбрать сценарий и режим.** Например: обычный DNS, SmartDNS Mode 1, Builder или клиентский Smart Hosts Runtime. Не переносить правила одного режима на другой.
-2. **Открыть нормативный контракт из матрицы.** Для SmartDNS это SMARTDNS-MODE1-SPEC.md; для построения Source — Builder spec; для клиентского ответа Smart Hosts — Runtime semantics.
+2. **Открыть нормативный контракт из матрицы.** Для формирования Source — Builder spec; для Runtime Cache, on-demand checks и cache-only refresh — AUTO-CACHE spec; для приоритета клиентского ответа и SmartDNS fallback — Runtime semantics; для общих типов и IP — терминологический контракт.
 3. **Прочитать отмеченный as-built раздел.** Для ActiveDoH и Health Monitor это разделы 15.1–15.3 терминологического документа; для Runtime — раздел 14.
 4. **Сопоставить штатный путь выполнения с требованиями.** Проверить не только функцию, но и кто её вызывает, какие данные передаются, что возвращается клиенту и какие состояния публикуются.
 5. **Найти тест, проверяющий внешний инвариант.** Тест только на helper или сериализацию не подтверждает весь клиентский путь.
@@ -351,45 +358,76 @@ smart-hosts-source.txt
 
 Контракт: [SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md).
 
-### 4.3. Smart Hosts Runtime для клиентского A-запроса
+### 4.3. AUTO-CACHE Runtime: жизненный цикл базовой пары
 
-```text
+~~~text
+smart-hosts-source.txt (опубликован Builder)
+        |
+        v
+AUTO-CACHE загружает Source candidate
+        |
+        v
+Клиентский A-запрос домена
+        |
+        v
+Per-IP state: fresh / due / in backoff
+        |
+        +-- есть свежий base_verified --> отдать Runtime Fallback layer
+        |
+        +-- есть due candidates
+                |
+                v
+       Параллельная Runtime revalidation
+       через допущенные UpstreamRuntime
+                |
+                v
+       Проверка RemoteAddr == Source candidate
+       + pinned HTTPS сайта по его A-записи
+                |
+          +-----+------+
+          |            |
+         успех        ошибка
+          |            |
+          v            v
+  Runtime Cache     per-IP retry/backoff
+  base_verified     без изменения Source
+          |
+          v
+  Cache-only refresh раз в 3 часа
+  только уже кэшированных пар
+~~~
+
+Контракт: [SMART-HOSTS-AUTO-CACHE-PLAN.md](SMART-HOSTS-AUTO-CACHE-PLAN.md).
+
+### 4.4. Runtime Fallback: выбор клиентского A-ответа
+
+~~~text
 Клиентский A-запрос
         |
         v
 local-hosts IPv4 override
         |
-        +-- есть запись --> вернуть ручной IPv4; не заполнять Smart Hosts cache
+        +-- есть запись --> вернуть ручной IPv4
         |
         v
-Runtime cache: base_verified
+AUTO-CACHE: base_verified
         |
-        +-- актуален --> вернуть базовый IPv4
-        |
-        v
-Runtime cache: smartdns_fallback
-        |
-        +-- совпадает с текущим SmartDNS selection --> вернуть сразу;
-        |   due-проверки базовых кандидатов продолжить в фоне
-        |
-        +-- отсутствует или устарел
+        +-- действителен --> базовый IPv4
         |
         v
-Source candidates + on-demand per-IP проверки
+smartdns_fallback
         |
-        +-- успех в пределах 750 ms --> base_verified
+        +-- совпадает с текущим SmartDNS selection --> вернуть fallback
         |
-        +-- нет успеха за 750 ms
+        +-- отсутствует/устарел
         |
         v
-Текущий SmartDNS endpoint (если SmartDNS включён и активен)
+Текущий SmartDNS endpoint (если разрешён)
         |
-        +-- пригоден --> сохранить/вернуть smartdns_fallback
+        +-- пригоден --> сохранить/вернуть fallback
         |
         +-- отсутствует --> SERVFAIL
-```
-
-Валидный fallback cache hit возвращается без повторного ожидания 750 ms, пока due-проверки базовых кандидатов продолжаются в фоне. При появлении base_verified он имеет приоритет над fallback.
+~~~
 
 Контракт: [SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md).
 
@@ -405,7 +443,8 @@ Source candidates + on-demand per-IP проверки
 | Проверка кандидатов и глобальный выбор ActiveDoH | SmartDNS spec | active_doh.go, active_doh_dns.go, internal/activedoh/selector.go |
 | Глобальный SmartDNS IPv4 и его generation | SmartDNS spec | smartdns.go, active_doh.go, internal/activedoh/selector.go |
 | Builder: источники, DoH lookup, RemoteAddr, target HTTPS probe, Source publication | Builder spec и терминология | smart_hosts_builder.go, smart_hosts_builder_test.go |
-| Runtime Smart Hosts: Source, cache, freshness, backoff и пары | Runtime semantics и Builder spec | smart_hosts.go, smart_hosts_test.go |
+| AUTO-CACHE: потребление Source, проверки базовых пар, cache, freshness, backoff и cache-only refresh | AUTO-CACHE Runtime spec и терминология; Builder spec для смысла Source candidate | smart_hosts.go, smart_hosts_builder.go (Runtime probe adapter), smart_hosts_test.go |
+| Runtime response policy: base_verified, SmartDNS fallback identity и SERVFAIL | Runtime Fallback Semantics и SmartDNS spec | main.go, active_doh_dns.go, smartdns.go, smart_hosts.go |
 | Клиентский DNS path, local-hosts, Smart Hosts и SmartDNS routing | Runtime semantics и SmartDNS spec | main.go, active_doh_dns.go, smartdns.go |
 | Административные файлы, API и Web UI | PLUGIN-MANAGEMENT-UI.md | webui_admin.go, webui.go, webui/app.js, webui/index.html |
 
@@ -418,7 +457,8 @@ Source candidates + on-demand per-IP проверки
 - ActiveDoH selection и устойчивость выбора: active_doh_test.go, active_doh_dns_test.go, active_doh_resilience_audit_test.go, тесты в internal/activedoh.
 - SmartDNS: smartdns_*_test.go и active_doh_dns_test.go.
 - Builder и происхождение IP: smart_hosts_builder_test.go.
-- Runtime Smart Hosts, cache, generation и retry/backoff: smart_hosts_test.go, DNS path tests и regression tests PR #46.
+- AUTO-CACHE: per-IP state, freshness/backoff, singleflight, 750 ms, semaphore, cache-only refresh, restore и source-generation invalidation: smart_hosts_test.go и related DNS/Builder tests.
+- Runtime response/fallback priority, fallback identity и SERVFAIL: Runtime semantics acceptance tests и DNS path tests.
 - Web UI и диагностический обход: webui_test.go, webui_admin_test.go, dns_diagnostic_test.go.
 
 Список тестов может расширяться. При добавлении нового поведения должен добавляться тест, который проверяет его контракт, а не только внутренний вызов конкретной функции.
@@ -477,7 +517,7 @@ Source candidates + on-demand per-IP проверки
 
 Если нормативная спецификация противоречит README или иллюстрации, профильная нормативная спецификация имеет приоритет, а README/иллюстрация должны быть приведены в соответствие.
 
-Исторический план SMART-HOSTS-AUTO-CACHE-PLAN.md не может переопределять Builder spec или Runtime semantics PR #46.
+AUTO-CACHE Runtime, Builder и Runtime Fallback — отдельные нормативные спецификации. Builder Spec определяет Source, AUTO-CACHE Spec — жизненный цикл проверенных базовых пар, Runtime Fallback Semantics — приоритет и допустимость клиентского ответа. Ни одна из них не заменяет другую; при изменении границы ответственности нужно согласованно обновить все затронутые документы и тесты.
 
 ### 6.5. Разделять документированное целевое поведение и фактическую реализацию
 
@@ -506,16 +546,16 @@ Source candidates + on-demand per-IP проверки
 
 ## 8. Список документов проекта
 
-Для быстрого перехода используйте матрицу статусов в разделе [2.5](#25-матрица-документов-что-читать-и-что-считать-фактом). Ссылки ниже — каталог, а не утверждение, что каждый файл является нормативным:
+Для быстрого перехода используйте матрицу статусов в разделе [2.5](#25-матрица-документов-что-читать-и-что-считать-фактом). Ссылки ниже — каталог нормативных и справочных материалов:
 
 1. [Архитектура плагина и соответствие кода спецификациям — этот документ](PLUGIN-ARCHITECTURE-AND-CODE-CONFORMANCE.md)
 2. [Терминология DoH servers, ActiveDoH и Upstream](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md)
 3. [SmartDNS Mode 1](SMARTDNS-MODE1-SPEC.md)
 4. [Smart Hosts Multi-Source Builder](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md)
-5. [Smart Hosts Runtime и SmartDNS fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md)
-6. [Web UI и управление плагином](PLUGIN-MANAGEMENT-UI.md)
-7. [README — эксплуатация и установка](../README.md)
-8. [Исторический план Smart Hosts Runtime v3.1.x — справочно, не нормативен для PR #46](SMART-HOSTS-AUTO-CACHE-PLAN.md)
+5. [Smart Hosts AUTO-CACHE Runtime](SMART-HOSTS-AUTO-CACHE-PLAN.md)
+6. [Smart Hosts Runtime и SmartDNS fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md)
+7. [Web UI и управление плагином](PLUGIN-MANAGEMENT-UI.md)
+8. [README — эксплуатация и установка](../README.md)
 9. [Общая схема архитектуры](architecture.svg)
 10. [Схема Smart Hosts](smart-hosts.svg)
 
