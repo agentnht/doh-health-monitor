@@ -329,9 +329,10 @@ func (b *smartHostsBuilder) triggerNow() {
 		return
 	}
 	// ActiveDoH can complete a selection cycle every few minutes. Use that
-	// signal only to retry the initial build after resolvers become warm; once
-	// a verified database has been published, GitHub polling follows the
-	// configured 30-60 minute cadence exclusively.
+	// signal for the initial build and to retry candidate discovery when the
+	// published catalog currently has no warmed DoH endpoint addresses. Once
+	// at least one candidate exists, source updates follow the configured
+	// 30-60 minute polling cadence.
 	runLocked := b.runMu.TryLock()
 	if runLocked {
 		defer b.runMu.Unlock()
