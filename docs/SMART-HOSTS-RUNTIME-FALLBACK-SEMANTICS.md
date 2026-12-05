@@ -487,24 +487,51 @@ Fallback-запись не обязана присутствовать в Source
 
 CI должен проверять эти свойства на контролируемых transport/probe seams. Успешный CI не означает, что GitHub runner выполнил реальную сетевую проверку всего живого доменного каталога на пользовательском сервере.
 
-## 14. As-built status и текущее расхождение после fail-closed remediation
+## 14. As-built status после реализации typed SmartDNS fallback (2026-12-05)
 
-Этот раздел первоначально фиксировал два runtime-расхождения: обычный QNAME-specific fallback при SmartDNS OFF и не типизированную выдачу глобального SmartDNS IPv4 при SmartDNS ON. После remediation в PR #46 первая проблема закрыта безопасным отказом; вторая функциональность пока не заменена полноценным typed cache.
+В текущей feature-ветке реализованы оба прежних fail-open/неполных участка клиентского A path: обычный QNAME-specific forwarding при Smart Hosts miss остаётся запрещённым, а SmartDNS fallback реализован как отдельная per-domain типизированная запись.
 
-Текущее поведение клиентского A path при Smart Hosts ON:
+### 14.1. Фактический порядок клиентского A-ответа
 
-1. local-hosts IPv4 override проверяется раньше Smart Hosts;
-2. Smart Hosts вызывает `resolveA` и публикует только готовый base_verified результат с валидным lease;
-3. если готового base_verified результата нет по любой причине (домен отсутствует, sentinel `0.0.0.0`, нет Source-кандидата, проверка не завершилась в 750 ms, cooldown, ошибка manager/cache или невалидный lease), обычный DNS handler возвращает SERVFAIL;
-4. запрос **не** переходит в обычный QNAME-specific ActiveDoH forwarding;
-5. запрос **не** получает глобальный SmartDNS IPv4 напрямую, даже если SmartDNS включён: до реализации typed `smartdns_fallback` это намеренное fail-closed поведение;
-6. диагностический Web UI path сохраняет отдельный bypass и не становится обычным клиентским Smart Hosts lookup.
+1. Ручной local-hosts IPv4 override проверяется раньше динамических механизмов и не попадает в Runtime cache.
+2. `smartHostsManager.resolveAWithWait` пытается получить свежий `base_verified` адрес из Source. Готовая базовая пара возвращается сразу; новые проверки запускаются по per-IP freshness/backoff/singleflight, а первоначальное ожидание ограничено 750 ms.
+3. При отсутствии base результата handler проверяет per-domain `smartdns_fallback` и полную идентичность текущего SmartDNS endpoint-а.
+4. Валидный fallback cache hit не ждёт ещё 750 ms: due-проверки базовых кандидатов запускаются/продолжаются в фоне, а перед отправкой ответа Runtime ещё раз проверяет базовый cache.
+5. Если fallback cache miss, Runtime дожидается результата базовой проверки не более 750 ms. Если base не появился, записывает fallback для конкретного QNAME и повторно сверяет текущую идентичность SmartDNS.
+6. В `withActiveResponse` под read lease ещё раз проверяется готовый base_verified. Он всегда побеждает fallback, в том числе если базовая проверка завершилась на границе таймаута.
+7. Если нет допустимого base_verified и нет текущего SmartDNS IPv4/валидной идентичности fallback, ответ — SERVFAIL. Обычный QNAME-specific ActiveDoH forwarding не вызывается.
 
-Таким образом, небезопасная выдача A-записи целевого сайта при Smart Hosts miss устранена. При этом полный целевой контракт для Smart Hosts + SmartDNS ещё не выполнен: отсутствует отдельная per-domain запись `smartdns_fallback`, содержащая `server_id`, `active_doh_generation`, `selection_generation` и IPv4, с проверкой актуальности при каждом использовании, приоритетом base_verified и правилами cache invalidation.
+### 14.2. Типизированный Runtime cache
 
-Текущий `parseSmartHostsCache` принимает только адреса, присутствующие в Source. Поэтому глобальный SmartDNS IPv4 нельзя просто записать в старый формат cache: typed cache record должен иметь отдельную модель/сериализацию и не попадать в Source, Builder publication или трёхчасовой base-pair refresh.
+Runtime cache хранится в `smart-hosts-runtime-cache.json`, version 2, с независимыми секциями:
 
-**Статус:** fail-open mismatch закрыт; typed fallback остаётся целевой незавершённой функцией.
+- `base_verified`: нормализованный hostname, IPv4 DoH endpoint-а, текущий Source SHA-256 и `verified_at`. Запись сохраняется только для пары, присутствующей в текущем Source и подтверждённой Runtime probe.
+- `smartdns_fallback`: hostname клиентского запроса, опубликованный SmartDNS IPv4, `server_id`, `active_doh_generation`, `selection_generation` и `created_at`. Запись не обязана присутствовать в Source и не становится Builder candidate.
+
+Legacy text cache мигрируется только как потенциальный base cache. Он фильтруется по Source membership, а после перезапуска probe state не считается автоматически свежим: базовая пара повторно проверяется до выдачи. Старый cache никогда не интерпретируется как SmartDNS fallback.
+
+### 14.3. Проверка идентичности и замещение
+
+`smartDNSFallbackIdentity` строится из текущего ActiveDoH selection и авторитетного SmartDNS active address. Сравнивается полная четвёрка:
+
+- `server_id` выбранного кандидата;
+- `active_doh_generation` текущего snapshot;
+- `selection_generation` текущего выбора;
+- `ipv4`, который SmartDNS действительно готов публиковать.
+
+Эта идентичность проверяется при каждом использовании fallback, до записи и непосредственно перед отправкой DNS-ответа. При любом расхождении запись удаляется/инвалидируется. Last Known Good подчиняется существующему ограничению SmartDNS для того же selection generation и не дольше 30 минут; само наличие старого fallback JSON не продлевает срок глобального адреса.
+
+Успешная Runtime-проверка базовой пары атомарно заменяет fallback этого домена. Неуспешная проверка не удаляет другой ещё действительный fallback. Fallback не включается в Source, Builder publication, base `readyAddresses` или трёхчасовой base-pair refresh.
+
+### 14.4. Сохранение и ошибки записи
+
+Versioned parser проверяет схему, публичный IPv4, нормализованный hostname, обязательные поля, непустые поколения и отсутствие повторных записей. Запись cache выполняется атомарно. Если запись fallback на диск не удалась, Runtime сообщает об ошибке и может использовать только текущий в памяти fallback после повторной проверки полной identity; в логах явно указано, что диск не обновлён. Неуспешная запись не приводит к выдаче A-записи целевого сайта и не изображается как успешное сохранение.
+
+### 14.5. Регрессионное покрытие
+
+Добавлены проверки typed cache round-trip и разделения Source/base/fallback, legacy migration, полного сравнения каждого поля identity, persistence/reload, invalidation при смене SmartDNS, замещения fallback успешной base-проверкой, ошибки записи cache, немедленного fallback cache hit без 750 ms ожидания и end-to-end A-ответа из текущего SmartDNS identity. CheckExecutor/Health/Selector и QTypes имеют отдельные acceptance-тесты в `active_doh_test.go`. Полный CI результат для точного HEAD фиксируется в [audit_pr46.md](audit_pr46.md) после завершения workflow.
+
+**Статус:** typed per-domain `smartdns_fallback`, base priority, cache migration и identity invalidation реализованы в feature-ветке; обычный QNAME-specific fallback при Smart Hosts ON по-прежнему запрещён.
 
 ## 15. Что не следует менять в рамках этой спецификации
 
