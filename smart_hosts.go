@@ -1136,10 +1136,26 @@ func (m *smartHostsManager) persistVerifiedAddress(host, ip string, lease smartH
 	state.consecutiveFailures = 0
 	state.verified = true
 	m.probeSuccesses++
+	nextStates := make(map[smartHostsProbeKey]smartHostsProbeState, len(m.probeStates)+1)
+	for existingKey, existingState := range m.probeStates {
+		nextStates[existingKey] = existingState
+	}
+	nextStates[key] = state
+	nextFallbacks := make(map[string]smartHostsFallbackEntry, len(m.fallbacks))
+	for fallbackHost, fallback := range m.fallbacks {
+		if fallbackHost != host {
+			nextFallbacks[fallbackHost] = fallback
+		}
+	}
 
 	current := m.cache[host]
 	if smartHostsContains(current, ip) {
-		m.probeStates[key] = state
+		if err := m.persistRuntimeCacheLocked(m.cache, nextStates, nextFallbacks); err != nil {
+			m.lastError = "could not persist verified cache"
+			logLine("WARN", "SMART_HOSTS typed verified cache update failed")
+		}
+		m.probeStates = nextStates
+		m.fallbacks = nextFallbacks
 		return true
 	}
 	if len(m.cache) >= smartHostsMaxCacheDomains && len(current) == 0 {
@@ -1155,17 +1171,13 @@ func (m *smartHostsManager) persistVerifiedAddress(host, ip string, lease smartH
 	}
 	next[host] = smartHostsAppendUnique(next[host], ip)
 	sort.Strings(next[host])
-	serialized := serializeSmartHostsCache(next)
-	if len(serialized) <= smartHostsMaxCacheBytes {
-		if err := writeAtomicFile(filepath.Join(m.dataDir, smartHostsCacheFile), serialized, 0600); err != nil {
-			m.lastError = "could not persist verified cache"
-			logLine("WARN", "SMART_HOSTS verified cache write failed")
-		}
-	} else {
-		logLine("WARN", "SMART_HOSTS verified cache exceeds %d bytes; keeping the verified address in memory only", smartHostsMaxCacheBytes)
+	if err := m.persistRuntimeCacheLocked(next, nextStates, nextFallbacks); err != nil {
+		m.lastError = "could not persist verified cache"
+		logLine("WARN", "SMART_HOSTS typed verified cache write failed; keeping the verified address in memory only")
 	}
 	m.cache = next
-	m.probeStates[key] = state
+	m.probeStates = nextStates
+	m.fallbacks = nextFallbacks
 	return true
 }
 
