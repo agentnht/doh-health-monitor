@@ -283,6 +283,10 @@ Health Monitor выполняет Checks с интервалом по умолч
 | P1 Smart Hosts miss → QNAME forwarding | Клиентский A handler при Smart Hosts ON завершает miss/failure SERVFAIL вместо обычного ActiveDoH forwarding | Sentinel, absent domain, нет кандидата/manager/lease и timeout не превращаются в обычную A-запись сайта |
 | Builder endpoint admission | `smartHostsDoHSelectedIPv4` требует matching `LastProbe.Result=ok`; пустая история запрещает допуск | Builder не использует непроверенный endpoint bootstrap |
 | Stale Checks/probe plan | `activeDoHGeneration` включает Groups/Checks, QTypes, SmartDNS и IPv6 | Изменение набора Checks/probe inputs делает старый ActiveDoH snapshot несовместимым |
+| Общий CheckExecutor | Добавлен `checkExecutor.Execute`; DNS/HTTPS Check выполняется один раз на пару Upstream + normalized domain, результат используется Health Monitor и ActiveDoHSelector | Health и Selector не запускают два независимых одинаковых набора сетевых проб |
+| Check.QTypes | ActiveDoH использует настроенные QTypes, dedup/merge для повторяющихся доменов, default A+AAAA и IPv4-only policy только для implicit default | A-only, AAAA-only, multiple QTypes и defaults проверяются непосредственно на реальном DNS executor path |
+| Typed SmartDNS fallback | Добавлен versioned Runtime cache v2 с отдельными `base_verified` и `smartdns_fallback`, полной selection identity и атомарным сохранением | Fallback per-QNAME не смешивается с Source; базовый адрес имеет безусловный приоритет |
+| Fallback lifecycle | DNS A handler проверяет fallback при base miss, использует cache hit без 750 ms ожидания, перепроверяет identity и base перед публикацией | Stale server/config/selection/IP не выдаётся; без текущего SmartDNS endpoint — SERVFAIL |
 | ContentHash | Snapshot hash пересчитывается и сравнивается с сохранённым ContentHash; повреждённый или старый snapshot повторно загружается по подтверждённому commit SHA | Локальная валидная по формату подмена snapshot не принимается под старым remote commit |
 | Мёртвый SmartDNS selector | Удалён старый selector контрольных IP и его изолированные hysteresis tests | Не остаётся второго набора функций, похожего на production SmartDNS, но использующего другой тип IP |
 | Cross-probe helper | Явно помечен legacy/experimental и неинтегрированным | Unit test helper не трактуется как доказательство runtime-интеграции |
@@ -295,22 +299,23 @@ Health Monitor выполняет Checks с интервалом по умолч
 - `smart_hosts_builder_test.go`: Builder rejects selected endpoint при пустом LastProbe; синтаксически корректное изменение локального snapshot при неизменном remote commit приводит к повторной загрузке оригинального содержимого.
 - `smart_hosts_test.go`: при здоровом ActiveDoH selection Smart Hosts miss возвращает SERVFAIL и не вызывает ActiveDoH forwarder; отсутствие manager также даёт SERVFAIL; legacy URL poller выключен по умолчанию и тестируется только через explicit opt-in.
 - `active_doh_generation_test.go`: изменение check domain, Check.QTypes или probe-plan toggle меняет ActiveDoH generation; старый snapshot отвергается после изменения Checks.
+- `active_doh_test.go`: A-only, AAAA-only, multiple/deduplicated и empty/default QTypes; явный AAAA при IPv4-only SmartDNS; merge повторных checks; один CheckExecutor result обновляет Health и ActiveDoHSelector; cadence shared cycle.
+- `smart_hosts_test.go`: typed cache round-trip, раздельные base/fallback секции, legacy migration, full identity invalidation по каждому полю, persistence/reload, запись fallback для QNAME вне Source, base замещает fallback, ошибки записи cache, быстрый fallback cache hit без 750 ms ожидания и end-to-end DNS A response через текущую SmartDNS identity.
 
-**Статус запуска:** все перечисленные regression tests прошли в GitHub Actions run [#1864, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/47534089458), job `test`, checked-out code SHA `93661f297be6215cf0c9a2de0ff4ae13addc8682`.
-
-### 9.3. Остаток нормативного контракта
+### 9.3. Статус нормативного контракта после реализации
 
 | Контракт | Статус после изменений |
 |---|---|
-| SmartDNS: только endpoint IP с успешным probe, safe failure, same-generation LKG | Исправление внесено; regression tests прошли полный CI |
-| Smart Hosts: нет неявного QNAME forwarding при miss | Fail-closed реализован; SmartDNS typed fallback ещё отсутствует |
-| Builder: допуск только проверенного DoH endpoint | Исправление внесено; regression test прошёл полный CI |
-| Checks/probe-plan generation | Generation включён; tests прошли полный CI |
-| ActiveDoH соблюдает Check.QTypes | Не исправлено |
-| Health Monitor и ActiveDoH используют один общий CheckExecutor/cycle | Не исправлено; остаются отдельные сетевые циклы |
-| Typed per-domain `smartdns_fallback` с server/config/selection identity, validation и base_verified priority | Не реализовано; при Smart Hosts miss сейчас SERVFAIL даже если SmartDNS ON |
+| SmartDNS: только endpoint IP с успешным probe, safe failure, same-generation LKG | Исправление внесено; regression tests сохранены |
+| Smart Hosts: нет неявного QNAME forwarding при miss | Fail-closed реализован; клиентский A path не возвращается к A-записи сайта |
+| Builder: допуск только проверенного DoH endpoint | Исправление внесено; regression tests сохранены |
+| Checks/probe-plan generation | Generation включает домены, QTypes, SmartDNS и IPv6; stale snapshots отклоняются |
+| Общий CheckExecutor | Реализован: одна сеть-проба на Upstream + normalized Check; Health и Selector потребляют один ProbeResult |
+| ActiveDoH соблюдает Check.QTypes | Реализовано: explicit QTypes, default semantics, duplicate merge и SmartDNS IPv4-only ограничения покрыты tests |
+| Typed per-domain `smartdns_fallback` | Реализовано в cache v2: server/config/selection/IP identity, validation, persistence/reload и invalidation |
+| Base/fallback priority | Реализован: base_verified всегда побеждает, успешная base-проверка удаляет fallback; fallback cache hit не ждёт 750 ms |
 | Legacy selectors / source refresh ownership | Удалено или безопасно изолировано; legacy config сохранён для совместимости |
-| ContentHash и staticcheck findings | Исправления внесены; ContentHash regression test и staticcheck прошли полный CI |
+| ContentHash и staticcheck findings | Исправления внесены; regression tests включены в полный CI |
 
 ### 9.4. Проверки CI и ограничения
 
@@ -318,4 +323,4 @@ GitHub Actions PR workflow [#1864, attempt 2](https://github.com/agentnht/doh-he
 
 Отдельный локальный запуск Go toolchain в этой среде не выполнялся — проверки выполнены GitHub Actions. Реальный сетевой прогон всех внешних источников и доменов на пользовательском VPS остаётся эксплуатационным тестом вне CI. Успех CI подтверждает тесты и сборку контролируемого окружения, но не закрывает оставшиеся архитектурные функции CheckExecutor / Check.QTypes / typed fallback из §9.3.
 
-**Оценка закрытия:** рекомендации §5 по очистке/качеству выполнены или безопасно изолированы, кроме общего CheckExecutor и QTypes. Полный нормативный контракт архитектуры не закрыт из-за отсутствия typed SmartDNS fallback и общего CheckExecutor; безопасное fail-closed поведение уже есть, но fallback-функциональность пока сознательно отключена для Smart Hosts miss.
+**Оценка закрытия:** три ранее открытых блока — общий CheckExecutor, применение Check.QTypes в ActiveDoH и typed per-domain SmartDNS fallback — реализованы в feature-ветке и покрыты acceptance/regression tests. Окончательный статус определяется только полным зелёным CI на текущем HEAD; реальные сетевые проверки всех внешних источников и доменов на пользовательском VPS остаются отдельным эксплуатационным тестом.
