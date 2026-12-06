@@ -471,7 +471,6 @@ func TestSharedCheckCycleIntervalUsesHealthIntervalWithFiveMinuteUpperBound(t *t
 	}
 }
 
-
 func TestSmartHostsWarmedResolverDoesNotExpireWithBootstrapDNSCache(t *testing.T) {
 	runtime, snapshot := activeDoHTestFixture()
 	now := time.Now().UTC()
