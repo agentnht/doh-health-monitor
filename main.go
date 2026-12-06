@@ -1731,6 +1731,11 @@ func (r *Runtime) handleDNSWithDiagnosticMode(packet []byte, diagnostic bool) []
 		return r.handleSmartHostsARequest(packet, host, s)
 	}
 
+	if diagnostic {
+		packet = stripDNSDiagnosticEDNSOption(packet)
+	}
+	return r.activeDoHDNSResponseWithOptions(packet, s, diagnostic)
+}
 func (r *Runtime) smartHostsBaseDNSResponse(packet []byte, host string, manager *smartHostsManager, lease smartHostsLease) ([]byte, bool) {
 	return manager.withActiveResponse(lease, func() []byte {
 		addresses := manager.readyAddressesLocked(host)
@@ -1829,11 +1834,6 @@ func (r *Runtime) handleSmartHostsARequest(packet []byte, host string, snapshot 
 	return servfailResponse(packet)
 }
 
-	if diagnostic {
-		packet = stripDNSDiagnosticEDNSOption(packet)
-	}
-	return r.activeDoHDNSResponseWithOptions(packet, s, diagnostic)
-}
 
 const localHostsTTL uint32 = 60
 
