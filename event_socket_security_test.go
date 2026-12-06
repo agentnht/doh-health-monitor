@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -30,4 +34,33 @@ func TestStartEventSocketIsPrivateAtBind(t *testing.T) {
 		t.Fatalf("private socket is not connectable by owner: %v", err)
 	}
 	_ = conn.Close()
+
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", path)
+		},
+	}}
+	defer client.CloseIdleConnections()
+	request := func(method, body string) int {
+		req, requestErr := http.NewRequest(method, "http://unix/_lucx/events", strings.NewReader(body))
+		if requestErr != nil {
+			t.Fatal(requestErr)
+		}
+		response, requestErr := client.Do(req)
+		if requestErr != nil {
+			t.Fatalf("event socket request: %v", requestErr)
+		}
+		defer response.Body.Close()
+		_, _ = io.Copy(io.Discard, response.Body)
+		return response.StatusCode
+	}
+	if got := request(http.MethodGet, ""); got != http.StatusMethodNotAllowed {
+		t.Fatalf("GET event status=%d, want 405", got)
+	}
+	if got := request(http.MethodPost, "not-json"); got != http.StatusBadRequest {
+		t.Fatalf("malformed event status=%d, want 400", got)
+	}
+	if got := request(http.MethodPost, `{"id":"test","type":"health","source":"test"}`); got != http.StatusNoContent {
+		t.Fatalf("valid event status=%d, want 204", got)
+	}
 }

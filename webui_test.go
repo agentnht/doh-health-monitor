@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -286,6 +287,21 @@ func TestIsLoopbackWebHost(t *testing.T) {
 }
 
 func TestRunWebUIStopsWhenSupervisorPipeCloses(t *testing.T) {
+	dataDir := t.TempDir()
+	if err := writeConfigAtomic(filepath.Join(dataDir, "config.json"), defaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	oldPluginData, hadPluginData := os.LookupEnv("LUCX_PLUGIN_DATA")
+	if err := os.Setenv("LUCX_PLUGIN_DATA", dataDir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if hadPluginData {
+			_ = os.Setenv("LUCX_PLUGIN_DATA", oldPluginData)
+		} else {
+			_ = os.Unsetenv("LUCX_PLUGIN_DATA")
+		}
+	}()
 	oldStdin, oldStdout := os.Stdin, os.Stdout
 	controlRead, controlWrite, err := os.Pipe()
 	if err != nil {
@@ -302,7 +318,7 @@ func TestRunWebUIStopsWhenSupervisorPipeCloses(t *testing.T) {
 	os.Stdout = readyWrite
 	done := make(chan error, 1)
 	go func() {
-		done <- runWebUIWithStatusURL("http://127.0.0.1:18765/status")
+		done <- runWebUI()
 	}()
 	finished := false
 

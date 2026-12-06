@@ -27,6 +27,12 @@ required=(
   "activeDoHRetryDelay"
   "runActiveDoHLoop"
   "waitForActiveDoH"
+  "probeDoHIP"
+  "probeSmartHostsHTTPS"
+  "probeSmartHostsDoH"
+  "startEventSocket"
+  "runWebUI"
+  "geminiProbe"
 )
 
 failed=0
