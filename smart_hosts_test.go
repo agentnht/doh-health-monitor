@@ -1421,6 +1421,7 @@ func TestSmartHostsFallbackCacheUsesFullIdentityAndInvalidatesStaleEntries(t *te
 	if entry, ok := manager.fallbackFor("not-in-source.example", identity, true); !ok || !entry.matches(identity) {
 		t.Fatalf("matching fallback did not hit: %+v, present=%t", entry, ok)
 	}
+	manager.flushRuntimeCachePersistence()
 	data, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsRuntimeCacheFile))
 	if err != nil {
 		t.Fatal(err)
@@ -1444,6 +1445,7 @@ func TestSmartHostsFallbackCacheUsesFullIdentityAndInvalidatesStaleEntries(t *te
 	if staleFallbackRemains {
 		t.Fatal("stale fallback remained in the in-memory cache")
 	}
+	manager.flushRuntimeCachePersistence()
 	data, err = os.ReadFile(filepath.Join(manager.dataDir, smartHostsRuntimeCacheFile))
 	if err != nil {
 		t.Fatal(err)
@@ -1576,6 +1578,7 @@ func TestSmartHostsClientAMissUsesAndPersistsCurrentSmartDNSFallback(t *testing.
 	if entry, hit := manager.fallbackFor("not-in-source.example", identity, true); !hit || !entry.matches(identity) {
 		t.Fatalf("client fallback was not stored under its full endpoint identity: %+v hit=%t", entry, hit)
 	}
+	manager.flushRuntimeCachePersistence()
 	cacheBytes, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsRuntimeCacheFile))
 	if err != nil {
 		t.Fatal(err)
@@ -1686,6 +1689,7 @@ func TestSmartHostsFallbackCacheWriteFailureAllowsOnlyCurrentMemoryFallback(t *t
 	if !ok || !entry.matches(identity) {
 		t.Fatal("validated current fallback was not retained in memory after disk write failure")
 	}
+	manager.flushRuntimeCachePersistence()
 	manager.mu.RLock()
 	lastError := manager.lastError
 	manager.mu.RUnlock()

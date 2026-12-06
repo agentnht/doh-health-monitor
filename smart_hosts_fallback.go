@@ -198,11 +198,162 @@ func writeSmartHostsRuntimeCacheFile(dataDir string, source smartHostsSource, ba
 	return nil
 }
 
+type smartHostsRuntimeCacheSnapshot struct {
+	dataDir   string
+	source    smartHostsSource
+	base      map[string][]string
+	states    map[smartHostsProbeKey]smartHostsProbeState
+	fallbacks map[string]smartHostsFallbackEntry
+}
+
 func (m *smartHostsManager) persistRuntimeCacheLocked(base map[string][]string, states map[smartHostsProbeKey]smartHostsProbeState, fallbacks map[string]smartHostsFallbackEntry) error {
 	if m == nil {
 		return errors.New("smart hosts manager is unavailable")
 	}
-	return writeSmartHostsRuntimeCacheFile(m.dataDir, m.source, base, states, fallbacks)
+	m.runtimeCachePersistRevision++
+	snapshot := smartHostsRuntimeCacheSnapshot{
+		dataDir: m.dataDir, source: m.source, base: base, states: states, fallbacks: fallbacks,
+	}
+	return m.writeRuntimeCacheSnapshot(snapshot, m.runtimeCachePersistRevision)
+}
+
+// scheduleRuntimeCachePersistLocked queues a debounced write of the latest state.
+// The caller holds m.mu; DNS request goroutines do not perform filesystem I/O.
+func (m *smartHostsManager) scheduleRuntimeCachePersistLocked() {
+	m.runtimeCachePersistRevision++
+	m.runtimeCachePersistAsyncMu.Lock()
+	if m.runtimeCachePersistDone == nil {
+		wake := make(chan struct{}, 1)
+		stop := make(chan struct{})
+		done := make(chan struct{})
+		m.runtimeCachePersistWake = wake
+		m.runtimeCachePersistStop = stop
+		m.runtimeCachePersistDone = done
+		go m.runtimeCachePersistLoop(wake, stop, done)
+	}
+	select {
+	case m.runtimeCachePersistWake <- struct{}{}:
+	default:
+	}
+	m.runtimeCachePersistAsyncMu.Unlock()
+}
+
+func (m *smartHostsManager) snapshotRuntimeCacheForPersistence() (smartHostsRuntimeCacheSnapshot, uint64) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	snapshot := smartHostsRuntimeCacheSnapshot{
+		dataDir: m.dataDir, source: m.source,
+		base: make(map[string][]string, len(m.cache)),
+		states: make(map[smartHostsProbeKey]smartHostsProbeState, len(m.probeStates)),
+		fallbacks: make(map[string]smartHostsFallbackEntry, len(m.fallbacks)),
+	}
+	for host, addresses := range m.cache {
+		snapshot.base[host] = append([]string(nil), addresses...)
+	}
+	for key, state := range m.probeStates {
+		snapshot.states[key] = state
+	}
+	for host, entry := range m.fallbacks {
+		snapshot.fallbacks[host] = entry
+	}
+	return snapshot, m.runtimeCachePersistRevision
+}
+
+func (m *smartHostsManager) writeRuntimeCacheSnapshot(snapshot smartHostsRuntimeCacheSnapshot, revision uint64) error {
+	m.runtimeCachePersistDiskMu.Lock()
+	defer m.runtimeCachePersistDiskMu.Unlock()
+	if revision <= m.runtimeCachePersistAttempted {
+		return nil
+	}
+	// Mark before I/O so an older queued snapshot cannot overwrite a newer
+	// synchronous write if the latter itself encounters a disk error.
+	m.runtimeCachePersistAttempted = revision
+	return writeSmartHostsRuntimeCacheFile(snapshot.dataDir, snapshot.source, snapshot.base, snapshot.states, snapshot.fallbacks)
+}
+
+func (m *smartHostsManager) runtimeCachePersistLoop(wake <-chan struct{}, stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	for {
+		stopping := false
+		select {
+		case <-wake:
+		case <-stop:
+			stopping = true
+		}
+		select {
+		case <-stop:
+			stopping = true
+		default:
+		}
+		if !stopping {
+			timer := time.NewTimer(time.Second)
+		debounce:
+			for {
+				select {
+				case <-wake:
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					timer.Reset(time.Second)
+				case <-stop:
+					stopping = true
+					timer.Stop()
+					break debounce
+				case <-timer.C:
+					break debounce
+				}
+			}
+		}
+		snapshot, revision := m.snapshotRuntimeCacheForPersistence()
+		if err := m.writeRuntimeCacheSnapshot(snapshot, revision); err != nil {
+			m.mu.Lock()
+			if m.enabled {
+				m.lastError = "could not persist SmartDNS fallback cache"
+			}
+			m.mu.Unlock()
+			logLine("WARN", "SMART_HOSTS asynchronous runtime cache write failed")
+		} else {
+			m.mu.Lock()
+			if strings.HasPrefix(m.lastError, "could not persist") {
+				m.lastError = ""
+			}
+			m.mu.Unlock()
+		}
+		if stopping {
+			return
+		}
+	}
+}
+
+// flushRuntimeCachePersistence drains the pending debounced write during disable.
+func (m *smartHostsManager) flushRuntimeCachePersistence() {
+	m.runtimeCachePersistAsyncMu.Lock()
+	done := m.runtimeCachePersistDone
+	if done == nil {
+		m.runtimeCachePersistAsyncMu.Unlock()
+		return
+	}
+	select {
+	case <-m.runtimeCachePersistStop:
+	default:
+		close(m.runtimeCachePersistStop)
+	}
+	select {
+	case m.runtimeCachePersistWake <- struct{}{}:
+	default:
+	}
+	m.runtimeCachePersistAsyncMu.Unlock()
+	<-done
+	m.runtimeCachePersistAsyncMu.Lock()
+	if m.runtimeCachePersistDone == done {
+		m.runtimeCachePersistWake = nil
+		m.runtimeCachePersistStop = nil
+		m.runtimeCachePersistDone = nil
+	}
+	m.runtimeCachePersistAsyncMu.Unlock()
 }
 
 // smartDNSFallbackIdentity returns the exact currently publishable IPv4 identity.
@@ -254,10 +405,7 @@ func (m *smartHostsManager) fallbackFor(host string, identity smartHostsFallback
 	}
 	if !identityValid || !entry.matches(identity) {
 		delete(m.fallbacks, host)
-		if err := m.persistRuntimeCacheLocked(m.cache, m.probeStates, m.fallbacks); err != nil {
-			m.lastError = "could not persist fallback invalidation"
-			logLine("WARN", "SMART_HOSTS stale fallback invalidation could not be persisted")
-		}
+		m.scheduleRuntimeCachePersistLocked()
 		return smartHostsFallbackEntry{}, false
 	}
 	return entry, true
@@ -296,14 +444,7 @@ func (m *smartHostsManager) storeFallback(host string, identity smartHostsFallba
 		return entry, true
 	}
 	m.fallbacks[host] = entry
-	if err := m.persistRuntimeCacheLocked(m.cache, m.probeStates, m.fallbacks); err != nil {
-		// The current in-memory fallback is still usable after the caller
-		// revalidates identity under the publication lease; disk persistence failed.
-		m.lastError = "could not persist SmartDNS fallback cache"
-		logLine("WARN", "SMART_HOSTS SmartDNS fallback cache write failed; serving current validated fallback in memory only")
-	} else {
-		m.lastError = ""
-	}
+	m.scheduleRuntimeCachePersistLocked()
 	return entry, true
 }
 

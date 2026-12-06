@@ -133,7 +133,7 @@ func newSmartHostsBuilder(dataDir string, runtime *Runtime, manager *smartHostsM
 		dataDir: dataDir,
 		runtime: runtime,
 		manager: manager,
-		client:  &http.Client{Timeout: smartHostsBuilderHTTPTimeout},
+		client:  newSmartHostsHTTPClient(smartHostsBuilderHTTPTimeout),
 		mode:    normalizeSmartHostsSourceMode(mode),
 		trigger: make(chan struct{}, 1),
 	}

@@ -534,10 +534,14 @@ func main() {
 	wg.Add(5)
 	go func() { defer wg.Done(); rt.serveUDP(ctx, udpConn) }()
 	go func() { defer wg.Done(); rt.serveTCP(ctx, tcpLn) }()
+	httpServeErr := make(chan error, 1)
 	go func() {
 		defer wg.Done()
 		if e := httpSrv.Serve(httpLn); e != nil && !errors.Is(e, http.ErrServerClosed) {
-			logLine("ERROR", "HTTP server: %v", e)
+			select {
+			case httpServeErr <- e:
+			default:
+			}
 			cancel()
 		}
 	}()
@@ -550,15 +554,30 @@ func main() {
 	}
 	logLine("INFO", "READY DNS=%s/%s HTTP=%s pid=%d", cfg.DNSListenUDP, cfg.DNSListenTCP, cfg.HTTPListen, os.Getpid())
 
-	sig := <-sigc
-	logLine("INFO", "STOP signal=%s received", sig)
+	sig, serveErr := waitForDaemonStop(sigc, httpServeErr)
+	if serveErr != nil {
+		logLine("ERROR", "HTTP server failed; daemon shutdown requested: %v", serveErr)
+	} else {
+		logLine("INFO", "STOP signal=%s received", sig)
+	}
+	signal.Stop(sigc)
 	rt.syncSmartHostsLifecycle(false)
 	cancel()
 	_ = udpConn.Close()
 	_ = tcpLn.Close()
-	_ = httpSrv.Shutdown(context.Background())
+	httpShutdownCtx, httpShutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := httpSrv.Shutdown(httpShutdownCtx); err != nil {
+		logLine("WARN", "HTTP server graceful shutdown timed out or failed: %v", err)
+		_ = httpSrv.Close()
+	}
+	httpShutdownCancel()
 	if socketSrv != nil {
-		_ = socketSrv.Shutdown(context.Background())
+		socketShutdownCtx, socketShutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := socketSrv.Shutdown(socketShutdownCtx); err != nil {
+			logLine("WARN", "EVENT_SOCKET graceful shutdown timed out or failed: %v", err)
+			_ = socketSrv.Close()
+		}
+		socketShutdownCancel()
 	}
 	if socketLn != nil {
 		_ = socketLn.Close()
@@ -569,7 +588,22 @@ func main() {
 		}
 	}
 	wg.Wait()
+	if serveErr != nil {
+		fatal("HTTP server failure; daemon exited with failure status: %v", serveErr)
+	}
 	logLine("INFO", "STOP clean=true")
+}
+
+func waitForDaemonStop(sigc <-chan os.Signal, httpServeErr <-chan error) (os.Signal, error) {
+	select {
+	case sig := <-sigc:
+		return sig, nil
+	case err := <-httpServeErr:
+		if err == nil {
+			return nil, errors.New("HTTP server stopped unexpectedly")
+		}
+		return nil, err
+	}
 }
 
 type lucxReadOnlyCheckLogger struct{}

@@ -30,9 +30,11 @@ const (
 	smartHostsSuccessRecheckInterval = 10 * time.Minute
 	smartHostsCacheRefreshInterval   = 3 * time.Hour
 	smartHostsCacheRefreshTimeout    = 2 * time.Hour
-	smartHostsNegativeTTL            = time.Minute
-	smartHostsMaxSourceBytes         = 8 << 20
-	smartHostsMaxCacheBytes          = 4 << 20
+	smartHostsNegativeTTL             = time.Minute
+	smartHostsMaxNegativeEntries      = 16384
+	smartHostsNegativeCleanupInterval = 10 * time.Second
+	smartHostsMaxSourceBytes          = 8 << 20
+	smartHostsMaxCacheBytes           = 16 << 20
 	smartHostsMaxDomains             = 100000
 	smartHostsMaxIPsPerDomain        = 16
 	smartHostsMaxInFlight            = 64
@@ -90,8 +92,11 @@ type smartHostsManager struct {
 	fallbacks        map[string]smartHostsFallbackEntry
 	probeStates      map[smartHostsProbeKey]smartHostsProbeState
 	operations       map[string]*smartHostsOperation
-	negative         map[string]time.Time
-	probeSem         chan struct{}
+	negative          map[string]time.Time
+	negativeOrder     []string
+	negativeOrderHead int
+	negativeCleanupAt time.Time
+	probeSem          chan struct{}
 	fetchClient      *http.Client
 	probe            func(context.Context, string, string) error
 	etag             string
@@ -100,6 +105,14 @@ type smartHostsManager struct {
 	lastError        string
 	probeSuccesses   uint64
 	probeFailures    uint64
+
+	runtimeCachePersistRevision  uint64
+	runtimeCachePersistDiskMu    sync.Mutex
+	runtimeCachePersistAttempted uint64
+	runtimeCachePersistAsyncMu   sync.Mutex
+	runtimeCachePersistWake     chan struct{}
+	runtimeCachePersistStop     chan struct{}
+	runtimeCachePersistDone     chan struct{}
 }
 
 // SmartHostsStatus exposes operational counters without disclosing local paths,
@@ -188,6 +201,15 @@ var (
 	smartHostsExcludedIPNets []*net.IPNet
 )
 
+func newSmartHostsHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 func newSmartHostsManager(dataDir string, sourceURLs ...string) *smartHostsManager {
 	sourceURL := smartHostsSourceURL
 	if len(sourceURLs) > 0 && strings.TrimSpace(sourceURLs[0]) != "" {
@@ -204,7 +226,7 @@ func newSmartHostsManager(dataDir string, sourceURLs ...string) *smartHostsManag
 		operations:      map[string]*smartHostsOperation{},
 		negative:        map[string]time.Time{},
 		probeSem:        make(chan struct{}, smartHostsMaxProbeWorkers),
-		fetchClient:     &http.Client{Timeout: smartHostsFetchTimeout},
+		fetchClient:     newSmartHostsHTTPClient(smartHostsFetchTimeout),
 		probe:           probeSmartHostsHTTPS,
 	}
 }
@@ -244,6 +266,9 @@ func (m *smartHostsManager) setSourceURL(sourceURL string) error {
 	m.cache = map[string][]string{}
 	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
 	m.negative = map[string]time.Time{}
+	m.negativeOrder = nil
+	m.negativeOrderHead = 0
+	m.negativeCleanupAt = time.Time{}
 	m.etag = ""
 	m.lastSuccess = time.Time{}
 	m.lastAttempt = time.Time{}
@@ -327,12 +352,15 @@ func (m *smartHostsManager) start() {
 	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
 	m.operations = map[string]*smartHostsOperation{}
 	m.negative = map[string]time.Time{}
+	m.negativeOrder = nil
+	m.negativeOrderHead = 0
+	m.negativeCleanupAt = time.Time{}
 	m.etag = ""
 	m.enabled = true
 	generation := m.generation
 	refreshExternal := m.externalRefresh
 	if !typedCachePresent {
-		if err := writeSmartHostsRuntimeCacheFile(m.dataDir, source, cache, m.probeStates, fallbacks); err != nil {
+		if err := m.persistRuntimeCacheLocked(cache, m.probeStates, fallbacks); err != nil {
 			logLine("WARN", "SMART_HOSTS legacy runtime cache migration could not be persisted")
 		}
 	}
@@ -387,6 +415,9 @@ func (m *smartHostsManager) stop() {
 	m.operations = map[string]*smartHostsOperation{}
 	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
 	m.negative = map[string]time.Time{}
+	m.negativeOrder = nil
+	m.negativeOrderHead = 0
+	m.negativeCleanupAt = time.Time{}
 	m.mu.Unlock()
 
 	if cancel != nil {
@@ -395,6 +426,7 @@ func (m *smartHostsManager) stop() {
 	for _, operation := range operations {
 		operation.cancel()
 	}
+	m.flushRuntimeCachePersistence()
 	if m.fetchClient != nil {
 		m.fetchClient.CloseIdleConnections()
 	}
@@ -769,6 +801,9 @@ func (m *smartHostsManager) publishSource(ctx context.Context, generation uint64
 	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
 	m.sourceGeneration++
 	m.negative = map[string]time.Time{}
+	m.negativeOrder = nil
+	m.negativeOrderHead = 0
+	m.negativeCleanupAt = time.Time{}
 	m.etag = etag
 	m.lastSuccess = now
 	m.lastError = ""
@@ -797,7 +832,7 @@ func (m *smartHostsManager) clearLegacyBuilderCache() error {
 		m.mu.Unlock()
 		return errors.New("could not clear legacy eager Runtime cache")
 	}
-	if err := writeSmartHostsRuntimeCacheFile(m.dataDir, m.source, emptyCache,
+	if err := m.persistRuntimeCacheLocked(emptyCache,
 		map[smartHostsProbeKey]smartHostsProbeState{}, m.fallbacks); err != nil {
 		m.mu.Unlock()
 		return errors.New("could not clear typed base Runtime cache")
@@ -811,6 +846,9 @@ func (m *smartHostsManager) clearLegacyBuilderCache() error {
 	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
 	m.sourceGeneration++
 	m.negative = map[string]time.Time{}
+	m.negativeOrder = nil
+	m.negativeOrderHead = 0
+	m.negativeCleanupAt = time.Time{}
 	m.mu.Unlock()
 
 	for _, operation := range operations {
@@ -920,7 +958,7 @@ func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed sm
 		m.mu.Unlock()
 		return errors.New("could not reset Runtime cache; source update rolled back")
 	}
-	if err := writeSmartHostsRuntimeCacheFile(m.dataDir, parsed, emptyCache,
+	if err := m.persistRuntimeCacheLocked(emptyCache,
 		map[smartHostsProbeKey]smartHostsProbeState{}, m.fallbacks); err != nil {
 		if sourceExists {
 			_ = writeAtomicFile(sourcePath, previousSource, 0600)
@@ -946,6 +984,9 @@ func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed sm
 	m.probeStates = map[smartHostsProbeKey]smartHostsProbeState{}
 	m.sourceGeneration++
 	m.negative = map[string]time.Time{}
+	m.negativeOrder = nil
+	m.negativeOrderHead = 0
+	m.negativeCleanupAt = time.Time{}
 	m.etag = ""
 	now := time.Now().UTC()
 	m.lastSuccess, m.lastAttempt = now, now
@@ -958,6 +999,59 @@ func (m *smartHostsManager) publishVerifiedSource(ctx context.Context, parsed sm
 	logLine("INFO", "SMART_HOSTS verified source published domains=%d verified_pairs=%d runtime_cache=empty sha256=%s",
 		len(parsed.domains), verifiedPairs, smartHostsShortHash(parsed.hash))
 	return nil
+}
+
+func (m *smartHostsManager) rememberNegativeLocked(host string, now time.Time) {
+	if m.negative == nil {
+		m.negative = make(map[string]time.Time)
+	}
+	if !m.negativeCleanupAt.After(now) {
+		for name, expiresAt := range m.negative {
+			if !expiresAt.After(now) {
+				delete(m.negative, name)
+			}
+		}
+		m.negativeCleanupAt = now.Add(smartHostsNegativeCleanupInterval)
+		m.compactNegativeOrderLocked()
+	}
+	if _, exists := m.negative[host]; !exists {
+		for len(m.negative) >= smartHostsMaxNegativeEntries {
+			if m.negativeOrderHead >= len(m.negativeOrder) {
+				// Defensive recovery if the FIFO index was lost or compacted.
+				for name := range m.negative {
+					delete(m.negative, name)
+					break
+				}
+				break
+			}
+			oldest := m.negativeOrder[m.negativeOrderHead]
+			m.negativeOrderHead++
+			delete(m.negative, oldest)
+		}
+		m.negativeOrder = append(m.negativeOrder, host)
+	}
+	m.negative[host] = now.Add(smartHostsNegativeTTL)
+	m.compactNegativeOrderLocked()
+}
+
+func (m *smartHostsManager) compactNegativeOrderLocked() {
+	if m.negativeOrderHead == len(m.negativeOrder) {
+		m.negativeOrder = nil
+		m.negativeOrderHead = 0
+		return
+	}
+	if m.negativeOrderHead < 1024 && len(m.negativeOrder) <= 2*smartHostsMaxNegativeEntries+1024 {
+		return
+	}
+	compacted := make([]string, 0, len(m.negative))
+	for i := m.negativeOrderHead; i < len(m.negativeOrder); i++ {
+		name := m.negativeOrder[i]
+		if _, exists := m.negative[name]; exists {
+			compacted = append(compacted, name)
+		}
+	}
+	m.negativeOrder = compacted
+	m.negativeOrderHead = 0
 }
 
 func (m *smartHostsManager) resolveA(rawHost string) ([]string, smartHostsLease, bool) {
@@ -982,13 +1076,16 @@ func (m *smartHostsManager) resolveAWithWait(rawHost string, waitForBase bool) (
 	}
 	lease := smartHostsLease{generation: m.generation, sourceGeneration: m.sourceGeneration}
 	now := time.Now().UTC()
-	if until := m.negative[host]; until.After(now) {
-		m.mu.Unlock()
-		return nil, lease, false
+	if until, exists := m.negative[host]; exists {
+		if until.After(now) {
+			m.mu.Unlock()
+			return nil, lease, false
+		}
+		delete(m.negative, host)
 	}
 	candidates, exists := m.source.domains[host]
 	if !exists || len(candidates) == 0 {
-		m.negative[host] = now.Add(smartHostsNegativeTTL)
+		m.rememberNegativeLocked(host, now)
 		m.mu.Unlock()
 		return nil, lease, false
 	}
