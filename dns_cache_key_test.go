@@ -70,10 +70,12 @@ func TestCacheKeyPreservesSemanticDNSAndEDNSInputs(t *testing.T) {
 	ecsChanged := dnsQueryWithOPT(base, 1232, 0, ecsA)
 	ecsOtherNetwork := dnsQueryWithOPT(base, 1232, 0, ecsB)
 	dnssecRequested := dnsQueryWithOPT(base, 1232, 0x8000, cookieA)
-	differentType := makeDNSQuery("service.example.test", 28)
-	cdRequested := append([]byte(nil), base...)
-	binary.BigEndian.PutUint16(cdRequested[2:4], binary.BigEndian.Uint16(cdRequested[2:4])|0x0010)
+	differentType := dnsQueryWithOPT(makeDNSQuery("service.example.test", 28), 1232, 0, cookieA)
+	cdRequested := dnsQueryWithOPT(base, 1232, 0x0010, cookieA)
 
+	if cacheKey(ecsChanged) == cacheKey(ecsOtherNetwork) {
+		t.Fatal("different ECS prefixes must remain distinct")
+	}
 	for name, other := range map[string][]byte{
 		"DNS COOKIE": cookieChanged,
 		"ECS": ecsChanged,
