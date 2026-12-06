@@ -27,7 +27,7 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	specs := []smartHostsSourceSpec{{
 		ID: "bridge-source", Repository: "example/catalog", Path: "hosts.txt", Format: "hosts",
 	}}
-	client := &http.Client{Transport: smartHostsBuilderRoundTripperFunc(func(request *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: smartHostsBuilderRoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		body := ""
 		switch request.URL.Host {
 		case "api.github.com":
