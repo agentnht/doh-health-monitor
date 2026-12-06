@@ -130,6 +130,7 @@ type Snapshot struct {
 	activeDoHGeneration uint64
 	loadedAt            time.Time
 	configMod           time.Time
+	configHash          [32]byte
 }
 type UpstreamRuntime struct {
 	cfg       Upstream
@@ -461,6 +462,11 @@ func main() {
 	}
 	if fi, e := os.Stat(configPath); e == nil {
 		snap.configMod = fi.ModTime()
+	}
+	if configBytes, e := readRegularPluginFileNoFollow(configPath, maxHTTPBody); e == nil {
+		snap.configHash = sha256.Sum256(configBytes)
+	} else {
+		fatal("CONFIG fingerprint failed: %v", e)
 	}
 	smartHosts := newSmartHostsManager(dataDir, cfg.SmartHostsSourceURL)
 	smartHosts.setExternalRefresh(false)
@@ -2714,7 +2720,14 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 			continue
 		}
 		sourcesChanged := sources.Checksums != r.sourceHashes
-		configChanged := cfi.ModTime().After(old.configMod)
+		configBytes, configReadErr := readRegularPluginFileNoFollow(r.configPath, maxHTTPBody)
+		if configReadErr != nil {
+			unlockConfigWrite()
+			r.rejectConfigReload("config-read:"+configReadErr.Error(), "CONFIG reload rejected: cannot read config.json: %v", configReadErr)
+			continue
+		}
+		configHash := sha256.Sum256(configBytes)
+		configChanged := configHash != old.configHash
 		if !sourcesChanged && !configChanged {
 			// A source file may be reverted byte-for-byte after a rejected edit.
 			if r.lastRejectedSourceHash != "" {
@@ -2763,6 +2776,13 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 		if fi, err := os.Stat(r.configPath); err == nil {
 			ns.configMod = fi.ModTime()
 		}
+		persistedBytes, readErr := readRegularPluginFileNoFollow(r.configPath, maxHTTPBody)
+		if readErr != nil {
+			unlockConfigWrite()
+			r.rejectConfigReload("config-fingerprint:"+readErr.Error(), "CONFIG reload rejected: cannot fingerprint generated config: %v", readErr)
+			continue
+		}
+		ns.configHash = sha256.Sum256(persistedBytes)
 		r.snapshot.Store(ns)
 		if !old.cfg.SmartDNSEnabled && ns.cfg.SmartDNSEnabled {
 			go r.primeSmartDNSFromLastCycle(ns)
@@ -3084,12 +3104,21 @@ func startEventSocket(path string) (net.Listener, *http.Server, error) {
 	if e := removeStaleSocket(path); e != nil {
 		return nil, nil, e
 	}
+	// This listener is created during single-threaded daemon startup, before
+	// application worker goroutines are launched. Applying umask before bind
+	// ensures the socket is never briefly visible with permissive permissions.
+	oldUmask := syscall.Umask(0177)
 	ln, e := net.Listen("unix", path)
+	syscall.Umask(oldUmask)
 	if e != nil {
 		return nil, nil, e
 	}
-	if e = os.Chmod(path, 0600); e != nil {
+	fi, e := os.Lstat(path)
+	if e != nil || fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm()&0077 != 0 {
 		_ = ln.Close()
+		if e == nil {
+			e = fmt.Errorf("event socket permissions are not private: %04o", fi.Mode().Perm())
+		}
 		return nil, nil, e
 	}
 	if unixLn, ok := ln.(*net.UnixListener); ok {
