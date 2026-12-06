@@ -680,10 +680,9 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		return
 	}
 
-	verified := make(map[string][]string)
+	var verified map[string][]string
 	checkedPairs := 0
-	var discoveryErr error
-	verified, checkedPairs, discoveryErr = b.discoverDomainCandidates(ctx, domains, resolvers)
+	verified, checkedPairs, discoveryErr := b.discoverDomainCandidates(ctx, domains, resolvers)
 	if discoveryErr != nil {
 		logLine("WARN", "SMART_HOSTS_BUILDER DNS verification through warmed DoH failed: %s", smartHostsSafeRefreshError(discoveryErr))
 		return
