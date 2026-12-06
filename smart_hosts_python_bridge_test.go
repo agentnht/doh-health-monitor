@@ -26,8 +26,8 @@ import (
 // the real production Go implementations.
 func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	const (
-		activeServerID = "lunemi"
-		activeIPv4     = "13.141.51.115"
+		activeServerID          = "lunemi"
+		activeIPv4              = "13.141.51.115"
 		activeGeneration uint64 = 4389352425104056611
 	)
 	observedDomains := []string{
