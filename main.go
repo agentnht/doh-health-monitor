@@ -1728,108 +1728,107 @@ func (r *Runtime) handleDNSWithDiagnosticMode(packet []byte, diagnostic bool) []
 		}
 	}
 	if !diagnostic && qtype == 1 && s.cfg.SmartHostsEnabled {
-		manager := r.smartHosts
-		if manager == nil {
-			return servfailResponse(packet)
+		return r.handleSmartHostsARequest(packet, host, s)
+	}
+
+func (r *Runtime) smartHostsBaseDNSResponse(packet []byte, host string, manager *smartHostsManager, lease smartHostsLease) ([]byte, bool) {
+	return manager.withActiveResponse(lease, func() []byte {
+		addresses := manager.readyAddressesLocked(host)
+		if len(addresses) == 0 {
+			return nil
 		}
-
-		identity, identityValid := r.smartDNSFallbackIdentity(s)
-		_, fallbackHit := manager.fallbackFor(host, identity, identityValid)
-
-		// Existing, identity-matched fallback is a cache hit: start any due
-		// base checks but do not spend another 750 ms waiting for them.
-		_, lease, baseReady := manager.resolveAWithWait(host, !fallbackHit)
-		if baseReady {
-			if response, published := manager.withActiveResponse(lease, func() []byte {
-				addresses := manager.readyAddressesLocked(host)
-				if len(addresses) == 0 {
-					return nil
-				}
-				current := r.currentSnapshot()
-				if current == nil || !current.cfg.SmartHostsEnabled {
-					return nil
-				}
-				return smartHostsDNSResponse(packet, addresses)
-			}); published && response != nil {
-				return response
-			}
-			baseReady = false
-		}
-
-		// The operation may have completed as the 750 ms timer expired. Check
-		// once more without waiting; withActiveResponse below repeats the same
-		// check while holding the manager read lease through DNS serialization.
-		if !baseReady {
-			if _, retryLease, retryReady := manager.resolveAWithWait(host, false); retryReady {
-				if response, published := manager.withActiveResponse(retryLease, func() []byte {
-					addresses := manager.readyAddressesLocked(host)
-					if len(addresses) == 0 {
-						return nil
-					}
-					current := r.currentSnapshot()
-					if current == nil || !current.cfg.SmartHostsEnabled {
-						return nil
-					}
-					return smartHostsDNSResponse(packet, addresses)
-				}); published && response != nil {
-					return response
-				}
-			} else {
-				lease = retryLease
-			}
-		}
-
 		current := r.currentSnapshot()
-		identity, identityValid = r.smartDNSFallbackIdentity(current)
-		if !identityValid {
-			// This also removes a persisted entry when SmartDNS has been disabled
-			// or its selection can no longer be confirmed.
-			manager.fallbackFor(host, smartHostsFallbackIdentity{}, false)
-			return servfailResponse(packet)
+		if current == nil || !current.cfg.SmartHostsEnabled {
+			return nil
 		}
-		fallback, exists := manager.fallbackFor(host, identity, true)
-		if !exists {
-			var stored bool
-			fallback, stored = manager.storeFallback(host, identity)
-			if !stored {
-				return servfailResponse(packet)
-			}
-		}
-		if !r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
-			manager.fallbackFor(host, identity, false)
-			return servfailResponse(packet)
-		}
+		return smartHostsDNSResponse(packet, addresses)
+	})
+}
 
-		response, published := manager.withActiveResponse(lease, func() []byte {
-			// A base pair which finished after the wait budget always wins over
-			// the fallback, including the final response-publication race.
-			if addresses := manager.readyAddressesLocked(host); len(addresses) > 0 {
-				current := r.currentSnapshot()
-				if current == nil || !current.cfg.SmartHostsEnabled {
-					return nil
-				}
-				return smartHostsDNSResponse(packet, addresses)
-			}
-			current := r.currentSnapshot()
-			if current == nil || !current.cfg.SmartHostsEnabled ||
-				!r.smartDNSFallbackIdentityCurrent(current, identity) || !fallback.matches(identity) {
-				return nil
-			}
-			_, _, questionEnd, questionErr := parseQuestion(packet)
-			if questionErr != nil {
-				return formerrResponse(packet)
-			}
-			return smartDNSAddressDNSResponse(packet, questionEnd, 1, identity.IPv4)
-		})
-		if published && response != nil &&
-			r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
-			return response
-		}
-		if !r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
-			manager.fallbackFor(host, identity, false)
-		}
+func (r *Runtime) handleSmartHostsARequest(packet []byte, host string, snapshot *Snapshot) []byte {
+	manager := r.smartHosts
+	if manager == nil {
 		return servfailResponse(packet)
 	}
+
+	identity, identityValid := r.smartDNSFallbackIdentity(snapshot)
+	_, fallbackHit := manager.fallbackFor(host, identity, identityValid)
+
+	// Existing, identity-matched fallback is a cache hit: start any due
+	// base checks but do not spend another 750 ms waiting for them.
+	_, lease, baseReady := manager.resolveAWithWait(host, !fallbackHit)
+	if baseReady {
+		if response, published := r.smartHostsBaseDNSResponse(packet, host, manager, lease); published && response != nil {
+			return response
+		}
+		baseReady = false
+	}
+
+	// The operation may have completed as the 750 ms timer expired. Check
+	// once more without waiting; the helper keeps its manager read lease
+	// through DNS response construction.
+	if !baseReady {
+		if _, retryLease, retryReady := manager.resolveAWithWait(host, false); retryReady {
+			if response, published := r.smartHostsBaseDNSResponse(packet, host, manager, retryLease); published && response != nil {
+				return response
+			}
+		} else {
+			lease = retryLease
+		}
+	}
+
+	current := r.currentSnapshot()
+	identity, identityValid = r.smartDNSFallbackIdentity(current)
+	if !identityValid {
+		// This also removes a persisted entry when SmartDNS has been disabled
+		// or its selection can no longer be confirmed.
+		manager.fallbackFor(host, smartHostsFallbackIdentity{}, false)
+		return servfailResponse(packet)
+	}
+	fallback, exists := manager.fallbackFor(host, identity, true)
+	if !exists {
+		var stored bool
+		fallback, stored = manager.storeFallback(host, identity)
+		if !stored {
+			return servfailResponse(packet)
+		}
+	}
+	if !r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
+		manager.fallbackFor(host, identity, false)
+		return servfailResponse(packet)
+	}
+
+	response, published := manager.withActiveResponse(lease, func() []byte {
+		// A base pair which finished after the wait budget always wins over
+		// the fallback, including the final response-publication race.
+		if addresses := manager.readyAddressesLocked(host); len(addresses) > 0 {
+			current := r.currentSnapshot()
+			if current == nil || !current.cfg.SmartHostsEnabled {
+				return nil
+			}
+			return smartHostsDNSResponse(packet, addresses)
+		}
+		current := r.currentSnapshot()
+		if current == nil || !current.cfg.SmartHostsEnabled ||
+			!r.smartDNSFallbackIdentityCurrent(current, identity) || !fallback.matches(identity) {
+			return nil
+		}
+		_, _, questionEnd, questionErr := parseQuestion(packet)
+		if questionErr != nil {
+			return formerrResponse(packet)
+		}
+		return smartDNSAddressDNSResponse(packet, questionEnd, 1, identity.IPv4)
+	})
+	if published && response != nil &&
+		r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
+		return response
+	}
+	if !r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
+		manager.fallbackFor(host, identity, false)
+	}
+	return servfailResponse(packet)
+}
+
 	if diagnostic {
 		packet = stripDNSDiagnosticEDNSOption(packet)
 	}
