@@ -28,7 +28,7 @@ func canonicalDNSCacheQuery(packet []byte) []byte {
 	// Queries with a single uncompressed question can safely share a key
 	// across DNS 0x20 case randomization. Leave compressed or multi-question
 	// messages byte-exact rather than risk aliasing a different wire question.
-	if binary.BigEndian.Uint16(canonical[4:6]) == 1 && canonical[12]&0xc0 == 0 {
+	if len(canonical) > 12 && binary.BigEndian.Uint16(canonical[4:6]) == 1 && canonical[12]&0xc0 == 0 {
 		nameEnd, err := skipName(canonical, 12)
 		if err == nil && nameEnd+4 <= len(canonical) {
 			for offset := 12; offset < nameEnd; {
@@ -150,7 +150,7 @@ func stripEDNSPaddingOptions(options []byte) ([]byte, bool, bool) {
 // QNAME letter case of the receiving client. DNS 0x20 casing is not semantic,
 // but DNS clients may expect the response question to echo their query.
 func rewriteDNSQuestionCase(response, query []byte) {
-	if len(response) < 12 || len(query) < 12 ||
+	if len(response) <= 12 || len(query) <= 12 ||
 		binary.BigEndian.Uint16(response[4:6]) != 1 ||
 		binary.BigEndian.Uint16(query[4:6]) != 1 ||
 		response[12]&0xc0 != 0 || query[12]&0xc0 != 0 {

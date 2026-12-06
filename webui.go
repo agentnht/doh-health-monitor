@@ -217,7 +217,7 @@ func newWebUIHandlerWithBootstrap(statusURL, sessionToken, bootstrapToken, dataD
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			if !webUIRequestAuthorized(r, sessionToken) {
+			if !session.authorized(r) {
 				http.Error(w, "authentication required", http.StatusUnauthorized)
 				return
 			}
@@ -234,7 +234,7 @@ func newWebUIHandlerWithBootstrap(statusURL, sessionToken, bootstrapToken, dataD
 		case "/api/v1/config", "/api/v1/config/defaults", "/api/v1/sources",
 			"/api/v1/smart-hosts-cache", "/api/v1/gemini-key", "/api/v1/logs",
 			"/api/v1/tests/run", "/api/v1/integration":
-			if !webUIRequestAuthorized(r, sessionToken) {
+			if !session.authorized(r) {
 				http.Error(w, "authentication required", http.StatusUnauthorized)
 				return
 			}
