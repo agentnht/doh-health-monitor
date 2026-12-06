@@ -28,6 +28,7 @@
 | [Smart Hosts Multi-Source Builder](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md) | Источники доменов, полный объединённый каталог, подогрев DoH-кандидатов, фиксация фактического RemoteAddr, HTTPS-проверка целевого сайта и публикация доменов с кандидатами либо sentinel `0.0.0.0` | Нормативный контракт Builder и формата/смысла Source в PR #46 |
 | [Smart Hosts AUTO-CACHE Runtime](SMART-HOSTS-AUTO-CACHE-PLAN.md) | Жизненный цикл Runtime Cache базовых пар: on-demand проверки, per-IP freshness/retry, singleflight, 750 ms budget, ограничение параллелизма и периодический cache-only refresh | Нормативный контракт AUTO-CACHE; Source поступает от Builder, а сам AUTO-CACHE не импортирует внешние списки и не строит Source |
 | [Smart Hosts Runtime и SmartDNS fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md) | Политика клиентского A-ответа: local-hosts, base_verified vs smartdns_fallback, identity fallback, typed cache schema/migration, поколения и ошибки | Нормативный целевой контракт Runtime response и fallback; механика freshness/retry базовых пар делегирована AUTO-CACHE Runtime spec |
+| [Контракт разработки, PR, merge и выпуска](DEVELOPMENT-PR-MERGE-RELEASE-CONTRACT.md) | Обязательный процесс проверки фактического diff, production path, положительных тестов, CI конкретного head SHA и разрешения на merge/release | Нормативен для всех PR и релизов репозитория; не заменяет технические спецификации подсистем |
 
 Если изменение затрагивает больше одной подсистемы, должны быть прочитаны все соответствующие нормативные документы. Например, изменение происхождения IP базовой пары затрагивает как минимум словарь терминов, Builder spec, AUTO-CACHE Runtime spec и Runtime semantics.
 
@@ -547,6 +548,13 @@ AUTO-CACHE Runtime, Builder и Runtime Fallback — отдельные норм�
 - нельзя объявлять соответствие кода только потому, что документ обновлён или в коде есть одноимённая функция;
 - нельзя объявлять CI проверкой реальной сетевой доступности всего внешнего доменного каталога, если тесты используют контролируемый transport/probe seam.
 
+
+### 6.6. Обязательный процесс PR, merge и выпуска
+
+Для любого изменения репозитория действует нормативный [Контракт разработки, PR, merge и выпуска](DEVELOPMENT-PR-MERGE-RELEASE-CONTRACT.md). До merge необходимо проверить реальный diff относительно актуального base, production path, положительный сценарий с наблюдаемым результатом и полный CI именно на текущем head SHA. Наличие открытого/mergeable PR, обновлённой версии или зелёного CI старого коммита не является подтверждением готовности.
+
+Merge и выпуск выполняются только после прохождения этих проверок и отдельного явного разрешения владельца проекта. Исторический эпизод PR #44 и revert `47ee41e` зафиксированы в процессном контракте как ошибка преждевременного merge; они не являются основанием для повторного merge либо отката текущей ветки.
+
 ## 7. Зафиксированные границы PR #46
 
 Для изменений Smart Hosts в PR #46 действуют следующие ограничения:
@@ -577,6 +585,7 @@ AUTO-CACHE Runtime, Builder и Runtime Fallback — отдельные норм�
 7. [README — эксплуатация и установка](../README.md)
 8. [Общая схема архитектуры](architecture.svg)
 9. [Схема Smart Hosts](smart-hosts.svg)
+10. [Контракт разработки, PR, merge и выпуска](DEVELOPMENT-PR-MERGE-RELEASE-CONTRACT.md)
 
 ---
 
