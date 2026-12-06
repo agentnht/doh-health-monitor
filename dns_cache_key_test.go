@@ -77,12 +77,12 @@ func TestCacheKeyPreservesSemanticDNSAndEDNSInputs(t *testing.T) {
 		t.Fatal("different ECS prefixes must remain distinct")
 	}
 	for name, other := range map[string][]byte{
-		"DNS COOKIE": cookieChanged,
-		"ECS": ecsChanged,
+		"DNS COOKIE":           cookieChanged,
+		"ECS":                  ecsChanged,
 		"different ECS prefix": ecsOtherNetwork,
-		"DNSSEC DO flag": dnssecRequested,
-		"QTYPE": differentType,
-		"CD flag": cdRequested,
+		"DNSSEC DO flag":       dnssecRequested,
+		"QTYPE":                differentType,
+		"CD flag":              cdRequested,
 	} {
 		if cacheKey(baseWithCookie) == cacheKey(other) {
 			t.Errorf("%s must remain part of the cache key", name)
