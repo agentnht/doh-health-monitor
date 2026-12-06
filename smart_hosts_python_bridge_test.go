@@ -85,7 +85,8 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	var rawCatalog strings.Builder
 	for _, domain := range sourceCatalogDomains {
 		// These ten rows mirror the observed Source excerpt. Builder imports
-		// hostnames only; with no warmed resolvers they become 0.0.0.0 sentinels.
+		// hostnames only; the ready-pool fixture below performs prewarm but
+		// deliberately returns no successful domain candidates.
 		rawCatalog.WriteString("8.8.8.8 ")
 		rawCatalog.WriteString(domain)
 		rawCatalog.WriteByte('\n')
@@ -144,6 +145,21 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	runtime.smartHosts = manager
 	runtime.dnsSem = make(chan struct{}, 1)
 
+	warmedResolver := &UpstreamRuntime{
+		cfg: Upstream{ID: activeServerID},
+		bootstrap: &bootstrapResolver{
+			host:        activeServerID + ".example.test",
+			ips:         []string{activeIPv4},
+			refreshed:   now,
+			refreshFor:  time.Hour,
+			selectedIP:  activeIPv4,
+			selectedTil: now.Add(time.Hour),
+			lastProbe: []DoHIPProbeStatus{{
+				IP: activeIPv4, Source: "dns", Result: "ok",
+			}},
+		},
+	}
+	discoveryCalls := 0
 	builder := &smartHostsBuilder{
 		dataDir:             dataDir,
 		runtime:             runtime,
@@ -151,16 +167,27 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 		client:              client,
 		sourceSpecsOverride: specs,
 		warmedResolversFunc: func(*Snapshot) ([]*UpstreamRuntime, error) {
-			return nil, errors.New("observed VPS state: no warmed Builder resolver available")
+			return []*UpstreamRuntime{warmedResolver}, nil
+		},
+		discoverCandidatesFunc: func(_ context.Context, domains []string, resolvers []*UpstreamRuntime) (map[string][]string, int, error) {
+			discoveryCalls++
+			if len(domains) != len(sourceCatalogDomains) || len(resolvers) != 1 ||
+				resolvers[0].cfg.ID != activeServerID {
+				return nil, 0, errors.New("Builder prewarm did not use the ready DoH pool and full catalog")
+			}
+			// Model a real, completed prewarm where every domain was attempted
+			// but none passed DNS + pinned HTTPS validation. Only this case may
+			// legitimately publish the ten sentinel rows.
+			return map[string][]string{}, len(domains), nil
 		},
 	}
 	builder.runCycle(context.Background(), smartHostsSourceModeMultiSource)
 
 	statusAfterBuild := manager.status()
-	if statusAfterBuild.SourceDomains != len(sourceCatalogDomains) ||
+	if discoveryCalls != 1 || statusAfterBuild.SourceDomains != len(sourceCatalogDomains) ||
 		statusAfterBuild.SourceIPv4Candidates != 0 ||
 		statusAfterBuild.CacheDomains != 0 || statusAfterBuild.CacheIPv4 != 0 {
-		t.Fatalf("Builder did not publish the 10-row sentinel-only Source with empty base cache: %+v", statusAfterBuild)
+		t.Fatalf("Builder did not publish the 10-row sentinel-only Source after an actual ready-pool prewarm: calls=%d status=%+v", discoveryCalls, statusAfterBuild)
 	}
 
 	sourceBytes, err := os.ReadFile(filepath.Join(dataDir, smartHostsSourceFile))
