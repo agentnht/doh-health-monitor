@@ -267,12 +267,12 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	sort.Strings(publishedSourceDomains)
 
 	report := map[string]any{
-		"requested_domains":                  observedDomains,
+		"requested_domains":                   observedDomains,
 		"requested_dns_queries":               len(observedDomains),
-		"client_queries_not_in_source":         unlistedQueryCount,
+		"client_queries_not_in_source":        unlistedQueryCount,
 		"client_answers_from_active_endpoint": len(observedDomains),
-		"source_domains":                     publishedSourceDomains,
-		"source_ipv4_candidates":             statusAfterBuild.SourceIPv4Candidates,
+		"source_domains":                      publishedSourceDomains,
+		"source_ipv4_candidates":              statusAfterBuild.SourceIPv4Candidates,
 		"source_contains_sentinel_only":       sourceSentinelOnly,
 		"runtime_base_cache_domains":          statusAfterQuery.CacheDomains,
 		"runtime_base_cache_ipv4":             statusAfterQuery.CacheIPv4,
