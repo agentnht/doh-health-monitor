@@ -1122,3 +1122,19 @@ func TestSmartHostsBuilderRunCycleUsesWarmedDoHEndpointIPsAndSerializesConcurren
 		}
 	}
 }
+func TestSmartHostsBuilderKeepsSelectedResolverDuringTransientRequiredFailure(t *testing.T) {
+	health := map[string]smartHostsBuilderResolverHealth{
+		"selected": {required: 2, requiredPassed: 1},
+		"healthy":  {required: 2, requiredPassed: 2},
+		"degraded": {required: 2, requiredPassed: 1},
+		"optional": {required: 0, requiredPassed: 0},
+	}
+
+	got := smartHostsBuilderResolverIDs(health, "selected")
+	want := []string{"selected", "healthy"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("eligible resolvers=%v want %v", got, want)
+	}
+}
+
+
