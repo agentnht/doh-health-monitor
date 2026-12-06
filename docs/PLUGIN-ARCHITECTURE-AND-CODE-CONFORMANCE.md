@@ -221,6 +221,10 @@ ActiveDoH продолжает выбирать глобальный DoH Upstrea
 
 ##### 2.7.4. Smart Hosts + SmartDNS — оба переключателя ON
 
+**Готовность Builder**
+
+Включение обоих переключателей не отменяет readiness gate Builder. Создание Source начинается только после актуального ActiveDoH selection, завершённого совпадающего probe cycle и наличия хотя бы одного допущенного UpstreamRuntime с подтверждённым публичным IPv4 DoH endpoint-а. Пока пул не готов, Builder не публикует sentinel-only Source; действующий SmartDNS может обслуживать клиентские запросы по обычным правилам fallback.
+
 **Порядок ответа клиенту по целевому контракту**
 
 1. Ручной local-hosts IPv4 override.
