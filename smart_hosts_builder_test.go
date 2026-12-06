@@ -829,11 +829,24 @@ func TestSmartHostsRuntimeProbePinsCandidateAndOnlyChecksMatchingResolverHost(t 
 
 	var factoryMu sync.Mutex
 	factoryCalls := make(map[string]string)
+	factoryReady := make(chan struct{})
 	runtime := &Runtime{
 		smartHostsDoHProbeClientFactory: func(ip, host string, timeout time.Duration) *http.Client {
 			factoryMu.Lock()
 			factoryCalls[host] = ip
+			if len(factoryCalls) == len(resolvers) {
+				close(factoryReady)
+			}
 			factoryMu.Unlock()
+			// Both resolver goroutines must enter their pinned client factory
+			// before either transport can win and cancel the other probe. This
+			// makes the assertion independent of goroutine scheduling.
+			select {
+			case <-factoryReady:
+			case <-time.After(time.Second):
+				t.Errorf("not all resolver probes reached the pinned client factory: %+v", factoryCalls)
+				return nil
+			}
 			if ip != "1.1.1.1" {
 				t.Errorf("runtime probe dial IP=%s, want the stored candidate 1.1.1.1", ip)
 			}
