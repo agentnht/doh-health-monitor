@@ -486,6 +486,7 @@ func TestSmartHostsFailedRevalidationRemovesPersistedAddressAndSchedulesRetry(t 
 	if got := smartHostsCacheSnapshot(manager, "example.com"); len(got) != 0 {
 		t.Fatalf("failed address remained in runtime cache: %v", got)
 	}
+	manager.flushRuntimeCachePersistence()
 	cacheBytes, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsCacheFile))
 	if err != nil {
 		t.Fatal(err)
@@ -554,6 +555,7 @@ func TestSmartHostsCoalescesDomainChecksAndCachesOnlyVerifiedIPs(t *testing.T) {
 	if got := smartHostsCacheSnapshot(manager, "example.com"); !reflect.DeepEqual(got, []string{"8.8.8.8"}) {
 		t.Fatalf("verified cache=%v", got)
 	}
+	manager.flushRuntimeCachePersistence()
 	cacheBytes, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsCacheFile))
 	if err != nil {
 		t.Fatal(err)
@@ -1492,6 +1494,7 @@ func TestSmartHostsBaseVerificationReplacesPerDomainFallback(t *testing.T) {
 	if !reflect.DeepEqual(ready, []string{"8.8.8.8"}) {
 		t.Fatalf("ready base addresses=%v", ready)
 	}
+	manager.flushRuntimeCachePersistence()
 	data, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsRuntimeCacheFile))
 	if err != nil {
 		t.Fatal(err)

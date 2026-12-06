@@ -86,6 +86,14 @@ func TestSmartHostsFallbackPersistenceIsDeferredAndCoalesced(t *testing.T) {
 	if _, ok := manager.storeFallback("second.example", identity); !ok {
 		t.Fatal("second validated fallback was not admitted")
 	}
+	operation := &smartHostsOperation{cancel: func() {}}
+	manager.mu.Lock()
+	manager.operations["source.example"] = operation
+	lease := smartHostsLease{generation: manager.generation, sourceGeneration: manager.sourceGeneration}
+	manager.mu.Unlock()
+	if !manager.persistVerifiedAddress("source.example", "8.8.8.8", lease, operation) {
+		t.Fatal("verified base candidate was not admitted")
+	}
 	manager.mu.RLock()
 	lastErrorBeforeFlush := manager.lastError
 	manager.mu.RUnlock()

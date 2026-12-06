@@ -1270,12 +1270,9 @@ func (m *smartHostsManager) persistVerifiedAddress(host, ip string, lease smartH
 
 	current := m.cache[host]
 	if smartHostsContains(current, ip) {
-		if err := m.persistRuntimeCacheLocked(m.cache, nextStates, nextFallbacks); err != nil {
-			m.lastError = "could not persist verified cache"
-			logLine("WARN", "SMART_HOSTS typed verified cache update failed")
-		}
 		m.probeStates = nextStates
 		m.fallbacks = nextFallbacks
+		m.scheduleRuntimeCachePersistLocked()
 		return true
 	}
 	if len(m.cache) >= smartHostsMaxCacheDomains && len(current) == 0 {
@@ -1291,13 +1288,10 @@ func (m *smartHostsManager) persistVerifiedAddress(host, ip string, lease smartH
 	}
 	next[host] = smartHostsAppendUnique(next[host], ip)
 	sort.Strings(next[host])
-	if err := m.persistRuntimeCacheLocked(next, nextStates, nextFallbacks); err != nil {
-		m.lastError = "could not persist verified cache"
-		logLine("WARN", "SMART_HOSTS typed verified cache write failed; keeping the verified address in memory only")
-	}
 	m.cache = next
 	m.probeStates = nextStates
 	m.fallbacks = nextFallbacks
+	m.scheduleRuntimeCachePersistLocked()
 	return true
 }
 
@@ -1344,11 +1338,8 @@ func (m *smartHostsManager) recordProbeFailure(host, ip string, lease smartHosts
 		} else {
 			next[host] = retained
 		}
-		if err := m.persistRuntimeCacheLocked(next, m.probeStates, m.fallbacks); err != nil {
-			m.lastError = "could not persist verified cache after failed probe"
-			logLine("WARN", "SMART_HOSTS typed failed-address cache update could not be persisted")
-		}
 		m.cache = next
+		m.scheduleRuntimeCachePersistLocked()
 	}
 	logLine("WARN", "SMART_HOSTS candidate probe failed; retry scheduled failures=%d delay=%s",
 		state.consecutiveFailures, time.Until(state.nextProbeAt).Round(time.Second))
