@@ -78,7 +78,9 @@ OBSERVED_SOURCE_DOMAINS = (
 
 GO_TESTS = (
     "TestSmartHostsBuilderSourceRetainsDomainsWithoutWarmCandidates",
-    "TestSmartHostsBuilderPublishesCatalogWithoutWarmedResolvers",
+    "TestSmartHostsBuilderWaitsForWarmedResolversBeforeInitialPublication",
+    "TestSmartHostsBuilderDefersIfDoHPoolBecomesUnreadyDuringImport",
+    "TestSmartHostsBuilderDiscardsPrewarmIfDoHPoolBecomesUnreadyBeforePublication",
     "TestTypedSmartHostsRuntimeCacheSeparatesBaseAndFallback",
     "TestSmartHostsFallbackCacheUsesFullIdentityAndInvalidatesStaleEntries",
     "TestSmartHostsBaseVerificationReplacesPerDomainFallback",
@@ -343,6 +345,9 @@ def parse_go_json_stream(stream: str) -> tuple[set[str], dict | None]:
 
 def validate_go_bridge_report(report: dict) -> None:
     expected = {
+        "builder_waited_for_doh_readiness": True,
+        "source_fetches_before_readiness": 0,
+        "builder_prewarms_after_readiness": True,
         "source_ipv4_candidates": 0,
         "source_contains_sentinel_only": True,
         "runtime_base_cache_domains": 0,
@@ -488,7 +493,10 @@ def run_go_integration(repo: Path, go_bin: str, timeout: int) -> bool:
         return False
 
     print(f"\nGo integration: {len(GO_TESTS)}/{len(GO_TESTS)} focused tests PASS")
-    print("Observed VPS-path contract, exercised through the real Go Builder/Runtime:")
+    print("Cold-start readiness and observed VPS-path contract, exercised through the real Go Builder/Runtime:")
+    print(f"  Builder waits pre-ready:  {report['builder_waited_for_doh_readiness']}")
+    print(f"  pre-ready source fetches: {report['source_fetches_before_readiness']}")
+    print(f"  ready prewarm attempts:   {int(report['builder_prewarms_after_readiness'])}")
     print(f"  Source sample domains:   {len(report['source_domains'])}")
     print(f"  Builder IPv4 candidates:{report['source_ipv4_candidates']:>7}")
     print(f"  client A queries:        {report['requested_dns_queries']}")
