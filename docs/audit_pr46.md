@@ -303,6 +303,7 @@ Health Monitor выполняет Checks с интервалом по умолч
 - `active_doh_generation_test.go`: изменение check domain, Check.QTypes или probe-plan toggle меняет ActiveDoH generation; старый snapshot отвергается после изменения Checks.
 - `active_doh_test.go`: A-only, AAAA-only, multiple/deduplicated и empty/default QTypes; явный AAAA при IPv4-only SmartDNS; merge повторных checks; один CheckExecutor result обновляет Health и ActiveDoHSelector; cadence shared cycle.
 - `smart_hosts_test.go`: typed cache round-trip, раздельные base/fallback секции, legacy migration, full identity invalidation по каждому полю, persistence/reload, запись fallback для QNAME вне Source, base замещает fallback, ошибки записи cache, быстрый fallback cache hit без 750 ms ожидания и end-to-end DNS A response через текущую SmartDNS identity.
+- CI adds a focused `go test -count=1 -run '^TestSmartHosts' -v .` pass plus imported-domain parser and source-mode tests; the test artifact also exports the exact `git archive` snapshot, Go toolchain and module cache for local reproduction.
 
 ### 9.3. Статус нормативного контракта после реализации
 
