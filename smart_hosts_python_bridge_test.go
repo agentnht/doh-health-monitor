@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestSmartHostsPythonBridgeObservedVPSPath is the cross-language contract
