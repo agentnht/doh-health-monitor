@@ -199,7 +199,12 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	// Simulate 34 distinct client A QNAMEs copied from the typed fallback snapshot.
 	// They are deliberately outside the ten-row Source excerpt: fallback is
 	// available even when a QNAME has no Builder candidate or Source membership.
+	unlistedQueryCount := 0
 	for _, domain := range observedDomains {
+		if _, listed := manager.source.domains[domain]; listed {
+			t.Fatalf("fallback QNAME %s unexpectedly appears in Builder Source", domain)
+		}
+		unlistedQueryCount++
 		response := runtime.handleDNS(makeDNSQuery(domain, 1))
 		if dnsRCode(response) != 0 {
 			t.Fatalf("client A query for %s returned DNS RCODE %d, want NOERROR", domain, dnsRCode(response))
@@ -260,6 +265,7 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	report := map[string]any{
 		"requested_domains":                  observedDomains,
 		"requested_dns_queries":               len(observedDomains),
+		"client_queries_not_in_source":         unlistedQueryCount,
 		"client_answers_from_active_endpoint": len(observedDomains),
 		"source_domains":                     publishedSourceDomains,
 		"source_ipv4_candidates":             statusAfterBuild.SourceIPv4Candidates,
