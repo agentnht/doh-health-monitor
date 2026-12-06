@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import platform
-import re
 import shutil
 import subprocess
 import sys
@@ -155,6 +154,28 @@ def parse_hosts_catalog(raw: str) -> dict[str, tuple[str, ...]]:
 
 
 class SmartHostsVirtualContractTests(unittest.TestCase):
+    def test_go_json_parser_reassembles_split_output_frames(self) -> None:
+        test_name = "TestSmartHostsPythonBridgeObservedVPSPath"
+        events = (
+            {
+                "Action": "output",
+                "Test": test_name,
+                "Output": "test.go:1: " + BRIDGE_MARKER + '{"answer":',
+            },
+            {
+                "Action": "output",
+                "Test": test_name,
+                "Output": '"active":true}\n',
+            },
+            {"Action": "pass", "Test": test_name},
+        )
+        stream = "\n".join(json.dumps(event) for event in events)
+
+        passed, report = parse_go_json_stream(stream)
+
+        self.assertIn(test_name, passed)
+        self.assertEqual(report, {"answer": "active", "active": True})
+
     def setUp(self) -> None:
         self.identity = EndpointIdentity(
             server_id="lunemi",
@@ -283,7 +304,7 @@ def run_python_model() -> bool:
 
 def parse_go_json_stream(stream: str) -> tuple[set[str], dict | None]:
     passed: set[str] = set()
-    bridge_report: dict | None = None
+    output_chunks: list[str] = []
 
     for raw_line in stream.splitlines():
         try:
@@ -296,17 +317,29 @@ def parse_go_json_stream(stream: str) -> tuple[set[str], dict | None]:
         if test_name and action == "pass":
             passed.add(test_name)
 
+        # go test -json may split one logical test-output line across multiple
+        # Output events. Reassemble the stream before extracting the bridge
+        # payload; parsing each Output event independently truncates long JSON.
         output = event.get("Output", "")
-        if BRIDGE_MARKER in output:
-            report_text = output.split(BRIDGE_MARKER, 1)[1].strip()
-            # Go's test logger appends one newline after the JSON object.
-            match = re.search(r"\{.*\}", report_text)
-            if not match:
-                raise RuntimeError("Go bridge marker found, but JSON is malformed")
-            bridge_report = json.loads(match.group(0))
+        if output:
+            output_chunks.append(output)
+
+    combined_output = "".join(output_chunks)
+    marker_index = combined_output.find(BRIDGE_MARKER)
+    if marker_index < 0:
+        return passed, None
+
+    report_text = combined_output[marker_index + len(BRIDGE_MARKER):].lstrip()
+    object_start = report_text.find("{")
+    if object_start < 0:
+        raise RuntimeError("Go bridge marker found, but JSON payload is missing")
+
+    try:
+        bridge_report, _ = json.JSONDecoder().raw_decode(report_text, object_start)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Go bridge marker found, but JSON is malformed") from exc
 
     return passed, bridge_report
-
 
 def validate_go_bridge_report(report: dict) -> None:
     expected = {
