@@ -30,10 +30,10 @@ func (r *Runtime) cacheStoreWithTTL(key string, packet []byte, ttl time.Duration
 	}
 	r.cacheSeq++
 	item := cacheItem{
-		packet:   append([]byte(nil), packet...),
-		expires:  now.Add(ttl),
-		inserted: now,
-		size:     cost,
+		packet:     append([]byte(nil), packet...),
+		expires:    now.Add(ttl),
+		inserted:   now,
+		size:       cost,
 		generation: r.cacheSeq,
 	}
 	r.cache[key] = item

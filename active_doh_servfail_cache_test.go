@@ -44,9 +44,9 @@ func TestActiveDoHProviderSERVFAILCacheIsShortAndSelectionScoped(t *testing.T) {
 
 func TestActiveDoHCacheHonorsMinTTLAdmissionThreshold(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
+		name        string
 		responseTTL uint32
-		wantCached bool
+		wantCached  bool
 	}{
 		{name: "below minimum", responseTTL: 4, wantCached: false},
 		{name: "at minimum", responseTTL: 5, wantCached: true},

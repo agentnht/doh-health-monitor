@@ -1834,7 +1834,6 @@ func (r *Runtime) handleSmartHostsARequest(packet []byte, host string, snapshot 
 	return servfailResponse(packet)
 }
 
-
 const localHostsTTL uint32 = 60
 
 // localHostsResponse handles only explicitly configured hosts and the A, AAAA,

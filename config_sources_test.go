@@ -496,8 +496,6 @@ func TestEmbeddedDoHDefaultsParseToApprovedProviderSet(t *testing.T) {
 	}
 }
 
-
-
 func TestLocalHostsAcceptUnderscoreServiceLabels(t *testing.T) {
 	data := []byte(localHostsSourceHeader + "\n" +
 		"_dmarc.example.com;192.0.2.10;\n" +

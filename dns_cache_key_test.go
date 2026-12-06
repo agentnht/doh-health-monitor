@@ -119,7 +119,6 @@ func TestCacheGetForQueryRestoresClientQNAMECaseAndID(t *testing.T) {
 	}
 }
 
-
 func TestCacheKeyHandlesShortAndMalformedPackets(t *testing.T) {
 	for length := 0; length <= 12; length++ {
 		packet := make([]byte, length)
