@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -16,13 +17,67 @@ import (
 // TestSmartHostsPythonBridgeObservedVPSPath is the cross-language contract
 // bridge consumed by tools/smart-hosts-lab/smart_hosts_lab.py --go.
 //
-// It exercises the real Builder cycle and DNS handler with deterministic test
-// seams. The scenario intentionally has no warmed Builder resolvers: Source
-// must contain the complete domain catalog with 0.0.0.0 sentinels, the panel's
-// confirmed base cache must remain empty, and a client A query must receive
-// the current SmartDNS/ActiveDoH endpoint IPv4.
+// Its fixture mirrors the 2026-12-06 VPS observation: a sentinel-only Builder
+// catalog, an empty panel/base cache, and 34 per-host SmartDNS fallback identity
+// records all tied to the same active server, ActiveDoH generation, selection
+// generation, and IPv4. Network inputs and health selection are deterministic
+// test doubles; Builder, Runtime, fallback persistence, and DNS handling are
+// the real production Go implementations.
 func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
-	const requestedDomain = "alpha.example"
+	const (
+		activeServerID = "lunemi"
+		activeIPv4     = "13.141.51.115"
+		activeGeneration uint64 = 4389352425104056611
+	)
+	observedDomains := []string{
+		"aistudio.google.com",
+		"android-context-data.googleapis.com",
+		"android.googleapis.com",
+		"clientservices.googleapis.com",
+		"clienttracing-pa.googleapis.com",
+		"crashlyticsreports-pa.googleapis.com",
+		"csp.withgoogle.com",
+		"deviceintegritytokens-pa.googleapis.com",
+		"drivefrontend-pa.googleapis.com",
+		"firebaseinstallations.googleapis.com",
+		"firebaselogging-pa.googleapis.com",
+		"firebaselogging.googleapis.com",
+		"firebaseremoteconfig.googleapis.com",
+		"firebaseremoteconfigrealtime.googleapis.com",
+		"fonts.googleapis.com",
+		"gemini.google.com",
+		"geomobileservices-pa.googleapis.com",
+		"mobileconfiguration-pa.googleapis.com",
+		"notifications-pa.googleapis.com",
+		"phonedeviceverification-pa.googleapis.com",
+		"play-fe.googleapis.com",
+		"play-lh.googleusercontent.com",
+		"play.googleapis.com",
+		"playstoregatewayadapter-pa.googleapis.com",
+		"prod-lt-playstoregatewayadapter-pa.googleapis.com",
+		"pubsub.googleapis.com",
+		"safebrowsing.googleapis.com",
+		"storage.googleapis.com",
+		"update.googleapis.com",
+		"voilatile-pa.googleapis.com",
+		"www.googleapis.com",
+		"xgapromomanager-pa.googleapis.com",
+		"youtubei.googleapis.com",
+		"yt3.googleusercontent.com",
+	}
+	if len(observedDomains) != 34 {
+		t.Fatalf("test fixture drift: got %d observed domains, want 34", len(observedDomains))
+	}
+
+	var rawCatalog strings.Builder
+	for _, domain := range observedDomains {
+		// Builder imports the hostname only; with no warmed resolvers all
+		// imported rows must be published as 0.0.0.0 sentinels.
+		rawCatalog.WriteString("8.8.8.8 ")
+		rawCatalog.WriteString(domain)
+		rawCatalog.WriteByte('\n')
+	}
+
 	dataDir := t.TempDir()
 	specs := []smartHostsSourceSpec{{
 		ID: "bridge-source", Repository: "example/catalog", Path: "hosts.txt", Format: "hosts",
@@ -33,9 +88,7 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 		case "api.github.com":
 			body = `[{"sha":"bridge-source-commit"}]`
 		case "raw.githubusercontent.com":
-			// These source IPs are deliberately ignored by Builder. Only names
-			// are imported; no warmed resolver means both names get sentinels.
-			body = "8.8.8.8 alpha.example\n1.1.1.1 beta.example\n"
+			body = rawCatalog.String()
 		default:
 			return nil, errors.New("unexpected test source host " + request.URL.Host)
 		}
@@ -52,14 +105,28 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := newEnabledSmartHostsForTest(t, initialSource, func(context.Context, string, string) error {
-		t.Error("no base endpoint candidate exists; a target probe must not run")
+		t.Error("sentinel-only Source has no candidate; a base endpoint probe must not run")
 		return errors.New("unexpected probe without a Source candidate")
 	})
 	manager.dataDir = dataDir
 
-	runtime, snapshot := sdFixture("primary")
+	runtime, snapshot := sdFixture(activeServerID)
+	snapshot.activeDoHGeneration = activeGeneration
 	snapshot.cfg.SmartHostsEnabled = true
 	snapshot.cfg.SmartHostsSourceMode = smartHostsSourceModeMultiSource
+	// Mirror the observed active endpoint in the fixture's bootstrap proof.
+	now := time.Now()
+	snapshot.upstreams[activeServerID].bootstrap = &bootstrapResolver{
+		host:        activeServerID + ".example.test",
+		ips:         []string{activeIPv4},
+		refreshed:   now,
+		refreshFor:  time.Hour,
+		selectedIP:  activeIPv4,
+		selectedTil: now.Add(time.Hour),
+		lastProbe: []DoHIPProbeStatus{{
+			IP: activeIPv4, Source: "dns", Result: "ok",
+		}},
+	}
 	runtime.snapshot.Store(snapshot)
 	runtime.smartHosts = manager
 	runtime.dnsSem = make(chan struct{}, 1)
@@ -71,34 +138,40 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 		client:              client,
 		sourceSpecsOverride: specs,
 		warmedResolversFunc: func(*Snapshot) ([]*UpstreamRuntime, error) {
-			return nil, errors.New("VPS observation: no warmed Builder resolver available")
+			return nil, errors.New("observed VPS state: no warmed Builder resolver available")
 		},
 	}
 	builder.runCycle(context.Background(), smartHostsSourceModeMultiSource)
 
 	statusAfterBuild := manager.status()
-	if statusAfterBuild.SourceDomains != 2 || statusAfterBuild.SourceIPv4Candidates != 0 ||
+	if statusAfterBuild.SourceDomains != len(observedDomains) ||
+		statusAfterBuild.SourceIPv4Candidates != 0 ||
 		statusAfterBuild.CacheDomains != 0 || statusAfterBuild.CacheIPv4 != 0 {
-		t.Fatalf("Builder did not publish sentinel-only Source with empty base cache: %+v", statusAfterBuild)
+		t.Fatalf("Builder did not publish the 34-domain sentinel-only Source with empty base cache: %+v", statusAfterBuild)
 	}
+
 	sourceBytes, err := os.ReadFile(filepath.Join(dataDir, smartHostsSourceFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, domain := range []string{"alpha.example", "beta.example"} {
-		if !strings.Contains(string(sourceBytes), "0.0.0.0 "+domain+"\n") {
-			t.Fatalf("Builder Source is missing sentinel row for %s: %s", domain, sourceBytes)
+	sourceText := string(sourceBytes)
+	for _, domain := range observedDomains {
+		if !strings.Contains(sourceText, "0.0.0.0 "+domain+"\n") {
+			t.Fatalf("Builder Source is missing sentinel row for %s", domain)
 		}
 	}
-	if strings.Contains(string(sourceBytes), "previous.example") {
-		t.Fatalf("superseded domain leaked into Builder Source: %s", sourceBytes)
+	if got := strings.Count(sourceText, "0.0.0.0 "); got != len(observedDomains) {
+		t.Fatalf("Builder Source has %d sentinel rows, want %d", got, len(observedDomains))
+	}
+	if strings.Contains(sourceText, "previous.example") {
+		t.Fatalf("superseded domain leaked into Builder Source: %s", sourceText)
 	}
 
-	// Establish a healthy global ActiveDoH selection. Its SmartDNS address is
-	// the response destination for this sentinel-only client query.
+	// Establish the same current global ActiveDoH/SmartDNS identity reported by
+	// the production VPS snapshot.
 	var probeMu sync.Mutex
 	if !runtime.runActiveDoHSelectionWithProbe(context.Background(), sdProbe(
-		map[string]sdPlan{"primary": sdGreen(sdEndpointIPv4)}, &probeMu,
+		map[string]sdPlan{activeServerID: sdGreen(activeIPv4)}, &probeMu,
 	)) {
 		t.Fatal("test fixture did not establish the ActiveDoH/SmartDNS selection")
 	}
@@ -106,21 +179,29 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	if !ok {
 		t.Fatal("test fixture did not publish a current IPv4 SmartDNS identity")
 	}
-
-	response := runtime.handleDNS(makeDNSQuery(requestedDomain, 1))
-	if dnsRCode(response) != 0 {
-		t.Fatalf("client A query returned DNS RCODE %d, want NOERROR", dnsRCode(response))
-	}
-	addresses, err := parseARecords(response)
-	if err != nil {
-		t.Fatalf("parse client A response: %v", err)
-	}
-	if len(addresses) != 1 || addresses[0] != identity.IPv4 {
-		t.Fatalf("client received %v, want the current ActiveDoH/SmartDNS IPv4 %s", addresses, identity.IPv4)
+	if identity.ServerID != activeServerID || identity.IPv4 != activeIPv4 ||
+		identity.ActiveDoHGeneration != activeGeneration || identity.SelectionGeneration != 1 {
+		t.Fatalf("fixture identity does not match observed VPS identity: %+v", identity)
 	}
 
-	// The Web UI's cache tab deliberately reads smart-hosts-cache.txt, which
-	// contains only base_verified pairs. It must remain empty in this scenario.
+	// Simulate 34 distinct client A queries. Because every Source row is a
+	// sentinel, none can trigger a base verification or populate base_verified.
+	for _, domain := range observedDomains {
+		response := runtime.handleDNS(makeDNSQuery(domain, 1))
+		if dnsRCode(response) != 0 {
+			t.Fatalf("client A query for %s returned DNS RCODE %d, want NOERROR", domain, dnsRCode(response))
+		}
+		addresses, parseErr := parseARecords(response)
+		if parseErr != nil {
+			t.Fatalf("parse client A response for %s: %v", domain, parseErr)
+		}
+		if len(addresses) != 1 || addresses[0] != identity.IPv4 {
+			t.Fatalf("client query for %s received %v, want active endpoint IPv4 %s", domain, addresses, identity.IPv4)
+		}
+	}
+
+	// The panel reads the confirmed base cache only. It remains empty after all
+	// 34 requests, although the typed JSON has 34 independent fallback entries.
 	panelCache, err := readWebUISmartHostsCache(dataDir)
 	if err != nil {
 		t.Fatalf("read Web UI cache projection: %v", err)
@@ -134,8 +215,6 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 		t.Fatalf("SmartDNS fallback polluted base Runtime cache: %+v", statusAfterQuery)
 	}
 
-	// The typed JSON document has a separate smartdns_fallback section. This
-	// is identity metadata, not a confirmed base candidate shown in the panel.
 	typedBytes, err := os.ReadFile(filepath.Join(dataDir, smartHostsRuntimeCacheFile))
 	if err != nil {
 		t.Fatalf("read typed Runtime cache: %v", err)
@@ -144,30 +223,41 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse typed Runtime cache: %v", err)
 	}
-	if len(base) != 0 || len(fallbacks) != 1 {
-		t.Fatalf("want empty base_verified and one separate fallback identity: base=%v fallback=%v", base, fallbacks)
+	if len(base) != 0 || len(fallbacks) != len(observedDomains) {
+		t.Fatalf("want empty base_verified and %d fallback identities: base=%d fallback=%d",
+			len(observedDomains), len(base), len(fallbacks))
 	}
-	fallback, exists := fallbacks[requestedDomain]
-	if !exists || !fallback.matches(identity) {
-		t.Fatalf("fallback identity was not saved for the answered domain: %+v", fallback)
+	for _, domain := range observedDomains {
+		fallback, exists := fallbacks[domain]
+		if !exists || !fallback.matches(identity) {
+			t.Fatalf("fallback identity for %s does not match the active endpoint: %+v", domain, fallback)
+		}
 	}
 
+	sourceDomains := make([]string, 0, len(manager.source.domains))
+	for domain := range manager.source.domains {
+		sourceDomains = append(sourceDomains, domain)
+	}
+	sort.Strings(sourceDomains)
+
 	report := map[string]any{
-		"requested_domain":              requestedDomain,
-		"source_domains":                []string{"alpha.example", "beta.example"},
-		"source_ipv4_candidates":        statusAfterBuild.SourceIPv4Candidates,
-		"source_contains_sentinel_only": len(manager.source.domains[requestedDomain]) == 0,
-		"runtime_base_cache_domains":    statusAfterQuery.CacheDomains,
-		"runtime_base_cache_ipv4":       statusAfterQuery.CacheIPv4,
-		"panel_cache_entries":           panelEntries,
-		"typed_base_verified_entries":   len(base),
-		"typed_fallback_entries":        len(fallbacks),
-		"active_server_id":              identity.ServerID,
-		"active_doh_generation":         identity.ActiveDoHGeneration,
-		"selection_generation":          identity.SelectionGeneration,
-		"active_smartdns_ipv4":          identity.IPv4,
-		"client_ipv4":                   addresses[0],
-		"answer_source":                 "smartdns_fallback",
+		"requested_domains":                  observedDomains,
+		"requested_dns_queries":               len(observedDomains),
+		"client_answers_from_active_endpoint": len(observedDomains),
+		"source_domains":                     sourceDomains,
+		"source_ipv4_candidates":             statusAfterBuild.SourceIPv4Candidates,
+		"source_contains_sentinel_only":       true,
+		"runtime_base_cache_domains":          statusAfterQuery.CacheDomains,
+		"runtime_base_cache_ipv4":             statusAfterQuery.CacheIPv4,
+		"panel_cache_entries":                 panelEntries,
+		"typed_base_verified_entries":         len(base),
+		"typed_fallback_entries":              len(fallbacks),
+		"active_server_id":                    identity.ServerID,
+		"active_doh_generation":               identity.ActiveDoHGeneration,
+		"selection_generation":                identity.SelectionGeneration,
+		"active_smartdns_ipv4":                identity.IPv4,
+		"client_ipv4":                         identity.IPv4,
+		"answer_source":                       "smartdns_fallback",
 	}
 	encoded, err := json.Marshal(report)
 	if err != nil {
