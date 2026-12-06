@@ -96,16 +96,23 @@ func TestProbeSmartHostsHTTPSStatusAndGeminiPolicy(t *testing.T) {
 		}
 	}
 
-	if err := probeSmartHostsHTTPS(context.Background(), "93.184.216.34", "example.com", factoryFor(http.StatusNoContent, "", "")); err != nil {
+	// Exercise the real production wrapper with a cancelled context: it must
+	// preserve the pinned transport policy without making an external connection.
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := probeSmartHostsHTTPS(cancelled, "8.8.8.8", "example.com"); err == nil {
+		t.Fatal("cancelled HTTPS probe should return its context error")
+	}
+	if err := probeSmartHostsHTTPSWithClientFactory(context.Background(), "93.184.216.34", "example.com", factoryFor(http.StatusNoContent, "", "")); err != nil {
 		t.Fatalf("successful HTTPS reachability probe rejected: %v", err)
 	}
-	if err := probeSmartHostsHTTPS(context.Background(), "93.184.216.34", "example.com", factoryFor(http.StatusServiceUnavailable, "down", "")); err == nil {
+	if err := probeSmartHostsHTTPSWithClientFactory(context.Background(), "93.184.216.34", "example.com", factoryFor(http.StatusServiceUnavailable, "down", "")); err == nil {
 		t.Fatal("HTTP 503 must fail ordinary Smart Hosts HTTPS reachability")
 	}
-	if err := probeSmartHostsHTTPS(context.Background(), "93.184.216.34", "gemini.google.com", factoryFor(http.StatusOK, "This service is not available in your country", "")); err == nil {
+	if err := probeSmartHostsHTTPSWithClientFactory(context.Background(), "93.184.216.34", "gemini.google.com", factoryFor(http.StatusOK, "This service is not available in your country", "")); err == nil {
 		t.Fatal("Gemini regional restriction page must be rejected")
 	}
-	if err := probeSmartHostsHTTPS(context.Background(), "93.184.216.34", "gemini.google.com", factoryFor(http.StatusFound, "", "https://accounts.google.com/ServiceLogin")); err != nil {
+	if err := probeSmartHostsHTTPSWithClientFactory(context.Background(), "93.184.216.34", "gemini.google.com", factoryFor(http.StatusFound, "", "https://accounts.google.com/ServiceLogin")); err != nil {
 		t.Fatalf("approved Gemini account redirect rejected: %v", err)
 	}
 }

@@ -1597,10 +1597,17 @@ func (r *Runtime) probeSmartHostsTargetAccess(ctx context.Context, targetIP, dom
 
 type smartHostsHTTPSClientFactory func(ip, domain string, timeout time.Duration) *http.Client
 
-func probeSmartHostsHTTPS(ctx context.Context, ip, domain string, factories ...smartHostsHTTPSClientFactory) error {
-	factory := smartHostsHTTPSClientFactory(newPinnedHTTPClient)
-	if len(factories) > 0 && factories[0] != nil {
-		factory = factories[0]
+func probeSmartHostsHTTPS(ctx context.Context, ip, domain string) error {
+	return probeSmartHostsHTTPSWithClientFactory(ctx, ip, domain, newPinnedHTTPClient)
+}
+
+func probeSmartHostsHTTPSWithClientFactory(
+	ctx context.Context,
+	ip, domain string,
+	factory smartHostsHTTPSClientFactory,
+) error {
+	if factory == nil {
+		factory = newPinnedHTTPClient
 	}
 	client := factory(ip, domain, smartHostsProbeTimeout)
 	if client == nil {
