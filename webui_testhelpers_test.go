@@ -21,6 +21,18 @@ func webUIHandler() http.Handler {
 	return newWebUIHandlerWithBootstrap("http://127.0.0.1:18765/status", value, value, strings.TrimSpace(os.Getenv("LUCX_PLUGIN_DATA")))
 }
 
+type webUITestHandler struct {
+	http.Handler
+	bootstrapToken string
+}
+
+func (h *webUITestHandler) webUITestBootstrapToken() string {
+	return h.bootstrapToken
+}
+
 func newWebUIHandlerWithDataDir(statusURL, sessionToken, dataDir string) http.Handler {
-	return newWebUIHandlerWithBootstrap(statusURL, sessionToken, sessionToken, dataDir)
+	return &webUITestHandler{
+		Handler:        newWebUIHandlerWithBootstrap(statusURL, sessionToken, sessionToken, dataDir),
+		bootstrapToken: sessionToken,
+	}
 }

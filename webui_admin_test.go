@@ -35,8 +35,11 @@ var webUITestSessionCookies sync.Map
 func newAuthenticatedWebUIRequest(t *testing.T, handler http.Handler, method, path string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
 	const host = "127.0.0.1:19876"
-	const bootstrapToken = "test-session"
-	cookieValue, ok := webUITestSessionCookies.Load(bootstrapToken)
+	bootstrapToken := "test-session"
+	if provider, ok := handler.(interface{ webUITestBootstrapToken() string }); ok {
+		bootstrapToken = provider.webUITestBootstrapToken()
+	}
+	cookieValue, ok := webUITestSessionCookies.Load(handler)
 	if !ok {
 		root := httptest.NewRequest(http.MethodGet, "http://"+host+"/?token="+bootstrapToken, nil)
 		root.Host = host
@@ -47,7 +50,7 @@ func newAuthenticatedWebUIRequest(t *testing.T, handler http.Handler, method, pa
 			t.Fatalf("valid bootstrap ticket exchange returned status=%d cookies=%d", rootRecorder.Code, len(cookies))
 		}
 		cookieValue = cookies[0]
-		webUITestSessionCookies.Store(bootstrapToken, cookieValue)
+		webUITestSessionCookies.Store(handler, cookieValue)
 	}
 	cookie := cookieValue.(*http.Cookie)
 
