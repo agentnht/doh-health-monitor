@@ -300,6 +300,7 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 		t.Fatalf("SmartDNS fallback polluted base Runtime cache: %+v", statusAfterQuery)
 	}
 
+	manager.flushRuntimeCachePersistence()
 	typedBytes, err := os.ReadFile(filepath.Join(dataDir, smartHostsRuntimeCacheFile))
 	if err != nil {
 		t.Fatalf("read typed Runtime cache: %v", err)
