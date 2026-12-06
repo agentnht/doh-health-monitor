@@ -241,7 +241,6 @@ func (r *Runtime) activeDoHDNSResponseUncoalescedWithOptions(query []byte, snaps
 		cacheable := prepareDNSResponseForCache(cacheResponse, uint32(maxTTL/time.Second))
 		if cacheable && r.activeDoHSelector.Generation() == selection.Generation &&
 			r.activeDoHConfigMatches(snapshot) {
-			cacheConfig.MinTTL = 0
 			cacheConfig.MaxTTL = int(maxTTL / time.Second)
 			r.cachePut(key, cacheResponse, cacheConfig)
 			if cacheConfig.StaleTTL > 0 {
