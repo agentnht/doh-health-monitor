@@ -345,9 +345,9 @@ func (b *smartHostsBuilder) triggerNow() {
 		return
 	}
 	state := b.loadState()
-	// The catalog may be published before the first DoH pool is warm. Retry
-	// after ActiveDoH exposes a different warmed-resolver fingerprint, without
-	// repeatedly rebuilding when the pool has not changed.
+	// Before the first successful publication, each completed ActiveDoH
+	// selection cycle may trigger the initial Builder run. After publication,
+	// only retry sentinel domains when the admitted resolver fingerprint changes.
 	if !state.LastBuildAt.IsZero() {
 		if b.manager == nil || b.runtime == nil || !b.manager.hasSourceDomainsWithoutCandidates() {
 			return
@@ -682,15 +682,11 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 
 	verified := make(map[string][]string)
 	checkedPairs := 0
-	if len(resolvers) > 0 {
-		var discoveryErr error
-		verified, checkedPairs, discoveryErr = b.discoverDomainCandidates(ctx, domains, resolvers)
-		if discoveryErr != nil {
-			logLine("WARN", "SMART_HOSTS_BUILDER DNS verification through warmed DoH failed: %s", smartHostsSafeRefreshError(discoveryErr))
-			return
-		}
-	} else {
-		logLine("INFO", "SMART_HOSTS_BUILDER skipping DoH prewarm; all catalog domains will be published without candidates")
+	var discoveryErr error
+	verified, checkedPairs, discoveryErr = b.discoverDomainCandidates(ctx, domains, resolvers)
+	if discoveryErr != nil {
+		logLine("WARN", "SMART_HOSTS_BUILDER DNS verification through warmed DoH failed: %s", smartHostsSafeRefreshError(discoveryErr))
+		return
 	}
 	latestSnapshot := b.runtime.currentSnapshot()
 	if !smartHostsBuilderSnapshotMatches(snapshot, latestSnapshot, mode) || ctx.Err() != nil {

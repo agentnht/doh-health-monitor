@@ -744,6 +744,83 @@ func TestSmartHostsBuilderDefersIfDoHPoolBecomesUnreadyDuringImport(t *testing.T
 		t.Fatalf("Builder published a Source after losing DoH readiness: err=%v", err)
 	}
 }
+func TestSmartHostsBuilderDiscardsPrewarmIfDoHPoolBecomesUnreadyBeforePublication(t *testing.T) {
+	dataDir := t.TempDir()
+	specs := []smartHostsSourceSpec{
+		{ID: "source-a", Repository: "example/catalog", Path: "hosts.txt", Format: "hosts"},
+	}
+	client := &http.Client{Transport: smartHostsBuilderRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		body := ""
+		switch request.URL.Host {
+		case "api.github.com":
+			body = "[{\"sha\":\"catalog-commit\"}]"
+		case "raw.githubusercontent.com":
+			body = "8.8.8.8 replacement.example\\n"
+		default:
+			return nil, errors.New("unexpected source request host " + request.URL.Host)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    request,
+		}, nil
+	})}
+	initialSource, err := parseSmartHostsSource([]byte("8.8.8.8 previous.example\\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, initialSource, func(context.Context, string, string) error { return nil })
+	manager.dataDir = dataDir
+	runtime := &Runtime{}
+	runtime.snapshot.Store(&Snapshot{cfg: Config{
+		SmartHostsEnabled:    true,
+		SmartHostsSourceMode: smartHostsSourceModeMultiSource,
+	}})
+	warmed := &UpstreamRuntime{
+		cfg: Upstream{ID: "warmed-resolver"},
+		bootstrap: &bootstrapResolver{
+			selectedIP: "8.8.8.8",
+			lastProbe:  []DoHIPProbeStatus{{IP: "8.8.8.8", Result: "ok"}},
+			refreshed:  time.Now(),
+		},
+	}
+	readinessChecks := 0
+	discoveryCalls := 0
+	builder := &smartHostsBuilder{
+		dataDir:             dataDir,
+		runtime:             runtime,
+		manager:             manager,
+		client:              client,
+		sourceSpecsOverride: specs,
+		warmedResolversFunc: func(*Snapshot) ([]*UpstreamRuntime, error) {
+			readinessChecks++
+			if readinessChecks <= 2 {
+				return []*UpstreamRuntime{warmed}, nil
+			}
+			return nil, errors.New("ActiveDoH selection withdrawn during prewarm")
+		},
+		discoverCandidatesFunc: func(context.Context, []string, []*UpstreamRuntime) (map[string][]string, int, error) {
+			discoveryCalls++
+			return map[string][]string{"replacement.example": {"9.9.9.9"}}, 1, nil
+		},
+	}
+	builder.runCycle(context.Background(), smartHostsSourceModeMultiSource)
+
+	if readinessChecks != 3 || discoveryCalls != 1 {
+		t.Fatalf("Builder did not recheck readiness immediately before publication: readiness_checks=%d discovery_calls=%d", readinessChecks, discoveryCalls)
+	}
+	if status := manager.status(); status.SourceDomains != 1 || status.SourceIPv4Candidates != 1 {
+		t.Fatalf("previous Source was replaced after DoH pool became unready during prewarm: %+v", status)
+	}
+	if state := builder.loadState(); !state.LastBuildAt.IsZero() {
+		t.Fatalf("discarded prewarm was recorded as completed: %+v", state)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, smartHostsSourceFile)); !os.IsNotExist(err) {
+		t.Fatalf("Builder published a Source after losing DoH readiness during prewarm: err=%v", err)
+	}
+}
+
 func TestSmartHostsRuntimeProbePinsCandidateAndOnlyChecksMatchingResolverHost(t *testing.T) {
 	resolvers := []*UpstreamRuntime{
 		{cfg: Upstream{ID: "resolver-a", URL: "https://doh-resolver-a.example/dns-query"}, client: &http.Client{}},
