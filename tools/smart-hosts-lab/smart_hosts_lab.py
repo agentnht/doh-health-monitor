@@ -64,6 +64,19 @@ OBSERVED_DOMAINS = (
     "yt3.googleusercontent.com",
 )
 
+OBSERVED_SOURCE_DOMAINS = (
+    "1l-hit.mail.ru",
+    "1l-hit.vkplay.ru",
+    "2407.pl",
+    "2mdn-cn.net",
+    "2mdn.net",
+    "37signals.com",
+    "3parug.com",
+    "4pda.to",
+    "6pm.com",
+    "8chan.moe",
+)
+
 GO_TESTS = (
     "TestSmartHostsBuilderSourceRetainsDomainsWithoutWarmCandidates",
     "TestSmartHostsBuilderPublishesCatalogWithoutWarmedResolvers",
@@ -100,9 +113,9 @@ class VirtualRuntime:
 
     def query_a(self, hostname: str) -> tuple[Optional[str], str]:
         host = hostname.lower().rstrip(".")
-        if host not in self.source_candidates:
-            return None, "not_in_source"
-
+        # A QNAME does not need to be present in Builder Source to use the
+        # current SmartDNS fallback. Source membership only determines whether
+        # a base candidate can be checked and cached.
         verified = self.base_verified.get(host, ())
         if verified:
             return verified[0], "base_verified"
@@ -149,7 +162,7 @@ class SmartHostsVirtualContractTests(unittest.TestCase):
             ipv4="13.141.51.115",
         )
         self.catalog = parse_hosts_catalog(
-            "\n".join(f"{SENTINEL} {domain}" for domain in OBSERVED_DOMAINS)
+            "\n".join(f"{SENTINEL} {domain}" for domain in OBSERVED_SOURCE_DOMAINS)
         )
         self.runtime = VirtualRuntime(
             source_candidates=self.catalog,
@@ -157,8 +170,8 @@ class SmartHostsVirtualContractTests(unittest.TestCase):
         )
 
     def test_sentinel_keeps_catalog_domain_without_candidate(self) -> None:
-        self.assertEqual(set(self.catalog), set(OBSERVED_DOMAINS))
-        self.assertEqual(len(self.catalog), 34)
+        self.assertEqual(set(self.catalog), set(OBSERVED_SOURCE_DOMAINS))
+        self.assertEqual(len(self.catalog), 10)
         self.assertTrue(all(not candidates for candidates in self.catalog.values()))
 
     def test_client_gets_active_endpoint_ip_with_empty_base_cache(self) -> None:
@@ -167,7 +180,7 @@ class SmartHostsVirtualContractTests(unittest.TestCase):
         self.assertEqual(address, self.identity.ipv4)
         self.assertEqual(source, "smartdns_fallback")
         self.assertEqual(self.runtime.base_verified, {})
-        self.assertEqual(self.runtime.source_candidates[domain], ())
+        self.assertNotIn(domain, self.runtime.source_candidates)
         self.assertNotEqual(address, SENTINEL)
 
     def test_observed_vps_snapshot_creates_34_fallbacks_not_base_cache(self) -> None:
@@ -189,6 +202,15 @@ class SmartHostsVirtualContractTests(unittest.TestCase):
             {entry.server_id for entry in self.runtime.smartdns_fallback.values()},
             {"lunemi"},
         )
+
+    def test_qname_outside_builder_source_still_uses_smartdns_fallback(self) -> None:
+        domain = "not-in-builder-source.example"
+        self.assertNotIn(domain, self.runtime.source_candidates)
+        address, source = self.runtime.query_a(domain)
+        self.assertEqual(address, self.identity.ipv4)
+        self.assertEqual(source, "smartdns_fallback")
+        self.assertIn(domain, self.runtime.smartdns_fallback)
+        self.assertEqual(self.runtime.base_verified, {})
 
     def test_repeated_query_reuses_only_matching_fallback_identity(self) -> None:
         first = self.runtime.query_a(OBSERVED_DOMAINS[0])
@@ -294,9 +316,9 @@ def validate_go_bridge_report(report: dict) -> None:
                 f"bridge contract mismatch for {key}: got {actual!r}, want {wanted!r}"
             )
 
-    if report.get("source_domains") != sorted(OBSERVED_DOMAINS):
+    if report.get("source_domains") != sorted(OBSERVED_SOURCE_DOMAINS):
         raise RuntimeError(
-            f"unexpected Builder catalog: {report.get('source_domains')!r}"
+            f"unexpected Builder Source catalog: {report.get('source_domains')!r}"
         )
     if report.get("requested_domains") != list(OBSERVED_DOMAINS):
         raise RuntimeError(
