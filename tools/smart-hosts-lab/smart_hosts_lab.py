@@ -27,6 +27,43 @@ import unittest
 SENTINEL = "0.0.0.0"
 BRIDGE_MARKER = "SMART_HOSTS_PYTHON_BRIDGE_JSON="
 
+OBSERVED_DOMAINS = (
+    "aistudio.google.com",
+    "android-context-data.googleapis.com",
+    "android.googleapis.com",
+    "clientservices.googleapis.com",
+    "clienttracing-pa.googleapis.com",
+    "crashlyticsreports-pa.googleapis.com",
+    "csp.withgoogle.com",
+    "deviceintegritytokens-pa.googleapis.com",
+    "drivefrontend-pa.googleapis.com",
+    "firebaseinstallations.googleapis.com",
+    "firebaselogging-pa.googleapis.com",
+    "firebaselogging.googleapis.com",
+    "firebaseremoteconfig.googleapis.com",
+    "firebaseremoteconfigrealtime.googleapis.com",
+    "fonts.googleapis.com",
+    "gemini.google.com",
+    "geomobileservices-pa.googleapis.com",
+    "mobileconfiguration-pa.googleapis.com",
+    "notifications-pa.googleapis.com",
+    "phonedeviceverification-pa.googleapis.com",
+    "play-fe.googleapis.com",
+    "play-lh.googleusercontent.com",
+    "play.googleapis.com",
+    "playstoregatewayadapter-pa.googleapis.com",
+    "prod-lt-playstoregatewayadapter-pa.googleapis.com",
+    "pubsub.googleapis.com",
+    "safebrowsing.googleapis.com",
+    "storage.googleapis.com",
+    "update.googleapis.com",
+    "voilatile-pa.googleapis.com",
+    "www.googleapis.com",
+    "xgapromomanager-pa.googleapis.com",
+    "youtubei.googleapis.com",
+    "yt3.googleusercontent.com",
+)
+
 GO_TESTS = (
     "TestSmartHostsBuilderSourceRetainsDomainsWithoutWarmCandidates",
     "TestSmartHostsBuilderPublishesCatalogWithoutWarmedResolvers",
@@ -106,14 +143,13 @@ def parse_hosts_catalog(raw: str) -> dict[str, tuple[str, ...]]:
 class SmartHostsVirtualContractTests(unittest.TestCase):
     def setUp(self) -> None:
         self.identity = EndpointIdentity(
-            server_id="primary",
-            active_doh_generation=3,
+            server_id="lunemi",
+            active_doh_generation=4389352425104056611,
             selection_generation=1,
-            ipv4="45.8.146.108",
+            ipv4="13.141.51.115",
         )
         self.catalog = parse_hosts_catalog(
-            "0.0.0.0 alpha.example\n"
-            "0.0.0.0 beta.example\n"
+            "\n".join(f"{SENTINEL} {domain}" for domain in OBSERVED_DOMAINS)
         )
         self.runtime = VirtualRuntime(
             source_candidates=self.catalog,
@@ -121,64 +157,85 @@ class SmartHostsVirtualContractTests(unittest.TestCase):
         )
 
     def test_sentinel_keeps_catalog_domain_without_candidate(self) -> None:
-        self.assertEqual(set(self.catalog), {"alpha.example", "beta.example"})
-        self.assertEqual(self.catalog["alpha.example"], ())
-        self.assertEqual(self.catalog["beta.example"], ())
+        self.assertEqual(set(self.catalog), set(OBSERVED_DOMAINS))
+        self.assertEqual(len(self.catalog), 34)
+        self.assertTrue(all(not candidates for candidates in self.catalog.values()))
 
     def test_client_gets_active_endpoint_ip_with_empty_base_cache(self) -> None:
-        address, source = self.runtime.query_a("alpha.example")
+        domain = OBSERVED_DOMAINS[0]
+        address, source = self.runtime.query_a(domain)
         self.assertEqual(address, self.identity.ipv4)
         self.assertEqual(source, "smartdns_fallback")
         self.assertEqual(self.runtime.base_verified, {})
-        self.assertEqual(self.runtime.source_candidates["alpha.example"], ())
+        self.assertEqual(self.runtime.source_candidates[domain], ())
         self.assertNotEqual(address, SENTINEL)
 
+    def test_observed_vps_snapshot_creates_34_fallbacks_not_base_cache(self) -> None:
+        answers = []
+        for domain in OBSERVED_DOMAINS:
+            address, source = self.runtime.query_a(domain)
+            self.assertEqual(source, "smartdns_fallback")
+            self.assertEqual(address, self.identity.ipv4)
+            answers.append(address)
+
+        self.assertEqual(len(answers), 34)
+        self.assertEqual(len(self.runtime.smartdns_fallback), 34)
+        self.assertEqual(self.runtime.base_verified, {})
+        self.assertEqual(
+            {entry.ipv4 for entry in self.runtime.smartdns_fallback.values()},
+            {self.identity.ipv4},
+        )
+        self.assertEqual(
+            {entry.server_id for entry in self.runtime.smartdns_fallback.values()},
+            {"lunemi"},
+        )
+
     def test_repeated_query_reuses_only_matching_fallback_identity(self) -> None:
-        first = self.runtime.query_a("alpha.example")
-        second = self.runtime.query_a("alpha.example")
+        first = self.runtime.query_a(OBSERVED_DOMAINS[0])
+        second = self.runtime.query_a(OBSERVED_DOMAINS[0])
         self.assertEqual(first, second)
         self.assertEqual(len(self.runtime.smartdns_fallback), 1)
         self.assertEqual(self.runtime.base_verified, {})
 
     def test_active_endpoint_ipv4_rotation_replaces_old_fallback(self) -> None:
-        first, _ = self.runtime.query_a("alpha.example")
+        first, _ = self.runtime.query_a(OBSERVED_DOMAINS[0])
         rotated = EndpointIdentity(
-            server_id="primary",
+            server_id="lunemi",
             active_doh_generation=3,
             selection_generation=2,
-            ipv4="1.0.0.1",
+            ipv4="13.141.51.116",
         )
         self.runtime.active_identity = rotated
-        second, source = self.runtime.query_a("alpha.example")
+        second, source = self.runtime.query_a(OBSERVED_DOMAINS[0])
         self.assertEqual(first, self.identity.ipv4)
         self.assertEqual(second, rotated.ipv4)
         self.assertEqual(source, "smartdns_fallback")
-        self.assertEqual(self.runtime.smartdns_fallback["alpha.example"], rotated)
+        self.assertEqual(self.runtime.smartdns_fallback[OBSERVED_DOMAINS[0]], rotated)
         self.assertEqual(self.runtime.base_verified, {})
 
     def test_smartdns_disabled_invalidates_fallback_and_fails_closed(self) -> None:
-        self.runtime.query_a("alpha.example")
+        self.runtime.query_a(OBSERVED_DOMAINS[0])
         self.runtime.smartdns_enabled = False
-        address, source = self.runtime.query_a("alpha.example")
+        address, source = self.runtime.query_a(OBSERVED_DOMAINS[0])
         self.assertIsNone(address)
         self.assertEqual(source, "servfail")
-        self.assertNotIn("alpha.example", self.runtime.smartdns_fallback)
+        self.assertNotIn(OBSERVED_DOMAINS[0], self.runtime.smartdns_fallback)
         self.assertEqual(self.runtime.base_verified, {})
 
     def test_missing_active_endpoint_fails_closed(self) -> None:
-        self.runtime.query_a("alpha.example")
+        self.runtime.query_a(OBSERVED_DOMAINS[0])
         self.runtime.active_identity = None
-        address, source = self.runtime.query_a("alpha.example")
+        address, source = self.runtime.query_a(OBSERVED_DOMAINS[0])
         self.assertIsNone(address)
         self.assertEqual(source, "servfail")
-        self.assertNotIn("alpha.example", self.runtime.smartdns_fallback)
+        self.assertNotIn(OBSERVED_DOMAINS[0], self.runtime.smartdns_fallback)
 
     def test_active_doh_generation_mismatch_is_not_reused(self) -> None:
-        self.runtime.query_a("alpha.example")
+        self.runtime.query_a(OBSERVED_DOMAINS[0])
         # A selector/config mismatch is represented by the absence of a
         # publishable identity from smartDNSFallbackIdentity().
         self.runtime.active_identity = None
-        address, source = self.runtime.query_a("alpha.example")
+        address, source = self.runtime.query_a(OBSERVED_DOMAINS[0])
         self.assertIsNone(address)
         self.assertEqual(source, "servfail")
         self.assertEqual(self.runtime.base_verified, {})
@@ -227,7 +284,7 @@ def validate_go_bridge_report(report: dict) -> None:
         "runtime_base_cache_ipv4": 0,
         "panel_cache_entries": 0,
         "typed_base_verified_entries": 0,
-        "typed_fallback_entries": 1,
+        "typed_fallback_entries": 34,
         "answer_source": "smartdns_fallback",
     }
     for key, wanted in expected.items():
@@ -237,20 +294,24 @@ def validate_go_bridge_report(report: dict) -> None:
                 f"bridge contract mismatch for {key}: got {actual!r}, want {wanted!r}"
             )
 
-    if report.get("source_domains") != ["alpha.example", "beta.example"]:
+    if report.get("source_domains") != [OBSERVED_DOMAINS[0], "beta.example"]:
         raise RuntimeError(
             f"unexpected Builder catalog: {report.get('source_domains')!r}"
         )
     active_ip = report.get("active_smartdns_ipv4")
     client_ip = report.get("client_ipv4")
-    if not active_ip or client_ip != active_ip:
+    if active_ip != "13.141.51.115" or client_ip != active_ip:
         raise RuntimeError(
-            f"client answer {client_ip!r} does not match active endpoint {active_ip!r}"
+            f"client answer {client_ip!r} does not match observed active endpoint {active_ip!r}"
         )
-    if report.get("active_server_id") != "primary":
+    if report.get("active_server_id") != "lunemi":
         raise RuntimeError(
             f"unexpected active server identity: {report.get('active_server_id')!r}"
         )
+    if report.get("active_doh_generation") != 4389352425104056611:
+        raise RuntimeError("active DoH generation does not match the observed VPS snapshot")
+    if report.get("selection_generation") != 1:
+        raise RuntimeError("selection generation does not match the observed VPS snapshot")
 
 
 def run_go_integration(repo: Path, go_bin: str, timeout: int) -> bool:
