@@ -68,11 +68,23 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	if len(observedDomains) != 34 {
 		t.Fatalf("test fixture drift: got %d observed domains, want 34", len(observedDomains))
 	}
+	sourceCatalogDomains := []string{
+		"1l-hit.mail.ru",
+		"1l-hit.vkplay.ru",
+		"2407.pl",
+		"2mdn-cn.net",
+		"2mdn.net",
+		"37signals.com",
+		"3parug.com",
+		"4pda.to",
+		"6pm.com",
+		"8chan.moe",
+	}
 
 	var rawCatalog strings.Builder
-	for _, domain := range observedDomains {
-		// Builder imports the hostname only; with no warmed resolvers all
-		// imported rows must be published as 0.0.0.0 sentinels.
+	for _, domain := range sourceCatalogDomains {
+		// These ten rows mirror the observed Source excerpt. Builder imports
+		// hostnames only; with no warmed resolvers they become 0.0.0.0 sentinels.
 		rawCatalog.WriteString("8.8.8.8 ")
 		rawCatalog.WriteString(domain)
 		rawCatalog.WriteByte('\n')
@@ -144,7 +156,7 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	builder.runCycle(context.Background(), smartHostsSourceModeMultiSource)
 
 	statusAfterBuild := manager.status()
-	if statusAfterBuild.SourceDomains != len(observedDomains) ||
+	if statusAfterBuild.SourceDomains != len(sourceCatalogDomains) ||
 		statusAfterBuild.SourceIPv4Candidates != 0 ||
 		statusAfterBuild.CacheDomains != 0 || statusAfterBuild.CacheIPv4 != 0 {
 		t.Fatalf("Builder did not publish the 34-domain sentinel-only Source with empty base cache: %+v", statusAfterBuild)
@@ -155,13 +167,13 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	sourceText := string(sourceBytes)
-	for _, domain := range observedDomains {
+	for _, domain := range sourceCatalogDomains {
 		if !strings.Contains(sourceText, "0.0.0.0 "+domain+"\n") {
 			t.Fatalf("Builder Source is missing sentinel row for %s", domain)
 		}
 	}
-	if got := strings.Count(sourceText, "0.0.0.0 "); got != len(observedDomains) {
-		t.Fatalf("Builder Source has %d sentinel rows, want %d", got, len(observedDomains))
+	if got := strings.Count(sourceText, "0.0.0.0 "); got != len(sourceCatalogDomains) {
+		t.Fatalf("Builder Source has %d sentinel rows, want %d", got, len(sourceCatalogDomains))
 	}
 	if strings.Contains(sourceText, "previous.example") {
 		t.Fatalf("superseded domain leaked into Builder Source: %s", sourceText)
@@ -234,19 +246,23 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 		}
 	}
 
-	sourceDomains := make([]string, 0, len(manager.source.domains))
-	for domain := range manager.source.domains {
-		sourceDomains = append(sourceDomains, domain)
+	publishedSourceDomains := make([]string, 0, len(manager.source.domains))
+	sourceSentinelOnly := len(manager.source.domains) == len(sourceCatalogDomains)
+	for domain, candidates := range manager.source.domains {
+		publishedSourceDomains = append(publishedSourceDomains, domain)
+		if len(candidates) != 0 {
+			sourceSentinelOnly = false
+		}
 	}
-	sort.Strings(sourceDomains)
+	sort.Strings(publishedSourceDomains)
 
 	report := map[string]any{
 		"requested_domains":                  observedDomains,
 		"requested_dns_queries":               len(observedDomains),
 		"client_answers_from_active_endpoint": len(observedDomains),
-		"source_domains":                     sourceDomains,
+		"source_domains":                     publishedSourceDomains,
 		"source_ipv4_candidates":             statusAfterBuild.SourceIPv4Candidates,
-		"source_contains_sentinel_only":       true,
+		"source_contains_sentinel_only":       sourceSentinelOnly,
 		"runtime_base_cache_domains":          statusAfterQuery.CacheDomains,
 		"runtime_base_cache_ipv4":             statusAfterQuery.CacheIPv4,
 		"panel_cache_entries":                 panelEntries,
