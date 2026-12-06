@@ -201,7 +201,7 @@ class SmartHostsVirtualContractTests(unittest.TestCase):
         first, _ = self.runtime.query_a(OBSERVED_DOMAINS[0])
         rotated = EndpointIdentity(
             server_id="lunemi",
-            active_doh_generation=3,
+            active_doh_generation=4389352425104056611,
             selection_generation=2,
             ipv4="13.141.51.116",
         )
@@ -294,10 +294,19 @@ def validate_go_bridge_report(report: dict) -> None:
                 f"bridge contract mismatch for {key}: got {actual!r}, want {wanted!r}"
             )
 
-    if report.get("source_domains") != [OBSERVED_DOMAINS[0], "beta.example"]:
+    if report.get("source_domains") != sorted(OBSERVED_DOMAINS):
         raise RuntimeError(
             f"unexpected Builder catalog: {report.get('source_domains')!r}"
         )
+    if report.get("requested_domains") != list(OBSERVED_DOMAINS):
+        raise RuntimeError(
+            f"unexpected queried domains: {report.get('requested_domains')!r}"
+        )
+    if report.get("requested_dns_queries") != 34:
+        raise RuntimeError("Go bridge did not process all 34 observed A queries")
+    if report.get("client_answers_from_active_endpoint") != 34:
+        raise RuntimeError("not all 34 DNS answers came from the active endpoint")
+
     active_ip = report.get("active_smartdns_ipv4")
     client_ip = report.get("client_ipv4")
     if active_ip != "13.141.51.115" or client_ip != active_ip:
