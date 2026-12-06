@@ -1290,6 +1290,52 @@ func (r *Runtime) probeSmartHostsDoH(ctx context.Context, serverIP, domain strin
 	return probeSmartHostsDoHWithResolvers(ctx, r, serverIP, domain, resolvers, r.probeSmartHostsTargetAccess)
 }
 
+// lookupSmartHostsDomainEndpointViaPinnedDoH revalidates the exact endpoint
+// IP recorded by Builder. The configured DoH URL supplies the TLS hostname/SNI;
+// dialing is pinned to serverIP so a changed bootstrap selection or a different
+// address in a multi-A endpoint cannot make a still-valid Source candidate
+// permanently unverifiable. The actual RemoteAddr is still captured and checked.
+func lookupSmartHostsDomainEndpointViaPinnedDoH(
+	ctx context.Context,
+	runtime *Runtime,
+	upstream *UpstreamRuntime,
+	serverIP string,
+	domain string,
+) (string, []string, time.Duration, bool) {
+	if runtime == nil || upstream == nil {
+		return "", nil, 0, false
+	}
+	endpointIP := net.ParseIP(strings.TrimSpace(serverIP)).To4()
+	if endpointIP == nil || !isPublicSmartHostsIPv4(endpointIP.String()) {
+		return "", nil, 0, false
+	}
+	endpoint, err := url.Parse(strings.TrimSpace(upstream.cfg.URL))
+	if err != nil || !strings.EqualFold(endpoint.Scheme, "https") || endpoint.Hostname() == "" || endpoint.User != nil {
+		return "", nil, 0, false
+	}
+	client := runtime.smartHostsDoHProbeClient(endpointIP.String(), endpoint.Hostname(), smartHostsBuilderLookupTimeout)
+	if client == nil {
+		return "", nil, 0, false
+	}
+	defer client.CloseIdleConnections()
+
+	// Do not attach the bootstrap resolver to this one-off client: retries must
+	// never silently redirect the probe to a different endpoint IP.
+	pinnedUpstream := &UpstreamRuntime{cfg: upstream.cfg, client: client}
+	resolvedIP, records, latency, ok := lookupSmartHostsDomainEndpointViaDoH(ctx, runtime, pinnedUpstream, domain)
+	if !ok || resolvedIP != endpointIP.String() {
+		return "", nil, latency, false
+	}
+	return resolvedIP, records, latency, true
+}
+
+func (r *Runtime) smartHostsDoHProbeClient(ip, host string, timeout time.Duration) *http.Client {
+	if r != nil && r.smartHostsDoHProbeClientFactory != nil {
+		return r.smartHostsDoHProbeClientFactory(ip, host, timeout)
+	}
+	return newPinnedHTTPClient(ip, host, timeout)
+}
+
 // probeSmartHostsDoHWithResolvers avoids a serial resolver scan within the
 // short Runtime probe deadline. Every warmed resolver reports the actual
 // connected endpoint; only a resolver whose remote IP matches the stored pair
@@ -1319,7 +1365,7 @@ func probeSmartHostsDoHWithResolvers(
 	for _, upstream := range resolvers {
 		upstream := upstream
 		go func() {
-			resolvedIP, records, _, ok := lookupSmartHostsDomainEndpointViaDoH(probeCtx, runtime, upstream, domain)
+			resolvedIP, records, _, ok := lookupSmartHostsDomainEndpointViaPinnedDoH(probeCtx, runtime, upstream, targetIP.String(), domain)
 			if !ok {
 				results <- errors.New("warmed DoH resolver lookup failed")
 				return
