@@ -291,3 +291,65 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	}
 	t.Logf("SMART_HOSTS_PYTHON_BRIDGE_JSON=%s", encoded)
 }
+
+func TestSmartHostsSentinelCatalogDomainUsesActiveSmartDNSFallback(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("0.0.0.0 listed.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error {
+		t.Error("sentinel row must not start a base candidate probe")
+		return errors.New("unexpected probe for sentinel-only domain")
+	})
+
+	runtime, snapshot := sdFixture("primary")
+	snapshot.cfg.SmartHostsEnabled = true
+	runtime.snapshot.Store(snapshot)
+	runtime.smartHosts = manager
+	runtime.dnsSem = make(chan struct{}, 1)
+
+	var probeMu sync.Mutex
+	if !runtime.runActiveDoHSelectionWithProbe(context.Background(), sdProbe(
+		map[string]sdPlan{"primary": sdGreen("93.184.216.34")}, &probeMu,
+	)) {
+		t.Fatal("fixture did not establish the ActiveDoH/SmartDNS selection")
+	}
+	identity, ok := runtime.smartDNSFallbackIdentity(snapshot)
+	if !ok {
+		t.Fatal("fixture did not publish a current SmartDNS endpoint identity")
+	}
+	if identity.IPv4 != sdEndpointIPv4 {
+		t.Fatalf("fallback identity IPv4=%s, want selected DoH endpoint %s", identity.IPv4, sdEndpointIPv4)
+	}
+
+	response := runtime.handleDNS(makeDNSQuery("listed.example", 1))
+	addresses, err := parseARecords(response)
+	if err != nil {
+		t.Fatalf("parse sentinel-domain response: %v", err)
+	}
+	if dnsRCode(response) != 0 || len(addresses) != 1 || addresses[0] != identity.IPv4 {
+		t.Fatalf("sentinel-listed client query returned rcode=%d addresses=%v, want active endpoint %s",
+			dnsRCode(response), addresses, identity.IPv4)
+	}
+	if addresses[0] == "93.184.216.34" {
+		t.Fatal("client received the health-check website A address instead of the DoH endpoint IP")
+	}
+
+	status := manager.status()
+	if status.CacheDomains != 0 || status.CacheIPv4 != 0 {
+		t.Fatalf("sentinel fallback populated base Runtime cache: %+v", status)
+	}
+	panelCache, err := readWebUISmartHostsCache(manager.dataDir)
+	if err != nil {
+		t.Fatalf("read Web UI base-cache projection: %v", err)
+	}
+	if entries, ok := panelCache["entries"].(int); !ok || entries != 0 {
+		t.Fatalf("panel base cache should remain empty, got %#v", panelCache["entries"])
+	}
+	manager.mu.RLock()
+	entry, exists := manager.fallbacks["listed.example"]
+	manager.mu.RUnlock()
+	if !exists || !entry.matches(identity) {
+		t.Fatalf("sentinel-listed QNAME did not receive a current fallback identity: %+v", entry)
+	}
+}
