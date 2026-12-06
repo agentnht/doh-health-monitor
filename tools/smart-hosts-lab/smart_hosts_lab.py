@@ -307,6 +307,7 @@ def validate_go_bridge_report(report: dict) -> None:
         "panel_cache_entries": 0,
         "typed_base_verified_entries": 0,
         "typed_fallback_entries": 34,
+        "client_queries_not_in_source": 34,
         "answer_source": "smartdns_fallback",
     }
     for key, wanted in expected.items():
@@ -326,6 +327,8 @@ def validate_go_bridge_report(report: dict) -> None:
         )
     if report.get("requested_dns_queries") != 34:
         raise RuntimeError("Go bridge did not process all 34 observed A queries")
+    if report.get("client_queries_not_in_source") != 34:
+        raise RuntimeError("the 34 client QNAMEs were not all outside Builder Source")
     if report.get("client_answers_from_active_endpoint") != 34:
         raise RuntimeError("not all 34 DNS answers came from the active endpoint")
 
