@@ -546,18 +546,20 @@ func TestSmartHostsBuilderSourceRetainsDomainsWithoutWarmCandidates(t *testing.T
 	}
 }
 
-func TestSmartHostsBuilderPublishesCatalogWithoutWarmedResolvers(t *testing.T) {
+func TestSmartHostsBuilderWaitsForWarmedResolversBeforeInitialPublication(t *testing.T) {
 	dataDir := t.TempDir()
 	specs := []smartHostsSourceSpec{
 		{ID: "source-a", Repository: "example/catalog", Path: "hosts.txt", Format: "hosts"},
 	}
+	var sourceRequests int
 	client := &http.Client{Transport: smartHostsBuilderRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		sourceRequests++
 		body := ""
 		switch request.URL.Host {
 		case "api.github.com":
 			body = "[{\"sha\":\"catalog-commit\"}]"
 		case "raw.githubusercontent.com":
-			body = "8.8.8.8 alpha.example\n1.1.1.1 beta.example\n"
+			body = "8.8.8.8 alpha.example\\n1.1.1.1 beta.example\\n"
 		default:
 			return nil, errors.New("unexpected source request host " + request.URL.Host)
 		}
@@ -569,14 +571,12 @@ func TestSmartHostsBuilderPublishesCatalogWithoutWarmedResolvers(t *testing.T) {
 		}, nil
 	})}
 
-	initialSource, err := parseSmartHostsSource([]byte("8.8.8.8 previous.example\n"))
+	initialSource, err := parseSmartHostsSource([]byte("8.8.8.8 previous.example\\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var unexpectedProbeCalls int
 	manager := newEnabledSmartHostsForTest(t, initialSource, func(context.Context, string, string) error {
-		unexpectedProbeCalls++
-		return errors.New("domain without a warmed candidate must not trigger an endpoint probe")
+		return nil
 	})
 	manager.dataDir = dataDir
 
@@ -585,6 +585,132 @@ func TestSmartHostsBuilderPublishesCatalogWithoutWarmedResolvers(t *testing.T) {
 		SmartHostsEnabled:    true,
 		SmartHostsSourceMode: smartHostsSourceModeMultiSource,
 	}})
+	warmed := &UpstreamRuntime{
+		cfg: Upstream{ID: "warmed-resolver"},
+		bootstrap: &bootstrapResolver{
+			selectedIP: "8.8.8.8",
+			lastProbe:  []DoHIPProbeStatus{{IP: "8.8.8.8", Result: "ok"}},
+			refreshed:  time.Now(),
+		},
+	}
+	poolReady := false
+	discoveryCalls := 0
+	builder := &smartHostsBuilder{
+		dataDir:             dataDir,
+		runtime:             runtime,
+		manager:             manager,
+		client:              client,
+		sourceSpecsOverride: specs,
+		trigger:             make(chan struct{}, 1),
+		mode:                smartHostsSourceModeMultiSource,
+		warmedResolversFunc: func(*Snapshot) ([]*UpstreamRuntime, error) {
+			if !poolReady {
+				return nil, errors.New("no fresh ActiveDoH selection")
+			}
+			return []*UpstreamRuntime{warmed}, nil
+		},
+		discoverCandidatesFunc: func(_ context.Context, domains []string, resolvers []*UpstreamRuntime) (map[string][]string, int, error) {
+			discoveryCalls++
+			if !reflect.DeepEqual(domains, []string{"alpha.example", "beta.example"}) || len(resolvers) != 1 {
+				return nil, 0, errors.New("unexpected prewarm inputs")
+			}
+			return map[string][]string{"alpha.example": {"9.9.9.9"}}, 1, nil
+		},
+	}
+	builder.mu.Lock()
+	builder.enabled = true
+	builder.mu.Unlock()
+
+	// A cold start before ActiveDoH readiness must not fetch source files,
+	// checkpoint a completed build or replace the previous working Source.
+	builder.runCycle(context.Background(), smartHostsSourceModeMultiSource)
+	if sourceRequests != 0 {
+		t.Fatalf("Builder fetched source files before the DoH pool was ready: requests=%d", sourceRequests)
+	}
+	if state := builder.loadState(); !state.LastBuildAt.IsZero() {
+		t.Fatalf("Builder marked an unready startup as a completed build: %+v", state)
+	}
+	if status := manager.status(); status.SourceDomains != 1 || status.SourceIPv4Candidates != 1 {
+		t.Fatalf("previous Source was changed before DoH readiness: %+v", status)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, smartHostsSourceFile)); !os.IsNotExist(err) {
+		t.Fatalf("Builder unexpectedly published Source before DoH readiness: err=%v", err)
+	}
+
+	// ActiveDoH's successful selection event reaches triggerNow. The same
+	// source/endpoint inputs are enough because no failed build fingerprint
+	// was persisted while the pool was cold.
+	poolReady = true
+	builder.triggerNow()
+	if got := len(builder.trigger); got != 1 {
+		t.Fatalf("initial ActiveDoH readiness event did not schedule Builder: queued=%d", got)
+	}
+	<-builder.trigger
+	builder.runCycle(context.Background(), smartHostsSourceModeMultiSource)
+
+	if sourceRequests != 2 || discoveryCalls != 1 {
+		t.Fatalf("ready Builder cycle did not fetch and prewarm exactly once: source_requests=%d discovery_calls=%d", sourceRequests, discoveryCalls)
+	}
+	if state := builder.loadState(); state.LastBuildAt.IsZero() {
+		t.Fatal("Builder did not persist successful build metadata after readiness")
+	}
+	status := manager.status()
+	if status.SourceDomains != 2 || status.SourceIPv4Candidates != 1 || status.CacheDomains != 0 {
+		t.Fatalf("ready Builder publication has unexpected Source/Runtime cache state: %+v", status)
+	}
+	sourceBytes, err := os.ReadFile(filepath.Join(dataDir, smartHostsSourceFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(sourceBytes), "9.9.9.9 alpha.example") ||
+		!strings.Contains(string(sourceBytes), "0.0.0.0 beta.example") {
+		t.Fatalf("ready prewarm did not publish the verified pair plus the genuinely unverified domain: %s", sourceBytes)
+	}
+}
+
+func TestSmartHostsBuilderDefersIfDoHPoolBecomesUnreadyDuringImport(t *testing.T) {
+	dataDir := t.TempDir()
+	specs := []smartHostsSourceSpec{
+		{ID: "source-a", Repository: "example/catalog", Path: "hosts.txt", Format: "hosts"},
+	}
+	client := &http.Client{Transport: smartHostsBuilderRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		body := ""
+		switch request.URL.Host {
+		case "api.github.com":
+			body = "[{\"sha\":\"catalog-commit\"}]"
+		case "raw.githubusercontent.com":
+			body = "8.8.8.8 replacement.example\\n"
+		default:
+			return nil, errors.New("unexpected source request host " + request.URL.Host)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    request,
+		}, nil
+	})}
+	initialSource, err := parseSmartHostsSource([]byte("8.8.8.8 previous.example\\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, initialSource, func(context.Context, string, string) error { return nil })
+	manager.dataDir = dataDir
+	runtime := &Runtime{}
+	runtime.snapshot.Store(&Snapshot{cfg: Config{
+		SmartHostsEnabled:    true,
+		SmartHostsSourceMode: smartHostsSourceModeMultiSource,
+	}})
+	warmed := &UpstreamRuntime{
+		cfg: Upstream{ID: "warmed-resolver"},
+		bootstrap: &bootstrapResolver{
+			selectedIP: "8.8.8.8",
+			lastProbe:  []DoHIPProbeStatus{{IP: "8.8.8.8", Result: "ok"}},
+			refreshed:  time.Now(),
+		},
+	}
+	readinessChecks := 0
+	discoveryCalls := 0
 	builder := &smartHostsBuilder{
 		dataDir:             dataDir,
 		runtime:             runtime,
@@ -592,40 +718,32 @@ func TestSmartHostsBuilderPublishesCatalogWithoutWarmedResolvers(t *testing.T) {
 		client:              client,
 		sourceSpecsOverride: specs,
 		warmedResolversFunc: func(*Snapshot) ([]*UpstreamRuntime, error) {
-			return nil, errors.New("no fresh ActiveDoH selection")
+			readinessChecks++
+			if readinessChecks == 1 {
+				return []*UpstreamRuntime{warmed}, nil
+			}
+			return nil, errors.New("ActiveDoH selection expired during import")
+		},
+		discoverCandidatesFunc: func(context.Context, []string, []*UpstreamRuntime) (map[string][]string, int, error) {
+			discoveryCalls++
+			return map[string][]string{"replacement.example": {"9.9.9.9"}}, 1, nil
 		},
 	}
-
 	builder.runCycle(context.Background(), smartHostsSourceModeMultiSource)
 
-	status := manager.status()
-	if status.SourceDomains != 2 || status.SourceIPv4Candidates != 0 || status.CacheDomains != 0 {
-		t.Fatalf("domain-only catalog was not published cleanly: %+v", status)
+	if readinessChecks != 2 || discoveryCalls != 0 {
+		t.Fatalf("Builder did not recheck readiness before prewarm: readiness_checks=%d discovery_calls=%d", readinessChecks, discoveryCalls)
 	}
-	sourceBytes, err := os.ReadFile(filepath.Join(dataDir, smartHostsSourceFile))
-	if err != nil {
-		t.Fatal(err)
+	if status := manager.status(); status.SourceDomains != 1 || status.SourceIPv4Candidates != 1 {
+		t.Fatalf("previous Source was replaced after DoH pool became unready: %+v", status)
 	}
-	for _, domain := range []string{"alpha.example", "beta.example"} {
-		if !strings.Contains(string(sourceBytes), "0.0.0.0 "+domain) {
-			t.Errorf("domain %s was lost or assigned a non-sentinel address: %s", domain, sourceBytes)
-		}
+	if state := builder.loadState(); !state.LastBuildAt.IsZero() {
+		t.Fatalf("deferred build was recorded as completed: %+v", state)
 	}
-	for _, domain := range []string{"previous.example"} {
-		if strings.Contains(string(sourceBytes), domain) {
-			t.Errorf("removed domain %s remained in new catalog: %s", domain, sourceBytes)
-		}
-	}
-	for _, domain := range []string{"alpha.example", "beta.example"} {
-		if addresses, _, ok := manager.resolveA(domain); ok || len(addresses) != 0 {
-			t.Errorf("sentinel for %s was treated as a client address: %v (ok=%t)", domain, addresses, ok)
-		}
-	}
-	if unexpectedProbeCalls != 0 {
-		t.Fatalf("domains without candidates unexpectedly triggered %d endpoint probes", unexpectedProbeCalls)
+	if _, err := os.Stat(filepath.Join(dataDir, smartHostsSourceFile)); !os.IsNotExist(err) {
+		t.Fatalf("Builder published a Source after losing DoH readiness: err=%v", err)
 	}
 }
-
 func TestSmartHostsRuntimeProbePinsCandidateAndOnlyChecksMatchingResolverHost(t *testing.T) {
 	resolvers := []*UpstreamRuntime{
 		{cfg: Upstream{ID: "resolver-a", URL: "https://doh-resolver-a.example/dns-query"}, client: &http.Client{}},

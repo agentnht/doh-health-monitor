@@ -531,6 +531,22 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		return
 	}
 
+	// Do not start a Builder cycle until ActiveDoH has published a current,
+	// completed health/selection cycle and at least one admitted DoH endpoint
+	// has a verified public IPv4. In particular, do not checkpoint or publish
+	// a sentinel-only Source just because the plugin was enabled before the
+	// DoH pool finished warming.
+	resolvers, resolverErr := b.warmedDoHResolvers(snapshot)
+	if resolverErr != nil || len(resolvers) == 0 {
+		logLine("INFO", "SMART_HOSTS_BUILDER waiting for ready ActiveDoH DoH pool; Source and Runtime cache remain unchanged")
+		return
+	}
+	resolverIPs := smartHostsBuilderResolverIPs(resolvers)
+	if len(resolverIPs) == 0 {
+		logLine("INFO", "SMART_HOSTS_BUILDER waiting for a verified public IPv4 in the ActiveDoH DoH pool")
+		return
+	}
+
 	state := b.loadState()
 	if err := b.migrateLegacyRuntimeCache(&state); err != nil {
 		logLine("WARN", "SMART_HOSTS_BUILDER cache migration failed: %s", smartHostsSafeRefreshError(err))
@@ -639,19 +655,23 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 		sort.Strings(provenance[domain])
 	}
 	sort.Strings(domains)
-	resolvers, resolverErr := b.warmedDoHResolvers(snapshot)
-	if resolverErr != nil || len(resolvers) == 0 {
-		if resolverErr != nil {
-			logLine("WARN", "SMART_HOSTS_BUILDER DoH pool is not ready; publishing the domain catalog without warmed candidates: %s", smartHostsSafeRefreshError(resolverErr))
-		} else {
-			logLine("INFO", "SMART_HOSTS_BUILDER DoH pool is not ready; publishing the domain catalog without warmed candidates")
-		}
-		resolvers = nil
+	// Source fetching can take time. Revalidate readiness immediately before
+	// starting domain prewarm so a pool that went stale during import cannot
+	// turn a temporary outage into a newly published all-sentinel catalog.
+	prewarmSnapshot := b.runtime.currentSnapshot()
+	if !smartHostsBuilderSnapshotMatches(snapshot, prewarmSnapshot, mode) {
+		logLine("INFO", "SMART_HOSTS_BUILDER build deferred because Runtime configuration changed before prewarm")
+		return
 	}
-	resolverIPs := smartHostsBuilderResolverIPs(resolvers)
-	if len(resolvers) > 0 && len(resolverIPs) == 0 {
-		logLine("WARN", "SMART_HOSTS_BUILDER warmed DoH pool has no verified public IPv4 endpoints; publishing domains without warmed candidates")
-		resolvers = nil
+	resolvers, resolverErr = b.warmedDoHResolvers(prewarmSnapshot)
+	if resolverErr != nil || len(resolvers) == 0 {
+		logLine("INFO", "SMART_HOSTS_BUILDER build deferred because the ActiveDoH DoH pool is no longer ready; previous Source remains active")
+		return
+	}
+	resolverIPs = smartHostsBuilderResolverIPs(resolvers)
+	if len(resolverIPs) == 0 {
+		logLine("INFO", "SMART_HOSTS_BUILDER build deferred because the ready DoH pool has no verified public IPv4; previous Source remains active")
+		return
 	}
 	fingerprint := smartHostsBuilderFingerprint(specs, state.SourceCommits, resolverIPs)
 	managerStatus := b.manager.status()
@@ -672,8 +692,23 @@ func (b *smartHostsBuilder) runCycle(ctx context.Context, mode string) {
 	} else {
 		logLine("INFO", "SMART_HOSTS_BUILDER skipping DoH prewarm; all catalog domains will be published without candidates")
 	}
-	if !smartHostsBuilderSnapshotMatches(snapshot, b.runtime.currentSnapshot(), mode) || ctx.Err() != nil {
+	latestSnapshot := b.runtime.currentSnapshot()
+	if !smartHostsBuilderSnapshotMatches(snapshot, latestSnapshot, mode) || ctx.Err() != nil {
 		logLine("INFO", "SMART_HOSTS_BUILDER build discarded because runtime configuration changed")
+		return
+	}
+	// A selection can be withdrawn or replaced while the parallel domain
+	// probes are running. Publish only if the DoH pool is still ready and the
+	// endpoint fingerprint is the same pool that performed this prewarm.
+	latestResolvers, latestResolverErr := b.warmedDoHResolvers(latestSnapshot)
+	if latestResolverErr != nil || len(latestResolvers) == 0 {
+		logLine("INFO", "SMART_HOSTS_BUILDER build discarded because the ActiveDoH DoH pool became unavailable during prewarm")
+		return
+	}
+	latestResolverIPs := smartHostsBuilderResolverIPs(latestResolvers)
+	if len(latestResolverIPs) == 0 ||
+		smartHostsBuilderFingerprint(specs, state.SourceCommits, latestResolverIPs) != fingerprint {
+		logLine("INFO", "SMART_HOSTS_BUILDER build discarded because the ready DoH pool changed during prewarm")
 		return
 	}
 
