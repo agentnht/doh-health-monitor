@@ -80,19 +80,22 @@ func TestProbeSmartHostsHTTPSStatusAndGeminiPolicy(t *testing.T) {
 			if ip != "93.184.216.34" || domain == "" || timeout != smartHostsProbeTimeout {
 				t.Errorf("HTTPS probe factory got ip=%q domain=%q timeout=%s", ip, domain, timeout)
 			}
-			return &http.Client{Transport: auditTestRoundTripper(func(request *http.Request) (*http.Response, error) {
-				if request.Method != http.MethodGet || request.URL.Scheme != "https" ||
-					request.URL.Host != domain || request.Host != domain ||
-					request.Header.Get("User-Agent") != activeDoHUserAgent {
-					t.Errorf("unexpected pinned HTTPS request: method=%s url=%s host=%s user-agent=%q",
-						request.Method, request.URL, request.Host, request.Header.Get("User-Agent"))
-				}
-				response := auditTestHTTPResponse(request, status, body)
-				if location != "" {
-					response.Header.Set("Location", location)
-				}
-				return response, nil
-			})}
+			return &http.Client{
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+				Transport: auditTestRoundTripper(func(request *http.Request) (*http.Response, error) {
+					if request.Method != http.MethodGet || request.URL.Scheme != "https" ||
+						request.URL.Host != domain || request.Host != domain ||
+						request.Header.Get("User-Agent") != activeDoHUserAgent {
+						t.Errorf("unexpected pinned HTTPS request: method=%s url=%s host=%s user-agent=%q",
+							request.Method, request.URL, request.Host, request.Header.Get("User-Agent"))
+					}
+					response := auditTestHTTPResponse(request, status, body)
+					if location != "" {
+						response.Header.Set("Location", location)
+					}
+					return response, nil
+				}),
+			}
 		}
 	}
 
