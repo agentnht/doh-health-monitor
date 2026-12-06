@@ -559,7 +559,7 @@ func TestSmartHostsBuilderWaitsForWarmedResolversBeforeInitialPublication(t *tes
 		case "api.github.com":
 			body = "[{\"sha\":\"catalog-commit\"}]"
 		case "raw.githubusercontent.com":
-			body = "8.8.8.8 alpha.example\\n1.1.1.1 beta.example\\n"
+			body = "8.8.8.8 alpha.example\n1.1.1.1 beta.example\n"
 		default:
 			return nil, errors.New("unexpected source request host " + request.URL.Host)
 		}
@@ -571,7 +571,7 @@ func TestSmartHostsBuilderWaitsForWarmedResolversBeforeInitialPublication(t *tes
 		}, nil
 	})}
 
-	initialSource, err := parseSmartHostsSource([]byte("8.8.8.8 previous.example\\n"))
+	initialSource, err := parseSmartHostsSource([]byte("8.8.8.8 previous.example\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -679,7 +679,7 @@ func TestSmartHostsBuilderDefersIfDoHPoolBecomesUnreadyDuringImport(t *testing.T
 		case "api.github.com":
 			body = "[{\"sha\":\"catalog-commit\"}]"
 		case "raw.githubusercontent.com":
-			body = "8.8.8.8 replacement.example\\n"
+			body = "8.8.8.8 replacement.example\n"
 		default:
 			return nil, errors.New("unexpected source request host " + request.URL.Host)
 		}
@@ -690,7 +690,7 @@ func TestSmartHostsBuilderDefersIfDoHPoolBecomesUnreadyDuringImport(t *testing.T
 			Request:    request,
 		}, nil
 	})}
-	initialSource, err := parseSmartHostsSource([]byte("8.8.8.8 previous.example\\n"))
+	initialSource, err := parseSmartHostsSource([]byte("8.8.8.8 previous.example\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
