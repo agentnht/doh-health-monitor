@@ -1332,18 +1332,11 @@ func (b *bootstrapResolver) fastestIPDetailed(ctx context.Context, ips []string,
 	return bestIP, bestLatency, probeResults, nil
 }
 
-func probeDoHIP(ctx context.Context, endpoint, ip string, timeout time.Duration) (time.Duration, error) {
-	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
-		return 0, errors.New("invalid DoH endpoint URL")
-	}
-	port := parsed.Port()
-	if port == "" {
-		port = "443"
-	}
-	start := time.Now()
+type doHIPProbeClientFactory func(host, ip, port string, timeout time.Duration) (*http.Client, func())
+
+func newDoHIPProbeHTTPClient(host, ip, port string, timeout time.Duration) (*http.Client, func()) {
 	transport := &http.Transport{
-		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, ServerName: parsed.Hostname()},
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host},
 		ForceAttemptHTTP2: true, DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: minDuration(timeout, 5*time.Second)}).
@@ -1354,8 +1347,34 @@ func probeDoHIP(ctx context.Context, endpoint, ip string, timeout time.Duration)
 		Transport: transport, Timeout: timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	defer transport.CloseIdleConnections()
+	return client, transport.CloseIdleConnections
+}
 
+func probeDoHIP(ctx context.Context, endpoint, ip string, timeout time.Duration, factories ...doHIPProbeClientFactory) (time.Duration, error) {
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
+		return 0, errors.New("invalid DoH endpoint URL")
+	}
+	port := parsed.Port()
+	if port == "" {
+		port = "443"
+	}
+	factory := doHIPProbeClientFactory(newDoHIPProbeHTTPClient)
+	if len(factories) > 0 && factories[0] != nil {
+		factory = factories[0]
+	}
+	client, cleanup := factory(parsed.Hostname(), ip, port, timeout)
+	if client == nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		return 0, errors.New("DoH probe HTTP client is unavailable")
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	start := time.Now()
 	probe := &UpstreamRuntime{
 		cfg:    Upstream{ID: parsed.Hostname(), URL: endpoint},
 		client: client,
@@ -2423,6 +2442,13 @@ func newPinnedHTTPClient(ip, host string, timeout time.Duration) *http.Client {
 	}
 }
 
+func (r *Runtime) geminiHTTPClient(ip, host string, timeout time.Duration) *http.Client {
+	if r != nil && r.geminiHTTPClientFactory != nil {
+		return r.geminiHTTPClientFactory(ip, host, timeout)
+	}
+	return newPinnedHTTPClient(ip, host, timeout)
+}
+
 func (r *Runtime) resolveA(ctx context.Context, u *UpstreamRuntime, domain string) ([]string, error) {
 	resp, _, e := r.queryVia(ctx, u, makeDNSQuery(domain, 1))
 	if e != nil {
@@ -2519,7 +2545,14 @@ func (r *Runtime) geminiProbe(ctx context.Context, u *UpstreamRuntime, c GeminiA
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", key)
-	client := newPinnedHTTPClient(ips[0], host, time.Duration(r.currentSnapshot().cfg.DoHTimeoutSeconds)*time.Second)
+	snapshot := r.currentSnapshot()
+	if snapshot == nil {
+		return "", errors.New("plugin configuration is unavailable")
+	}
+	client := r.geminiHTTPClient(ips[0], host, time.Duration(snapshot.cfg.DoHTimeoutSeconds)*time.Second)
+	if client == nil {
+		return "", errors.New("Gemini API HTTP client is unavailable")
+	}
 	defer client.CloseIdleConnections()
 	resp, e := client.Do(req)
 	if e != nil {
