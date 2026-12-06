@@ -2712,7 +2712,7 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 				})
 			}
 			defer unlockConfigWrite()
-	
+
 			old := r.currentSnapshot()
 			cfi, err := os.Stat(r.configPath)
 			if err != nil {
@@ -2748,7 +2748,7 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 				unlockConfigWrite()
 				return
 			}
-	
+
 			cfg, err := loadConfigNoCreate(r.configPath)
 			if err != nil {
 				unlockConfigWrite()
@@ -2821,7 +2821,7 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 			default:
 			}
 			logLine("INFO", "CONFIG reloaded upstreams=%d groups=%d checks=%d local_hosts=%d sources_sha256=%s", len(cfg.Upstreams), len(cfg.Groups), len(sources.Checks), len(sources.LocalHosts), sources.Checksums.Combined)
-	
+
 		}()
 	}
 }
