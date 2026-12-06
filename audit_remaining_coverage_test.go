@@ -195,7 +195,7 @@ func newGeminiProbeFixture(t *testing.T, status int, body string) (*Runtime, *Up
 					Parts []struct {
 						Text string `json:"text"`
 					} `json:"parts"`
-					} `json:"contents"`
+				} `json:"contents"`
 				GenerationConfig struct {
 					MaxOutputTokens int `json:"maxOutputTokens"`
 				} `json:"generationConfig"`
