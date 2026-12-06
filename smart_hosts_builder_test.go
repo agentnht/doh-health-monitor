@@ -626,33 +626,44 @@ func TestSmartHostsBuilderPublishesCatalogWithoutWarmedResolvers(t *testing.T) {
 	}
 }
 
-func TestSmartHostsRuntimeProbeChecksOnlyMatchingDoHEndpoint(t *testing.T) {
-	resolverFixtures := []struct {
-		id       string
-		serverIP string
-		answerIP string
-	}{
-		// The first resolver is deliberately not the endpoint stored in the
-		// Smart Hosts pair. It must not trigger a target-site HTTPS probe.
-		{id: "resolver-a", serverIP: "8.8.8.8", answerIP: "93.184.216.34"},
-		{id: "resolver-b", serverIP: "1.1.1.1", answerIP: "142.250.72.14"},
+func TestSmartHostsRuntimeProbePinsCandidateAndOnlyChecksMatchingResolverHost(t *testing.T) {
+	resolvers := []*UpstreamRuntime{
+		{cfg: Upstream{ID: "resolver-a", URL: "https://doh-resolver-a.example/dns-query"}, client: &http.Client{}},
+		{cfg: Upstream{ID: "resolver-b", URL: "https://doh-resolver-b.example/dns-query"}, client: &http.Client{}},
 	}
-	resolvers := make([]*UpstreamRuntime, 0, len(resolverFixtures))
-	for _, fixture := range resolverFixtures {
-		fixture := fixture
-		resolvers = append(resolvers, &UpstreamRuntime{
-			cfg: Upstream{ID: fixture.id, URL: "https://doh-" + fixture.id + ".example/dns-query"},
-			client: &http.Client{Transport: smartHostsBuilderEndpointRoundTripper{
-				serverIP: fixture.serverIP, answerIP: fixture.answerIP,
-			}},
-		})
+
+	var factoryMu sync.Mutex
+	factoryCalls := make(map[string]string)
+	runtime := &Runtime{
+		smartHostsDoHProbeClientFactory: func(ip, host string, timeout time.Duration) *http.Client {
+			factoryMu.Lock()
+			factoryCalls[host] = ip
+			factoryMu.Unlock()
+			if ip != "1.1.1.1" {
+				t.Errorf("runtime probe dial IP=%s, want the stored candidate 1.1.1.1", ip)
+			}
+			switch host {
+			case "doh-resolver-a.example":
+				// This TLS hostname does not identify the stored endpoint IP.
+				return &http.Client{Transport: smartHostsBuilderRoundTripFunc(func(*http.Request) (*http.Response, error) {
+					return nil, errors.New("TLS certificate does not match endpoint")
+				})}
+			case "doh-resolver-b.example":
+				return &http.Client{Transport: smartHostsBuilderEndpointRoundTripper{
+					serverIP: ip, answerIP: "142.250.72.14",
+				}}
+			default:
+				t.Errorf("unexpected DoH TLS hostname %q", host)
+				return nil
+			}
+		},
 	}
 
 	var accessMu sync.Mutex
 	var accessed []string
 	err := probeSmartHostsDoHWithResolvers(
 		context.Background(),
-		&Runtime{},
+		runtime,
 		"1.1.1.1",
 		"2407.pl",
 		resolvers,
@@ -670,10 +681,58 @@ func TestSmartHostsRuntimeProbeChecksOnlyMatchingDoHEndpoint(t *testing.T) {
 		t.Fatalf("runtime Smart Hosts probe failed: %v", err)
 	}
 
+	factoryMu.Lock()
+	if len(factoryCalls) != 2 || factoryCalls["doh-resolver-a.example"] != "1.1.1.1" ||
+		factoryCalls["doh-resolver-b.example"] != "1.1.1.1" {
+		t.Fatalf("candidate IP was not pinned for every eligible resolver: %+v", factoryCalls)
+	}
+	factoryMu.Unlock()
+
 	accessMu.Lock()
 	defer accessMu.Unlock()
 	if !reflect.DeepEqual(accessed, []string{"142.250.72.14"}) {
-		t.Fatalf("target HTTPS checks=%v, want only the matching resolver's target A IP", accessed)
+		t.Fatalf("target HTTPS checks=%v, want only the TLS-matching resolver's target A IP", accessed)
+	}
+}
+
+func TestSmartHostsRuntimeProbePinsBezmezhauSourceCandidate(t *testing.T) {
+	const candidateIP = "143.20.64.55"
+	upstream := &UpstreamRuntime{
+		cfg:    Upstream{ID: "bezmezhau", URL: "https://dns.bezmezhau.com/dns-query"},
+		client: &http.Client{},
+	}
+	var factoryCalled bool
+	runtime := &Runtime{
+		smartHostsDoHProbeClientFactory: func(ip, host string, timeout time.Duration) *http.Client {
+			factoryCalled = true
+			if ip != candidateIP || host != "dns.bezmezhau.com" {
+				t.Fatalf("pinned DoH target=%s host=%s, want %s / dns.bezmezhau.com", ip, host, candidateIP)
+			}
+			return &http.Client{Transport: smartHostsBuilderEndpointRoundTripper{
+				serverIP: ip, answerIP: "172.66.159.63",
+			}}
+		},
+	}
+	var target string
+	err := probeSmartHostsDoHWithResolvers(
+		context.Background(),
+		runtime,
+		candidateIP,
+		"4pda.to",
+		[]*UpstreamRuntime{upstream},
+		func(_ context.Context, targetIP, domain string) error {
+			if domain != "4pda.to" {
+				return errors.New("target HTTPS probe used the wrong domain")
+			}
+			target = targetIP
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("pinned runtime probe for 4pda.to failed: %v", err)
+	}
+	if !factoryCalled || target != "172.66.159.63" {
+		t.Fatalf("pinned probe factory called=%t target A=%s, want Cloudflare A 172.66.159.63", factoryCalled, target)
 	}
 }
 
