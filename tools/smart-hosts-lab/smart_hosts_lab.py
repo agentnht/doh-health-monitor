@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+"""Smart Hosts virtual contract lab with an optional real-Go integration run.
+
+The Python model checks the expected state transitions.  With --go, this
+runner also executes the focused Go tests against the repository and validates
+the JSON report emitted by TestSmartHostsPythonBridgeObservedVPSPath.
+
+No live DNS, GitHub, panel service, or production data directory is used by
+the Go bridge test: network inputs and DoH health selection are deterministic
+test doubles, while Builder, Runtime, fallback cache, and DNS handler are real.
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+from typing import Optional
+import unittest
+
+
+SENTINEL = "0.0.0.0"
+BRIDGE_MARKER = "SMART_HOSTS_PYTHON_BRIDGE_JSON="
+
+GO_TESTS = (
+    "TestSmartHostsBuilderSourceRetainsDomainsWithoutWarmCandidates",
+    "TestSmartHostsBuilderPublishesCatalogWithoutWarmedResolvers",
+    "TestTypedSmartHostsRuntimeCacheSeparatesBaseAndFallback",
+    "TestSmartHostsFallbackCacheUsesFullIdentityAndInvalidatesStaleEntries",
+    "TestSmartHostsBaseVerificationReplacesPerDomainFallback",
+    "TestSmartHostsClientAMissFailsClosedInsteadOfForwardingQNAME",
+    "TestSmartHostsClientAMissUsesAndPersistsCurrentSmartDNSFallback",
+    "TestSmartHostsFallbackRejectsEveryChangedIdentityField",
+    "TestSmartHostsFallbackSurvivesRestartButMustMatchTheNewRuntimeIdentity",
+    "TestSmartHostsFallbackCacheWriteFailureAllowsOnlyCurrentMemoryFallback",
+    "TestSmartHostsValidFallbackHitDoesNotWaitForDueBaseProbe",
+    "TestSmartHostsPythonBridgeObservedVPSPath",
+)
+
+
+@dataclass(frozen=True)
+class EndpointIdentity:
+    server_id: str
+    active_doh_generation: int
+    selection_generation: int
+    ipv4: str
+
+
+@dataclass
+class VirtualRuntime:
+    """Small contract model; production behavior is verified by the Go run."""
+
+    source_candidates: dict[str, tuple[str, ...]]
+    active_identity: Optional[EndpointIdentity]
+    smartdns_enabled: bool = True
+    base_verified: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    smartdns_fallback: dict[str, EndpointIdentity] = field(default_factory=dict)
+
+    def query_a(self, hostname: str) -> tuple[Optional[str], str]:
+        host = hostname.lower().rstrip(".")
+        if host not in self.source_candidates:
+            return None, "not_in_source"
+
+        verified = self.base_verified.get(host, ())
+        if verified:
+            return verified[0], "base_verified"
+
+        identity = self.active_identity if self.smartdns_enabled else None
+        previous = self.smartdns_fallback.get(host)
+        if previous is not None and previous != identity:
+            self.smartdns_fallback.pop(host, None)
+
+        if identity is None:
+            return None, "servfail"
+
+        # Fallback identity metadata is kept in its own section.  It must never
+        # be inserted into base_verified or the Builder's candidate list.
+        self.smartdns_fallback[host] = identity
+        return identity.ipv4, "smartdns_fallback"
+
+
+def parse_hosts_catalog(raw: str) -> dict[str, tuple[str, ...]]:
+    """Parse only the tiny hosts-format subset used by virtual catalog cases."""
+    candidates: dict[str, list[str]] = {}
+    for number, line in enumerate(raw.splitlines(), start=1):
+        content = line.split("#", 1)[0].strip()
+        if not content:
+            continue
+        fields = content.split()
+        if len(fields) < 2:
+            raise ValueError(f"line {number}: expected '<ip> <hostname>'")
+        address = fields[0]
+        for hostname in fields[1:]:
+            host = hostname.lower().rstrip(".")
+            values = candidates.setdefault(host, [])
+            if address != SENTINEL and address not in values:
+                values.append(address)
+    return {host: tuple(values) for host, values in candidates.items()}
+
+
+class SmartHostsVirtualContractTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.identity = EndpointIdentity(
+            server_id="primary",
+            active_doh_generation=3,
+            selection_generation=1,
+            ipv4="45.8.146.108",
+        )
+        self.catalog = parse_hosts_catalog(
+            "0.0.0.0 alpha.example\n"
+            "0.0.0.0 beta.example\n"
+        )
+        self.runtime = VirtualRuntime(
+            source_candidates=self.catalog,
+            active_identity=self.identity,
+        )
+
+    def test_sentinel_keeps_catalog_domain_without_candidate(self) -> None:
+        self.assertEqual(set(self.catalog), {"alpha.example", "beta.example"})
+        self.assertEqual(self.catalog["alpha.example"], ())
+        self.assertEqual(self.catalog["beta.example"], ())
+
+    def test_client_gets_active_endpoint_ip_with_empty_base_cache(self) -> None:
+        address, source = self.runtime.query_a("alpha.example")
+        self.assertEqual(address, self.identity.ipv4)
+        self.assertEqual(source, "smartdns_fallback")
+        self.assertEqual(self.runtime.base_verified, {})
+        self.assertEqual(self.runtime.source_candidates["alpha.example"], ())
+        self.assertNotEqual(address, SENTINEL)
+
+    def test_repeated_query_reuses_only_matching_fallback_identity(self) -> None:
+        first = self.runtime.query_a("alpha.example")
+        second = self.runtime.query_a("alpha.example")
+        self.assertEqual(first, second)
+        self.assertEqual(len(self.runtime.smartdns_fallback), 1)
+        self.assertEqual(self.runtime.base_verified, {})
+
+    def test_active_endpoint_ipv4_rotation_replaces_old_fallback(self) -> None:
+        first, _ = self.runtime.query_a("alpha.example")
+        rotated = EndpointIdentity(
+            server_id="primary",
+            active_doh_generation=3,
+            selection_generation=2,
+            ipv4="1.0.0.1",
+        )
+        self.runtime.active_identity = rotated
+        second, source = self.runtime.query_a("alpha.example")
+        self.assertEqual(first, self.identity.ipv4)
+        self.assertEqual(second, rotated.ipv4)
+        self.assertEqual(source, "smartdns_fallback")
+        self.assertEqual(self.runtime.smartdns_fallback["alpha.example"], rotated)
+        self.assertEqual(self.runtime.base_verified, {})
+
+    def test_smartdns_disabled_invalidates_fallback_and_fails_closed(self) -> None:
+        self.runtime.query_a("alpha.example")
+        self.runtime.smartdns_enabled = False
+        address, source = self.runtime.query_a("alpha.example")
+        self.assertIsNone(address)
+        self.assertEqual(source, "servfail")
+        self.assertNotIn("alpha.example", self.runtime.smartdns_fallback)
+        self.assertEqual(self.runtime.base_verified, {})
+
+    def test_missing_active_endpoint_fails_closed(self) -> None:
+        self.runtime.query_a("alpha.example")
+        self.runtime.active_identity = None
+        address, source = self.runtime.query_a("alpha.example")
+        self.assertIsNone(address)
+        self.assertEqual(source, "servfail")
+        self.assertNotIn("alpha.example", self.runtime.smartdns_fallback)
+
+    def test_active_doh_generation_mismatch_is_not_reused(self) -> None:
+        self.runtime.query_a("alpha.example")
+        # A selector/config mismatch is represented by the absence of a
+        # publishable identity from smartDNSFallbackIdentity().
+        self.runtime.active_identity = None
+        address, source = self.runtime.query_a("alpha.example")
+        self.assertIsNone(address)
+        self.assertEqual(source, "servfail")
+        self.assertEqual(self.runtime.base_verified, {})
+
+
+def run_python_model() -> bool:
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(
+        SmartHostsVirtualContractTests
+    )
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    return result.wasSuccessful()
+
+
+def parse_go_json_stream(stream: str) -> tuple[set[str], dict | None]:
+    passed: set[str] = set()
+    bridge_report: dict | None = None
+
+    for raw_line in stream.splitlines():
+        try:
+            event = json.loads(raw_line)
+        except json.JSONDecodeError:
+            continue
+
+        test_name = event.get("Test")
+        action = event.get("Action")
+        if test_name and action == "pass":
+            passed.add(test_name)
+
+        output = event.get("Output", "")
+        if BRIDGE_MARKER in output:
+            report_text = output.split(BRIDGE_MARKER, 1)[1].strip()
+            # Go's test logger appends one newline after the JSON object.
+            match = re.search(r"\{.*\}", report_text)
+            if not match:
+                raise RuntimeError("Go bridge marker found, but JSON is malformed")
+            bridge_report = json.loads(match.group(0))
+
+    return passed, bridge_report
+
+
+def validate_go_bridge_report(report: dict) -> None:
+    expected = {
+        "source_ipv4_candidates": 0,
+        "source_contains_sentinel_only": True,
+        "runtime_base_cache_domains": 0,
+        "runtime_base_cache_ipv4": 0,
+        "panel_cache_entries": 0,
+        "typed_base_verified_entries": 0,
+        "typed_fallback_entries": 1,
+        "answer_source": "smartdns_fallback",
+    }
+    for key, wanted in expected.items():
+        actual = report.get(key)
+        if actual != wanted:
+            raise RuntimeError(
+                f"bridge contract mismatch for {key}: got {actual!r}, want {wanted!r}"
+            )
+
+    if report.get("source_domains") != ["alpha.example", "beta.example"]:
+        raise RuntimeError(
+            f"unexpected Builder catalog: {report.get('source_domains')!r}"
+        )
+    active_ip = report.get("active_smartdns_ipv4")
+    client_ip = report.get("client_ipv4")
+    if not active_ip or client_ip != active_ip:
+        raise RuntimeError(
+            f"client answer {client_ip!r} does not match active endpoint {active_ip!r}"
+        )
+    if report.get("active_server_id") != "primary":
+        raise RuntimeError(
+            f"unexpected active server identity: {report.get('active_server_id')!r}"
+        )
+
+
+def run_go_integration(repo: Path, go_bin: str, timeout: int) -> bool:
+    go_path = shutil.which(go_bin)
+    if go_path is None:
+        print(f"ERROR: Go executable not found: {go_bin}", file=sys.stderr)
+        return False
+
+    try:
+        env_result = subprocess.run(
+            [go_path, "env", "GOOS", "GOARCH"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        print(f"ERROR: cannot query Go environment: {exc}", file=sys.stderr)
+        return False
+
+    goos, _, goarch = env_result.stdout.partition("\n")
+    if goos.strip() != "linux":
+        print(
+            f"ERROR: this repository's Go tests require Linux; current target is "
+            f"{goos.strip()}/{goarch.strip()}",
+            file=sys.stderr,
+        )
+        return False
+
+    expression = "^(" + "|".join(GO_TESTS) + ")$"
+    command = [
+        go_path,
+        "test",
+        "-json",
+        "-count=1",
+        "-v",
+        "-run",
+        expression,
+        ".",
+    ]
+    print("\nRunning focused Go simulation tests:")
+    print("  " + " ".join(command))
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"ERROR: Go simulation timed out after {timeout}s", file=sys.stderr)
+        return False
+    except OSError as exc:
+        print(f"ERROR: unable to run Go tests: {exc}", file=sys.stderr)
+        return False
+
+    if completed.returncode != 0:
+        print(completed.stdout, file=sys.stderr)
+        if completed.stderr:
+            print(completed.stderr, file=sys.stderr)
+        print(
+            f"ERROR: focused Go test command exited {completed.returncode}",
+            file=sys.stderr,
+        )
+        return False
+
+    try:
+        passed, report = parse_go_json_stream(completed.stdout)
+    except (ValueError, RuntimeError) as exc:
+        print(f"ERROR: could not read Go bridge report: {exc}", file=sys.stderr)
+        print(completed.stdout, file=sys.stderr)
+        return False
+
+    missing = sorted(set(GO_TESTS) - passed)
+    if missing:
+        print(
+            "ERROR: expected Go tests did not report PASS: " + ", ".join(missing),
+            file=sys.stderr,
+        )
+        print(completed.stdout, file=sys.stderr)
+        return False
+    if report is None:
+        print(
+            "ERROR: Go bridge test did not emit its JSON contract report",
+            file=sys.stderr,
+        )
+        print(completed.stdout, file=sys.stderr)
+        return False
+
+    try:
+        validate_go_bridge_report(report)
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return False
+
+    print(f"\nGo integration: {len(GO_TESTS)}/{len(GO_TESTS)} focused tests PASS")
+    print("Observed VPS-path contract, exercised through the real Go Builder/Runtime:")
+    print(f"  domains in Source:       {len(report['source_domains'])}")
+    print(f"  Builder IPv4 candidates:{report['source_ipv4_candidates']:>7}")
+    print(f"  panel/base cache rows:   {report['panel_cache_entries']:>7}")
+    print(f"  typed base_verified:    {report['typed_base_verified_entries']:>7}")
+    print(f"  typed fallback metadata:{report['typed_fallback_entries']:>6}")
+    print(f"  client DNS answer:       {report['client_ipv4']}")
+    print(f"  answer path:             {report['answer_source']}")
+    print(
+        "\nNOTE: the UI/base cache is empty. The typed runtime JSON contains a "
+        "separate SmartDNS fallback identity record; it is not a Builder "
+        "candidate and is not included in base_verified."
+    )
+    return True
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Virtual Smart Hosts contract lab; --go also runs real Go tests."
+    )
+    parser.add_argument(
+        "--go",
+        action="store_true",
+        help="run focused tests against the actual Go implementation",
+    )
+    parser.add_argument(
+        "--repo",
+        type=Path,
+        default=Path("."),
+        help="repository root (default: current directory)",
+    )
+    parser.add_argument(
+        "--go-bin",
+        default="go",
+        help="Go executable name or path (default: go)",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=600,
+        help="Go test timeout in seconds (default: 600)",
+    )
+    args = parser.parse_args()
+
+    print("Smart Hosts virtual contract model")
+    if not run_python_model():
+        return 1
+
+    if not args.go:
+        print("\nPython model PASS. Add --go to exercise the real Go implementation.")
+        return 0
+
+    repo = args.repo.resolve()
+    if not (repo / "go.mod").is_file():
+        print(f"ERROR: {repo} is not a Go repository root (go.mod missing)", file=sys.stderr)
+        return 2
+    if platform.system().lower() != "linux":
+        print(
+            "ERROR: run the Go integration mode on Linux (for example, the test VPS)",
+            file=sys.stderr,
+        )
+        return 2
+
+    return 0 if run_go_integration(repo, args.go_bin, args.timeout) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
