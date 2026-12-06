@@ -160,12 +160,12 @@ class SmartHostsVirtualContractTests(unittest.TestCase):
             {
                 "Action": "output",
                 "Test": test_name,
-                "Output": "test.go:1: " + BRIDGE_MARKER + '{"answer":',
+                "Output": "test.go:1: " + BRIDGE_MARKER + '{"answer":"active","ready":',
             },
             {
                 "Action": "output",
                 "Test": test_name,
-                "Output": '"active":true}\n',
+                "Output": 'true}\n',
             },
             {"Action": "pass", "Test": test_name},
         )
@@ -174,7 +174,7 @@ class SmartHostsVirtualContractTests(unittest.TestCase):
         passed, report = parse_go_json_stream(stream)
 
         self.assertIn(test_name, passed)
-        self.assertEqual(report, {"answer": "active", "active": True})
+        self.assertEqual(report, {"answer": "active", "ready": True})
 
     def setUp(self) -> None:
         self.identity = EndpointIdentity(
