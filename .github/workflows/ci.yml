@@ -71,9 +71,12 @@ jobs:
       - name: Test approved Geosite DNS integration checker
         run: bash scripts/test-check-dns-integration.sh
       - run: go vet ./...
-      - name: Run Smart Hosts Builder tests (focused)
+      - name: Run Smart Hosts Builder and Runtime tests (focused)
         run: |
-          go test -count=1 -run '^(TestNormalizeSmartHostsSourceMode|TestSmartHostsBuilder.*|TestSmartHostsRuntimeProbeChecksOnlyMatchingDoHEndpoint|TestSmartHostsDoHSelectedIPv4RequiresVerifiedSelectedEndpoint)
+          go test -count=1 -run '^TestSmartHosts' -v .
+          go test -count=1 -run '^TestParseSmartHostsImportedDomains' -v .
+          go test -count=1 -run '^TestNormalizeSmartHostsSourceMode$' -v .
+      - name: Run Go tests and collect coverage
         run: |
           go test -coverprofile=coverage.out ./...
           go tool cover -func=coverage.out | tail -n 1
