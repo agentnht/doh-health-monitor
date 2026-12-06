@@ -312,56 +312,56 @@ type resilienceMetrics struct {
 }
 
 type Runtime struct {
-	dnsSem                 chan struct{}
-	dataDir                string
-	configPath             string
-	dohPath                string
-	checksPath             string
-	sourceHashes           ConfigSourceChecksums
-	lastRejectedSourceHash string
-	healthCheckTrigger     chan struct{}
-	activeDoHTrigger       chan struct{}
-	activeDoHSelector      *activedoh.Selector
-	activeDoHForwarder     func(context.Context, activedoh.Candidate, []byte, time.Duration, *activeDoHForwardMetrics) ([]byte, error)
-	smartHostsHTTPSProbe   func(context.Context, string, string) error
-	smartHostsDoHProbeClientFactory func(ip, host string, timeout time.Duration) *http.Client
-	smartDNSActive         smartDNSActiveState
-	smartHosts             *smartHostsManager
-	smartHostsBuilder      *smartHostsBuilder
-	smartDNSCycle          smartDNSCycleMemory
-	activeDoHIPVerifier    func(context.Context, Check, string, string) (time.Duration, error)
-	statusToken            string
-	snapshot               atomic.Pointer[Snapshot]
-	mu                     sync.RWMutex
-	health                 map[string]map[string]HealthEntry
-	active                 map[string]string
-	cacheMu                sync.Mutex
-	staleRecheckMu         sync.Mutex
-	staleRechecks          map[string]time.Time
-	activeDoHTransportMu   sync.Mutex
-	activeDoHTransports    map[string]*pinnedDoHTransportEntry
-	forwardLatencyMu       sync.Mutex
-	forwardLatencyBuckets  [8]uint64
-	forwardLatencySamples  uint64
-	dnsFlights             sync.Map
-	cache                  map[string]cacheItem
-	cacheOrder             []cacheOrderEntry
-	cacheOrderHead         int
-	cacheBytes             int
-	cacheSeq               uint64
-	cacheHits              atomic.Uint64
-	resilience             resilienceMetrics
-	activeUDP              atomic.Int64
-	udpQueueDepth          atomic.Int64
-	udpDropped             atomic.Uint64
-	activeTCP              atomic.Int64
-	tcpRejected            atomic.Uint64
-	queries                atomic.Uint64
-	failures               atomic.Uint64
-	lastGemini             map[string]time.Time
-	statusMu               sync.RWMutex
-	lastError              string
-	lastReload             time.Time
+	dnsSem				chan struct{}
+	dataDir				string
+	configPath			string
+	dohPath				string
+	checksPath			string
+	sourceHashes			ConfigSourceChecksums
+	lastRejectedSourceHash		string
+	healthCheckTrigger		chan struct{}
+	activeDoHTrigger		chan struct{}
+	activeDoHSelector		*activedoh.Selector
+	activeDoHForwarder		func(context.Context, activedoh.Candidate, []byte, time.Duration, *activeDoHForwardMetrics) ([]byte, error)
+	smartHostsHTTPSProbe		func(context.Context, string, string) error
+	smartHostsDoHProbeClientFactory	func(ip, host string, timeout time.Duration) *http.Client
+	smartDNSActive			smartDNSActiveState
+	smartHosts			*smartHostsManager
+	smartHostsBuilder		*smartHostsBuilder
+	smartDNSCycle			smartDNSCycleMemory
+	activeDoHIPVerifier		func(context.Context, Check, string, string) (time.Duration, error)
+	statusToken			string
+	snapshot			atomic.Pointer[Snapshot]
+	mu				sync.RWMutex
+	health				map[string]map[string]HealthEntry
+	active				map[string]string
+	cacheMu				sync.Mutex
+	staleRecheckMu			sync.Mutex
+	staleRechecks			map[string]time.Time
+	activeDoHTransportMu		sync.Mutex
+	activeDoHTransports		map[string]*pinnedDoHTransportEntry
+	forwardLatencyMu		sync.Mutex
+	forwardLatencyBuckets		[8]uint64
+	forwardLatencySamples		uint64
+	dnsFlights			sync.Map
+	cache				map[string]cacheItem
+	cacheOrder			[]cacheOrderEntry
+	cacheOrderHead			int
+	cacheBytes			int
+	cacheSeq			uint64
+	cacheHits			atomic.Uint64
+	resilience			resilienceMetrics
+	activeUDP			atomic.Int64
+	udpQueueDepth			atomic.Int64
+	udpDropped			atomic.Uint64
+	activeTCP			atomic.Int64
+	tcpRejected			atomic.Uint64
+	queries				atomic.Uint64
+	failures			atomic.Uint64
+	lastGemini			map[string]time.Time
+	statusMu			sync.RWMutex
+	lastError			string
+	lastReload			time.Time
 }
 
 func main() {
