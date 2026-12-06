@@ -12,6 +12,10 @@ fi
 report="$(go tool cover -func="$coverage_file")"
 required=(
   "handleDNS"
+  "monitorLoop"
+  "monitorLoopWith"
+  "runChecks"
+  "runChecksWithProbe"
   "serveUDP"
   "serveUDPWithHandler"
   "reloadLoop"

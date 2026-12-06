@@ -88,6 +88,7 @@ func TestMonitorLoopStopsWhenContextIsCancelled(t *testing.T) {
 	cancel()
 	var calls atomic.Int32
 	runtime := &Runtime{}
+	runtime.monitorLoop(ctx)
 	runtime.monitorLoopWith(ctx, func(context.Context) bool {
 		calls.Add(1)
 		return true
