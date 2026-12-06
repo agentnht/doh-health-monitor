@@ -2688,129 +2688,136 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 		case <-ticker.C:
 		}
 
-		// Lock before reading either config.json or its managed source files so
-		// a writer cannot race the read/merge/write transaction.
-		dnsConfigWriteMu.Lock()
-		releaseFileLock, lockErr := acquireDNSConfigFileLock(r.dataDir)
-		if lockErr != nil {
-			dnsConfigWriteMu.Unlock()
-			r.rejectConfigReload("config-lock:"+lockErr.Error(), "CONFIG reload rejected: cannot lock config sources: %v", lockErr)
-			continue
-		}
-		unlockConfigWrite := func() {
-			releaseFileLock()
-			dnsConfigWriteMu.Unlock()
-		}
-
-		old := r.currentSnapshot()
-		cfi, err := os.Stat(r.configPath)
-		if err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload("config-stat:"+err.Error(), "CONFIG reload rejected: cannot stat config.json: %v", err)
-			continue
-		}
-		sources, sourceErr := readConfigSources(r.dohPath, r.checksPath, filepath.Join(r.dataDir, localHostsSourceFile))
-		if sourceErr != nil {
-			rejectedHash := sources.Checksums.Combined
-			if rejectedHash == "" {
-				rejectedHash = "source-read-error:" + sourceErr.Error()
+		func() {
+			// Lock before reading either config.json or its managed source files so
+			// a writer cannot race the read/merge/write transaction.
+			dnsConfigWriteMu.Lock()
+			releaseFileLock, lockErr := acquireDNSConfigFileLock(r.dataDir)
+			if lockErr != nil {
+				dnsConfigWriteMu.Unlock()
+				r.rejectConfigReload("config-lock:"+lockErr.Error(), "CONFIG reload rejected: cannot lock config sources: %v", lockErr)
+				return
 			}
-			unlockConfigWrite()
-			r.rejectConfigReload(rejectedHash, "CONFIG source reload rejected: %v", sourceErr)
-			continue
-		}
-		sourcesChanged := sources.Checksums != r.sourceHashes
-		configBytes, configReadErr := readRegularPluginFileNoFollow(r.configPath, maxHTTPBody)
-		if configReadErr != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload("config-read:"+configReadErr.Error(), "CONFIG reload rejected: cannot read config.json: %v", configReadErr)
-			continue
-		}
-		configHash := sha256.Sum256(configBytes)
-		configChanged := configHash != old.configHash
-		if !sourcesChanged && !configChanged {
-			// A source file may be reverted byte-for-byte after a rejected edit.
-			if r.lastRejectedSourceHash != "" {
-				r.lastRejectedSourceHash = ""
+			var unlockOnce sync.Once
+			unlockConfigWrite := func() {
+				unlockOnce.Do(func() {
+					releaseFileLock()
+					dnsConfigWriteMu.Unlock()
+				})
+			}
+			defer unlockConfigWrite()
+	
+			old := r.currentSnapshot()
+			cfi, err := os.Stat(r.configPath)
+			if err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload("config-stat:"+err.Error(), "CONFIG reload rejected: cannot stat config.json: %v", err)
+				return
+			}
+			sources, sourceErr := readConfigSources(r.dohPath, r.checksPath, filepath.Join(r.dataDir, localHostsSourceFile))
+			if sourceErr != nil {
+				rejectedHash := sources.Checksums.Combined
+				if rejectedHash == "" {
+					rejectedHash = "source-read-error:" + sourceErr.Error()
+				}
+				unlockConfigWrite()
+				r.rejectConfigReload(rejectedHash, "CONFIG source reload rejected: %v", sourceErr)
+				return
+			}
+			sourcesChanged := sources.Checksums != r.sourceHashes
+			configBytes, configReadErr := readRegularPluginFileNoFollow(r.configPath, maxHTTPBody)
+			if configReadErr != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload("config-read:"+configReadErr.Error(), "CONFIG reload rejected: cannot read config.json: %v", configReadErr)
+				return
+			}
+			configHash := sha256.Sum256(configBytes)
+			configChanged := configHash != old.configHash
+			if !sourcesChanged && !configChanged {
+				// A source file may be reverted byte-for-byte after a rejected edit.
+				if r.lastRejectedSourceHash != "" {
+					r.lastRejectedSourceHash = ""
+					r.setError("")
+				}
+				unlockConfigWrite()
+				return
+			}
+	
+			cfg, err := loadConfigNoCreate(r.configPath)
+			if err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload("config-error:"+cfi.ModTime().UTC().Format(time.RFC3339Nano)+":"+err.Error(), "CONFIG reload rejected: %v", err)
+				return
+			}
+			requestedCfg := cfg
+			pendingListenerRestart := listenerSettingsChanged(requestedCfg, old.cfg)
+			if pendingListenerRestart {
+				// Listeners and the UDP admission semaphore are created at process
+				// start. Keep their active values in the runtime snapshot while
+				// retaining the requested values on disk for the next restart.
+				cfg = preserveActiveListenerSettings(cfg, old.cfg)
+			}
+			cfg, err = applyConfigSources(cfg, sources)
+			if err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload(sources.Checksums.Combined+":generated:"+err.Error(), "CONFIG generation rejected: %v", err)
+				return
+			}
+			ns, err := buildSnapshot(cfg, sources.DoHURLs)
+			if err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload(sources.Checksums.Combined+":snapshot:"+err.Error(), "CONFIG snapshot rejected: %v", err)
+				return
+			}
+			persistedConfig := cfg
+			if pendingListenerRestart {
+				persistedConfig = restoreRequestedListenerSettings(persistedConfig, requestedCfg)
+			}
+			if err := writeConfigAtomic(r.configPath, persistedConfig); err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload(sources.Checksums.Combined+":write:"+err.Error(), "CONFIG generated file write failed: %v", err)
+				return
+			}
+			if fi, err := os.Stat(r.configPath); err == nil {
+				ns.configMod = fi.ModTime()
+			}
+			persistedBytes, readErr := readRegularPluginFileNoFollow(r.configPath, maxHTTPBody)
+			if readErr != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload("config-fingerprint:"+readErr.Error(), "CONFIG reload rejected: cannot fingerprint generated config: %v", readErr)
+				return
+			}
+			ns.configHash = sha256.Sum256(persistedBytes)
+			r.snapshot.Store(ns)
+			if !old.cfg.SmartDNSEnabled && ns.cfg.SmartDNSEnabled {
+				go r.primeSmartDNSFromLastCycle(ns)
+			}
+			ticker.Reset(configReloadInterval(ns.cfg))
+			r.initHealth(ns)
+			if old.activeDoHGeneration != ns.activeDoHGeneration {
+				r.clearActiveDoHCache()
+			}
+			r.sourceHashes = sources.Checksums
+			r.lastRejectedSourceHash = ""
+			r.mu.Lock()
+			r.lastReload = time.Now().UTC()
+			r.mu.Unlock()
+			if pendingListenerRestart {
+				r.setError("Listener configuration saved; restart plugin to apply listener addresses or concurrency changes")
+				logLine("WARN", "CONFIG listener addresses or dns_max_concurrent changed; values saved and will apply after plugin restart")
+			} else {
 				r.setError("")
 			}
 			unlockConfigWrite()
-			continue
-		}
-
-		cfg, err := loadConfigNoCreate(r.configPath)
-		if err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload("config-error:"+cfi.ModTime().UTC().Format(time.RFC3339Nano)+":"+err.Error(), "CONFIG reload rejected: %v", err)
-			continue
-		}
-		requestedCfg := cfg
-		pendingListenerRestart := listenerSettingsChanged(requestedCfg, old.cfg)
-		if pendingListenerRestart {
-			// Listeners and the UDP admission semaphore are created at process
-			// start. Keep their active values in the runtime snapshot while
-			// retaining the requested values on disk for the next restart.
-			cfg = preserveActiveListenerSettings(cfg, old.cfg)
-		}
-		cfg, err = applyConfigSources(cfg, sources)
-		if err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload(sources.Checksums.Combined+":generated:"+err.Error(), "CONFIG generation rejected: %v", err)
-			continue
-		}
-		ns, err := buildSnapshot(cfg, sources.DoHURLs)
-		if err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload(sources.Checksums.Combined+":snapshot:"+err.Error(), "CONFIG snapshot rejected: %v", err)
-			continue
-		}
-		persistedConfig := cfg
-		if pendingListenerRestart {
-			persistedConfig = restoreRequestedListenerSettings(persistedConfig, requestedCfg)
-		}
-		if err := writeConfigAtomic(r.configPath, persistedConfig); err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload(sources.Checksums.Combined+":write:"+err.Error(), "CONFIG generated file write failed: %v", err)
-			continue
-		}
-		if fi, err := os.Stat(r.configPath); err == nil {
-			ns.configMod = fi.ModTime()
-		}
-		persistedBytes, readErr := readRegularPluginFileNoFollow(r.configPath, maxHTTPBody)
-		if readErr != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload("config-fingerprint:"+readErr.Error(), "CONFIG reload rejected: cannot fingerprint generated config: %v", readErr)
-			continue
-		}
-		ns.configHash = sha256.Sum256(persistedBytes)
-		r.snapshot.Store(ns)
-		if !old.cfg.SmartDNSEnabled && ns.cfg.SmartDNSEnabled {
-			go r.primeSmartDNSFromLastCycle(ns)
-		}
-		ticker.Reset(configReloadInterval(ns.cfg))
-		r.initHealth(ns)
-		if old.activeDoHGeneration != ns.activeDoHGeneration {
-			r.clearActiveDoHCache()
-		}
-		r.sourceHashes = sources.Checksums
-		r.lastRejectedSourceHash = ""
-		r.mu.Lock()
-		r.lastReload = time.Now().UTC()
-		r.mu.Unlock()
-		if pendingListenerRestart {
-			r.setError("Listener configuration saved; restart plugin to apply listener addresses or concurrency changes")
-			logLine("WARN", "CONFIG listener addresses or dns_max_concurrent changed; values saved and will apply after plugin restart")
-		} else {
-			r.setError("")
-		}
-		unlockConfigWrite()
-		r.syncSmartHostsLifecycle(ns.cfg.SmartHostsEnabled)
-		// Run health checks immediately against the newly applied source files.
-		select {
-		case r.healthCheckTrigger <- struct{}{}:
-		default:
-		}
-		logLine("INFO", "CONFIG reloaded upstreams=%d groups=%d checks=%d local_hosts=%d sources_sha256=%s", len(cfg.Upstreams), len(cfg.Groups), len(sources.Checks), len(sources.LocalHosts), sources.Checksums.Combined)
+			r.syncSmartHostsLifecycle(ns.cfg.SmartHostsEnabled)
+			// Run health checks immediately against the newly applied source files.
+			select {
+			case r.healthCheckTrigger <- struct{}{}:
+			default:
+			}
+			logLine("INFO", "CONFIG reloaded upstreams=%d groups=%d checks=%d local_hosts=%d sources_sha256=%s", len(cfg.Upstreams), len(cfg.Groups), len(sources.Checks), len(sources.LocalHosts), sources.Checksums.Combined)
+	
+		}()
 	}
 }
 
