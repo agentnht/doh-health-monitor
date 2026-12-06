@@ -344,7 +344,7 @@
 
     const cache = $("config-cache");
     addConfigField(cache, "Enabled", "cache.enabled", config.cache.enabled, "checkbox");
-    addConfigField(cache, "Min TTL (сек.)", "cache.min_ttl_seconds", config.cache.min_ttl_seconds, "number");
+    addConfigField(cache, "Не кэшировать при TTL ниже (сек.)", "cache.min_ttl_seconds", config.cache.min_ttl_seconds, "number");
     addConfigField(cache, "Max TTL (сек.)", "cache.max_ttl_seconds", config.cache.max_ttl_seconds, "number");
     addConfigField(cache, "Negative TTL (сек.)", "cache.negative_ttl_seconds", config.cache.negative_ttl_seconds, "number");
     addConfigField(cache, "Stale TTL (сек.)", "cache.stale_ttl_seconds", config.cache.stale_ttl_seconds, "number");

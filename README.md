@@ -537,7 +537,7 @@ Selector учитывает freshness, score, EWMA latency, minimum hold и swit
 ```json
 "cache": {
   "enabled": true,
-  "min_ttl_seconds": 0,
+  "min_ttl_seconds": 5,
   "max_ttl_seconds": 300,
   "negative_ttl_seconds": 15,
   "stale_ttl_seconds": 1800,
@@ -546,6 +546,7 @@ Selector учитывает freshness, score, EWMA latency, minimum hold и swit
 }
 ```
 
+- `min_ttl_seconds` (по умолчанию 5) — порог допуска в кеш: если минимальный TTL ресурсных записей ответа ниже этого значения, ответ не кешируется. Это **не** нижняя граница TTL: плагин не увеличивает TTL и не продлевает срок ответа искусственно.
 - `enabled`, `max_entries` и `max_bytes` управляют общим RAM-кэшем.
 - `stale_ttl_seconds` (0–3600, по умолчанию 1800) задаёт окно использования недавно истёкшего DNS-ответа обычного DoH-forwarding **только при ошибке upstream**. Такой ответ отдаётся с TTL=1; если upstream доступен, истёкшая запись не используется. Это не управляет SmartDNS Last Known Good (отдельный предел — 30 минут).
 - В режиме `endpoint_ip` первый ответ сохраняет upstream TTL; TTL отдельной кэш-копии ограничивается 300 секундами. Кэш привязан к generation выбранного endpoint-а и очищается при переключении.

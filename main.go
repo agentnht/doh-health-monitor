@@ -2109,12 +2109,24 @@ func sharedCheckCycleInterval(health HealthConfig) time.Duration {
 }
 
 func (r *Runtime) monitorLoop(ctx context.Context) {
+	r.monitorLoopWith(ctx, r.runChecks, waitForActiveDoH, r.healthCheckTrigger)
+}
+
+func (r *Runtime) monitorLoopWith(
+	ctx context.Context,
+	runChecks func(context.Context) bool,
+	wait func(context.Context, time.Duration, <-chan struct{}) bool,
+	trigger <-chan struct{},
+) {
+	if ctx == nil || runChecks == nil || wait == nil {
+		return
+	}
 	failures := 0
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		healthy := r.runChecks(ctx)
+		healthy := runChecks(ctx)
 		snapshot := r.currentSnapshot()
 		health := HealthConfig{}
 		if snapshot != nil {
@@ -2134,7 +2146,7 @@ func (r *Runtime) monitorLoop(ctx context.Context) {
 			}
 			logLine("WARN", "CHECK_EXECUTOR no active selection; shared cycle retry scheduled failures=%d delay=%s", failures, delay)
 		}
-		if !waitForActiveDoH(ctx, delay, r.healthCheckTrigger) {
+		if !wait(ctx, delay, trigger) {
 			return
 		}
 	}
@@ -2144,7 +2156,16 @@ func (r *Runtime) monitorLoop(ctx context.Context) {
 // selection health for cadence control; the same ProbeResult values update Health
 // Monitor and ActiveDoHSelector, so a candidate/domain is never probed twice.
 func (r *Runtime) runChecks(ctx context.Context) bool {
-	return r.runActiveDoHSelectionWithProbe(ctx, nil)
+	return r.runChecksWithProbe(ctx, nil)
+}
+
+// runChecksWithProbe preserves the production cycle while exposing a deterministic
+// CheckExecutor seam for tests. Production monitorLoop always passes nil.
+func (r *Runtime) runChecksWithProbe(
+	ctx context.Context,
+	probe func(context.Context, activeDoHProbeJob, time.Time) activedoh.ProbeResult,
+) bool {
+	return r.runActiveDoHSelectionWithProbe(ctx, probe)
 }
 
 // publishHealthFromCheckResults applies the Health Monitor's own thresholds to
