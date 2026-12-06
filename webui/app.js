@@ -693,6 +693,14 @@
     loadStatus();
     loadConfig().catch(error => notice("config-note", error.message, false));
   });
+  $("logout").addEventListener("click", async () => {
+    try {
+      await api("/api/v1/logout", { method: "POST" });
+      window.location.replace("/");
+    } catch (error) {
+      notice("error", error.message, false);
+    }
+  });
   $("save-config").addEventListener("click", saveConfig);
   $("save-gemini-key").addEventListener("click", saveGeminiKey);
   $("doh-add").addEventListener("click", () => addSourceRow("doh"));
