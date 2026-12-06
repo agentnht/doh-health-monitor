@@ -163,7 +163,7 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	}
 	discoveryCalls := 0
 	poolReady := false
-	var discoveryCalls int
+	// discoveryCalls tracks actual ready-pool prewarm attempts.
 	builder := &smartHostsBuilder{
 		dataDir:             dataDir,
 		runtime:             runtime,
