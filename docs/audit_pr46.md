@@ -332,3 +332,18 @@ Workflow [#1930](https://github.com/agentnht/doh-health-monitor/actions/runs/475
 Отдельный локальный запуск Go toolchain в этой среде не выполнялся — проверки выполнены GitHub Actions. Реальный сетевой прогон всех внешних источников и доменов на пользовательском VPS остаётся эксплуатационным тестом вне CI. Успех CI подтверждает тесты и сборку контролируемого окружения, но не заменяет такой эксплуатационный прогон.
 
 **Оценка закрытия:** ранее открытые блоки — общий CheckExecutor, применение Check.QTypes в ActiveDoH и typed per-domain SmartDNS fallback — реализованы в feature-ветке и покрыты acceptance/regression tests из §9.2. PR #46 остаётся открытым; merge не выполнялся.
+
+
+## 10. Security/reliability follow-up — stacked PR #48
+
+The independent runtime/security audit findings L6, L4, L1, L7 and L8 are addressed in stacked PR [#48](https://github.com/agentnht/doh-health-monitor/pull/48), based on the exact head of PR #46. The historical PR #47 is a closed Builder-plan PR and is not reused.
+
+| Finding | Remediation | Regression evidence |
+|---|---|---|
+| L6 — diagnostic shell script trust / TOCTOU | Open the approved script once with `O_NOFOLLOW`; validate the opened descriptor as a regular file owned by root or the plugin user, reject group/world-writable files and enforce a 1 MiB bound; execute the already-open descriptor via `bash /dev/fd/3`. | `webui_admin_security_test.go`: trusted regular file accepted; symlink, non-regular file and group-writable file rejected. |
+| L4 — Unix event socket permission race | Apply restrictive umask before bind during single-threaded startup, so the socket is created private rather than chmodded after it becomes visible. Verify the resulting socket is private. | `event_socket_security_test.go`: socket exists as a Unix socket with mode 0600 and accepts a local connection. |
+| L1 — config reload based only on mtime ordering | Snapshot the config file's SHA-256 and compare content fingerprints; a restored or equal mtime no longer hides a content change. | `config_fingerprint_test.go`: changed config content with the original mtime produces a different fingerprint. |
+| L7 — manual reload lock release paths | Scope each reload transaction in a closure and defer an idempotent release for both the file lock and process mutex; existing early exits remain explicit but cannot leak the lock. | Full reload integration tests and race detector. |
+| L8 — unbounded DNS singleflight follower wait | Bound follower wait by configured DNS query timeout (5 s fallback when unavailable); timeout returns SERVFAIL without running a duplicate upstream operation. | `dns_flight_test.go`: follower timeout, SERVFAIL and leader completion. |
+
+The stacked PR must pass the complete CI workflow on its exact head before being considered ready. Its base is `feature/smart-hosts-builder-v3.2.0-pr46`; neither `main) nor PR #46 is modified by this follow-up. Merge, auto-merge, tag and release remain unauthorized without separate explicit approval.
