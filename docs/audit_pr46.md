@@ -297,7 +297,6 @@ Health Monitor выполняет Checks с интервалом по умолч
 
 ### 9.2. Добавленные регрессионные проверки
 
-Для воспроизводимости CI отдельно запускает Smart Hosts Builder/Runtime-focused tests и прикладывает source archive текущего checkout, Go toolchain и загруженный module cache. Это позволяет повторить Go tests локально на той же ревизии без сетевого доступа к GitHub.
 
 - `smartdns_endpoint_test.go`: SelectedIP + пустой LastProbe → no address; пустой SelectedIP + пустой LastProbe → no address; candidate IPv4 не публикуется без endpoint probe.
 - `smart_hosts_builder_test.go`: Builder rejects selected endpoint при пустом LastProbe; синтаксически корректное изменение локального snapshot при неизменном remote commit приводит к повторной загрузке оригинального содержимого.
