@@ -2560,7 +2560,7 @@ func (r *Runtime) geminiProbe(ctx context.Context, u *UpstreamRuntime, c GeminiA
 	}
 	client := r.geminiHTTPClient(ips[0], host, time.Duration(snapshot.cfg.DoHTimeoutSeconds)*time.Second)
 	if client == nil {
-		return "", errors.New("Gemini API HTTP client is unavailable")
+		return "", errors.New("gemini API HTTP client is unavailable")
 	}
 	defer client.CloseIdleConnections()
 	resp, e := client.Do(req)

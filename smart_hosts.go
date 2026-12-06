@@ -1611,7 +1611,7 @@ func probeSmartHostsHTTPSWithClientFactory(
 	}
 	client := factory(ip, domain, smartHostsProbeTimeout)
 	if client == nil {
-		return errors.New("Smart Hosts HTTPS probe client is unavailable")
+		return errors.New("smart hosts HTTPS probe client is unavailable")
 	}
 	defer client.CloseIdleConnections()
 
