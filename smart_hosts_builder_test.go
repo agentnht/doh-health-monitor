@@ -755,7 +755,7 @@ func TestSmartHostsBuilderDiscardsPrewarmIfDoHPoolBecomesUnreadyBeforePublicatio
 		case "api.github.com":
 			body = "[{\"sha\":\"catalog-commit\"}]"
 		case "raw.githubusercontent.com":
-			body = "8.8.8.8 replacement.example\\n"
+			body = "8.8.8.8 replacement.example\n"
 		default:
 			return nil, errors.New("unexpected source request host " + request.URL.Host)
 		}
@@ -766,7 +766,7 @@ func TestSmartHostsBuilderDiscardsPrewarmIfDoHPoolBecomesUnreadyBeforePublicatio
 			Request:    request,
 		}, nil
 	})}
-	initialSource, err := parseSmartHostsSource([]byte("8.8.8.8 previous.example\\n"))
+	initialSource, err := parseSmartHostsSource([]byte("8.8.8.8 previous.example\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
