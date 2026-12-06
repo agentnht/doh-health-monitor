@@ -245,11 +245,6 @@ func newWebUIHandlerWithBootstrap(statusURL, sessionToken, bootstrapToken, dataD
 	})
 }
 
-func webUIRequestAuthorized(r *http.Request, sessionToken string) bool {
-	cookie, err := r.Cookie(webUISessionCookie)
-	return err == nil && subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(sessionToken)) == 1
-}
-
 func setWebUISecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

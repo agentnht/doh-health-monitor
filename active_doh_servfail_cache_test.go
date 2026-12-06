@@ -42,16 +42,6 @@ func TestActiveDoHProviderSERVFAILCacheIsShortAndSelectionScoped(t *testing.T) {
 	}
 }
 
-package main
-
-import (
-	"context"
-	"testing"
-	"time"
-
-	"lucx-doh-health-monitor/internal/activedoh"
-)
-
 func TestActiveDoHCacheHonorsMinTTLAdmissionThreshold(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
