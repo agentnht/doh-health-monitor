@@ -1013,32 +1013,23 @@ func (r *Runtime) smartHostsWarmedDoHResolvers(snapshot *Snapshot) ([]*UpstreamR
 		return nil, errors.New("no matching completed ActiveDoH probe cycle")
 	}
 
-	type resolverHealth struct {
+	type smartHostsBuilderResolverHealth struct {
 		required       int
 		requiredPassed int
 	}
-	health := make(map[string]*resolverHealth)
+
+	health := make(map[string]smartHostsBuilderResolverHealth)
 	for _, result := range results {
 		entry := health[result.ServerID]
-		if entry == nil {
-			entry = &resolverHealth{}
-			health[result.ServerID] = entry
-		}
 		if result.Required {
 			entry.required++
 			if result.Success {
 				entry.requiredPassed++
 			}
 		}
+		health[result.ServerID] = entry
 	}
-	ids := make([]string, 0, len(health))
-	for id, entry := range health {
-		if entry.required > 0 && entry.required == entry.requiredPassed {
-			ids = append(ids, id)
-		} else if entry.required == 0 && id == selectedID {
-			ids = append(ids, id)
-		}
-	}
+	ids := smartHostsBuilderResolverIDs(health, selectedID)
 	sort.Strings(ids)
 	sort.SliceStable(ids, func(i, j int) bool {
 		if ids[i] == selectedID && ids[j] != selectedID {
@@ -1070,6 +1061,34 @@ func (r *Runtime) smartHostsWarmedDoHResolvers(snapshot *Snapshot) ([]*UpstreamR
 		return nil, errors.New("no recently warmed and healthy DoH resolvers")
 	}
 	return resolvers, nil
+}
+
+// smartHostsBuilderResolverIDs keeps the currently selected ActiveDoH endpoint
+// eligible during the selector's intentional transient-failure hold. The
+// Builder still verifies every domain independently through DoH and pinned
+// HTTPS/SNI before publishing an address. Non-selected resolvers must pass all
+// required checks before they can be used for prewarming.
+func smartHostsBuilderResolverIDs(health map[string]smartHostsBuilderResolverHealth, selectedID string) []string {
+	ids := make([]string, 0, len(health))
+	for id, entry := range health {
+		if id == selectedID || (entry.required > 0 && entry.required == entry.requiredPassed) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	sort.SliceStable(ids, func(i, j int) bool {
+		if ids[i] == selectedID && ids[j] != selectedID {
+			return true
+		}
+		if ids[j] == selectedID && ids[i] != selectedID {
+			return false
+		}
+		return ids[i] < ids[j]
+	})
+	if len(ids) > smartHostsBuilderMaxResolvers {
+		ids = ids[:smartHostsBuilderMaxResolvers]
+	}
+	return ids
 }
 
 type smartHostsBuilderLookupJob struct {
