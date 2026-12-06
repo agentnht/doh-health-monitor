@@ -1013,11 +1013,6 @@ func (r *Runtime) smartHostsWarmedDoHResolvers(snapshot *Snapshot) ([]*UpstreamR
 		return nil, errors.New("no matching completed ActiveDoH probe cycle")
 	}
 
-	type smartHostsBuilderResolverHealth struct {
-		required       int
-		requiredPassed int
-	}
-
 	health := make(map[string]smartHostsBuilderResolverHealth)
 	for _, result := range results {
 		entry := health[result.ServerID]
@@ -1061,6 +1056,11 @@ func (r *Runtime) smartHostsWarmedDoHResolvers(snapshot *Snapshot) ([]*UpstreamR
 		return nil, errors.New("no recently warmed and healthy DoH resolvers")
 	}
 	return resolvers, nil
+}
+
+type smartHostsBuilderResolverHealth struct {
+	required       int
+	requiredPassed int
 }
 
 // smartHostsBuilderResolverIDs keeps the currently selected ActiveDoH endpoint
