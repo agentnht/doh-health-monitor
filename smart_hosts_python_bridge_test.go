@@ -183,7 +183,9 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	// the production VPS snapshot.
 	var probeMu sync.Mutex
 	if !runtime.runActiveDoHSelectionWithProbe(context.Background(), sdProbe(
-		map[string]sdPlan{activeServerID: sdGreen(activeIPv4)}, &probeMu,
+		// The health-check website A address is deliberately different from the
+		// selected DoH endpoint; DNS fallback must return the endpoint address.
+		map[string]sdPlan{activeServerID: sdGreen("93.184.216.34")}, &probeMu,
 	)) {
 		t.Fatal("test fixture did not establish the ActiveDoH/SmartDNS selection")
 	}
@@ -192,6 +194,7 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 		t.Fatal("test fixture did not publish a current IPv4 SmartDNS identity")
 	}
 	if identity.ServerID != activeServerID || identity.IPv4 != activeIPv4 ||
+		identity.IPv4 == "93.184.216.34" ||
 		identity.ActiveDoHGeneration != activeGeneration || identity.SelectionGeneration != 1 {
 		t.Fatalf("fixture identity does not match observed VPS identity: %+v", identity)
 	}
