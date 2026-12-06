@@ -1039,7 +1039,6 @@ func (r *Runtime) smartHostsWarmedDoHResolvers(snapshot *Snapshot) ([]*UpstreamR
 		ids = ids[:smartHostsBuilderMaxResolvers]
 	}
 	resolvers := make([]*UpstreamRuntime, 0, len(ids))
-	now := time.Now()
 	for _, id := range ids {
 		upstream := snapshot.upstreams[id]
 		if upstream == nil || upstream.bootstrap == nil || upstream.client == nil {
@@ -1059,7 +1058,7 @@ func (r *Runtime) smartHostsWarmedDoHResolvers(snapshot *Snapshot) ([]*UpstreamR
 		resolvers = append(resolvers, upstream)
 	}
 	if len(resolvers) == 0 {
-		return nil, errors.New("no recently warmed and healthy DoH resolvers")
+		return nil, errors.New("no healthy DoH resolvers available")
 	}
 	return resolvers, nil
 }
