@@ -10,7 +10,7 @@ import (
 func TestCoalesceDNSResponseSharesWorkAndRestoresIDs(t *testing.T) {
 	runtime := &Runtime{}
 	query1 := makeDNSQuery("coalesce.example", 1)
-	query2 := append([]byte(nil), query1...)
+	query2 := upperDNSQuestionName(query1)
 	binary.BigEndian.PutUint16(query1[:2], 0x1111)
 	binary.BigEndian.PutUint16(query2[:2], 0x2222)
 
@@ -66,6 +66,11 @@ func TestCoalesceDNSResponseSharesWorkAndRestoresIDs(t *testing.T) {
 	}
 	if got := binary.BigEndian.Uint16(got2[:2]); got != 0x2222 {
 		t.Fatalf("follower response ID = %#x, want %#x", got, 0x2222)
+	}
+	name, _, _, err := parseQuestion(got2)
+	wantName, _, _, _ := parseQuestion(query2)
+	if err != nil || name != wantName {
+		t.Fatalf("follower question name=%q err=%v, want caller's original case %q", name, err, wantName)
 	}
 }
 
