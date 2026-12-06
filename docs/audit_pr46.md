@@ -297,6 +297,8 @@ Health Monitor выполняет Checks с интервалом по умолч
 
 ### 9.2. Добавленные регрессионные проверки
 
+CI повторяет Builder/Runtime-focused Go tests и упаковывает точный source snapshot текущего checkout, Go toolchain и загруженный module cache для локального воспроизведения.
+
 
 - `smartdns_endpoint_test.go`: SelectedIP + пустой LastProbe → no address; пустой SelectedIP + пустой LastProbe → no address; candidate IPv4 не публикуется без endpoint probe.
 - `smart_hosts_builder_test.go`: Builder rejects selected endpoint при пустом LastProbe; синтаксически корректное изменение локального snapshot при неизменном remote commit приводит к повторной загрузке оригинального содержимого.
