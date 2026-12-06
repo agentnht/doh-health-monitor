@@ -1046,8 +1046,14 @@ func (r *Runtime) smartHostsWarmedDoHResolvers(snapshot *Snapshot) ([]*UpstreamR
 			continue
 		}
 		status := upstream.bootstrap.status()
-		if status.ResolvedAt.IsZero() || now.Sub(status.ResolvedAt) > 2*activeDoHProbeInterval ||
-			smartHostsDoHSelectedIPv4(upstream) == "" {
+		// ResolvedAt describes when bootstrap DNS last refreshed the endpoint
+		// address list; it is not the freshness of the DoH health proof. The
+		// matching ActiveDoH selection + completed SmartDNS probe cycle above
+		// is the current health proof. Requiring a recent DNS refresh here
+		// incorrectly drops a still-healthy selected endpoint after the
+		// bootstrap cache's normal refresh interval, leaving Builder with
+		// zero resolvers indefinitely.
+		if status.ResolvedAt.IsZero() || smartHostsDoHSelectedIPv4(upstream) == "" {
 			continue
 		}
 		resolvers = append(resolvers, upstream)
