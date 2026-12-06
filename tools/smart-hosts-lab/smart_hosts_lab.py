@@ -89,6 +89,7 @@ GO_TESTS = (
     "TestSmartHostsFallbackSurvivesRestartButMustMatchTheNewRuntimeIdentity",
     "TestSmartHostsFallbackCacheWriteFailureAllowsOnlyCurrentMemoryFallback",
     "TestSmartHostsValidFallbackHitDoesNotWaitForDueBaseProbe",
+    "TestSmartHostsSentinelCatalogDomainUsesActiveSmartDNSFallback",
     "TestSmartHostsPythonBridgeObservedVPSPath",
 )
 
@@ -173,6 +174,15 @@ class SmartHostsVirtualContractTests(unittest.TestCase):
         self.assertEqual(set(self.catalog), set(OBSERVED_SOURCE_DOMAINS))
         self.assertEqual(len(self.catalog), 10)
         self.assertTrue(all(not candidates for candidates in self.catalog.values()))
+
+    def test_sentinel_listed_qname_uses_fallback_without_base_cache(self) -> None:
+        domain = OBSERVED_SOURCE_DOMAINS[0]
+        self.assertEqual(self.runtime.source_candidates[domain], ())
+        address, source = self.runtime.query_a(domain)
+        self.assertEqual(address, self.identity.ipv4)
+        self.assertEqual(source, "smartdns_fallback")
+        self.assertEqual(self.runtime.base_verified, {})
+        self.assertIn(domain, self.runtime.smartdns_fallback)
 
     def test_client_gets_active_endpoint_ip_with_empty_base_cache(self) -> None:
         domain = OBSERVED_DOMAINS[0]
