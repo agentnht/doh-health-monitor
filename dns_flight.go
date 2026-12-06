@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"time"
 )
 
 // dnsFlight represents one in-progress upstream lookup. The response is
@@ -38,7 +39,17 @@ func (r *Runtime) coalesceDNSResponse(key string, query []byte, run func() []byt
 	if loaded {
 		r.resilience.dnsCoalesced.Add(1)
 		flight := actual.(*dnsFlight)
-		<-flight.done
+		waitTimeout := 5 * time.Second
+		if snapshot := r.currentSnapshot(); snapshot != nil && snapshot.cfg.DNSQueryTimeoutSeconds > 0 {
+			waitTimeout = time.Duration(snapshot.cfg.DNSQueryTimeoutSeconds) * time.Second
+		}
+		timer := time.NewTimer(waitTimeout)
+		defer timer.Stop()
+		select {
+		case <-flight.done:
+		case <-timer.C:
+			return servfailResponse(query)
+		}
 		response := append([]byte(nil), flight.response...)
 		if len(response) >= 2 {
 			binary.BigEndian.PutUint16(response[:2], binary.BigEndian.Uint16(query[:2]))
