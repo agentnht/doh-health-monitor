@@ -56,7 +56,7 @@ func TestProbeDoHIPPinnedClientSuccessAndErrors(t *testing.T) {
 		}
 		return client, func() { cleanupCalls.Add(1) }
 	})
-	latency, err := probeDoHIP(context.Background(), "https://doh.example:8443/dns-query", "1.1.1.1", timeout, factory)
+	latency, err := probeDoHIPWithClientFactory(context.Background(), "https://doh.example:8443/dns-query", "1.1.1.1", timeout, factory)
 	if err != nil {
 		t.Fatalf("valid pinned DoH probe failed: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestProbeDoHIPPinnedClientSuccessAndErrors(t *testing.T) {
 			return auditTestHTTPResponse(request, http.StatusBadGateway, "upstream unavailable"), nil
 		})}, nil
 	})
-	if _, err := probeDoHIP(context.Background(), "https://doh.example/dns-query", "8.8.8.8", time.Second, failureFactory); err == nil {
+	if _, err := probeDoHIPWithClientFactory(context.Background(), "https://doh.example/dns-query", "8.8.8.8", time.Second, failureFactory); err == nil {
 		t.Fatal("HTTP 502 from the DoH endpoint must fail the probe")
 	}
 }

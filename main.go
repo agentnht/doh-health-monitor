@@ -1351,7 +1351,16 @@ func newDoHIPProbeHTTPClient(host, ip, port string, timeout time.Duration) (*htt
 	return client, transport.CloseIdleConnections
 }
 
-func probeDoHIP(ctx context.Context, endpoint, ip string, timeout time.Duration, factories ...doHIPProbeClientFactory) (time.Duration, error) {
+func probeDoHIP(ctx context.Context, endpoint, ip string, timeout time.Duration) (time.Duration, error) {
+	return probeDoHIPWithClientFactory(ctx, endpoint, ip, timeout, nil)
+}
+
+func probeDoHIPWithClientFactory(
+	ctx context.Context,
+	endpoint, ip string,
+	timeout time.Duration,
+	factory doHIPProbeClientFactory,
+) (time.Duration, error) {
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
 		return 0, errors.New("invalid DoH endpoint URL")
@@ -1360,9 +1369,8 @@ func probeDoHIP(ctx context.Context, endpoint, ip string, timeout time.Duration,
 	if port == "" {
 		port = "443"
 	}
-	factory := doHIPProbeClientFactory(newDoHIPProbeHTTPClient)
-	if len(factories) > 0 && factories[0] != nil {
-		factory = factories[0]
+	if factory == nil {
+		factory = newDoHIPProbeHTTPClient
 	}
 	client, cleanup := factory(parsed.Hostname(), ip, port, timeout)
 	if client == nil {
