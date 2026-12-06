@@ -18,12 +18,12 @@ import (
 // TestSmartHostsPythonBridgeObservedVPSPath is the cross-language contract
 // bridge consumed by tools/smart-hosts-lab/smart_hosts_lab.py --go.
 //
-// Its fixture mirrors the 2026-12-06 VPS observation: a sentinel-only Builder
-// catalog, an empty panel/base cache, and 34 per-host SmartDNS fallback identity
-// records all tied to the same active server, ActiveDoH generation, selection
-// generation, and IPv4. Network inputs and health selection are deterministic
-// test doubles; Builder, Runtime, fallback persistence, and DNS handling are
-// the real production Go implementations.
+// Its fixture mirrors a cold start before DoH readiness, followed by the
+// automatic Builder trigger emitted by a successful ActiveDoH selection
+// cycle. It then verifies the observed VPS fallback behavior: an empty base
+// cache and 34 per-host SmartDNS fallback identities tied to the same active
+// server, generations, and IPv4. Network inputs are deterministic test doubles;
+// Builder, Runtime, fallback persistence, and DNS handling are real.
 func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	const (
 		activeServerID          = "lunemi"
@@ -96,7 +96,9 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	specs := []smartHostsSourceSpec{{
 		ID: "bridge-source", Repository: "example/catalog", Path: "hosts.txt", Format: "hosts",
 	}}
+	var sourceRequests int
 	client := &http.Client{Transport: smartHostsBuilderRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		sourceRequests++
 		body := ""
 		switch request.URL.Host {
 		case "api.github.com":
@@ -160,13 +162,20 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 		},
 	}
 	discoveryCalls := 0
+	poolReady := false
+	var discoveryCalls int
 	builder := &smartHostsBuilder{
 		dataDir:             dataDir,
 		runtime:             runtime,
 		manager:             manager,
 		client:              client,
 		sourceSpecsOverride: specs,
+		trigger:             make(chan struct{}, 1),
+		mode:                smartHostsSourceModeMultiSource,
 		warmedResolversFunc: func(*Snapshot) ([]*UpstreamRuntime, error) {
+			if !poolReady {
+				return nil, errors.New("observed cold start: DoH pool is not ready")
+			}
 			return []*UpstreamRuntime{warmedResolver}, nil
 		},
 		discoverCandidatesFunc: func(_ context.Context, domains []string, resolvers []*UpstreamRuntime) (map[string][]string, int, error) {
@@ -181,13 +190,51 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 			return map[string][]string{}, len(domains), nil
 		},
 	}
+	builder.mu.Lock()
+	builder.enabled = true
+	builder.mu.Unlock()
+	runtime.smartHostsBuilder = builder
+
+	// The initial Builder cycle must wait without fetching source files,
+	// changing source checkpoints or publishing an all-sentinel catalog.
+	builder.runCycle(context.Background(), smartHostsSourceModeMultiSource)
+	waitedForReadiness := sourceRequests == 0 && builder.loadState().LastBuildAt.IsZero() &&
+		manager.status().SourceDomains == 1 && manager.status().SourceIPv4Candidates == 1
+	if !waitedForReadiness {
+		t.Fatalf("Builder did not defer the cold start: requests=%d state=%+v status=%+v",
+			sourceRequests, builder.loadState(), manager.status())
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, smartHostsSourceFile)); !os.IsNotExist(err) {
+		t.Fatalf("Builder published a Source before DoH readiness: err=%v", err)
+	}
+
+	// The completed ActiveDoH selection cycle is the readiness event. It must
+	// automatically queue the first Builder cycle even though source/endpoint
+	// fingerprints have not changed since the cold-start deferral.
+	poolReady = true
+	var probeMu sync.Mutex
+	if !runtime.runActiveDoHSelectionWithProbe(context.Background(), sdProbe(
+		// The health-check website A address is deliberately different from the
+		// selected DoH endpoint; DNS fallback must return the endpoint address.
+		map[string]sdPlan{activeServerID: sdGreen("93.184.216.34")}, &probeMu,
+	)) {
+		t.Fatal("test fixture did not establish the ActiveDoH/SmartDNS selection")
+	}
+	if got := len(builder.trigger); got != 1 {
+		t.Fatalf("ActiveDoH readiness event did not queue Builder: queued=%d", got)
+	}
+	<-builder.trigger
 	builder.runCycle(context.Background(), smartHostsSourceModeMultiSource)
 
+	if sourceRequests != 2 || discoveryCalls != 1 || builder.loadState().LastBuildAt.IsZero() {
+		t.Fatalf("Builder did not import and prewarm after readiness: requests=%d discovery=%d state=%+v",
+			sourceRequests, discoveryCalls, builder.loadState())
+	}
 	statusAfterBuild := manager.status()
-	if discoveryCalls != 1 || statusAfterBuild.SourceDomains != len(sourceCatalogDomains) ||
+	if statusAfterBuild.SourceDomains != len(sourceCatalogDomains) ||
 		statusAfterBuild.SourceIPv4Candidates != 0 ||
 		statusAfterBuild.CacheDomains != 0 || statusAfterBuild.CacheIPv4 != 0 {
-		t.Fatalf("Builder did not publish the 10-row sentinel-only Source after an actual ready-pool prewarm: calls=%d status=%+v", discoveryCalls, statusAfterBuild)
+		t.Fatalf("Builder did not publish the completed 10-row sentinel-only prewarm result: calls=%d status=%+v", discoveryCalls, statusAfterBuild)
 	}
 
 	sourceBytes, err := os.ReadFile(filepath.Join(dataDir, smartHostsSourceFile))
@@ -197,25 +244,14 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	sourceText := string(sourceBytes)
 	for _, domain := range sourceCatalogDomains {
 		if !strings.Contains(sourceText, "0.0.0.0 "+domain+"\n") {
-			t.Fatalf("Builder Source is missing sentinel row for %s", domain)
+			t.Fatalf("Builder Source is missing sentinel row for %s after completed prewarm", domain)
 		}
 	}
 	if got := strings.Count(sourceText, "0.0.0.0 "); got != len(sourceCatalogDomains) {
-		t.Fatalf("Builder Source has %d sentinel rows, want %d", got, len(sourceCatalogDomains))
+		t.Fatalf("Builder Source has %d sentinel rows after completed prewarm, want %d", got, len(sourceCatalogDomains))
 	}
 	if strings.Contains(sourceText, "previous.example") {
 		t.Fatalf("superseded domain leaked into Builder Source: %s", sourceText)
-	}
-
-	// Establish the same current global ActiveDoH/SmartDNS identity reported by
-	// the production VPS snapshot.
-	var probeMu sync.Mutex
-	if !runtime.runActiveDoHSelectionWithProbe(context.Background(), sdProbe(
-		// The health-check website A address is deliberately different from the
-		// selected DoH endpoint; DNS fallback must return the endpoint address.
-		map[string]sdPlan{activeServerID: sdGreen("93.184.216.34")}, &probeMu,
-	)) {
-		t.Fatal("test fixture did not establish the ActiveDoH/SmartDNS selection")
 	}
 	identity, ok := runtime.smartDNSFallbackIdentity(snapshot)
 	if !ok {
@@ -294,6 +330,9 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	sort.Strings(publishedSourceDomains)
 
 	report := map[string]any{
+		"builder_waited_for_doh_readiness":    waitedForReadiness,
+		"source_fetches_before_readiness":     0,
+		"builder_prewarms_after_readiness":    discoveryCalls == 1,
 		"requested_domains":                   observedDomains,
 		"requested_dns_queries":               len(observedDomains),
 		"client_queries_not_in_source":        unlistedQueryCount,
