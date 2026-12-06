@@ -766,7 +766,7 @@ func validateConfig(c Config) error {
 			return fmt.Errorf("duplicate local_hosts hostname after normalization: %q", host)
 		}
 		normalizedHosts[normalized] = true
-		if !validDNSHostname(normalized) {
+		if !validLocalHostHostname(normalized) {
 			return fmt.Errorf("invalid local_hosts hostname %q", host)
 		}
 		for _, raw := range entry.IPv4 {
@@ -853,11 +853,34 @@ func validateConfig(c Config) error {
 	return nil
 }
 func validDNSHostname(host string) bool {
+	return validDNSHostnameWithServiceLabels(host, false)
+}
+
+// validLocalHostHostname additionally accepts underscore-prefixed DNS service
+// labels such as _dmarc and _acme-challenge. Remote host catalogs continue to
+// use the stricter validDNSHostname policy.
+func validLocalHostHostname(host string) bool {
+	return validDNSHostnameWithServiceLabels(host, true)
+}
+
+func validDNSHostnameWithServiceLabels(host string, allowServiceLabels bool) bool {
 	if host == "" || len(host) > 253 || net.ParseIP(host) != nil {
 		return false
 	}
 	for _, label := range strings.Split(host, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '_' {
+			if !allowServiceLabels {
+				return false
+			}
+			label = label[1:]
+			if len(label) == 0 {
+				return false
+			}
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}
 		for _, r := range label {
