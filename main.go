@@ -2052,6 +2052,8 @@ func (r *Runtime) cachePut(key string, packet []byte, c CacheConfig) {
 			return
 		}
 	}
+	// MinTTL is an admission threshold, not a TTL floor: a response below it
+	// is deliberately not cached and its upstream TTL is never increased.
 	if ttl == 0 || (c.MinTTL > 0 && ttl < uint32(c.MinTTL)) {
 		return
 	}
@@ -2061,35 +2063,7 @@ func (r *Runtime) cachePut(key string, packet []byte, c CacheConfig) {
 	if ttl == 0 {
 		return
 	}
-	const cacheItemOverheadEstimate = 128
-	cost := len(key) + len(packet) + cacheItemOverheadEstimate
-	if cost > c.MaxBytes {
-		return
-	}
-
-	now := time.Now()
-	r.cacheMu.Lock()
-	defer r.cacheMu.Unlock()
-	if previous, exists := r.cache[key]; exists {
-		delete(r.cache, key)
-		r.cacheBytes -= previous.size
-	}
-	r.cacheSeq++
-	item := cacheItem{
-		packet:   append([]byte(nil), packet...),
-		expires:  now.Add(time.Duration(ttl) * time.Second),
-		inserted: now, size: cost, generation: r.cacheSeq,
-	}
-	r.cache[key] = item
-	r.cacheBytes += cost
-	r.cacheOrder = append(r.cacheOrder, cacheOrderEntry{key: key, generation: item.generation})
-
-	for len(r.cache) > c.MaxEntries || r.cacheBytes > c.MaxBytes {
-		if !r.evictOldestCacheLocked() {
-			break
-		}
-	}
-	r.compactCacheOrderLocked(c.MaxEntries)
+	r.cacheStoreWithTTL(key, packet, time.Duration(ttl)*time.Second, c)
 }
 
 func packetID(p []byte) uint16 {
