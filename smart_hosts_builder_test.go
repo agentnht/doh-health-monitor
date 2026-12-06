@@ -1136,5 +1136,3 @@ func TestSmartHostsBuilderKeepsSelectedResolverDuringTransientRequiredFailure(t 
 		t.Fatalf("eligible resolvers=%v want %v", got, want)
 	}
 }
-
-
