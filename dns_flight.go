@@ -54,6 +54,7 @@ func (r *Runtime) coalesceDNSResponse(key string, query []byte, run func() []byt
 		if len(response) >= 2 {
 			binary.BigEndian.PutUint16(response[:2], binary.BigEndian.Uint16(query[:2]))
 		}
+		rewriteDNSQuestionCase(response, query)
 		return response
 	}
 

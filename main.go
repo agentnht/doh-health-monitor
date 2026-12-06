@@ -2092,15 +2092,6 @@ func (r *Runtime) cachePut(key string, packet []byte, c CacheConfig) {
 	r.compactCacheOrderLocked(c.MaxEntries)
 }
 
-func cacheKey(p []byte) string {
-	b := append([]byte(nil), p...)
-	if len(b) >= 2 {
-		b[0] = 0
-		b[1] = 0
-	}
-	sum := sha256.Sum256(b)
-	return string(sum[:])
-}
 func packetID(p []byte) uint16 {
 	if len(p) < 2 {
 		return 0
