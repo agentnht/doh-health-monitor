@@ -45,10 +45,11 @@ type webUIEditableConfig struct {
 	BootstrapResolvers     []string        `json:"bootstrap_resolvers"`
 	GeminiAPI              GeminiAPIConfig `json:"gemini_api"`
 	// Pointers: a client that omits these fields must not switch SmartDNS off.
-	SmartDNSEnabled     *bool  `json:"smartdns_enabled,omitempty"`
-	SmartHostsEnabled   *bool  `json:"smart_hosts_enabled,omitempty"`
-	SmartHostsSourceURL string `json:"smart_hosts_source_url"`
-	IPv6Enabled         *bool  `json:"ipv6_enabled,omitempty"`
+	SmartDNSEnabled                     *bool  `json:"smartdns_enabled,omitempty"`
+	SmartHostsEnabled                   *bool  `json:"smart_hosts_enabled,omitempty"`
+	SmartHostsSourceMode                string `json:"smart_hosts_source_mode"`
+	SmartHostsSourcePollIntervalMinutes int    `json:"smart_hosts_source_poll_interval_minutes"`
+	IPv6Enabled                         *bool  `json:"ipv6_enabled,omitempty"`
 }
 
 type webUISourceRow struct {
@@ -418,9 +419,10 @@ func editableWebUIConfig(config Config) webUIEditableConfig {
 		ReloadSecs: config.ReloadSecs, DNSQueryTimeoutSeconds: config.DNSQueryTimeoutSeconds,
 		DoHTimeoutSeconds: config.DoHTimeoutSeconds, DNSMaxConcurrent: config.DNSMaxConcurrent,
 		Health: config.Health, Cache: config.Cache,
-		BootstrapResolvers:  append([]string(nil), config.BootstrapResolvers...),
-		GeminiAPI:           config.GeminiAPI,
-		SmartHostsSourceURL: config.SmartHostsSourceURL,
+		BootstrapResolvers:                  append([]string(nil), config.BootstrapResolvers...),
+		GeminiAPI:                           config.GeminiAPI,
+		SmartHostsSourceMode:                config.SmartHostsSourceMode,
+		SmartHostsSourcePollIntervalMinutes: config.SmartHostsSourcePollIntervalMinutes,
 	}
 }
 
@@ -463,10 +465,8 @@ func saveWebUIConfig(dataDir string, view webUIEditableConfig) (bool, error) {
 	if view.IPv6Enabled != nil {
 		config.IPv6Enabled = *view.IPv6Enabled
 	}
-	config.SmartHostsSourceURL = view.SmartHostsSourceURL
-	if !config.SmartHostsEnabled && config.SmartHostsSourceURL != currentConfig.SmartHostsSourceURL {
-		return false, errors.New("enable Smart Hosts before changing its source URL")
-	}
+	config.SmartHostsSourceMode = normalizeSmartHostsSourceMode(view.SmartHostsSourceMode)
+	config.SmartHostsSourcePollIntervalMinutes = view.SmartHostsSourcePollIntervalMinutes
 	config.ReloadSecs = view.ReloadSecs
 	config.DNSQueryTimeoutSeconds = view.DNSQueryTimeoutSeconds
 	config.DoHTimeoutSeconds = view.DoHTimeoutSeconds
@@ -1093,7 +1093,7 @@ func testWebUIHTTPListener(address string) webUITestResult {
 }
 
 func webUIDigArgs(host, port, domain string, qtype uint16, transport string) []string {
-	args := []string{"+time=2", "+tries=1", "+noall", "+comments", "+answer"}
+	args := []string{"+time=2", "+tries=1", "+noall", "+comments", "+answer", dnsDiagnosticEDNSOptionFlag}
 	if transport == "tcp" {
 		args = append(args, "+tcp")
 	}

@@ -239,11 +239,8 @@
       <p class="muted">Вверху — основные переключатели Smart Hosts и его источник. Изменения проверяются перед сохранением. Параметры listener и dns_max_concurrent требуют перезапуска плагина.</p>
       <div class="config-block smart-hosts-config">
         <h3>Smart Hosts · IPv4-переопределения</h3>
-        <p class="muted">При включении загружается список IPv4-переопределений, а найденные кандидаты проверяются по HTTPS. URL можно редактировать только при включённом Smart Hosts. После смены источника прежние source/cache очищаются, новая база загружается сразу. Разрешены только HTTPS-ссылки.</p>
+        <p class="muted">Builder импортирует домены и проверяет их через прогретые DoH-серверы: успешный A-запрос дополняется HTTPS/TLS-проверкой доступности сайта с исходными Host/SNI и сертификатом (как в PR #44). В source записывается IP ответившего DoH-сервера, а не A-адрес сайта. Cache заполняется отдельно и только после клиентских DNS-запросов.</p>
         <div class="field-grid" id="config-smart-hosts"></div>
-        <label class="field source-url-field" for="smart-hosts-source-url">Источник IPv4-переопределений · HTTPS URL
-          <input id="smart-hosts-source-url" type="url" inputmode="url" data-path="smart_hosts_source_url" spellcheck="false" autocomplete="url" placeholder="https://raw.githubusercontent.com/…">
-        </label>
       </div>
       <div class="config-block">
         <h3>Слушатели и общие параметры</h3>
@@ -285,7 +282,7 @@
       <div class="result-head">
         <div>
           <h2>Smart Hosts · подтверждённый IPv4-кэш</h2>
-          <p class="muted">Содержимое smart-hosts-cache.txt. Здесь отображаются только IPv4-адреса, прошедшие HTTPS-проверку. Файл доступен только для чтения.</p>
+          <p class="muted">Содержимое smart-hosts-cache.txt. Здесь отображаются только IP DoH-серверов для доменов, уже запрошенных клиентами и повторно проверенных через DNS и HTTPS/TLS. Файл доступен только для чтения.</p>
         </div>
         <button id="refresh-smart-hosts-cache" class="secondary" type="button">Обновить кэш</button>
       </div>

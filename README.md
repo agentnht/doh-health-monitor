@@ -1,10 +1,12 @@
 # DoH DNS Proxy & Health Monitor для LucX-UI
 
-**Версия:** 3.1.2  
+**Версия:** 3.2.0  
 **Платформа:** Linux x86-64 (`amd64`), статический Go-бинарник  
 **Тип:** LucX-UI sidecar, `apiVersion: 1`  
 **Режим Gemini API:** необязательный, управляется параметром `gemini_api.enabled`
-**Smart Hosts:** необязательный динамический источник проверенных IPv4; по умолчанию выключен
+**Smart Hosts:** необязательные динамические привязки доменов к IPv4 ответивших DoH endpoint-ов; по умолчанию выключен
+
+**Архитектурная документация и правила соответствия кода:** [главный индекс спецификаций](docs/PLUGIN-ARCHITECTURE-AND-CODE-CONFORMANCE.md).
 
 ## Навигация по README
 
@@ -97,7 +99,7 @@ DoH Health Monitor — локальный DNS sidecar для LucX-UI/Xray. В а
 - `/healthz` — минимальный неаутентифицированный health probe; подробный `/status` требует bearer-токен из приватного файла `status-api.token`.
 - Приём и журналирование событий LucX-UI через Unix socket.
 - Интерактивный Web UI для поддерживаемых настроек и диагностики; доступ через SSH-туннель.
-- Опциональный Smart Hosts: автоматически загружает список доменов, проверяет IPv4 по HTTPS при первом обращении, кэширует только подтверждённые адреса, перепроверяет их по запросу через 10 минут и ведёт независимый backoff для каждого IP; ручной `local-hosts.txt` не меняется.
+- Опциональный Smart Hosts: автоматически загружает список доменов, проверяет успешность A-запроса через прогретый DoH и привязывает домен к IPv4 ответившего DoH endpoint-а и не меняет ручной `local-hosts.txt`.
 
 [↑ К меню](#навигация-по-readme)
 
@@ -157,8 +159,10 @@ $LUCX_PLUGIN_DATA/
 ├── doh-servers.txt   # ID провайдера и URL DoH, одна запись на строку
 ├── tst-domen.txt     # DNS/HTTP health-check настройки, одна проверка на строку
 ├── local-hosts.txt         # точные ручные DNS-переопределения
-├── smart-hosts-source.txt  # сохранённый источник Smart Hosts (при включённой функции)
-└── smart-hosts-cache.txt   # только проверенные IPv4 (создаётся по мере работы)
+├── smart-hosts-source.txt  # полный каталог доменов + проверенные DoH IPv4 или 0.0.0.0
+├── smart-hosts-cache.txt   # только подтверждённые IPv4, используемые Runtime
+├── smart-hosts-builder-state.json  # commit SHA источников и метаданные сборки
+└── smart-hosts-builder-sources/    # последняя успешно полученная копия каждого файла
 ```
 
 При настройке `webDomain` для доступа к panel API SSH-меню дополнительно создаёт необязательный файл `panel-api-host` с правами `0600`.
@@ -176,13 +180,13 @@ $LUCX_PLUGIN_DATA/gemini_api_key
 
 Для официального релиза публикуются ZIP, файл SHA-256 и GitHub artifact attestation (Sigstore). Проверяйте **оба** свойства: checksum подтверждает целостность скачанного файла, attestation — репозиторий и workflow, которые его собрали.
 
-Официальный релиз `v3.1.2` публикуется в [GitHub Releases](https://github.com/agentnht/doh-health-monitor/releases/tag/v3.1.2): скачайте `doh-health-monitor-v3.1.2.zip` и соответствующий `.sha256`. Для установки используйте именно вложенный ZIP плагина из релиза, а не внешний ZIP-архив Actions.
+Официальный релиз `v3.2.0` публикуется в [GitHub Releases](https://github.com/agentnht/doh-health-monitor/releases/tag/v3.2.0): скачайте `doh-health-monitor-v3.2.0.zip` и соответствующий `.sha256`. Для установки используйте именно вложенный ZIP плагина из релиза, а не внешний ZIP-архив Actions.
 
 Проверка контрольной суммы и происхождения пакета:
 
 ```bash
-sha256sum -c doh-health-monitor-v3.1.2.zip.sha256
-gh attestation verify doh-health-monitor-v3.1.2.zip \
+sha256sum -c doh-health-monitor-v3.2.0.zip.sha256
+gh attestation verify doh-health-monitor-v3.2.0.zip \
   --repo agentnht/doh-health-monitor \
   --signer-workflow agentnht/doh-health-monitor/.github/workflows/release.yml
 ```
@@ -193,30 +197,30 @@ gh attestation verify doh-health-monitor-v3.1.2.zip \
 
 ## 4. Установка в LucX-UI
 
-### Обновление с v3.0.0 на v3.1.2
+### Обновление с v3.1.1 на v3.2.0
 
-Обновление с 3.0.0 на 3.1.2 поддерживает **установку поверх существующих данных**. Чистая установка не нужна: поле `smart_hosts_enabled` новое, но необязательное; если его нет в старом `config.json`, оно получает значение `false`. Настройки DNS, DoH-списки и пользовательские hosts-записи сохраняются.
+Обновление с 3.1.1 на 3.2.0 поддерживает **установку поверх существующих данных**. Чистая установка и очистка каталога плагина не нужны. Новое поле `smart_hosts_source_mode` необязательно: если его нет в `config.json`, выбирается `multi-source`. Старое поле `smart_hosts_source_url` сохраняется для совместимости, но Builder больше не использует его для выбора каталога. Настройки DNS, DoH-списки, health-check и пользовательские hosts-записи сохраняются. Предыдущие `smart-hosts-source.txt` и `smart-hosts-cache.txt` остаются рабочими, пока Builder не завершит успешную первую сборку; на чистой установке Builder начинает её только после готовности ActiveDoH/DoH-пула.
 
 1. До обновления сделайте резервную копию каталога данных плагина. Как минимум сохраните `config.json`, `doh-servers.txt`, `tst-domen.txt` и `local-hosts.txt`; отдельно сохраните `gemini_api_key`, если он используется.
-2. Остановите плагин через LucX-UI, установите официальный ZIP `doh-health-monitor-v3.1.2.zip` из GitHub Releases и запустите плагин снова.
-3. Проверьте журнал: версия должна быть `3.1.2`, а старые listener-ы и настройки — загружаться без миграции. Если `smart_hosts_enabled` отсутствует, динамическая функция остаётся выключенной.
-4. Сначала проверьте штатную работу DNS с выключенным Smart Hosts. Затем включите **Smart Hosts: динамический список проверенных IPv4** в Web UI и сохраните конфигурацию. Hot reload включит функцию без перезапуска listener-ов; будет запущена немедленная загрузка источника.
-5. Убедитесь, что ручные записи `local-hosts.txt` остались на месте. Не копируйте source/cache Smart Hosts в этот файл и не редактируйте автоматически созданные файлы.
+2. Остановите плагин через LucX-UI, установите официальный ZIP `doh-health-monitor-v3.2.0.zip` из GitHub Releases и запустите плагин снова.
+3. Проверьте журнал: версия должна быть `3.2.0`; существующие listener-ы и настройки должны загрузиться без миграции.
+4. Откройте Web UI и проверьте режим Smart Hosts. По умолчанию выбран `multi-source`; альтернативный режим `russiafancylists` использует только `Noktomezo/RussiaFancyLists/lists/hosts/smart.hosts`. Перед импортом и подогревом Builder ожидает актуальный завершённый цикл ActiveDoH и хотя бы один допущенный DoH endpoint с подтверждённым публичным IPv4. После готовности пула Builder сверяет версии исходных файлов, объединяет и дедуплицирует домены независимо от IP из исходных hosts-строк, затем пытается подогреть каждый домен. Для успешно проверенных доменов записывает фактический IP ответившего DoH endpoint-а; `0.0.0.0` используется только для доменов, реально проверенных через готовый пул, но не получивших успешной пары.
+5. После первой успешной сборки проверьте статус Smart Hosts и убедитесь, что появились проверенные адреса. При временной недоступности внешних источников или неготовности/потере readiness DoH-пула предыдущая база и Runtime Cache не заменяются пустым результатом; Builder автоматически запускает первый цикл после успешного ActiveDoH selection. Ручные записи `local-hosts.txt` не затрагиваются.
 
-**Откат на 3.0.0:** остановите плагин, восстановите резервную копию `config.json`, сделанную до обновления (в ней ещё нет поля `smart_hosts_enabled`), затем установите ZIP 3.0.0 и запустите его. Это важно, потому что строгий JSON decoder старой версии не принимает новые поля. Файлы `smart-hosts-source.txt` и `smart-hosts-cache.txt` можно оставить: версия 3.0.0 их не использует.
+**Откат на 3.1.1:** остановите плагин и восстановите резервную копию `config.json`, сделанную до обновления (без поля `smart_hosts_source_mode`), затем установите ZIP 3.1.1. Старый строгий JSON decoder может отклонить неизвестное поле `smart_hosts_source_mode`; файлы `smart-hosts-builder-state.json` и `smart-hosts-builder-sources/` версия 3.1.1 не использует.
 
-Для обновлений с версий **старше 3.0.0** остаются в силе правила clean install и несовместимых форматов из раздела 10.
+Для обновлений с версий **старше 3.1.1** изучите совместимость конфигурации в соответствующих предыдущих инструкциях; для несовместимых конфигураций остаются в силе правила clean install из раздела 10.
 
 ### Первичная установка
 
-1. Скачайте официальный `doh-health-monitor-v3.1.2.zip` со страницы [GitHub Releases v3.1.2](https://github.com/agentnht/doh-health-monitor/releases/tag/v3.1.2), проверьте SHA-256 и attestation по инструкции выше.
+1. Скачайте официальный `doh-health-monitor-v3.2.0.zip` со страницы [GitHub Releases v3.2.0](https://github.com/agentnht/doh-health-monitor/releases/tag/v3.2.0), проверьте SHA-256 и attestation по инструкции выше.
 2. В LucX-UI откройте менеджер плагинов и установите ZIP.
 3. Запустите плагин из панели.
 4. При первом запуске плагин создаст чистый `config.json`, а при отсутствии источников — `doh-servers.txt`, `tst-domen.txt` и `local-hosts.txt` из встроенных defaults. Автоматического переноса старых настроек и преобразования старых форматов нет. Файл DoH должен быть в формате `id;https-url`; URL-only список не поддерживается.
 5. Посмотрите журнал плагина. Нормальный старт содержит строки примерно такого вида:
 
 ```text
-level=INFO START id=doh-health-monitor version=3.1.2 arch=amd64 data=...
+level=INFO START id=doh-health-monitor version=3.2.0 arch=amd64 data=...
 level=INFO CONFIG loaded ... gemini_api=false
 level=INFO EVENT_SOCKET listening ...
 level=INFO READY DNS=127.0.0.1:5355/127.0.0.1:5355 HTTP=127.0.0.1:18765
@@ -251,7 +255,7 @@ dhm
 Не запускайте management script непосредственно через `curl | bash` или process substitution: такой путь не позволяет проверить целостность исполняемого файла до запуска. Для установки/обновления скачивайте опубликованный release ZIP и checksum, проверяйте архив и только затем устанавливайте его через штатный менеджер LucX-UI:
 
 ```bash
-version=3.1.2
+version=3.2.0
 asset="doh-health-monitor-v${version}.zip"
 base="https://github.com/agentnht/doh-health-monitor/releases/download/v${version}"
 curl -fSLO "$base/$asset"
@@ -367,7 +371,7 @@ Web UI по-прежнему запускается отдельно из SSH-м
 
 ### 5.1 `config.json`
 
-Это генерируемый рабочий файл. Плагин обновляет из текстовых источников `upstreams`, `groups[].upstreams`, `groups[].checks` и `local_hosts` (из `local-hosts.txt`); остальные настройки — DNS listeners, Bootstrap DNS, резервные IP, тайминги, пороги, кэш и Gemini API — сохраняются. Схема строгая: неизвестные и удалённые поля старого `config.json` не переносятся и приводят к ошибке чтения. Исключение для обновления 3.0.0 → 3.1.2: новое поле `smart_hosts_enabled` необязательно и по умолчанию равно `false`, поэтому конфигурацию можно сохранить без чистой установки. Для несовместимых конфигураций версий старше 3.0.0 используйте clean install по инструкции в разделе 10.
+Это генерируемый рабочий файл. Плагин обновляет из текстовых источников `upstreams`, `groups[].upstreams`, `groups[].checks` и `local_hosts` (из `local-hosts.txt`); остальные настройки — DNS listeners, Bootstrap DNS, резервные IP, тайминги, пороги, кэш и Gemini API — сохраняются. Схема строгая: неизвестные и удалённые поля старого `config.json` не переносятся и приводят к ошибке чтения. Для совместимости поля `smart_hosts_enabled` (добавлено в 3.1.0) и `smart_hosts_source_mode` (добавлено в 3.2.0) необязательны: первое по умолчанию равно `false`, второе — `multi-source`. Старое поле `smart_hosts_source_url` сохраняется, но Builder его не использует. Для несовместимых конфигураций версий старше 3.0.0 используйте clean install по инструкции в разделе 10.
 
 Образец `examples/config.example.json` доступен в GitHub-репозитории, но не входит в ZIP. При первом старте плагин создаёт реальный `config.json` из встроенного шаблона. Обычно достаточно редактировать созданный файл.
 
@@ -444,23 +448,47 @@ Web UI создаёт `local-hosts.txt.bak` с правами `0600` перед 
 
 ### 5.1.3 Динамический список Smart Hosts
 
-`Smart Hosts` — независимый от SmartDNS механизм автоматических IPv4-переопределений на основе удалённого hosts-списка:
+`Smart Hosts` — независимый от SmartDNS механизм автоматической генерации и выдачи проверенных IPv4-переопределений. В отличие от прежней схемы, внешние hosts-файлы используются только как каталоги доменов: их IP-адреса не переносятся в рабочую базу.
 
-`https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts`
+Включение управляется параметром `smart_hosts_enabled` в `config.json` и переключателем Web UI. Значение по умолчанию — `false`. Режим источников задаётся параметром `smart_hosts_source_mode`:
 
-Включение управляется параметром `smart_hosts_enabled` в `config.json` и переключателем Web UI. Значение по умолчанию — `false`; в старых конфигурациях отсутствующее поле безопасно считается выключенным. URL источника задаётся параметром `smart_hosts_source_url` и по умолчанию указывает на приведённую выше RussiaFancyLists-ссылку. Поле URL в Web UI доступно для редактирования только при включённом Smart Hosts. При смене URL старые динамические source/cache очищаются, после чего новая база загружается немедленно. Smart Hosts не меняет выбор ActiveDoH endpoint-а или глобальный адрес SmartDNS.
+- `multi-source` — основной режим. Импортирует домены из Dartraiden, ASTRACAT, ImMALWARE и GeoHideDNS.
+- `russiafancylists` — альтернативный режим, использующий только `Noktomezo/RussiaFancyLists/lists/hosts/smart.hosts`.
 
-Подробная схема загрузки источника и проверки адресов приведена в [разделе 2](#2-схема-работы).
+Режим выбирается в Web UI. Поле `smart_hosts_source_url` оставлено в схеме `config.json` для совместимости со старыми конфигурациями, но новым Builder не используется. Smart Hosts не меняет выбор ActiveDoH endpoint-а или глобальный адрес SmartDNS.
 
-#### Обновление источника
+Подробная схема загрузки источников и проверки адресов приведена в [разделе 2](#2-схема-работы).
 
-При включении плагин немедленно загружает список по HTTPS, затем обновляет его по трёхчасовым границам UTC+3: 00:00, 03:00, 06:00 и далее. Поддерживается ETag / HTTP 304. Если источник недоступен, повреждён или превышает допустимый размер, последняя валидная сохранённая база и её кэш остаются рабочими. При изменении нормализованного списка очищается только автоматический verified cache; ручной `local-hosts.txt` не меняется.
+#### Обновление каталогов и построение базы
+
+При включении Builder сначала ожидает readiness gate: актуальный ActiveDoH selection, завершённый совпадающий цикл проверок и хотя бы один допущенный UpstreamRuntime с подтверждённым публичным IPv4 DoH endpoint-а. До этого условия Builder не обновляет source checkpoints, не запускает prewarm и не публикует Source. После готовности первый цикл запускается автоматически; далее файлы проверяются с интервалом **30–60 минут** (по умолчанию 60; параметр `smart_hosts_source_poll_interval_minutes` доступен в Web UI). Отслеживается последний commit SHA каждого файла, а не активность всего репозитория: изменения README или workflow не запускают массовую проверку доменов.
+
+В режиме `multi-source` используются:
+
+| Проект | Файлы |
+|---|---|
+| [Dartraiden/no-russia-hosts](https://github.com/dartraiden/no-russia-hosts) | `hosts.txt` |
+| [ASTRACAT2022/host-DNS](https://github.com/ASTRACAT2022/host-DNS) | `base_hosts.txt` |
+| [ImMALWARE/dns.malw.link](https://github.com/ImMALWARE/dns.malw.link) | `hosts`, `hosts-generator/input_domains.json`, `lists/domains.txt`, `lists/domains_with_subdomains.txt` |
+| [Internet-Helper/GeoHideDNS](https://github.com/Internet-Helper/GeoHideDNS) | `hosts/hosts`, `lists/domains.txt` |
+
+Если SHA файла не изменился, он не скачивается повторно и не инициирует полную проверку пар. Если файл или репозиторий временно недоступен, источник пропускается; последняя успешно сохранённая копия этого файла продолжает участвовать в объединённом каталоге. При первом запуске загружаются все доступные источники.
+
+После обнаружения изменений Builder нормализует домены, удаляет дубликаты и сохраняет список источников для каждого имени. Затем каждый домен разрешается через пул недавно прогретых DoH upstream-ов, которые прошли обязательные health-check. Из ответов берутся только публичные IPv4; IP из внешних hosts-файлов игнорируются.
+
+**Для подогретого домена в hosts-базу записывается фактический IPv4 DoH endpoint-а, который ответил на DNS-запрос, а не IP из A-записи проверяемого домена.** После успешного A-ответа Builder сохраняет IP из `RemoteAddr` DoH HTTP(S)-соединения и отдельно проверяет доступность самого сайта по HTTPS: A-адрес используется только как pinned destination с исходными Host/SNI и проверкой сертификата (как в PR #44). Ни один A-адрес сайта не копируется в Smart Hosts. Несколько ответивших и прошедших проверку DoH upstream могут дать несколько адресов для одного домена; они ранжируются по общей длительности DNS+HTTPS-проверки, до 16 адресов. Домен, для которого выполнена попытка prewarm через готовый пул, но ни одна пара не прошла проверки, всё равно остаётся в каталоге со значением `0.0.0.0`; это внутренний sentinel пустого набора кандидатов, он не считается IPv4 endpoint-а, не попадает в Runtime cache и не отдаётся DNS-клиенту. Отсутствие готового пула не считается неуспешным prewarm.
+
+После завершения сборки полный объединённый каталог атомарно записывается в `smart-hosts-source.txt`: домены с успешными DNS+HTTPS-проверками получают один или несколько фактических IP DoH endpoint-ов, остальные — `0.0.0.0`. `smart-hosts-cache.txt` при этом очищается и остаётся пустым: Builder не прогревает Runtime-кэш. Он заполняется лениво только после реального A-запроса клиента и повторной проверки нужных пар. Если DoH-пул не готов или теряет readiness до подогрева/публикации, текущий цикл откладывается, а предыдущая рабочая база и Runtime Cache остаются без изменений; на чистой установке Source не создаётся до первого готового цикла ActiveDoH. Когда пул готов, Builder выполняет prewarm и только после этого публикует полный каталог; `0.0.0.0` ставится для домена, если все его реальные попытки проверки завершились неуспешно. Если весь цикл импорта/публикации отменён, исходные файлы недоступны/некорректны, discovery вернул системную ошибку или конфигурация изменилась во время сборки, предыдущая рабочая база остаётся без изменений. Пока в каталоге остаются домены без кандидата (`0.0.0.0`), новый завершённый цикл ActiveDoH может инициировать повторный подогрев при изменении fingerprint допущенного пула. Когда у каждого домена есть хотя бы один кандидат, последующие обновления источников следуют настроенному интервалу опроса.
+
+В режиме `russiafancylists` применяется тот же алгоритм, но единственным входным файлом является `lists/hosts/smart.hosts`. Его изменения отслеживаются независимо от остальных файлов репозитория.
+
+После публикации Builder не заменяет Smart Hosts Runtime: on-demand проверка и индивидуальный backoff PR #43 продолжают работать для каждой пары hostname/DoH-IP. При клиентском cache miss Runtime повторяет A-запрос через соответствующий прогретый DoH endpoint, сверяет фактический IP соединения и проверяет HTTPS-доступность сайта через его A-адрес. В cache попадает только IP DoH endpoint-а.
 
 #### Перепроверка адресов по запросу клиента
 
-Фоновый ежечасный обход `smart-hosts-cache.txt` не выполняется. Проверка запускается только при A-запросе клиента и только для запрошенного домена. Состояние хранится отдельно для каждой пары hostname/IP: время последней проверки, результат, число последовательных ошибок и время следующей попытки.
+Каждые **3 часа** выполняется cache-only перепроверка, но только уже попавших в Runtime cache пар, то есть доменов, которые ранее запрашивали клиенты. Полный каталог `smart-hosts-source.txt` этот цикл не обходит и не переносит новые пары в cache. Для каждой cached-пары повторяются DNS A-запрос через тот же DoH endpoint и pinned HTTPS/TLS-проверка доступности сайта через A-адрес с исходными Host/SNI и сертификатом. Цикл атомарно обновляет только `smart-hosts-cache.txt`, не загружает GitHub-источники и не меняет source snapshot. Неуспешные пары остаются в source для последующих циклов и on-demand retry. Если полный цикл не завершился, сохранение не удалось или все пары временно недоступны, предыдущий Runtime-кэш сохраняется. Состояние хранится отдельно для каждой пары hostname/IP: время последней проверки, результат, число последовательных ошибок и время следующей попытки.
 
-Успешный IPv4 считается свежим 10 минут. После истечения этого интервала он перепроверяется при следующем запросе домена и не выдаётся до подтверждения. При этом другие ещё свежие IP этого же домена продолжают отвечать без ожидания. Если подтверждённого адреса нет в течение 750 мс, запрос переходит на ActiveDoH / SmartDNS, а HTTPS-проверки продолжаются в фоне.
+Успешный IPv4 считается свежим 10 минут. После истечения этого интервала он перепроверяется при следующем запросе домена и не выдаётся до подтверждения. При этом другие ещё свежие IP этого же домена продолжают отвечать без ожидания. Если подтверждённого адреса нет в течение 750 мс, запрос переходит на ActiveDoH / SmartDNS, а DoH-проверки продолжаются в фоне.
 
 Неуспешный кандидат не удаляется из `smart-hosts-source.txt`: он исключается из активного кэша и повторно проверяется по следующему обращению к домену после индивидуального backoff — 15, 30, 60, 120, 240 секунд, затем не чаще одного раза в 5 минут. У каждого IP собственный счётчик ошибок и таймер, поэтому восстановление одного адреса не зависит от состояния остальных. После перезапуска сохранённые кэшированные IP считаются требующими проверки и перепроверяются при первом запросе соответствующего домена.
 
@@ -468,8 +496,8 @@ Web UI создаёт `local-hosts.txt.bak` с правами `0600` перед 
 
 #### DNS-поведение
 
-- **A-запрос:** сначала применяется точная ручная запись `local-hosts.txt`. Затем используется `smart-hosts-cache.txt`, где лежат только уже проверенные IPv4. При cache miss плагин параллельно проверяет IPv4-кандидатов домена по HTTPS, закрепляя соединение за каждым IP; TLS SNI и HTTP Host остаются равны исходному hostname.
-- DNS-обработчик ждёт Smart Hosts не более **750 мс**. Успешные к этому моменту IP можно вернуть сразу; незавершённые проверки продолжаются в фоне и заполняют кэш для следующих запросов. Если подтверждённых IP пока нет, запрос сразу переходит на обычный ActiveDoH / SmartDNS. Одна HTTPS-проба ограничена 9 секундами; параллелизм ограничен общим пулом.
+- **A-запрос:** сначала применяется точная ручная запись `local-hosts.txt`. Затем используется свежий `base_verified` из Smart Hosts Source/Runtime cache: это IPv4 проверенного DoH endpoint-а, связанный с конкретным доменом. При отсутствии готовой базовой пары Runtime запускает per-IP проверки; если домен есть в Source, первичное ожидание ограничено **750 мс**, незавершённая работа продолжается в фоне.
+- При SmartDNS ON и отсутствии готовой базовой пары используется только текущий глобально выбранный SmartDNS IPv4, записанный как типизированный per-domain `smartdns_fallback`. Полная identity (server ID, active DoH generation, selection generation и IPv4) перепроверяется при каждом использовании и перед ответом. Валидный fallback cache hit не ждёт повторные 750 мс; базовые проверки продолжаются в фоне, а появившийся `base_verified` всегда имеет приоритет. Если домена нет в Source и SmartDNS активен, fallback возвращается без ожидания несуществующей base-проверки. При SmartDNS OFF и отсутствии `base_verified` возвращается SERVFAIL. Неявный QNAME-specific ActiveDoH forwarding при Smart Hosts ON запрещён; A-запись целевого сайта никогда не выдаётся как fallback.
 - **AAAA-запрос:** пока Smart Hosts включён, имена из удалённого source, автоматического cache или ручного `local-hosts.txt` получают локальный `NOERROR / NODATA` без обращения к upstream. Это правило действует и до первой A-проверки и не зависит от `ipv6_enabled`. Для имён вне этих источников сохраняется прежний путь AAAA.
 - При выключении функции загрузка, фоновые пробы, динамические A-ответы и AAAA suppression прекращаются. Файлы source/cache сохраняются, но не читаются для DNS; прежнее поведение ActiveDoH / SmartDNS возвращается.
 
@@ -479,18 +507,21 @@ Web UI создаёт `local-hosts.txt.bak` с правами `0600` перед 
 
 | Файл | Назначение |
 |---|---|
-| `smart-hosts-source.txt` | Последняя успешно загруженная и проверенная копия удалённой базы |
-| `smart-hosts-cache.txt` | IPv4, успешно проверенные для доменов, к которым обращались клиенты |
+| `smart-hosts-source.txt` | Полный Builder-каталог доменов; для прошедших подогрев хранит один или несколько реальных IPv4 DoH endpoint-ов, для остальных — `0.0.0.0` (внутренний маркер без кандидата) |
+| `smart-hosts-runtime-cache.json` | Авторитетный version 2 Runtime cache: отдельные секции `base_verified` и per-domain `smartdns_fallback` с полной identity SmartDNS |
+| `smart-hosts-cache.txt` | Base-only legacy text mirror для совместимости и просмотра; fallback-записи в него не попадают |
+| `smart-hosts-builder-state.json` | SHA, content hash и статус каждого файла-источника, provenance и время последней сборки |
+| `smart-hosts-builder-sources/` | Последние успешно полученные копии файлов источников |
 
-Эти файлы принадлежат плагину: не редактируйте их вручную и не переносите записи в `local-hosts.txt`. Содержимое `smart-hosts-cache.txt` доступно для просмотра в отдельной вкладке Web UI «Smart Hosts cache»; редактирование файла через интерфейс не предусмотрено. В защищённом `/status` объект `smart_hosts` показывает состояние функции, время обновления, безопасную категорию последней ошибки, SHA-256 источника, размеры source/cache, число успешных/неуспешных проб и активные операции. Имена клиентских доменов, локальные пути и полный URL источника не публикуются.
+Эти файлы принадлежат плагину: не редактируйте их вручную и не переносите записи в `local-hosts.txt`. Вкладка Web UI «Smart Hosts cache» показывает базовые проверенные пары; typed `smartdns_fallback` — отдельная внутренняя per-domain запись, а не кандидат Source и не результат трёхчасовой HTTPS-перепроверки. В защищённом `/status` объект `smart_hosts` показывает состояние Runtime, размеры source/cache, число успешных/неуспешных проб и активные операции. Объект `smart_hosts_builder` показывает режим, интервал опроса и статус каждого исходного файла: repository/path, commit SHA, content hash, время проверки/последней успешной загрузки и безопасную категорию ошибки. Локальные пути и полный URL источника не публикуются.
 
-Подробнее: [план и критерии Smart Hosts](docs/SMART-HOSTS-AUTO-CACHE-PLAN.md).
+Подробнее: [спецификация Smart Hosts Builder](docs/SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md).
 
 ### 5.2 Health-check и ActiveDoHSelector
 
-Обычный health monitor продолжает собирать DNS/HTTP/OIDC результаты по группам `config.json`. Он показывает состояние upstream-ов и не является тем же механизмом, что ActiveDoHSelector.
+Health Monitor и ActiveDoHSelector используют общий `checkExecutor.Execute`: одна DNS/HTTPS-проба на пару Upstream + нормализованный контрольный домен создаёт подробный `ProbeResult`, который одновременно проецируется в Health state и поступает в Selector. Второго независимого набора одинаковых сетевых probes нет. При этом политики остаются раздельными: Health Monitor применяет FailureThreshold/SuccessThreshold к каждой Group/Upstream, а ActiveDoHSelector — собственные score, EWMA, RequiredFailureConfirmCycles, minimum hold и switch cooldown.
 
-ActiveDoHSelector использует все уникальные включённые домены из `tst-domen.txt` и все включённые upstream-кандидаты из `doh-servers.txt`; каждый кандидат является DoH endpoint-ом. DNS probes выполняются через соответствующий endpoint, а HTTPS/TLS-проверки — напрямую к IP полученных доменов с проверкой hostname, SNI, HTTP Host и сертификата.
+Общий CheckExecutor использует настроенные `Check.QTypes` (пустой список — default A+AAAA с учетом IPv4-only SmartDNS policy), DNS validation, pinned HTTPS/TLS с правильными SNI/Host и проверкой сертификата, ExpectedStatus, VerifyOIDC и специальные проверки Gemini. Результат с сайта используется как один и тот же источник наблюдения для Health и ActiveDoHSelector.
 
 Selector учитывает freshness, score, EWMA latency, minimum hold и switch cooldown. Подтверждённые ошибки обязательных проверок учитываются по циклам; переключение здорового текущего endpoint-а ограничено anti-flap policy. Отсутствие всех успешных probes или устаревание endpoint-а допускает экстренное переключение. SmartDNS не выбирает адреса из ответов контрольных доменов: он публикует выбранный bootstrap IP самого активного DoH endpoint-а.
 
@@ -674,7 +705,7 @@ accounts.google.com;A,AAAA;1;https://accounts.google.com/.well-known/openid-conf
 
 ## 6. Подключение к панели / Xray
 
-Архитектура DNS-потока показана на схеме в [разделе 2](#2-схема-работы). Единственный режим ActiveDoH и поведение SmartDNS описаны в [разделе 5.1.1](#511-единственный-режим-dns-activedoh-и-smartdns); контракт адреса SmartDNS приведён в [`docs/SMARTDNS-MODE1-SPEC.md`](docs/SMARTDNS-MODE1-SPEC.md). Xray JSON настраивается оператором вручную с учётом версии Xray, встроенной в LucX-UI.
+Архитектура DNS-потока показана на схеме в [разделе 2](#2-схема-работы). Единственный ActiveDoH DNS path и поведение SmartDNS описаны в [разделе 5.1.1](#511-единственный-режим-dns-activedoh-и-smartdns); архитектурный контракт DoH/ActiveDoH и глобального IP-ответа SmartDNS приведён в [`docs/DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md`](docs/DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#13-как-из-выбранного-upstream-получается-ipv4-smartdns). Xray JSON настраивается оператором вручную с учётом версии Xray, встроенной в LucX-UI.
 
 Для утверждённой схемы DNS path такой:
 
@@ -885,10 +916,10 @@ go test -race ./...
 go vet ./...
 ```
 
-**Автоматические проверки версии 3.1.2:**
+**Автоматические проверки версии 3.2.0:**
 - GitHub Actions CI: module tidy, shell/JavaScript syntax, management helper tests, DNS checker tests, `go vet ./...`, `go test -coverprofile=coverage.out ./...`, критический coverage gate (>60%), `go test -race ./...`, `staticcheck`, `govulncheck` и Linux amd64 package build.
 - Go sidecar не содержит встроенного panel mutation adapter или Xray planner; DNS-процессом управляет LucX-UI Plugin Manager. Root SSH-скрипт отдельно обращается к штатному Panel API, получая короткоживущий admin Bearer token через локальный CLI панели; токен удаляется или ротируется после операции. SQLite dependency в Go sidecar отсутствует.
-- Регрессионные тесты охватывают per-IP on-demand revalidation/backoff/recovery Smart Hosts, точечную проверку только запрошенного домена и исключение просроченного IP из DNS, а также анонимный доступ к Web UI, одноразовый bootstrap token, listener validation, Gemini key path, DoH URL redaction, resolver SERVFAIL/cooldown, ActiveDoH hard-failure failover, EDNS-aware UDP truncation, DNS error packet shape, OIDC URL validation, reload interval, pending restart semantics, status redaction, bootstrap public-IP filtering, symlinked configuration sources, PID/lock lifecycle, stale PID recovery и HTTP health probe.
+- Регрессионные тесты охватывают анонимный доступ к Web UI, одноразовый bootstrap token, listener validation, Gemini key path, DoH URL redaction, resolver SERVFAIL/cooldown, ActiveDoH hard-failure failover, EDNS-aware UDP truncation, DNS error packet shape, OIDC URL validation, reload interval, pending restart semantics, status redaction, bootstrap public-IP filtering, symlinked configuration sources, PID/lock lifecycle, stale PID recovery и HTTP health probe.
 - Для PR #36 (CI run `45058053887`, commit `f3bc4b4`) прошли module tidy, gofmt, shell/JavaScript syntax checks, Geosite DNS integration tests, `go vet`, Go tests с critical-path coverage gate, race detector, staticcheck, govulncheck и Linux amd64 package build.
 - Ручной smoke test через DNS роутера: Gemini загрузился с HTTP 200; AI Studio и Notebook также открылись после дополнительной проверки безопасности аккаунта Google. Это подтверждает проверенный пользовательский маршрут, но не гарантирует работу каждого домена или API Google.
 

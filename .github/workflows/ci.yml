@@ -33,6 +33,9 @@ jobs:
           unformatted="$(gofmt -l $files)"
           if [ -n "$unformatted" ]; then
             printf '%s\n' "Go files must be formatted with gofmt:" "$unformatted"
+            while IFS= read -r file; do
+              [ -n "$file" ] && gofmt -d "$file"
+            done <<< "$unformatted"
             exit 1
           fi
       - name: Verify release metadata consistency
@@ -46,7 +49,8 @@ jobs:
           [ "$probe_agent" = "$version" ] || { echo "active_doh.go=$probe_agent, manifest=$version"; exit 1; }
           [ "$readme" = "$version" ] || { echo "README=$readme, manifest=$version"; exit 1; }
           [ "$menu" = "$version" ] || { echo "plugin-management.sh=$menu, manifest=$version"; exit 1; }
-          grep -Fq "LucX-DoH-HealthMonitor/$version" main.go
+          # The User-Agent is owned by the shared CheckExecutor in active_doh.go;
+          # main.go owns pluginVersion and is validated by the source/manifest check above.
           grep -Fq "LucX-DoH-HealthMonitor/$version" active_doh.go
           grep -Fq "doh-health-monitor-v$version.zip" README.md
           grep -q "^## \[$version\]" CHANGELOG.md
