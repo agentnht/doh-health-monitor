@@ -85,11 +85,12 @@ func TestCoalesceDNSResponseFollowerTimesOut(t *testing.T) {
 		})
 	}()
 	<-started
+	var followerRunCalls atomic.Int32
 	follower := make(chan []byte, 1)
 	go func() {
 		follower <- runtime.coalesceDNSResponse("timeout-flight", query, func() []byte {
-			t.Fatal("follower unexpectedly became leader")
-			return nil
+			followerRunCalls.Add(1)
+			return testAResponse(query, 60)
 		})
 	}()
 	select {
@@ -99,6 +100,9 @@ func TestCoalesceDNSResponseFollowerTimesOut(t *testing.T) {
 		}
 	case <-time.After(1500 * time.Millisecond):
 		t.Fatal("follower did not time out")
+	}
+	if got := followerRunCalls.Load(); got != 0 {
+		t.Fatalf("follower executed upstream operation %d times, want 0", got)
 	}
 	close(release)
 	select {
