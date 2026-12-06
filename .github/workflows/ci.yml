@@ -1,0 +1,124 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || github.sha }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Resolve and verify Go dependencies
+        run: go mod tidy
+      - name: Verify Go module files are tidy
+        run: git diff --exit-code -- go.mod go.sum
+      - name: Verify Go formatting
+        run: |
+          files="$(git ls-files '*.go')"
+          unformatted="$(gofmt -l $files)"
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "Go files must be formatted with gofmt:" "$unformatted"
+            while IFS= read -r file; do
+              [ -n "$file" ] && gofmt -d "$file"
+            done <<< "$unformatted"
+            exit 1
+          fi
+      - name: Verify release metadata consistency
+        run: |
+          version=$(jq -r .version manifest.json)
+          source=$(sed -n 's/.*pluginVersion *= *"\([^"]*\)".*/\1/p' main.go)
+          probe_agent=$(sed -n 's/.*activeDoHUserAgent *= *"LucX-DoH-HealthMonitor\/\([^"]*\)".*/\1/p' active_doh.go)
+          readme=$(sed -n 's/^\*\*Версия:\*\* \([0-9.]*\).*/\1/p' README.md)
+          menu=$(sed -n 's/.*DoH Health Monitor \([0-9.]*\) — управление.*/\1/p' scripts/plugin-management.sh)
+          [ "$source" = "$version" ] || { echo "main.go=$source, manifest=$version"; exit 1; }
+          [ "$probe_agent" = "$version" ] || { echo "active_doh.go=$probe_agent, manifest=$version"; exit 1; }
+          [ "$readme" = "$version" ] || { echo "README=$readme, manifest=$version"; exit 1; }
+          [ "$menu" = "$version" ] || { echo "plugin-management.sh=$menu, manifest=$version"; exit 1; }
+          # The User-Agent is owned by the shared CheckExecutor in active_doh.go;
+          # main.go owns pluginVersion and is validated by the source/manifest check above.
+          grep -Fq "LucX-DoH-HealthMonitor/$version" active_doh.go
+          grep -Fq "doh-health-monitor-v$version.zip" README.md
+          grep -q "^## \[$version\]" CHANGELOG.md
+      - name: Check shell and Web UI JavaScript syntax
+        run: |
+          bash -n scripts/plugin-management.sh
+          bash -n scripts/check-dns-integration.sh
+          bash -n scripts/test-check-dns-integration.sh
+          bash -n scripts/test-plugin-management.sh
+          node --check webui/app.js
+          node --check webui-reload-hint-render-check.js
+      - name: Test Web UI reload hint rendering
+        run: |
+          npm install --no-save --no-package-lock jsdom@26.1.0
+          node webui-reload-hint-render-check.js "$PWD"
+      - name: Test plugin management shell helpers
+        run: bash scripts/test-plugin-management.sh
+      - name: Test approved Geosite DNS integration checker
+        run: bash scripts/test-check-dns-integration.sh
+      - run: go vet ./...
+      - name: Run Go tests and collect coverage
+        run: |
+          go test -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -n 1
+      - name: Enforce critical-path coverage
+        run: bash scripts/check-critical-coverage.sh coverage.out
+      - name: Run Go race detector
+        run: go test -race ./...
+      - name: Run DNS fuzz smoke tests
+        run: |
+          go test -run=^$ -fuzz=FuzzStaleAndTTLParsers -fuzztime=5s .
+          go test -run=^$ -fuzz=FuzzHandleDNSInput -fuzztime=5s .
+      - name: Run DNS resilience benchmark smoke tests
+        run: go test -run=^$ -bench=Benchmark -benchtime=1x .
+      - name: Run staticcheck
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
+          "$(go env GOPATH)/bin/staticcheck" ./...
+      - name: Run govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@ef4cb2f7cae47fe3e21fc596455f694951867b29
+          "$(go env GOPATH)/bin/govulncheck" ./...
+      - name: Build Linux amd64 test package
+        id: package
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          id=$(jq -r .id manifest.json)
+          version=$(jq -r .version manifest.json)
+          zip_name="$id-v$version-test.zip"
+          mkdir -p stage/bin stage/scripts
+          go build -trimpath -ldflags "-s -w" -o "stage/bin/$id" .
+          cp manifest.json stage/
+          install -m 0755 scripts/plugin-management.sh scripts/check-dns-integration.sh stage/scripts/
+          (cd stage && zip -r "../$zip_name" .)
+          unzip -Z1 "$zip_name" | grep -Fx "scripts/plugin-management.sh"
+          unzip -Z1 "$zip_name" | grep -Fx "scripts/check-dns-integration.sh"
+          sha256sum "$zip_name" > "$zip_name.sha256"
+          echo "zip_name=$zip_name" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=$id-v$version-test" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: |
+            ${{ steps.package.outputs.zip_name }}
+            ${{ steps.package.outputs.zip_name }}.sha256
+            coverage.out
+          if-no-files-found: error
+          retention-days: 14
