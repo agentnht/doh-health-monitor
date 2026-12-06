@@ -85,6 +85,7 @@ Current API surface:
 - `GET /api/v1/status` — sanitized daemon status, including the ActiveDoH selection.
 - `GET/POST /api/v1/config` and `POST /api/v1/config/defaults` — allowlisted config editing, for the current configuration schema.
 - `GET/POST /api/v1/sources` — DoH, health-check and local-host source lists. The `hosts` update kind is restricted to the fixed `local-hosts.txt` path.
+- `POST /api/v1/logout` — revoke the current Web UI session and expire its cookie.
 - `POST /api/v1/gemini-key` — store the secret in a private file; never return it.
 - `GET /api/v1/logs` — bounded/redacted application and administration logs.
 - `POST /api/v1/tests/run` — run read-only checks.

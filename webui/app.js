@@ -696,7 +696,9 @@
   $("logout").addEventListener("click", async () => {
     try {
       await api("/api/v1/logout", { method: "POST" });
-      window.location.replace("/");
+      const message = document.createElement("p");
+      message.textContent = "Сессия завершена. Закройте эту вкладку. Для нового входа запустите Web UI через SSH-меню повторно.";
+      document.body.replaceChildren(message);
     } catch (error) {
       notice("error", error.message, false);
     }

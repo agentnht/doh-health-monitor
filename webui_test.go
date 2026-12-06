@@ -50,6 +50,17 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 	if !strings.Contains(pageRecorder.Body.String(), "/app.js") {
 		t.Fatal("dashboard JavaScript asset is missing from the page")
 	}
+	if !strings.Contains(pageRecorder.Body.String(), `id="logout"`) {
+		t.Fatal("dashboard logout control is missing")
+	}
+	appRequest := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19876/app.js", nil)
+	appRequest.Host = "127.0.0.1:19876"
+	appRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(appRecorder, appRequest)
+	if !strings.Contains(appRecorder.Body.String(), `api("/api/v1/logout", { method: "POST" })`) ||
+		!strings.Contains(appRecorder.Body.String(), "Сессия завершена") {
+		t.Fatal("dashboard logout action does not revoke and clearly close the session")
+	}
 	page := pageRecorder.Body.String()
 	if got := strings.Count(page, `<section class="panel dashboard-panel">`); got != 1 {
 		t.Fatalf("dashboard should have exactly one combined data panel, got %d", got)
