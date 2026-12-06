@@ -116,3 +116,15 @@ func TestCacheGetForQueryRestoresClientQNAMECaseAndID(t *testing.T) {
 		t.Fatalf("cached response QNAME case=%q, want client case %q", name, queryName)
 	}
 }
+
+
+func TestCacheKeyHandlesShortAndMalformedPackets(t *testing.T) {
+	for length := 0; length <= 12; length++ {
+		packet := make([]byte, length)
+		_ = cacheKey(packet)
+		rewriteDNSQuestionCase(packet, packet)
+	}
+	malformed := makeDNSQuery("bad.example.test", 1)
+	malformed[12] = 0xc0
+	_ = cacheKey(malformed)
+}
