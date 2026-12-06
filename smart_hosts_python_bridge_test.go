@@ -159,7 +159,7 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 	if statusAfterBuild.SourceDomains != len(sourceCatalogDomains) ||
 		statusAfterBuild.SourceIPv4Candidates != 0 ||
 		statusAfterBuild.CacheDomains != 0 || statusAfterBuild.CacheIPv4 != 0 {
-		t.Fatalf("Builder did not publish the 34-domain sentinel-only Source with empty base cache: %+v", statusAfterBuild)
+		t.Fatalf("Builder did not publish the 10-row sentinel-only Source with empty base cache: %+v", statusAfterBuild)
 	}
 
 	sourceBytes, err := os.ReadFile(filepath.Join(dataDir, smartHostsSourceFile))
@@ -196,8 +196,9 @@ func TestSmartHostsPythonBridgeObservedVPSPath(t *testing.T) {
 		t.Fatalf("fixture identity does not match observed VPS identity: %+v", identity)
 	}
 
-	// Simulate 34 distinct client A queries. Because every Source row is a
-	// sentinel, none can trigger a base verification or populate base_verified.
+	// Simulate 34 distinct client A QNAMEs copied from the typed fallback snapshot.
+	// They are deliberately outside the ten-row Source excerpt: fallback is
+	// available even when a QNAME has no Builder candidate or Source membership.
 	for _, domain := range observedDomains {
 		response := runtime.handleDNS(makeDNSQuery(domain, 1))
 		if dnsRCode(response) != 0 {
