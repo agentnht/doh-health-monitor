@@ -69,6 +69,45 @@ func TestCoalesceDNSResponseSharesWorkAndRestoresIDs(t *testing.T) {
 	}
 }
 
+func TestCoalesceDNSResponseFollowerTimesOut(t *testing.T) {
+	runtime := &Runtime{}
+	snapshot := &Snapshot{cfg: Config{DNSQueryTimeoutSeconds: 1}}
+	runtime.snapshot.Store(snapshot)
+	query := makeDNSQuery("timeout.example.test", 1)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	leader := make(chan []byte, 1)
+	go func() {
+		leader <- runtime.coalesceDNSResponse("timeout-flight", query, func() []byte {
+			close(started)
+			<-release
+			return testAResponse(query, 60)
+		})
+	}()
+	<-started
+	follower := make(chan []byte, 1)
+	go func() {
+		follower <- runtime.coalesceDNSResponse("timeout-flight", query, func() []byte {
+			t.Fatal("follower unexpectedly became leader")
+			return nil
+		})
+	}()
+	select {
+	case response := <-follower:
+		if dnsRCode(response) != 2 {
+			t.Fatalf("timed-out follower rcode=%d, want SERVFAIL", dnsRCode(response))
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("follower did not time out")
+	}
+	close(release)
+	select {
+	case <-leader:
+	case <-time.After(time.Second):
+		t.Fatal("leader did not finish after release")
+	}
+}
+
 func TestCoalesceDNSResponseRecoversPanicsAndCleansFlight(t *testing.T) {
 	runtime := &Runtime{}
 	query := makeDNSQuery("panic.example.test", 1)

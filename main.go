@@ -463,10 +463,8 @@ func main() {
 	if fi, e := os.Stat(configPath); e == nil {
 		snap.configMod = fi.ModTime()
 	}
-	if configBytes, e := readRegularPluginFileNoFollow(configPath, maxHTTPBody); e == nil {
-		snap.configHash = sha256.Sum256(configBytes)
-	} else {
-		fatal("CONFIG fingerprint failed: %v", e)
+	if snap.configHash, err = readConfigFingerprint(configPath); err != nil {
+		fatal("CONFIG fingerprint failed: %v", err)
 	}
 	smartHosts := newSmartHostsManager(dataDir, cfg.SmartHostsSourceURL)
 	smartHosts.setExternalRefresh(false)
@@ -2673,6 +2671,14 @@ func restoreRequestedListenerSettings(persisted, requested Config) Config {
 	return persisted
 }
 
+func readConfigFingerprint(path string) ([32]byte, error) {
+	data, err := readRegularPluginFileNoFollow(path, maxHTTPBody)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(data), nil
+}
+
 func (r *Runtime) reloadLoop(ctx context.Context) {
 	initial := r.currentSnapshot()
 	interval := configSourcePollInterval
@@ -2781,13 +2787,12 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 			if fi, err := os.Stat(r.configPath); err == nil {
 				ns.configMod = fi.ModTime()
 			}
-			persistedBytes, readErr := readRegularPluginFileNoFollow(r.configPath, maxHTTPBody)
-			if readErr != nil {
+			ns.configHash, err = readConfigFingerprint(r.configPath)
+			if err != nil {
 				unlockConfigWrite()
-				r.rejectConfigReload("config-fingerprint:"+readErr.Error(), "CONFIG reload rejected: cannot fingerprint generated config: %v", readErr)
+				r.rejectConfigReload("config-fingerprint:"+err.Error(), "CONFIG reload rejected: cannot fingerprint generated config: %v", err)
 				return
 			}
-			ns.configHash = sha256.Sum256(persistedBytes)
 			r.snapshot.Store(ns)
 			if !old.cfg.SmartDNSEnabled && ns.cfg.SmartDNSEnabled {
 				go r.primeSmartDNSFromLastCycle(ns)
