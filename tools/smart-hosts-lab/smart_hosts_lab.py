@@ -446,17 +446,22 @@ def run_go_integration(repo: Path, go_bin: str, timeout: int) -> bool:
 
     print(f"\nGo integration: {len(GO_TESTS)}/{len(GO_TESTS)} focused tests PASS")
     print("Observed VPS-path contract, exercised through the real Go Builder/Runtime:")
-    print(f"  domains in Source:       {len(report['source_domains'])}")
+    print(f"  Source sample domains:   {len(report['source_domains'])}")
     print(f"  Builder IPv4 candidates:{report['source_ipv4_candidates']:>7}")
+    print(f"  client A queries:        {report['requested_dns_queries']}")
+    print(f"  QNAMEs outside Source:   {report['client_queries_not_in_source']}")
+    print(f"  answers from active IP:  {report['client_answers_from_active_endpoint']}")
     print(f"  panel/base cache rows:   {report['panel_cache_entries']:>7}")
     print(f"  typed base_verified:    {report['typed_base_verified_entries']:>7}")
-    print(f"  typed fallback metadata:{report['typed_fallback_entries']:>6}")
-    print(f"  client DNS answer:       {report['client_ipv4']}")
+    print(f"  typed fallback records: {report['typed_fallback_entries']:>7}")
+    print(f"  active identity:         {report['active_server_id']} / {report['active_smartdns_ipv4']}")
+    print(f"  ActiveDoH generation:    {report['active_doh_generation']}")
+    print(f"  selection generation:   {report['selection_generation']}")
     print(f"  answer path:             {report['answer_source']}")
     print(
-        "\nNOTE: the UI/base cache is empty. The typed runtime JSON contains a "
-        "separate SmartDNS fallback identity record; it is not a Builder "
-        "candidate and is not included in base_verified."
+        "\nNOTE: the panel/base cache is empty. The typed runtime JSON contains "
+        "34 per-QNAME SmartDNS fallback identity records. They are not verified "
+        "Builder candidates and are intentionally excluded from base_verified."
     )
     return True
 
