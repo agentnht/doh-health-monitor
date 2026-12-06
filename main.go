@@ -327,7 +327,6 @@ type Runtime struct {
 	smartHostsHTTPSProbe            func(context.Context, string, string) error
 	smartHostsDoHProbeClientFactory func(ip, host string, timeout time.Duration) *http.Client
 	geminiHTTPClientFactory          func(ip, host string, timeout time.Duration) *http.Client
-	geminiHTTPClientFactory          func(ip, host string, timeout time.Duration) *http.Client
 	smartDNSActive                  smartDNSActiveState
 	smartHosts                      *smartHostsManager
 	smartHostsBuilder               *smartHostsBuilder
