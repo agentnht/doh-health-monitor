@@ -1136,3 +1136,45 @@ func TestSmartHostsBuilderKeepsSelectedResolverDuringTransientRequiredFailure(t 
 		t.Fatalf("eligible resolvers=%v want %v", got, want)
 	}
 }
+
+
+func TestSmartHostsWarmedResolverDoesNotExpireWithBootstrapDNSCache(t *testing.T) {
+	runtime, snapshot := activeDoHTestFixture()
+	now := time.Now().UTC()
+	upstream := snapshot.upstreams["primary"]
+	upstream.client = &http.Client{}
+	upstream.bootstrap.mu.Lock()
+	upstream.bootstrap.refreshed = now.Add(-(2*activeDoHProbeInterval + time.Minute))
+	upstream.bootstrap.refreshFor = time.Hour
+	upstream.bootstrap.selectedIP = "1.1.1.1"
+	upstream.bootstrap.selectedTil = now.Add(time.Hour)
+	upstream.bootstrap.lastProbeAt = now
+	upstream.bootstrap.lastProbe = []DoHIPProbeStatus{{
+		IP: "1.1.1.1", Source: "dns", Result: "ok",
+	}}
+	upstream.bootstrap.mu.Unlock()
+	snapshot.cfg.SmartHostsEnabled = true
+	snapshot.cfg.SmartHostsSourceMode = smartHostsSourceModeMultiSource
+	runtime.snapshot.Store(snapshot)
+
+	probe := func(_ context.Context, job activeDoHProbeJob, checkedAt time.Time) activedoh.ProbeResult {
+		return activedoh.ProbeResult{
+			ServerID: job.serverID, Domain: job.domain, Required: job.check.Required,
+			Success: true, CheckedAt: checkedAt,
+		}
+	}
+	if !runtime.runActiveDoHSelectionWithProbe(context.Background(), probe) {
+		t.Fatal("healthy ActiveDoH probe cycle did not establish a current selection")
+	}
+	if age := time.Since(upstream.bootstrap.status().ResolvedAt); age <= 2*activeDoHProbeInterval {
+		t.Fatalf("fixture bootstrap DNS age=%s must exceed the old Builder cutoff", age)
+	}
+
+	resolvers, err := runtime.smartHostsWarmedDoHResolvers(snapshot)
+	if err != nil {
+		t.Fatalf("freshly selected and probed DoH endpoint was rejected because its bootstrap DNS cache was old: %v", err)
+	}
+	if len(resolvers) != 1 || resolvers[0] != upstream {
+		t.Fatalf("warmed resolvers=%v, want the currently selected primary endpoint", resolvers)
+	}
+}
