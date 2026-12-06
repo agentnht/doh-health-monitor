@@ -243,8 +243,8 @@ func (m *smartHostsManager) snapshotRuntimeCacheForPersistence() (smartHostsRunt
 	defer m.mu.RUnlock()
 	snapshot := smartHostsRuntimeCacheSnapshot{
 		dataDir: m.dataDir, source: m.source,
-		base: make(map[string][]string, len(m.cache)),
-		states: make(map[smartHostsProbeKey]smartHostsProbeState, len(m.probeStates)),
+		base:      make(map[string][]string, len(m.cache)),
+		states:    make(map[smartHostsProbeKey]smartHostsProbeState, len(m.probeStates)),
 		fallbacks: make(map[string]smartHostsFallbackEntry, len(m.fallbacks)),
 	}
 	for host, addresses := range m.cache {

@@ -21,26 +21,26 @@ import (
 )
 
 const (
-	smartHostsSourceFile             = "smart-hosts-source.txt"
-	smartHostsCacheFile              = "smart-hosts-cache.txt"
-	smartHostsSourceURL              = "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts"
-	smartHostsFetchTimeout           = 20 * time.Second
-	smartHostsProbeTimeout           = activeDoHProbeTimeout
-	smartHostsWaitBudget             = 750 * time.Millisecond
-	smartHostsSuccessRecheckInterval = 10 * time.Minute
-	smartHostsCacheRefreshInterval   = 3 * time.Hour
-	smartHostsCacheRefreshTimeout    = 2 * time.Hour
+	smartHostsSourceFile              = "smart-hosts-source.txt"
+	smartHostsCacheFile               = "smart-hosts-cache.txt"
+	smartHostsSourceURL               = "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts"
+	smartHostsFetchTimeout            = 20 * time.Second
+	smartHostsProbeTimeout            = activeDoHProbeTimeout
+	smartHostsWaitBudget              = 750 * time.Millisecond
+	smartHostsSuccessRecheckInterval  = 10 * time.Minute
+	smartHostsCacheRefreshInterval    = 3 * time.Hour
+	smartHostsCacheRefreshTimeout     = 2 * time.Hour
 	smartHostsNegativeTTL             = time.Minute
 	smartHostsMaxNegativeEntries      = 16384
 	smartHostsNegativeCleanupInterval = 10 * time.Second
 	smartHostsMaxSourceBytes          = 8 << 20
 	smartHostsMaxCacheBytes           = 16 << 20
-	smartHostsMaxDomains             = 100000
-	smartHostsMaxIPsPerDomain        = 16
-	smartHostsMaxInFlight            = 64
-	smartHostsMaxProbeWorkers        = 32
-	smartHostsMaxCacheDomains        = 20000
-	smartHostsAnswerTTL              = 60
+	smartHostsMaxDomains              = 100000
+	smartHostsMaxIPsPerDomain         = 16
+	smartHostsMaxInFlight             = 64
+	smartHostsMaxProbeWorkers         = 32
+	smartHostsMaxCacheDomains         = 20000
+	smartHostsAnswerTTL               = 60
 )
 
 type smartHostsSource struct {
@@ -78,41 +78,41 @@ type smartHostsOperation struct {
 }
 
 type smartHostsManager struct {
-	mu               sync.RWMutex
-	dataDir          string
-	sourceURL        string
-	externalRefresh  bool
-	enabled          bool
-	generation       uint64
-	sourceGeneration uint64
-	ctx              context.Context
-	cancel           context.CancelFunc
-	source           smartHostsSource
-	cache            map[string][]string
-	fallbacks        map[string]smartHostsFallbackEntry
-	probeStates      map[smartHostsProbeKey]smartHostsProbeState
-	operations       map[string]*smartHostsOperation
+	mu                sync.RWMutex
+	dataDir           string
+	sourceURL         string
+	externalRefresh   bool
+	enabled           bool
+	generation        uint64
+	sourceGeneration  uint64
+	ctx               context.Context
+	cancel            context.CancelFunc
+	source            smartHostsSource
+	cache             map[string][]string
+	fallbacks         map[string]smartHostsFallbackEntry
+	probeStates       map[smartHostsProbeKey]smartHostsProbeState
+	operations        map[string]*smartHostsOperation
 	negative          map[string]time.Time
 	negativeOrder     []string
 	negativeOrderHead int
 	negativeCleanupAt time.Time
 	probeSem          chan struct{}
-	fetchClient      *http.Client
-	probe            func(context.Context, string, string) error
-	etag             string
-	lastSuccess      time.Time
-	lastAttempt      time.Time
-	lastError        string
-	probeSuccesses   uint64
-	probeFailures    uint64
+	fetchClient       *http.Client
+	probe             func(context.Context, string, string) error
+	etag              string
+	lastSuccess       time.Time
+	lastAttempt       time.Time
+	lastError         string
+	probeSuccesses    uint64
+	probeFailures     uint64
 
 	runtimeCachePersistRevision  uint64
 	runtimeCachePersistDiskMu    sync.Mutex
 	runtimeCachePersistAttempted uint64
 	runtimeCachePersistAsyncMu   sync.Mutex
-	runtimeCachePersistWake     chan struct{}
-	runtimeCachePersistStop     chan struct{}
-	runtimeCachePersistDone     chan struct{}
+	runtimeCachePersistWake      chan struct{}
+	runtimeCachePersistStop      chan struct{}
+	runtimeCachePersistDone      chan struct{}
 }
 
 // SmartHostsStatus exposes operational counters without disclosing local paths,
