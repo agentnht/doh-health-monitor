@@ -8,6 +8,8 @@
 - **Область:** production Go-код, интеграция DNS/ActiveDoH/SmartDNS/Smart Hosts Builder/Runtime cache, конфигурация, тесты, нормативные документы и последний CI для проверенного commit.
 
 > Важно: §§1–8 фиксируют baseline первичного аудита на указанном commit. Исправления после аудита и их проверки отражены отдельно в §9; исходные findings сохранены, чтобы осталась трассируемость от проблемы к remediation.
+>
+> **Ретроспектива на 2026-12-07:** PR #46 был слит в `main` (merge commit `90dc0950208f4dbefbc660acd0dd58da3ea89dd4`). Stacked PR #49 был слит в ветку PR #48, PR #48 — в ветку PR #46; их итоговый код вошёл в `main` вместе с PR #46. PR #50 с финальными release notes также слит в `main`; итоговый `main` на момент обновления — `1897ca6351d67ce6bd321c5df862557e785e3d7f`, post-merge CI #2041 прошёл успешно. PR #47 закрыт без merge; его отдельный план сохранён в репозитории как исторический документ. Упоминания незакрытых PR/веток ниже отражают состояние на дату соответствующих этапов и не описывают текущее состояние репозитория.
 
 ## 1. Итог
 
@@ -365,4 +367,4 @@ Stacked PR [#49](https://github.com/agentnht/doh-health-monitor/pull/49) starts 
 
 **L13 — LICENSE is intentionally not changed.** Adding a license file creates a legal grant and cannot be selected by implementation preference. The repository owner must choose the intended license; no license terms are inferred or invented by this PR.
 
-The stacked base is `feature/audit-pr47-security-reliability`. PR #48 remains open and unmerged, and this work does not target or modify `main`. Merge, auto-merge, tag and release remain unauthorized without separate explicit approval.
+На момент подготовки stacked PR #49 его base-веткой была `feature/audit-pr47-security-reliability`; PR #48 тогда оставался открытым. Впоследствии PR #49 был слит в PR #48, а PR #48 — в PR #46; оба набора изменений вошли в `main` через merge PR #46. Этот абзац описывает историческую последовательность, а не текущее состояние веток.
