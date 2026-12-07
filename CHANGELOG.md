@@ -2,7 +2,7 @@
 
 ### DNS cache: семантика ключей, TTL и ограниченное ожидание
 - DNS cache и singleflight используют нормализованный ключ: transaction ID не влияет на совпадение, ASCII-регистр QNAME нормализуется, а из OPT удаляется только EDNS Padding (option 12). COOKIE, ECS, DO/CD, QTYPE/QCLASS и остальные значимые поля сохраняют различия.
-- Cache hit и singleflight follower получают собственные transaction ID и исходное написание QNAME. Ожидание follower ограничено DNS query timeout; при таймауте возвращается SERVFAIL.
+- Cache hit и singleflight follower получают собственные transaction ID и исходное написание QNAME. Ожидание follower ограничено `dns_query_timeout_seconds` (резервно 5 секунд без актуального config snapshot); при таймауте возвращается SERVFAIL.
 - `min_ttl_seconds` трактуется как порог допуска ответа в cache, а не как минимальный TTL: ответ с RR TTL ниже порога не кэшируется, upstream TTL никогда не повышается.
 - Обычные ответы и fixed-TTL transient responses используют общий ограниченный путь вставки в cache; политика выбора TTL остаётся у вызывающей стороны.
 
