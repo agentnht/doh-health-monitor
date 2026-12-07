@@ -10,7 +10,7 @@ import (
 func TestCoalesceDNSResponseSharesWorkAndRestoresIDs(t *testing.T) {
 	runtime := &Runtime{}
 	query1 := makeDNSQuery("coalesce.example", 1)
-	query2 := append([]byte(nil), query1...)
+	query2 := upperDNSQuestionName(query1)
 	binary.BigEndian.PutUint16(query1[:2], 0x1111)
 	binary.BigEndian.PutUint16(query2[:2], 0x2222)
 
@@ -66,6 +66,54 @@ func TestCoalesceDNSResponseSharesWorkAndRestoresIDs(t *testing.T) {
 	}
 	if got := binary.BigEndian.Uint16(got2[:2]); got != 0x2222 {
 		t.Fatalf("follower response ID = %#x, want %#x", got, 0x2222)
+	}
+	name, _, _, err := parseQuestion(got2)
+	wantName, _, _, _ := parseQuestion(query2)
+	if err != nil || name != wantName {
+		t.Fatalf("follower question name=%q err=%v, want caller's original case %q", name, err, wantName)
+	}
+}
+
+func TestCoalesceDNSResponseFollowerTimesOut(t *testing.T) {
+	runtime := &Runtime{}
+	snapshot := &Snapshot{cfg: Config{DNSQueryTimeoutSeconds: 1}}
+	runtime.snapshot.Store(snapshot)
+	query := makeDNSQuery("timeout.example.test", 1)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	leader := make(chan []byte, 1)
+	go func() {
+		leader <- runtime.coalesceDNSResponse("timeout-flight", query, func() []byte {
+			close(started)
+			<-release
+			return testAResponse(query, 60)
+		})
+	}()
+	<-started
+	var followerRunCalls atomic.Int32
+	follower := make(chan []byte, 1)
+	go func() {
+		follower <- runtime.coalesceDNSResponse("timeout-flight", query, func() []byte {
+			followerRunCalls.Add(1)
+			return testAResponse(query, 60)
+		})
+	}()
+	select {
+	case response := <-follower:
+		if dnsRCode(response) != 2 {
+			t.Fatalf("timed-out follower rcode=%d, want SERVFAIL", dnsRCode(response))
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("follower did not time out")
+	}
+	if got := followerRunCalls.Load(); got != 0 {
+		t.Fatalf("follower executed upstream operation %d times, want 0", got)
+	}
+	close(release)
+	select {
+	case <-leader:
+	case <-time.After(time.Second):
+		t.Fatal("leader did not finish after release")
 	}
 }
 

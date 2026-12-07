@@ -130,6 +130,7 @@ type Snapshot struct {
 	activeDoHGeneration uint64
 	loadedAt            time.Time
 	configMod           time.Time
+	configHash          [32]byte
 }
 type UpstreamRuntime struct {
 	cfg       Upstream
@@ -325,6 +326,7 @@ type Runtime struct {
 	activeDoHForwarder              func(context.Context, activedoh.Candidate, []byte, time.Duration, *activeDoHForwardMetrics) ([]byte, error)
 	smartHostsHTTPSProbe            func(context.Context, string, string) error
 	smartHostsDoHProbeClientFactory func(ip, host string, timeout time.Duration) *http.Client
+	geminiHTTPClientFactory         func(ip, host string, timeout time.Duration) *http.Client
 	smartDNSActive                  smartDNSActiveState
 	smartHosts                      *smartHostsManager
 	smartHostsBuilder               *smartHostsBuilder
@@ -461,6 +463,9 @@ func main() {
 	}
 	if fi, e := os.Stat(configPath); e == nil {
 		snap.configMod = fi.ModTime()
+	}
+	if snap.configHash, err = readConfigFingerprint(configPath); err != nil {
+		fatal("CONFIG fingerprint failed: %v", err)
 	}
 	smartHosts := newSmartHostsManager(dataDir, cfg.SmartHostsSourceURL)
 	smartHosts.setExternalRefresh(false)
@@ -762,7 +767,7 @@ func validateConfig(c Config) error {
 			return fmt.Errorf("duplicate local_hosts hostname after normalization: %q", host)
 		}
 		normalizedHosts[normalized] = true
-		if !validDNSHostname(normalized) {
+		if !validLocalHostHostname(normalized) {
 			return fmt.Errorf("invalid local_hosts hostname %q", host)
 		}
 		for _, raw := range entry.IPv4 {
@@ -849,11 +854,34 @@ func validateConfig(c Config) error {
 	return nil
 }
 func validDNSHostname(host string) bool {
+	return validDNSHostnameWithServiceLabels(host, false)
+}
+
+// validLocalHostHostname additionally accepts underscore-prefixed DNS service
+// labels such as _dmarc and _acme-challenge. Remote host catalogs continue to
+// use the stricter validDNSHostname policy.
+func validLocalHostHostname(host string) bool {
+	return validDNSHostnameWithServiceLabels(host, true)
+}
+
+func validDNSHostnameWithServiceLabels(host string, allowServiceLabels bool) bool {
 	if host == "" || len(host) > 253 || net.ParseIP(host) != nil {
 		return false
 	}
 	for _, label := range strings.Split(host, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '_' {
+			if !allowServiceLabels {
+				return false
+			}
+			label = label[1:]
+			if len(label) == 0 {
+				return false
+			}
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}
 		for _, r := range label {
@@ -1305,18 +1333,11 @@ func (b *bootstrapResolver) fastestIPDetailed(ctx context.Context, ips []string,
 	return bestIP, bestLatency, probeResults, nil
 }
 
-func probeDoHIP(ctx context.Context, endpoint, ip string, timeout time.Duration) (time.Duration, error) {
-	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
-		return 0, errors.New("invalid DoH endpoint URL")
-	}
-	port := parsed.Port()
-	if port == "" {
-		port = "443"
-	}
-	start := time.Now()
+type doHIPProbeClientFactory func(host, ip, port string, timeout time.Duration) (*http.Client, func())
+
+func newDoHIPProbeHTTPClient(host, ip, port string, timeout time.Duration) (*http.Client, func()) {
 	transport := &http.Transport{
-		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, ServerName: parsed.Hostname()},
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host},
 		ForceAttemptHTTP2: true, DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: minDuration(timeout, 5*time.Second)}).
@@ -1327,8 +1348,42 @@ func probeDoHIP(ctx context.Context, endpoint, ip string, timeout time.Duration)
 		Transport: transport, Timeout: timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	defer transport.CloseIdleConnections()
+	return client, transport.CloseIdleConnections
+}
 
+func probeDoHIP(ctx context.Context, endpoint, ip string, timeout time.Duration) (time.Duration, error) {
+	return probeDoHIPWithClientFactory(ctx, endpoint, ip, timeout, nil)
+}
+
+func probeDoHIPWithClientFactory(
+	ctx context.Context,
+	endpoint, ip string,
+	timeout time.Duration,
+	factory doHIPProbeClientFactory,
+) (time.Duration, error) {
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
+		return 0, errors.New("invalid DoH endpoint URL")
+	}
+	port := parsed.Port()
+	if port == "" {
+		port = "443"
+	}
+	if factory == nil {
+		factory = newDoHIPProbeHTTPClient
+	}
+	client, cleanup := factory(parsed.Hostname(), ip, port, timeout)
+	if client == nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		return 0, errors.New("DoH probe HTTP client is unavailable")
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	start := time.Now()
 	probe := &UpstreamRuntime{
 		cfg:    Upstream{ID: parsed.Hostname(), URL: endpoint},
 		client: client,
@@ -1701,112 +1756,110 @@ func (r *Runtime) handleDNSWithDiagnosticMode(packet []byte, diagnostic bool) []
 		}
 	}
 	if !diagnostic && qtype == 1 && s.cfg.SmartHostsEnabled {
-		manager := r.smartHosts
-		if manager == nil {
-			return servfailResponse(packet)
-		}
-
-		identity, identityValid := r.smartDNSFallbackIdentity(s)
-		_, fallbackHit := manager.fallbackFor(host, identity, identityValid)
-
-		// Existing, identity-matched fallback is a cache hit: start any due
-		// base checks but do not spend another 750 ms waiting for them.
-		_, lease, baseReady := manager.resolveAWithWait(host, !fallbackHit)
-		if baseReady {
-			if response, published := manager.withActiveResponse(lease, func() []byte {
-				addresses := manager.readyAddressesLocked(host)
-				if len(addresses) == 0 {
-					return nil
-				}
-				current := r.currentSnapshot()
-				if current == nil || !current.cfg.SmartHostsEnabled {
-					return nil
-				}
-				return smartHostsDNSResponse(packet, addresses)
-			}); published && response != nil {
-				return response
-			}
-			baseReady = false
-		}
-
-		// The operation may have completed as the 750 ms timer expired. Check
-		// once more without waiting; withActiveResponse below repeats the same
-		// check while holding the manager read lease through DNS serialization.
-		if !baseReady {
-			if _, retryLease, retryReady := manager.resolveAWithWait(host, false); retryReady {
-				if response, published := manager.withActiveResponse(retryLease, func() []byte {
-					addresses := manager.readyAddressesLocked(host)
-					if len(addresses) == 0 {
-						return nil
-					}
-					current := r.currentSnapshot()
-					if current == nil || !current.cfg.SmartHostsEnabled {
-						return nil
-					}
-					return smartHostsDNSResponse(packet, addresses)
-				}); published && response != nil {
-					return response
-				}
-			} else {
-				lease = retryLease
-			}
-		}
-
-		current := r.currentSnapshot()
-		identity, identityValid = r.smartDNSFallbackIdentity(current)
-		if !identityValid {
-			// This also removes a persisted entry when SmartDNS has been disabled
-			// or its selection can no longer be confirmed.
-			manager.fallbackFor(host, smartHostsFallbackIdentity{}, false)
-			return servfailResponse(packet)
-		}
-		fallback, exists := manager.fallbackFor(host, identity, true)
-		if !exists {
-			var stored bool
-			fallback, stored = manager.storeFallback(host, identity)
-			if !stored {
-				return servfailResponse(packet)
-			}
-		}
-		if !r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
-			manager.fallbackFor(host, identity, false)
-			return servfailResponse(packet)
-		}
-
-		response, published := manager.withActiveResponse(lease, func() []byte {
-			// A base pair which finished after the wait budget always wins over
-			// the fallback, including the final response-publication race.
-			if addresses := manager.readyAddressesLocked(host); len(addresses) > 0 {
-				current := r.currentSnapshot()
-				if current == nil || !current.cfg.SmartHostsEnabled {
-					return nil
-				}
-				return smartHostsDNSResponse(packet, addresses)
-			}
-			current := r.currentSnapshot()
-			if current == nil || !current.cfg.SmartHostsEnabled ||
-				!r.smartDNSFallbackIdentityCurrent(current, identity) || !fallback.matches(identity) {
-				return nil
-			}
-			_, _, questionEnd, questionErr := parseQuestion(packet)
-			if questionErr != nil {
-				return formerrResponse(packet)
-			}
-			return smartDNSAddressDNSResponse(packet, questionEnd, 1, identity.IPv4)
-		})
-		if published && response != nil &&
-			r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
-			return response
-		}
-		if !r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
-			manager.fallbackFor(host, identity, false)
-		}
-		return servfailResponse(packet)
+		return r.handleSmartHostsARequest(packet, host, s)
 	}
+
 	if diagnostic {
 		packet = stripDNSDiagnosticEDNSOption(packet)
 	}
 	return r.activeDoHDNSResponseWithOptions(packet, s, diagnostic)
+}
+func (r *Runtime) smartHostsBaseDNSResponse(packet []byte, host string, manager *smartHostsManager, lease smartHostsLease) ([]byte, bool) {
+	return manager.withActiveResponse(lease, func() []byte {
+		addresses := manager.readyAddressesLocked(host)
+		if len(addresses) == 0 {
+			return nil
+		}
+		current := r.currentSnapshot()
+		if current == nil || !current.cfg.SmartHostsEnabled {
+			return nil
+		}
+		return smartHostsDNSResponse(packet, addresses)
+	})
+}
+
+func (r *Runtime) handleSmartHostsARequest(packet []byte, host string, snapshot *Snapshot) []byte {
+	manager := r.smartHosts
+	if manager == nil {
+		return servfailResponse(packet)
+	}
+
+	identity, identityValid := r.smartDNSFallbackIdentity(snapshot)
+	_, fallbackHit := manager.fallbackFor(host, identity, identityValid)
+
+	// Existing, identity-matched fallback is a cache hit: start any due
+	// base checks but do not spend another 750 ms waiting for them.
+	_, lease, baseReady := manager.resolveAWithWait(host, !fallbackHit)
+	if baseReady {
+		if response, published := r.smartHostsBaseDNSResponse(packet, host, manager, lease); published && response != nil {
+			return response
+		}
+		baseReady = false
+	}
+
+	// The operation may have completed as the 750 ms timer expired. Check
+	// once more without waiting; the helper keeps its manager read lease
+	// through DNS response construction.
+	if !baseReady {
+		if _, retryLease, retryReady := manager.resolveAWithWait(host, false); retryReady {
+			if response, published := r.smartHostsBaseDNSResponse(packet, host, manager, retryLease); published && response != nil {
+				return response
+			}
+		} else {
+			lease = retryLease
+		}
+	}
+
+	current := r.currentSnapshot()
+	identity, identityValid = r.smartDNSFallbackIdentity(current)
+	if !identityValid {
+		// This also removes a persisted entry when SmartDNS has been disabled
+		// or its selection can no longer be confirmed.
+		manager.fallbackFor(host, smartHostsFallbackIdentity{}, false)
+		return servfailResponse(packet)
+	}
+	fallback, exists := manager.fallbackFor(host, identity, true)
+	if !exists {
+		var stored bool
+		fallback, stored = manager.storeFallback(host, identity)
+		if !stored {
+			return servfailResponse(packet)
+		}
+	}
+	if !r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
+		manager.fallbackFor(host, identity, false)
+		return servfailResponse(packet)
+	}
+
+	response, published := manager.withActiveResponse(lease, func() []byte {
+		// A base pair which finished after the wait budget always wins over
+		// the fallback, including the final response-publication race.
+		if addresses := manager.readyAddressesLocked(host); len(addresses) > 0 {
+			current := r.currentSnapshot()
+			if current == nil || !current.cfg.SmartHostsEnabled {
+				return nil
+			}
+			return smartHostsDNSResponse(packet, addresses)
+		}
+		current := r.currentSnapshot()
+		if current == nil || !current.cfg.SmartHostsEnabled ||
+			!r.smartDNSFallbackIdentityCurrent(current, identity) || !fallback.matches(identity) {
+			return nil
+		}
+		_, _, questionEnd, questionErr := parseQuestion(packet)
+		if questionErr != nil {
+			return formerrResponse(packet)
+		}
+		return smartDNSAddressDNSResponse(packet, questionEnd, 1, identity.IPv4)
+	})
+	if published && response != nil &&
+		r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
+		return response
+	}
+	if !r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
+		manager.fallbackFor(host, identity, false)
+	}
+	return servfailResponse(packet)
 }
 
 const localHostsTTL uint32 = 60
@@ -2048,6 +2101,8 @@ func (r *Runtime) cachePut(key string, packet []byte, c CacheConfig) {
 			return
 		}
 	}
+	// MinTTL is an admission threshold, not a TTL floor: a response below it
+	// is deliberately not cached and its upstream TTL is never increased.
 	if ttl == 0 || (c.MinTTL > 0 && ttl < uint32(c.MinTTL)) {
 		return
 	}
@@ -2057,46 +2112,9 @@ func (r *Runtime) cachePut(key string, packet []byte, c CacheConfig) {
 	if ttl == 0 {
 		return
 	}
-	const cacheItemOverheadEstimate = 128
-	cost := len(key) + len(packet) + cacheItemOverheadEstimate
-	if cost > c.MaxBytes {
-		return
-	}
-
-	now := time.Now()
-	r.cacheMu.Lock()
-	defer r.cacheMu.Unlock()
-	if previous, exists := r.cache[key]; exists {
-		delete(r.cache, key)
-		r.cacheBytes -= previous.size
-	}
-	r.cacheSeq++
-	item := cacheItem{
-		packet:   append([]byte(nil), packet...),
-		expires:  now.Add(time.Duration(ttl) * time.Second),
-		inserted: now, size: cost, generation: r.cacheSeq,
-	}
-	r.cache[key] = item
-	r.cacheBytes += cost
-	r.cacheOrder = append(r.cacheOrder, cacheOrderEntry{key: key, generation: item.generation})
-
-	for len(r.cache) > c.MaxEntries || r.cacheBytes > c.MaxBytes {
-		if !r.evictOldestCacheLocked() {
-			break
-		}
-	}
-	r.compactCacheOrderLocked(c.MaxEntries)
+	r.cacheStoreWithTTL(key, packet, time.Duration(ttl)*time.Second, c)
 }
 
-func cacheKey(p []byte) string {
-	b := append([]byte(nil), p...)
-	if len(b) >= 2 {
-		b[0] = 0
-		b[1] = 0
-	}
-	sum := sha256.Sum256(b)
-	return string(sum[:])
-}
 func packetID(p []byte) uint16 {
 	if len(p) < 2 {
 		return 0
@@ -2117,12 +2135,24 @@ func sharedCheckCycleInterval(health HealthConfig) time.Duration {
 }
 
 func (r *Runtime) monitorLoop(ctx context.Context) {
+	r.monitorLoopWith(ctx, r.runChecks, waitForActiveDoH, r.healthCheckTrigger)
+}
+
+func (r *Runtime) monitorLoopWith(
+	ctx context.Context,
+	runChecks func(context.Context) bool,
+	wait func(context.Context, time.Duration, <-chan struct{}) bool,
+	trigger <-chan struct{},
+) {
+	if ctx == nil || runChecks == nil || wait == nil {
+		return
+	}
 	failures := 0
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		healthy := r.runChecks(ctx)
+		healthy := runChecks(ctx)
 		snapshot := r.currentSnapshot()
 		health := HealthConfig{}
 		if snapshot != nil {
@@ -2142,7 +2172,7 @@ func (r *Runtime) monitorLoop(ctx context.Context) {
 			}
 			logLine("WARN", "CHECK_EXECUTOR no active selection; shared cycle retry scheduled failures=%d delay=%s", failures, delay)
 		}
-		if !waitForActiveDoH(ctx, delay, r.healthCheckTrigger) {
+		if !wait(ctx, delay, trigger) {
 			return
 		}
 	}
@@ -2152,7 +2182,16 @@ func (r *Runtime) monitorLoop(ctx context.Context) {
 // selection health for cadence control; the same ProbeResult values update Health
 // Monitor and ActiveDoHSelector, so a candidate/domain is never probed twice.
 func (r *Runtime) runChecks(ctx context.Context) bool {
-	return r.runActiveDoHSelectionWithProbe(ctx, nil)
+	return r.runChecksWithProbe(ctx, nil)
+}
+
+// runChecksWithProbe preserves the production cycle while exposing a deterministic
+// CheckExecutor seam for tests. Production monitorLoop always passes nil.
+func (r *Runtime) runChecksWithProbe(
+	ctx context.Context,
+	probe func(context.Context, activeDoHProbeJob, time.Time) activedoh.ProbeResult,
+) bool {
+	return r.runActiveDoHSelectionWithProbe(ctx, probe)
 }
 
 // publishHealthFromCheckResults applies the Health Monitor's own thresholds to
@@ -2412,6 +2451,13 @@ func newPinnedHTTPClient(ip, host string, timeout time.Duration) *http.Client {
 	}
 }
 
+func (r *Runtime) geminiHTTPClient(ip, host string, timeout time.Duration) *http.Client {
+	if r != nil && r.geminiHTTPClientFactory != nil {
+		return r.geminiHTTPClientFactory(ip, host, timeout)
+	}
+	return newPinnedHTTPClient(ip, host, timeout)
+}
+
 func (r *Runtime) resolveA(ctx context.Context, u *UpstreamRuntime, domain string) ([]string, error) {
 	resp, _, e := r.queryVia(ctx, u, makeDNSQuery(domain, 1))
 	if e != nil {
@@ -2508,7 +2554,14 @@ func (r *Runtime) geminiProbe(ctx context.Context, u *UpstreamRuntime, c GeminiA
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", key)
-	client := newPinnedHTTPClient(ips[0], host, time.Duration(r.currentSnapshot().cfg.DoHTimeoutSeconds)*time.Second)
+	snapshot := r.currentSnapshot()
+	if snapshot == nil {
+		return "", errors.New("plugin configuration is unavailable")
+	}
+	client := r.geminiHTTPClient(ips[0], host, time.Duration(snapshot.cfg.DoHTimeoutSeconds)*time.Second)
+	if client == nil {
+		return "", errors.New("gemini API HTTP client is unavailable")
+	}
 	defer client.CloseIdleConnections()
 	resp, e := client.Do(req)
 	if e != nil {
@@ -2667,6 +2720,14 @@ func restoreRequestedListenerSettings(persisted, requested Config) Config {
 	return persisted
 }
 
+func readConfigFingerprint(path string) ([32]byte, error) {
+	data, err := readRegularPluginFileNoFollow(path, maxHTTPBody)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(data), nil
+}
+
 func (r *Runtime) reloadLoop(ctx context.Context) {
 	initial := r.currentSnapshot()
 	interval := configSourcePollInterval
@@ -2682,115 +2743,135 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 		case <-ticker.C:
 		}
 
-		// Lock before reading either config.json or its managed source files so
-		// a writer cannot race the read/merge/write transaction.
-		dnsConfigWriteMu.Lock()
-		releaseFileLock, lockErr := acquireDNSConfigFileLock(r.dataDir)
-		if lockErr != nil {
-			dnsConfigWriteMu.Unlock()
-			r.rejectConfigReload("config-lock:"+lockErr.Error(), "CONFIG reload rejected: cannot lock config sources: %v", lockErr)
-			continue
-		}
-		unlockConfigWrite := func() {
-			releaseFileLock()
-			dnsConfigWriteMu.Unlock()
-		}
-
-		old := r.currentSnapshot()
-		cfi, err := os.Stat(r.configPath)
-		if err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload("config-stat:"+err.Error(), "CONFIG reload rejected: cannot stat config.json: %v", err)
-			continue
-		}
-		sources, sourceErr := readConfigSources(r.dohPath, r.checksPath, filepath.Join(r.dataDir, localHostsSourceFile))
-		if sourceErr != nil {
-			rejectedHash := sources.Checksums.Combined
-			if rejectedHash == "" {
-				rejectedHash = "source-read-error:" + sourceErr.Error()
+		func() {
+			// Lock before reading either config.json or its managed source files so
+			// a writer cannot race the read/merge/write transaction.
+			dnsConfigWriteMu.Lock()
+			releaseFileLock, lockErr := acquireDNSConfigFileLock(r.dataDir)
+			if lockErr != nil {
+				dnsConfigWriteMu.Unlock()
+				r.rejectConfigReload("config-lock:"+lockErr.Error(), "CONFIG reload rejected: cannot lock config sources: %v", lockErr)
+				return
 			}
-			unlockConfigWrite()
-			r.rejectConfigReload(rejectedHash, "CONFIG source reload rejected: %v", sourceErr)
-			continue
-		}
-		sourcesChanged := sources.Checksums != r.sourceHashes
-		configChanged := cfi.ModTime().After(old.configMod)
-		if !sourcesChanged && !configChanged {
-			// A source file may be reverted byte-for-byte after a rejected edit.
-			if r.lastRejectedSourceHash != "" {
-				r.lastRejectedSourceHash = ""
+			var unlockOnce sync.Once
+			unlockConfigWrite := func() {
+				unlockOnce.Do(func() {
+					releaseFileLock()
+					dnsConfigWriteMu.Unlock()
+				})
+			}
+			defer unlockConfigWrite()
+
+			old := r.currentSnapshot()
+			cfi, err := os.Stat(r.configPath)
+			if err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload("config-stat:"+err.Error(), "CONFIG reload rejected: cannot stat config.json: %v", err)
+				return
+			}
+			sources, sourceErr := readConfigSources(r.dohPath, r.checksPath, filepath.Join(r.dataDir, localHostsSourceFile))
+			if sourceErr != nil {
+				rejectedHash := sources.Checksums.Combined
+				if rejectedHash == "" {
+					rejectedHash = "source-read-error:" + sourceErr.Error()
+				}
+				unlockConfigWrite()
+				r.rejectConfigReload(rejectedHash, "CONFIG source reload rejected: %v", sourceErr)
+				return
+			}
+			sourcesChanged := sources.Checksums != r.sourceHashes
+			configBytes, configReadErr := readRegularPluginFileNoFollow(r.configPath, maxHTTPBody)
+			if configReadErr != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload("config-read:"+configReadErr.Error(), "CONFIG reload rejected: cannot read config.json: %v", configReadErr)
+				return
+			}
+			configHash := sha256.Sum256(configBytes)
+			configChanged := configHash != old.configHash
+			if !sourcesChanged && !configChanged {
+				// A source file may be reverted byte-for-byte after a rejected edit.
+				if r.lastRejectedSourceHash != "" {
+					r.lastRejectedSourceHash = ""
+					r.setError("")
+				}
+				unlockConfigWrite()
+				return
+			}
+
+			cfg, err := loadConfigNoCreate(r.configPath)
+			if err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload("config-error:"+cfi.ModTime().UTC().Format(time.RFC3339Nano)+":"+err.Error(), "CONFIG reload rejected: %v", err)
+				return
+			}
+			requestedCfg := cfg
+			pendingListenerRestart := listenerSettingsChanged(requestedCfg, old.cfg)
+			if pendingListenerRestart {
+				// Listeners and the UDP admission semaphore are created at process
+				// start. Keep their active values in the runtime snapshot while
+				// retaining the requested values on disk for the next restart.
+				cfg = preserveActiveListenerSettings(cfg, old.cfg)
+			}
+			cfg, err = applyConfigSources(cfg, sources)
+			if err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload(sources.Checksums.Combined+":generated:"+err.Error(), "CONFIG generation rejected: %v", err)
+				return
+			}
+			ns, err := buildSnapshot(cfg, sources.DoHURLs)
+			if err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload(sources.Checksums.Combined+":snapshot:"+err.Error(), "CONFIG snapshot rejected: %v", err)
+				return
+			}
+			persistedConfig := cfg
+			if pendingListenerRestart {
+				persistedConfig = restoreRequestedListenerSettings(persistedConfig, requestedCfg)
+			}
+			if err := writeConfigAtomic(r.configPath, persistedConfig); err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload(sources.Checksums.Combined+":write:"+err.Error(), "CONFIG generated file write failed: %v", err)
+				return
+			}
+			if fi, err := os.Stat(r.configPath); err == nil {
+				ns.configMod = fi.ModTime()
+			}
+			ns.configHash, err = readConfigFingerprint(r.configPath)
+			if err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload("config-fingerprint:"+err.Error(), "CONFIG reload rejected: cannot fingerprint generated config: %v", err)
+				return
+			}
+			r.snapshot.Store(ns)
+			if !old.cfg.SmartDNSEnabled && ns.cfg.SmartDNSEnabled {
+				go r.primeSmartDNSFromLastCycle(ns)
+			}
+			ticker.Reset(configReloadInterval(ns.cfg))
+			r.initHealth(ns)
+			if old.activeDoHGeneration != ns.activeDoHGeneration {
+				r.clearActiveDoHCache()
+			}
+			r.sourceHashes = sources.Checksums
+			r.lastRejectedSourceHash = ""
+			r.mu.Lock()
+			r.lastReload = time.Now().UTC()
+			r.mu.Unlock()
+			if pendingListenerRestart {
+				r.setError("Listener configuration saved; restart plugin to apply listener addresses or concurrency changes")
+				logLine("WARN", "CONFIG listener addresses or dns_max_concurrent changed; values saved and will apply after plugin restart")
+			} else {
 				r.setError("")
 			}
 			unlockConfigWrite()
-			continue
-		}
+			r.syncSmartHostsLifecycle(ns.cfg.SmartHostsEnabled)
+			// Run health checks immediately against the newly applied source files.
+			select {
+			case r.healthCheckTrigger <- struct{}{}:
+			default:
+			}
+			logLine("INFO", "CONFIG reloaded upstreams=%d groups=%d checks=%d local_hosts=%d sources_sha256=%s", len(cfg.Upstreams), len(cfg.Groups), len(sources.Checks), len(sources.LocalHosts), sources.Checksums.Combined)
 
-		cfg, err := loadConfigNoCreate(r.configPath)
-		if err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload("config-error:"+cfi.ModTime().UTC().Format(time.RFC3339Nano)+":"+err.Error(), "CONFIG reload rejected: %v", err)
-			continue
-		}
-		requestedCfg := cfg
-		pendingListenerRestart := listenerSettingsChanged(requestedCfg, old.cfg)
-		if pendingListenerRestart {
-			// Listeners and the UDP admission semaphore are created at process
-			// start. Keep their active values in the runtime snapshot while
-			// retaining the requested values on disk for the next restart.
-			cfg = preserveActiveListenerSettings(cfg, old.cfg)
-		}
-		cfg, err = applyConfigSources(cfg, sources)
-		if err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload(sources.Checksums.Combined+":generated:"+err.Error(), "CONFIG generation rejected: %v", err)
-			continue
-		}
-		ns, err := buildSnapshot(cfg, sources.DoHURLs)
-		if err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload(sources.Checksums.Combined+":snapshot:"+err.Error(), "CONFIG snapshot rejected: %v", err)
-			continue
-		}
-		persistedConfig := cfg
-		if pendingListenerRestart {
-			persistedConfig = restoreRequestedListenerSettings(persistedConfig, requestedCfg)
-		}
-		if err := writeConfigAtomic(r.configPath, persistedConfig); err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload(sources.Checksums.Combined+":write:"+err.Error(), "CONFIG generated file write failed: %v", err)
-			continue
-		}
-		if fi, err := os.Stat(r.configPath); err == nil {
-			ns.configMod = fi.ModTime()
-		}
-		r.snapshot.Store(ns)
-		if !old.cfg.SmartDNSEnabled && ns.cfg.SmartDNSEnabled {
-			go r.primeSmartDNSFromLastCycle(ns)
-		}
-		ticker.Reset(configReloadInterval(ns.cfg))
-		r.initHealth(ns)
-		if old.activeDoHGeneration != ns.activeDoHGeneration {
-			r.clearActiveDoHCache()
-		}
-		r.sourceHashes = sources.Checksums
-		r.lastRejectedSourceHash = ""
-		r.mu.Lock()
-		r.lastReload = time.Now().UTC()
-		r.mu.Unlock()
-		if pendingListenerRestart {
-			r.setError("Listener configuration saved; restart plugin to apply listener addresses or concurrency changes")
-			logLine("WARN", "CONFIG listener addresses or dns_max_concurrent changed; values saved and will apply after plugin restart")
-		} else {
-			r.setError("")
-		}
-		unlockConfigWrite()
-		r.syncSmartHostsLifecycle(ns.cfg.SmartHostsEnabled)
-		// Run health checks immediately against the newly applied source files.
-		select {
-		case r.healthCheckTrigger <- struct{}{}:
-		default:
-		}
-		logLine("INFO", "CONFIG reloaded upstreams=%d groups=%d checks=%d local_hosts=%d sources_sha256=%s", len(cfg.Upstreams), len(cfg.Groups), len(sources.Checks), len(sources.LocalHosts), sources.Checksums.Combined)
+		}()
 	}
 }
 
@@ -3084,12 +3165,21 @@ func startEventSocket(path string) (net.Listener, *http.Server, error) {
 	if e := removeStaleSocket(path); e != nil {
 		return nil, nil, e
 	}
+	// This listener is created during single-threaded daemon startup, before
+	// application worker goroutines are launched. Applying umask before bind
+	// ensures the socket is never briefly visible with permissive permissions.
+	oldUmask := syscall.Umask(0177)
 	ln, e := net.Listen("unix", path)
+	syscall.Umask(oldUmask)
 	if e != nil {
 		return nil, nil, e
 	}
-	if e = os.Chmod(path, 0600); e != nil {
+	fi, e := os.Lstat(path)
+	if e != nil || fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm()&0077 != 0 {
 		_ = ln.Close()
+		if e == nil {
+			e = fmt.Errorf("event socket permissions are not private: %04o", fi.Mode().Perm())
+		}
 		return nil, nil, e
 	}
 	if unixLn, ok := ln.(*net.UnixListener); ok {

@@ -1595,8 +1595,24 @@ func (r *Runtime) probeSmartHostsTargetAccess(ctx context.Context, targetIP, dom
 	return probeSmartHostsHTTPS(probeCtx, targetIP, domain)
 }
 
+type smartHostsHTTPSClientFactory func(ip, domain string, timeout time.Duration) *http.Client
+
 func probeSmartHostsHTTPS(ctx context.Context, ip, domain string) error {
-	client := newPinnedHTTPClient(ip, domain, smartHostsProbeTimeout)
+	return probeSmartHostsHTTPSWithClientFactory(ctx, ip, domain, newPinnedHTTPClient)
+}
+
+func probeSmartHostsHTTPSWithClientFactory(
+	ctx context.Context,
+	ip, domain string,
+	factory smartHostsHTTPSClientFactory,
+) error {
+	if factory == nil {
+		factory = newPinnedHTTPClient
+	}
+	client := factory(ip, domain, smartHostsProbeTimeout)
+	if client == nil {
+		return errors.New("smart hosts HTTPS probe client is unavailable")
+	}
 	defer client.CloseIdleConnections()
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+domain+"/", nil)

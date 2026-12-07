@@ -344,7 +344,7 @@
 
     const cache = $("config-cache");
     addConfigField(cache, "Enabled", "cache.enabled", config.cache.enabled, "checkbox");
-    addConfigField(cache, "Min TTL (сек.)", "cache.min_ttl_seconds", config.cache.min_ttl_seconds, "number");
+    addConfigField(cache, "Не кэшировать при TTL ниже (сек.)", "cache.min_ttl_seconds", config.cache.min_ttl_seconds, "number");
     addConfigField(cache, "Max TTL (сек.)", "cache.max_ttl_seconds", config.cache.max_ttl_seconds, "number");
     addConfigField(cache, "Negative TTL (сек.)", "cache.negative_ttl_seconds", config.cache.negative_ttl_seconds, "number");
     addConfigField(cache, "Stale TTL (сек.)", "cache.stale_ttl_seconds", config.cache.stale_ttl_seconds, "number");
@@ -692,6 +692,16 @@
   $("refresh").addEventListener("click", () => {
     loadStatus();
     loadConfig().catch(error => notice("config-note", error.message, false));
+  });
+  $("logout").addEventListener("click", async () => {
+    try {
+      await api("/api/v1/logout", { method: "POST" });
+      const message = document.createElement("p");
+      message.textContent = "Сессия завершена. Закройте эту вкладку. Для нового входа запустите Web UI через SSH-меню повторно.";
+      document.body.replaceChildren(message);
+    } catch (error) {
+      notice("error", error.message, false);
+    }
   });
   $("save-config").addEventListener("click", saveConfig);
   $("save-gemini-key").addEventListener("click", saveGeminiKey);

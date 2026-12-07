@@ -64,7 +64,7 @@ The management tabs are:
 - **Configuration:** supported allowlisted fields from the current `config.json` schema, including listeners, timeouts, cache, health, bootstrap resolvers and Gemini settings. Active DoH candidates and health-check domains are edited through their source files.
 - **DoH servers:** edit DoH-only candidates in `doh-servers.txt` using the `id;https-url` format. A system DNS candidate or fallback is not supported.
 - **Domains:** edit DNS/HTTP health checks in `tst-domen.txt`.
-- **Local hosts:** edit exact-name DNS overrides in `local-hosts.txt`. Rows can be enabled/disabled without losing their order or comments; IPv4 and IPv6 address families are validated separately.
+- **Local hosts:** edit exact-name DNS overrides in `local-hosts.txt`, including DNS service labels with a leading underscore such as `_dmarc` and `_acme-challenge`. Wildcards remain unsupported. Rows can be enabled/disabled without losing their order or comments; IPv4 and IPv6 address families are validated separately.
 - **Checks:** plugin preflight, file/config validation, configured DNS listener queries and read-only Xray DNS structure check.
 - **Logs:** bounded and redacted application/admin log output.
 
@@ -78,13 +78,14 @@ The daemon can redirect stdout/stderr to the package-level `plugin.log`, while W
 
 ## Web API and security
 
-The temporary HTTP server listens only on loopback. Each launch creates a random per-session token, issued as an HttpOnly, SameSite=Strict cookie. Management API requests require the cookie. The handler validates the Host and Origin, applies `no-store`, `nosniff`, frame and referrer protections, and serves only embedded UI assets.
+The temporary HTTP server listens only on loopback. The one-time bootstrap ticket is exchanged for a freshly rotated random session token, issued as an HttpOnly, SameSite=Strict cookie with an 8-hour Max-Age/Expires. Server-side authorization checks the current token and expiry; the `POST /api/v1/logout` endpoint revokes the token and expires the cookie. After expiry or logout, the operator starts a fresh Web UI session through SSH menu. Management API requests require the current session cookie. The handler validates the Host and Origin, applies `no-store`, `nosniff`, frame and referrer protections, and serves only embedded UI assets.
 
 Current API surface:
 
 - `GET /api/v1/status` — sanitized daemon status, including the ActiveDoH selection.
 - `GET/POST /api/v1/config` and `POST /api/v1/config/defaults` — allowlisted config editing, for the current configuration schema.
 - `GET/POST /api/v1/sources` — DoH, health-check and local-host source lists. The `hosts` update kind is restricted to the fixed `local-hosts.txt` path.
+- `POST /api/v1/logout` — revoke the current Web UI session and expire its cookie.
 - `POST /api/v1/gemini-key` — store the secret in a private file; never return it.
 - `GET /api/v1/logs` — bounded/redacted application and administration logs.
 - `POST /api/v1/tests/run` — run read-only checks.

@@ -18,9 +18,24 @@ func webUIHandler() http.Handler {
 		})
 	}
 	value := base64.RawURLEncoding.EncodeToString(token)
-	return newWebUIHandlerWithBootstrap("http://127.0.0.1:18765/status", value, value, strings.TrimSpace(os.Getenv("LUCX_PLUGIN_DATA")))
+	return &webUITestHandler{
+		Handler:        newWebUIHandlerWithBootstrap("http://127.0.0.1:18765/status", value, value, strings.TrimSpace(os.Getenv("LUCX_PLUGIN_DATA"))),
+		bootstrapToken: value,
+	}
+}
+
+type webUITestHandler struct {
+	http.Handler
+	bootstrapToken string
+}
+
+func (h *webUITestHandler) webUITestBootstrapToken() string {
+	return h.bootstrapToken
 }
 
 func newWebUIHandlerWithDataDir(statusURL, sessionToken, dataDir string) http.Handler {
-	return newWebUIHandlerWithBootstrap(statusURL, sessionToken, sessionToken, dataDir)
+	return &webUITestHandler{
+		Handler:        newWebUIHandlerWithBootstrap(statusURL, sessionToken, sessionToken, dataDir),
+		bootstrapToken: sessionToken,
+	}
 }
