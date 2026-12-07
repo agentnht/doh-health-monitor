@@ -1,5 +1,23 @@
 ## [Unreleased]
 
+### DNS cache: семантика ключей, TTL и ограниченное ожидание
+- DNS cache и singleflight используют нормализованный ключ: transaction ID не влияет на совпадение, ASCII-регистр QNAME нормализуется, а из OPT удаляется только EDNS Padding (option 12). COOKIE, ECS, DO/CD, QTYPE/QCLASS и остальные значимые поля сохраняют различия.
+- Cache hit и singleflight follower получают собственные transaction ID и исходное написание QNAME. Ожидание follower ограничено `dns_query_timeout_seconds` (резервно 5 секунд без актуального config snapshot); при таймауте возвращается SERVFAIL.
+- `min_ttl_seconds` трактуется как порог допуска ответа в cache, а не как минимальный TTL: ответ с RR TTL ниже порога не кэшируется, upstream TTL никогда не повышается.
+- Обычные ответы и fixed-TTL transient responses используют общий ограниченный путь вставки в cache; политика выбора TTL остаётся у вызывающей стороны.
+
+### Security и Web UI
+- Trusted diagnostic script проверяется и запускается через один открытый file descriptor: symlink запрещён, проверяются тип, владелец, права записи и размер файла; TOCTOU окно между проверкой и исполнением закрыто.
+- Unix event socket создаётся с правами `0600` непосредственно при bind под ограничивающим `umask`.
+- Fingerprint перезагружаемого config основан на SHA-256 содержимого и обнаруживает замену файла даже при сохранённом mtime.
+- Reload transaction освобождает lock через scoped deferred cleanup; ранние выходы не оставляют блокировки.
+- Web UI обменивает одноразовый bootstrap ticket на случайную сессию с 8-часовым сроком действия; сервер проверяет expiry, а POST logout отзывает сессию и очищает cookie.
+
+### Локальные DNS-имена и тестовое покрытие
+- `local-hosts.txt` принимает DNS service labels с ведущим underscore (например, `_dmarc` и `_acme-challenge`); удалённые Smart Hosts каталоги продолжают использовать строгую проверку.
+- Smart Hosts A-response ветка вынесена из верхнего dispatch path без потери lease/generation/fallback revalidation.
+- Добавлены положительные и error-path тесты оставшихся critical entry points; coverage gate проверяет каждый перечисленный путь, включая monitor loops, DoH/HTTPS probes, event socket, Web UI и Gemini probe.
+
 ### Health Monitor, ActiveDoH и Smart Hosts Runtime
 
 - Health Monitor и ActiveDoH selection используют общий CheckExecutor: одна DNS/pinned HTTPS-проба создаёт подробный результат для обоих потребителей; собственные Health thresholds и Selector hysteresis сохранены.

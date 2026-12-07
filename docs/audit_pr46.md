@@ -347,3 +347,22 @@ The independent runtime/security audit findings L6, L4, L1, L7 and L8 are addres
 | L8 — unbounded DNS singleflight follower wait | Bound follower wait by configured DNS query timeout (5 s fallback when unavailable); timeout returns SERVFAIL without running a duplicate upstream operation. | `dns_flight_test.go`: follower timeout, SERVFAIL and leader completion. |
 
 The stacked PR must pass the complete CI workflow on its exact head before being considered ready. Its base is `feature/smart-hosts-builder-v3.2.0-pr46`; neither `main` nor PR #46 is modified by this follow-up. Merge, auto-merge, tag and release remain unauthorized without separate explicit approval.
+
+
+## 11. DNS cache, local-hosts and Web UI lifecycle follow-up — stacked PR #49
+
+Stacked PR [#49](https://github.com/agentnht/doh-health-monitor/pull/49) starts from PR #48's exact head and contains these remediations:
+
+| Finding | Remediation | Regression evidence |
+|---|---|---|
+| L2 — DNS cache key includes wire-level variations | Cache key ignores transaction ID, normalizes ASCII QNAME case, and strips only EDNS Padding option 12 from OPT RDATA. DNS COOKIE, ECS, DO/CD, QTYPE/QCLASS and remaining query bytes remain significant. Cache hits and singleflight followers receive their own transaction ID and QNAME casing. | `dns_cache_key_test.go`: equivalent case/padding queries share keys; COOKIE/ECS/DO/CD/QTYPE remain distinct; cache hit restores case/ID; malformed/short packets do not panic. |
+| L3 — MinTTL meaning and mismatch | `MinTTL` is an admission threshold: responses whose minimum RR TTL is lower are not cached; TTL is never raised. Removed an ActiveDoH path override that bypassed the configured threshold. README and UI label now state the actual meaning; default/example are 5 seconds. | `dns_cache_monitor_test.go` and `active_doh_servfail_cache_test.go`: below/at/above threshold behavior in ordinary cache and real ActiveDoH DNS response path. |
+| L9 — duplicate cache insertion code | `cachePut` and fixed-TTL transient responses now use the same bounded `cacheStoreWithTTL` path; policy-specific TTL decisions stay in their respective callers. | Existing ordinary-cache and transient SERVFAIL tests plus the full test suite. |
+| L10 — deep nested DNS handler | Extracted Smart Hosts A-query handling from the top-level DNS handler and centralized the repeated leased base-response path, retaining generation/fallback revalidation and publication under the manager lease. | Existing Smart Hosts Runtime and DNS integration regression tests. |
+| L11 — underscore DNS service labels | `local-hosts.txt` accepts leading-underscore service labels; remote Smart Hosts catalogs retain strict hostname validation. | `config_sources_test.go`: `_dmarc`, `_acme-challenge`, `_sip._tcp` accepted only by local-hosts policy; malformed labels rejected. |
+| L12 — Web UI session lifecycle | Bootstrap now rotates to a new random session token, the cookie expires after 8 hours, session authorization checks server-side expiry/current token, and POST logout revokes the token and expires the cookie. | `webui_test.go`: rotated expiring cookie, authenticated session, logout/replay rejection and expired-token rejection. |
+| L14 — zero-coverage runtime and probe paths | Added deterministic positive/error-path tests for `monitorLoop`/`runChecks`, `probeDoHIP`, `probeSmartHostsHTTPS`, `probeSmartHostsDoH`, `startEventSocket`, `runWebUI` and `geminiProbe`. The coverage gate requires every named production entry point to exceed the configured threshold. | `dns_cache_monitor_test.go`; `audit_remaining_coverage_test.go`; `event_socket_security_test.go`; `webui_test.go`; `scripts/check-critical-coverage.sh`. The exact-head CI #2032 passed Go tests, coverage gate and all remaining workflow stages. |
+
+**L13 — LICENSE is intentionally not changed.** Adding a license file creates a legal grant and cannot be selected by implementation preference. The repository owner must choose the intended license; no license terms are inferred or invented by this PR.
+
+The stacked base is `feature/audit-pr47-security-reliability`. PR #48 remains open and unmerged, and this work does not target or modify `main`. Merge, auto-merge, tag and release remain unauthorized without separate explicit approval.

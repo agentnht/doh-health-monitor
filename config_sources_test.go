@@ -495,3 +495,30 @@ func TestEmbeddedDoHDefaultsParseToApprovedProviderSet(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalHostsAcceptUnderscoreServiceLabels(t *testing.T) {
+	data := []byte(localHostsSourceHeader + "\n" +
+		"_dmarc.example.com;192.0.2.10;\n" +
+		"_acme-challenge.example.com;192.0.2.11;\n" +
+		"_sip._tcp.example.com;192.0.2.12;\n")
+	hosts, err := parseLocalHostsFile(data)
+	if err != nil {
+		t.Fatalf("valid DNS service labels were rejected in local-hosts: %v", err)
+	}
+	for _, name := range []string{"_dmarc.example.com", "_acme-challenge.example.com", "_sip._tcp.example.com"} {
+		if _, ok := hosts[name]; !ok {
+			t.Errorf("local-hosts entry %q was not retained", name)
+		}
+		if validDNSHostname(name) {
+			t.Errorf("underscore service label %q unexpectedly became valid in strict remote-host catalog validation", name)
+		}
+		if !validLocalHostHostname(name) {
+			t.Errorf("local-hosts validator rejected service label %q", name)
+		}
+	}
+	for _, invalid := range []string{"_.example.com", "_bad-.example.com", "x_y.example.com"} {
+		if validLocalHostHostname(invalid) {
+			t.Errorf("invalid local service label %q was accepted", invalid)
+		}
+	}
+}

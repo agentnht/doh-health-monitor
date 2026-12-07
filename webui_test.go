@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,6 +30,10 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 	if len(cookies) != 1 || cookies[0].Name != webUISessionCookie || !cookies[0].HttpOnly {
 		t.Fatal("valid one-time bootstrap ticket must issue an HttpOnly session cookie")
 	}
+	if cookies[0].Value == "test-session-token" || cookies[0].MaxAge <= 0 ||
+		!cookies[0].Expires.After(time.Now()) || cookies[0].SameSite != http.SameSiteStrictMode {
+		t.Fatalf("rotated session cookie lacks expected value/expiry/security attributes: %+v", cookies[0])
+	}
 	pageRequest := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19876/", nil)
 	pageRequest.Host = "127.0.0.1:19876"
 	pageRequest.AddCookie(cookies[0])
@@ -45,6 +50,17 @@ func TestWebUIHandlerServesOnlyLoopbackRoot(t *testing.T) {
 	}
 	if !strings.Contains(pageRecorder.Body.String(), "/app.js") {
 		t.Fatal("dashboard JavaScript asset is missing from the page")
+	}
+	if !strings.Contains(pageRecorder.Body.String(), `id="logout"`) {
+		t.Fatal("dashboard logout control is missing")
+	}
+	appRequest := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19876/app.js", nil)
+	appRequest.Host = "127.0.0.1:19876"
+	appRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(appRecorder, appRequest)
+	if !strings.Contains(appRecorder.Body.String(), `api("/api/v1/logout", { method: "POST" })`) ||
+		!strings.Contains(appRecorder.Body.String(), "Сессия завершена") {
+		t.Fatal("dashboard logout action does not revoke and clearly close the session")
 	}
 	page := pageRecorder.Body.String()
 	if got := strings.Count(page, `<section class="panel dashboard-panel">`); got != 1 {
@@ -271,6 +287,21 @@ func TestIsLoopbackWebHost(t *testing.T) {
 }
 
 func TestRunWebUIStopsWhenSupervisorPipeCloses(t *testing.T) {
+	dataDir := t.TempDir()
+	if err := writeConfigAtomic(filepath.Join(dataDir, "config.json"), defaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	oldPluginData, hadPluginData := os.LookupEnv("LUCX_PLUGIN_DATA")
+	if err := os.Setenv("LUCX_PLUGIN_DATA", dataDir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if hadPluginData {
+			_ = os.Setenv("LUCX_PLUGIN_DATA", oldPluginData)
+		} else {
+			_ = os.Unsetenv("LUCX_PLUGIN_DATA")
+		}
+	}()
 	oldStdin, oldStdout := os.Stdin, os.Stdout
 	controlRead, controlWrite, err := os.Pipe()
 	if err != nil {
@@ -287,7 +318,7 @@ func TestRunWebUIStopsWhenSupervisorPipeCloses(t *testing.T) {
 	os.Stdout = readyWrite
 	done := make(chan error, 1)
 	go func() {
-		done <- runWebUIWithStatusURL("http://127.0.0.1:18765/status")
+		done <- runWebUI()
 	}()
 	finished := false
 
@@ -402,5 +433,63 @@ func TestWebUIAppScriptMakesManagementPagesMutuallyExclusive(t *testing.T) {
 		if !strings.Contains(script, want) {
 			t.Errorf("app.js is missing exclusive tab behaviour %q", want)
 		}
+	}
+}
+
+func TestWebUILogoutRevokesRotatedSession(t *testing.T) {
+	handler := newWebUIHandlerWithDataDir("http://127.0.0.1:18765/status", "initial-session", "")
+
+	bootstrap := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19876/?token=initial-session", nil)
+	bootstrap.Host = "127.0.0.1:19876"
+	bootstrapRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(bootstrapRecorder, bootstrap)
+	cookies := bootstrapRecorder.Result().Cookies()
+	if bootstrapRecorder.Code != http.StatusSeeOther || len(cookies) != 1 {
+		t.Fatalf("bootstrap status=%d cookies=%d", bootstrapRecorder.Code, len(cookies))
+	}
+	sessionCookie := cookies[0]
+	if sessionCookie.Value == "initial-session" || sessionCookie.MaxAge <= 0 || !sessionCookie.Expires.After(time.Now()) {
+		t.Fatalf("session token was not rotated to an expiring cookie: %+v", sessionCookie)
+	}
+
+	authorized := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19876/", nil)
+	authorized.Host = "127.0.0.1:19876"
+	authorized.AddCookie(sessionCookie)
+	authorizedRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(authorizedRecorder, authorized)
+	if authorizedRecorder.Code != http.StatusOK {
+		t.Fatalf("authenticated session status=%d, want 200", authorizedRecorder.Code)
+	}
+
+	logout := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:19876/api/v1/logout", nil)
+	logout.Host = "127.0.0.1:19876"
+	logout.AddCookie(sessionCookie)
+	logoutRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(logoutRecorder, logout)
+	if logoutRecorder.Code != http.StatusNoContent {
+		t.Fatalf("logout status=%d, want 204", logoutRecorder.Code)
+	}
+	cleared := logoutRecorder.Result().Cookies()
+	if len(cleared) != 1 || cleared[0].Name != webUISessionCookie || cleared[0].MaxAge >= 0 ||
+		!cleared[0].Expires.Before(time.Now()) {
+		t.Fatalf("logout cookie was not expired: %+v", cleared)
+	}
+
+	replay := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:19876/", nil)
+	replay.Host = "127.0.0.1:19876"
+	replay.AddCookie(sessionCookie)
+	replayRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(replayRecorder, replay)
+	if replayRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked session replay status=%d, want 401", replayRecorder.Code)
+	}
+}
+
+func TestWebUISessionStateRejectsExpiredToken(t *testing.T) {
+	state := &webUISessionState{token: "expired-token", expiresAt: time.Now().Add(-time.Second), active: true}
+	request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/", nil)
+	request.AddCookie(&http.Cookie{Name: webUISessionCookie, Value: "expired-token"})
+	if state.authorized(request) {
+		t.Fatal("expired session was authorized")
 	}
 }
