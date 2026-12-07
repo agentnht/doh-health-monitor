@@ -50,6 +50,10 @@ func sdProbe(plans map[string]sdPlan, mu *sync.Mutex) func(context.Context, acti
 			return result
 		}
 		result.Success = true
+		result.DNSOK = true
+		result.HTTPChecked = true
+		result.HTTPOK = true
+		result.HTTPStatus = 200
 		for _, address := range addresses {
 			result.Addresses = append(result.Addresses, address)
 			result.AddressLatencies = append(result.AddressLatencies, plan.dur)

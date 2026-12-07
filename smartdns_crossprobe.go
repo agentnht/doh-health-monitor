@@ -1,5 +1,9 @@
 package main
 
+// Legacy/experimental helper only: production ActiveDoH selection does not call
+// this file. It cross-checks control-website IPs from ProbeResult.Addresses; those
+// are not DoH endpoint bootstrap IPs and must never feed global SmartDNS answers.
+
 import (
 	"context"
 	"net"

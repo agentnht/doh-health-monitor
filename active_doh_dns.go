@@ -16,16 +16,23 @@ const activeDoHMaxCacheTTL = 300 * time.Second
 // activeDoHDNSResponse forwards the original A/AAAA query through the healthy
 // DoH endpoint selected by ActiveDoHSelector and returns its DNS response.
 func (r *Runtime) activeDoHDNSResponse(query []byte, snapshot *Snapshot) []byte {
+	return r.activeDoHDNSResponseWithOptions(query, snapshot, false)
+}
+
+// activeDoHDNSResponseWithOptions handles internal diagnostic requests without
+// reading or filling the ordinary DNS response cache.
+func (r *Runtime) activeDoHDNSResponseWithOptions(query []byte, snapshot *Snapshot, bypassCache bool) []byte {
 	if snapshot != nil && snapshot.cfg.SmartDNSEnabled {
 		return r.smartDNSActiveIPResponse(query, snapshot)
 	}
 	if snapshot == nil || r.activeDoHSelector == nil {
-		return r.activeDoHDNSResponseUncoalesced(query, snapshot)
+		return r.activeDoHDNSResponseUncoalescedWithOptions(query, snapshot, bypassCache)
 	}
 	// Serve a fresh cache hit before allocating/looking up a singleflight entry.
 	// The authoritative path repeats the check to handle races with a concurrent
 	// cache fill after this fast-path lookup.
-	if snapshot.cfg.Cache.Enabled && len(query) >= 12 &&
+	cacheEnabled := snapshot.cfg.Cache.Enabled && !bypassCache
+	if cacheEnabled && len(query) >= 12 &&
 		binary.BigEndian.Uint16(query[4:6]) == 1 {
 		_, qtype, questionEnd, err := parseQuestion(query)
 		if err == nil && questionEnd >= 2 && questionEnd <= len(query) &&
@@ -37,7 +44,7 @@ func (r *Runtime) activeDoHDNSResponse(query []byte, snapshot *Snapshot) []byte 
 				current.activeDoHGeneration == snapshot.activeDoHGeneration &&
 				selection.Candidate.ConfigGeneration == current.activeDoHGeneration {
 				key := fmt.Sprintf("mode1:%d:%s", selection.Generation, activeDoHCacheKey(query, snapshot))
-				if cached, found := r.cacheGet(key, packetID(query), snapshot.cfg.Cache.StaleTTL); found {
+				if cached, found := r.cacheGetForQuery(key, query, snapshot.cfg.Cache.StaleTTL); found {
 					if r.activeDoHConfigMatches(snapshot) &&
 						r.activeDoHSelector.Generation() == selection.Generation {
 						r.cacheHits.Add(1)
@@ -49,12 +56,15 @@ func (r *Runtime) activeDoHDNSResponse(query []byte, snapshot *Snapshot) []byte 
 	}
 	key := fmt.Sprintf("mode1-flight:%d:%d:%s",
 		snapshot.activeDoHGeneration, r.activeDoHSelector.Generation(), activeDoHCacheKey(query, snapshot))
+	if bypassCache {
+		key += "|diagnostic-no-cache"
+	}
 	return r.coalesceDNSResponse(key, query, func() []byte {
-		return r.activeDoHDNSResponseUncoalesced(query, snapshot)
+		return r.activeDoHDNSResponseUncoalescedWithOptions(query, snapshot, bypassCache)
 	})
 }
 
-func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapshot) []byte {
+func (r *Runtime) activeDoHDNSResponseUncoalescedWithOptions(query []byte, snapshot *Snapshot, bypassCache bool) []byte {
 	if snapshot != nil && snapshot.cfg.SmartDNSEnabled {
 		return r.smartDNSActiveIPResponse(query, snapshot)
 	}
@@ -89,8 +99,8 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 	staleKey := fmt.Sprintf("mode1-stale:%d:%s", snapshot.activeDoHGeneration, activeDoHCacheKey(query, snapshot))
 	selection, ok := r.activeDoHSelector.Current(time.Now())
 	if !ok || selection.Candidate.ConfigGeneration != current.activeDoHGeneration {
-		if snapshot.cfg.Cache.Enabled {
-			if stale, found := r.cacheGetStale(staleKey, packetID(query), snapshot.cfg.Cache.StaleTTL); found {
+		if snapshot.cfg.Cache.Enabled && !bypassCache {
+			if stale, found := r.cacheGetStaleForQuery(staleKey, query, snapshot.cfg.Cache.StaleTTL); found {
 				r.cacheHits.Add(1)
 				r.markStaleRecheck(staleKey, time.Now())
 				return stale
@@ -102,8 +112,11 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 	servfailKey := fmt.Sprintf("mode1-servfail:%d:%d:%s", snapshot.activeDoHGeneration, selection.Generation, activeDoHCacheKey(query, snapshot))
 	key := fmt.Sprintf("mode1:%d:%s", selection.Generation, activeDoHCacheKey(query, snapshot))
 	cacheConfig := snapshot.cfg.Cache
+	if bypassCache {
+		cacheConfig.Enabled = false
+	}
 	if cacheConfig.Enabled {
-		if cached, found := r.cacheGet(key, packetID(query), cacheConfig.StaleTTL); found {
+		if cached, found := r.cacheGetForQuery(key, query, cacheConfig.StaleTTL); found {
 			r.cacheHits.Add(1)
 			if !r.activeDoHConfigMatches(snapshot) ||
 				selection.Candidate.ConfigGeneration != snapshot.activeDoHGeneration ||
@@ -112,12 +125,12 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 			}
 			return cached
 		}
-		if cached, found := r.cacheGet(servfailKey, packetID(query), 0); found {
+		if cached, found := r.cacheGetForQuery(servfailKey, query, 0); found {
 			r.cacheHits.Add(1)
 			return cached
 		}
 		if r.staleRecheckSuppressed(staleKey, time.Now()) {
-			if stale, found := r.cacheGetStale(staleKey, packetID(query), cacheConfig.StaleTTL); found {
+			if stale, found := r.cacheGetStaleForQuery(staleKey, query, cacheConfig.StaleTTL); found {
 				r.cacheHits.Add(1)
 				return stale
 			}
@@ -173,7 +186,7 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 			if !cacheConfig.Enabled {
 				return nil, false
 			}
-			stale, found := r.cacheGetStale(staleKey, packetID(query), cacheConfig.StaleTTL)
+			stale, found := r.cacheGetStaleForQuery(staleKey, query, cacheConfig.StaleTTL)
 			if found {
 				r.cacheHits.Add(1)
 			}
@@ -193,7 +206,7 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 			return fallback
 		}
 		if cacheConfig.Enabled {
-			if stale, found := r.cacheGetStale(staleKey, packetID(query), cacheConfig.StaleTTL); found {
+			if stale, found := r.cacheGetStaleForQuery(staleKey, query, cacheConfig.StaleTTL); found {
 				r.cacheHits.Add(1)
 				r.markStaleRecheck(staleKey, time.Now())
 				return stale
@@ -228,7 +241,6 @@ func (r *Runtime) activeDoHDNSResponseUncoalesced(query []byte, snapshot *Snapsh
 		cacheable := prepareDNSResponseForCache(cacheResponse, uint32(maxTTL/time.Second))
 		if cacheable && r.activeDoHSelector.Generation() == selection.Generation &&
 			r.activeDoHConfigMatches(snapshot) {
-			cacheConfig.MinTTL = 0
 			cacheConfig.MaxTTL = int(maxTTL / time.Second)
 			r.cachePut(key, cacheResponse, cacheConfig)
 			if cacheConfig.StaleTTL > 0 {

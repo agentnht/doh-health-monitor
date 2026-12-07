@@ -25,7 +25,68 @@ import (
 //go:embed webui/*
 var webUIAssets embed.FS
 
-const webUISessionCookie = "doh_web_session"
+const (
+	webUISessionCookie   = "doh_web_session"
+	webUISessionLifetime = 8 * time.Hour
+)
+
+type webUISessionState struct {
+	mu        sync.RWMutex
+	token     string
+	expiresAt time.Time
+	active    bool
+}
+
+func (s *webUISessionState) rotate() (string, time.Time, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", time.Time{}, fmt.Errorf("rotate Web UI session token: %w", err)
+	}
+	token := base64.RawURLEncoding.EncodeToString(raw)
+	expiresAt := time.Now().Add(webUISessionLifetime)
+	s.mu.Lock()
+	s.token = token
+	s.expiresAt = expiresAt
+	s.active = true
+	s.mu.Unlock()
+	return token, expiresAt, nil
+}
+
+func (s *webUISessionState) authorized(r *http.Request) bool {
+	cookie, err := r.Cookie(webUISessionCookie)
+	if err != nil {
+		return false
+	}
+	s.mu.RLock()
+	valid := s.active && time.Now().Before(s.expiresAt) &&
+		subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(s.token)) == 1
+	s.mu.RUnlock()
+	return valid
+}
+
+func (s *webUISessionState) revoke() {
+	s.mu.Lock()
+	s.token = ""
+	s.expiresAt = time.Time{}
+	s.active = false
+	s.mu.Unlock()
+}
+
+func setWebUISessionCookie(w http.ResponseWriter, token string, expiresAt time.Time) {
+	http.SetCookie(w, &http.Cookie{
+		Name: webUISessionCookie, Value: token, Path: "/",
+		Expires: expiresAt, MaxAge: int(webUISessionLifetime / time.Second),
+		HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func clearWebUISessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name: webUISessionCookie, Value: "", Path: "/",
+		Expires: time.Unix(1, 0), MaxAge: -1,
+		HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	})
+}
 
 type webUIProbeStatus struct {
 	Domain      string `json:"domain"`
@@ -84,6 +145,7 @@ type webUIStatus struct {
 func newWebUIHandlerWithBootstrap(statusURL, sessionToken, bootstrapToken, dataDir string) http.Handler {
 	var bootstrapMu sync.Mutex
 	bootstrapUsed := false
+	session := &webUISessionState{token: sessionToken}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setWebUISecurityHeaders(w)
 		if !isLoopbackWebHost(r.Host) {
@@ -102,7 +164,7 @@ func newWebUIHandlerWithBootstrap(statusURL, sessionToken, bootstrapToken, dataD
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			if !webUIRequestAuthorized(r, sessionToken) {
+			if !session.authorized(r) {
 				if r.Method != http.MethodGet {
 					http.Error(w, "authentication required", http.StatusUnauthorized)
 					return
@@ -119,10 +181,12 @@ func newWebUIHandlerWithBootstrap(statusURL, sessionToken, bootstrapToken, dataD
 					http.Error(w, "authentication required", http.StatusUnauthorized)
 					return
 				}
-				http.SetCookie(w, &http.Cookie{
-					Name: webUISessionCookie, Value: sessionToken, Path: "/",
-					HttpOnly: true, SameSite: http.SameSiteStrictMode,
-				})
+				rotatedToken, expiresAt, err := session.rotate()
+				if err != nil {
+					http.Error(w, "could not create session", http.StatusInternalServerError)
+					return
+				}
+				setWebUISessionCookie(w, rotatedToken, expiresAt)
 				http.Redirect(w, r, "/", http.StatusSeeOther)
 				return
 			}
@@ -134,13 +198,26 @@ func newWebUIHandlerWithBootstrap(statusURL, sessionToken, bootstrapToken, dataD
 				return
 			}
 			serveWebUIAsset(w, r, "webui/app.js", "text/javascript; charset=utf-8")
+		case "/api/v1/logout":
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", "POST")
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if !session.authorized(r) {
+				http.Error(w, "authentication required", http.StatusUnauthorized)
+				return
+			}
+			session.revoke()
+			clearWebUISessionCookie(w)
+			w.WriteHeader(http.StatusNoContent)
 		case "/api/v1/status":
 			if r.Method != http.MethodGet {
 				w.Header().Set("Allow", "GET")
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			if !webUIRequestAuthorized(r, sessionToken) {
+			if !session.authorized(r) {
 				http.Error(w, "authentication required", http.StatusUnauthorized)
 				return
 			}
@@ -157,7 +234,7 @@ func newWebUIHandlerWithBootstrap(statusURL, sessionToken, bootstrapToken, dataD
 		case "/api/v1/config", "/api/v1/config/defaults", "/api/v1/sources",
 			"/api/v1/smart-hosts-cache", "/api/v1/gemini-key", "/api/v1/logs",
 			"/api/v1/tests/run", "/api/v1/integration":
-			if !webUIRequestAuthorized(r, sessionToken) {
+			if !session.authorized(r) {
 				http.Error(w, "authentication required", http.StatusUnauthorized)
 				return
 			}
@@ -166,11 +243,6 @@ func newWebUIHandlerWithBootstrap(statusURL, sessionToken, bootstrapToken, dataD
 			http.NotFound(w, r)
 		}
 	})
-}
-
-func webUIRequestAuthorized(r *http.Request, sessionToken string) bool {
-	cookie, err := r.Cookie(webUISessionCookie)
-	return err == nil && subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(sessionToken)) == 1
 }
 
 func setWebUISecurityHeaders(w http.ResponseWriter) {

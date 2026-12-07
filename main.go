@@ -34,7 +34,7 @@ import (
 
 const (
 	pluginID             = "doh-health-monitor"
-	pluginVersion        = "3.1.2"
+	pluginVersion        = "3.2.0"
 	statusAPITokenFile   = "status-api.token"
 	maxDNSMessage        = 65535
 	maxHTTPBody          = 2 << 20
@@ -48,24 +48,28 @@ const (
 )
 
 type Config struct {
-	LocalHosts             map[string]LocalHost `json:"local_hosts"`
-	SmartDNSEnabled        bool                 `json:"smartdns_enabled,omitempty"`
-	SmartHostsEnabled      bool                 `json:"smart_hosts_enabled"`
-	SmartHostsSourceURL    string               `json:"smart_hosts_source_url,omitempty"`
-	IPv6Enabled            bool                 `json:"ipv6_enabled,omitempty"`
-	DNSListenUDP           string               `json:"dns_listen_udp"`
-	DNSListenTCP           string               `json:"dns_listen_tcp"`
-	HTTPListen             string               `json:"http_listen"`
-	ReloadSecs             int                  `json:"reload_interval_seconds"`
-	DNSQueryTimeoutSeconds int                  `json:"dns_query_timeout_seconds"`
-	DoHTimeoutSeconds      int                  `json:"doh_timeout_seconds"`
-	DNSMaxConcurrent       int                  `json:"dns_max_concurrent"`
-	Health                 HealthConfig         `json:"health"`
-	Cache                  CacheConfig          `json:"cache"`
-	Upstreams              []Upstream           `json:"upstreams"`
-	BootstrapResolvers     []string             `json:"bootstrap_resolvers,omitempty"`
-	Groups                 []Group              `json:"groups"`
-	GeminiAPI              GeminiAPIConfig      `json:"gemini_api"`
+	LocalHosts        map[string]LocalHost `json:"local_hosts"`
+	SmartDNSEnabled   bool                 `json:"smartdns_enabled,omitempty"`
+	SmartHostsEnabled bool                 `json:"smart_hosts_enabled"`
+	// SmartHostsSourceURL is retained for legacy config compatibility only.
+	// Production source refresh is exclusively owned by Smart Hosts Builder.
+	SmartHostsSourceURL                 string          `json:"smart_hosts_source_url,omitempty"`
+	SmartHostsSourceMode                string          `json:"smart_hosts_source_mode,omitempty"`
+	SmartHostsSourcePollIntervalMinutes int             `json:"smart_hosts_source_poll_interval_minutes,omitempty"`
+	IPv6Enabled                         bool            `json:"ipv6_enabled,omitempty"`
+	DNSListenUDP                        string          `json:"dns_listen_udp"`
+	DNSListenTCP                        string          `json:"dns_listen_tcp"`
+	HTTPListen                          string          `json:"http_listen"`
+	ReloadSecs                          int             `json:"reload_interval_seconds"`
+	DNSQueryTimeoutSeconds              int             `json:"dns_query_timeout_seconds"`
+	DoHTimeoutSeconds                   int             `json:"doh_timeout_seconds"`
+	DNSMaxConcurrent                    int             `json:"dns_max_concurrent"`
+	Health                              HealthConfig    `json:"health"`
+	Cache                               CacheConfig     `json:"cache"`
+	Upstreams                           []Upstream      `json:"upstreams"`
+	BootstrapResolvers                  []string        `json:"bootstrap_resolvers,omitempty"`
+	Groups                              []Group         `json:"groups"`
+	GeminiAPI                           GeminiAPIConfig `json:"gemini_api"`
 }
 type LocalHost struct {
 	IPv4 []string `json:"ipv4"`
@@ -126,6 +130,7 @@ type Snapshot struct {
 	activeDoHGeneration uint64
 	loadedAt            time.Time
 	configMod           time.Time
+	configHash          [32]byte
 }
 type UpstreamRuntime struct {
 	cfg       Upstream
@@ -243,6 +248,7 @@ type Status struct {
 	ActiveDoH         *ActiveDoHStatus              `json:"active_doh,omitempty"`
 	SmartDNS          SmartDNSStatus                `json:"smartdns"`
 	SmartHosts        SmartHostsStatus              `json:"smart_hosts"`
+	SmartHostsBuilder SmartHostsBuilderStatus       `json:"smart_hosts_builder"`
 	GeminiAPI         string                        `json:"gemini_api"`
 	Queries           uint64                        `json:"queries"`
 	CacheHits         uint64                        `json:"cache_hits"`
@@ -307,53 +313,57 @@ type resilienceMetrics struct {
 }
 
 type Runtime struct {
-	dnsSem                 chan struct{}
-	dataDir                string
-	configPath             string
-	dohPath                string
-	checksPath             string
-	sourceHashes           ConfigSourceChecksums
-	lastRejectedSourceHash string
-	healthCheckTrigger     chan struct{}
-	activeDoHTrigger       chan struct{}
-	activeDoHSelector      *activedoh.Selector
-	activeDoHForwarder     func(context.Context, activedoh.Candidate, []byte, time.Duration, *activeDoHForwardMetrics) ([]byte, error)
-	smartDNSActive         smartDNSActiveState
-	smartHosts             *smartHostsManager
-	smartDNSCycle          smartDNSCycleMemory
-	activeDoHIPVerifier    func(context.Context, Check, string, string) (time.Duration, error)
-	statusToken            string
-	snapshot               atomic.Pointer[Snapshot]
-	mu                     sync.RWMutex
-	health                 map[string]map[string]HealthEntry
-	active                 map[string]string
-	cacheMu                sync.Mutex
-	staleRecheckMu         sync.Mutex
-	staleRechecks          map[string]time.Time
-	activeDoHTransportMu   sync.Mutex
-	activeDoHTransports    map[string]*pinnedDoHTransportEntry
-	forwardLatencyMu       sync.Mutex
-	forwardLatencyBuckets  [8]uint64
-	forwardLatencySamples  uint64
-	dnsFlights             sync.Map
-	cache                  map[string]cacheItem
-	cacheOrder             []cacheOrderEntry
-	cacheOrderHead         int
-	cacheBytes             int
-	cacheSeq               uint64
-	cacheHits              atomic.Uint64
-	resilience             resilienceMetrics
-	activeUDP              atomic.Int64
-	udpQueueDepth          atomic.Int64
-	udpDropped             atomic.Uint64
-	activeTCP              atomic.Int64
-	tcpRejected            atomic.Uint64
-	queries                atomic.Uint64
-	failures               atomic.Uint64
-	lastGemini             map[string]time.Time
-	statusMu               sync.RWMutex
-	lastError              string
-	lastReload             time.Time
+	dnsSem                          chan struct{}
+	dataDir                         string
+	configPath                      string
+	dohPath                         string
+	checksPath                      string
+	sourceHashes                    ConfigSourceChecksums
+	lastRejectedSourceHash          string
+	healthCheckTrigger              chan struct{}
+	activeDoHTrigger                chan struct{}
+	activeDoHSelector               *activedoh.Selector
+	activeDoHForwarder              func(context.Context, activedoh.Candidate, []byte, time.Duration, *activeDoHForwardMetrics) ([]byte, error)
+	smartHostsHTTPSProbe            func(context.Context, string, string) error
+	smartHostsDoHProbeClientFactory func(ip, host string, timeout time.Duration) *http.Client
+	geminiHTTPClientFactory         func(ip, host string, timeout time.Duration) *http.Client
+	smartDNSActive                  smartDNSActiveState
+	smartHosts                      *smartHostsManager
+	smartHostsBuilder               *smartHostsBuilder
+	smartDNSCycle                   smartDNSCycleMemory
+	activeDoHIPVerifier             func(context.Context, Check, string, string) (time.Duration, error)
+	statusToken                     string
+	snapshot                        atomic.Pointer[Snapshot]
+	mu                              sync.RWMutex
+	health                          map[string]map[string]HealthEntry
+	active                          map[string]string
+	cacheMu                         sync.Mutex
+	staleRecheckMu                  sync.Mutex
+	staleRechecks                   map[string]time.Time
+	activeDoHTransportMu            sync.Mutex
+	activeDoHTransports             map[string]*pinnedDoHTransportEntry
+	forwardLatencyMu                sync.Mutex
+	forwardLatencyBuckets           [8]uint64
+	forwardLatencySamples           uint64
+	dnsFlights                      sync.Map
+	cache                           map[string]cacheItem
+	cacheOrder                      []cacheOrderEntry
+	cacheOrderHead                  int
+	cacheBytes                      int
+	cacheSeq                        uint64
+	cacheHits                       atomic.Uint64
+	resilience                      resilienceMetrics
+	activeUDP                       atomic.Int64
+	udpQueueDepth                   atomic.Int64
+	udpDropped                      atomic.Uint64
+	activeTCP                       atomic.Int64
+	tcpRejected                     atomic.Uint64
+	queries                         atomic.Uint64
+	failures                        atomic.Uint64
+	lastGemini                      map[string]time.Time
+	statusMu                        sync.RWMutex
+	lastError                       string
+	lastReload                      time.Time
 }
 
 func main() {
@@ -454,10 +464,15 @@ func main() {
 	if fi, e := os.Stat(configPath); e == nil {
 		snap.configMod = fi.ModTime()
 	}
+	if snap.configHash, err = readConfigFingerprint(configPath); err != nil {
+		fatal("CONFIG fingerprint failed: %v", err)
+	}
+	smartHosts := newSmartHostsManager(dataDir, cfg.SmartHostsSourceURL)
+	smartHosts.setExternalRefresh(false)
 	rt := &Runtime{
 		dataDir: dataDir, configPath: configPath, dohPath: dohPath, checksPath: checksPath,
 		sourceHashes:       sources.Checksums,
-		smartHosts:         newSmartHostsManager(dataDir, cfg.SmartHostsSourceURL),
+		smartHosts:         smartHosts,
 		healthCheckTrigger: make(chan struct{}, 1),
 		activeDoHTrigger:   make(chan struct{}, 1),
 		activeDoHSelector:  activedoh.NewSelector(activedoh.DefaultPolicy()),
@@ -467,6 +482,8 @@ func main() {
 		dnsSem: make(chan struct{}, cfg.DNSMaxConcurrent),
 	}
 	rt.snapshot.Store(snap)
+	smartHosts.probe = rt.probeSmartHostsDoH
+	rt.smartHostsBuilder = newSmartHostsBuilder(dataDir, rt, rt.smartHosts, cfg.SmartHostsSourceMode)
 	rt.initHealth(snap)
 	startupConfigUnlock()
 	logLine("INFO", "CONFIG loaded path=%s doh_list=%s checks_list=%s groups=%d upstreams=%d checks=%d dns_udp=%s dns_tcp=%s gemini_api=%t", configPath, dohPath, checksPath, len(cfg.Groups), len(cfg.Upstreams), len(sources.Checks), cfg.DNSListenUDP, cfg.DNSListenTCP, cfg.GeminiAPI.Enabled)
@@ -517,20 +534,23 @@ func main() {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	rt.smartHosts.setEnabled(cfg.SmartHostsEnabled)
+	rt.syncSmartHostsLifecycle(cfg.SmartHostsEnabled)
 	var wg sync.WaitGroup
-	wg.Add(6)
+	wg.Add(5)
 	go func() { defer wg.Done(); rt.serveUDP(ctx, udpConn) }()
 	go func() { defer wg.Done(); rt.serveTCP(ctx, tcpLn) }()
+	httpServeErr := make(chan error, 1)
 	go func() {
 		defer wg.Done()
 		if e := httpSrv.Serve(httpLn); e != nil && !errors.Is(e, http.ErrServerClosed) {
-			logLine("ERROR", "HTTP server: %v", e)
+			select {
+			case httpServeErr <- e:
+			default:
+			}
 			cancel()
 		}
 	}()
 	go func() { defer wg.Done(); rt.monitorLoop(ctx) }()
-	go func() { defer wg.Done(); rt.activeDoHLoop(ctx) }()
 	go func() { defer wg.Done(); rt.reloadLoop(ctx) }()
 	sigc := make(chan os.Signal, 2)
 	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
@@ -539,15 +559,30 @@ func main() {
 	}
 	logLine("INFO", "READY DNS=%s/%s HTTP=%s pid=%d", cfg.DNSListenUDP, cfg.DNSListenTCP, cfg.HTTPListen, os.Getpid())
 
-	sig := <-sigc
-	logLine("INFO", "STOP signal=%s received", sig)
-	rt.smartHosts.setEnabled(false)
+	sig, serveErr := waitForDaemonStop(sigc, httpServeErr)
+	if serveErr != nil {
+		logLine("ERROR", "HTTP server failed; daemon shutdown requested: %v", serveErr)
+	} else {
+		logLine("INFO", "STOP signal=%s received", sig)
+	}
+	signal.Stop(sigc)
+	rt.syncSmartHostsLifecycle(false)
 	cancel()
 	_ = udpConn.Close()
 	_ = tcpLn.Close()
-	_ = httpSrv.Shutdown(context.Background())
+	httpShutdownCtx, httpShutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := httpSrv.Shutdown(httpShutdownCtx); err != nil {
+		logLine("WARN", "HTTP server graceful shutdown timed out or failed: %v", err)
+		_ = httpSrv.Close()
+	}
+	httpShutdownCancel()
 	if socketSrv != nil {
-		_ = socketSrv.Shutdown(context.Background())
+		socketShutdownCtx, socketShutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := socketSrv.Shutdown(socketShutdownCtx); err != nil {
+			logLine("WARN", "EVENT_SOCKET graceful shutdown timed out or failed: %v", err)
+			_ = socketSrv.Close()
+		}
+		socketShutdownCancel()
 	}
 	if socketLn != nil {
 		_ = socketLn.Close()
@@ -558,7 +593,22 @@ func main() {
 		}
 	}
 	wg.Wait()
+	if serveErr != nil {
+		fatal("HTTP server failure; daemon exited with failure status: %v", serveErr)
+	}
 	logLine("INFO", "STOP clean=true")
+}
+
+func waitForDaemonStop(sigc <-chan os.Signal, httpServeErr <-chan error) (os.Signal, error) {
+	select {
+	case sig := <-sigc:
+		return sig, nil
+	case err := <-httpServeErr:
+		if err == nil {
+			return nil, errors.New("HTTP server stopped unexpectedly")
+		}
+		return nil, err
+	}
 }
 
 type lucxReadOnlyCheckLogger struct{}
@@ -605,6 +655,10 @@ func normalizeConfigDefaults(config Config) Config {
 	if config.SmartHostsSourceURL == "" {
 		config.SmartHostsSourceURL = smartHostsSourceURL
 	}
+	config.SmartHostsSourceMode = normalizeSmartHostsSourceMode(config.SmartHostsSourceMode)
+	if config.SmartHostsSourcePollIntervalMinutes == 0 {
+		config.SmartHostsSourcePollIntervalMinutes = smartHostsBuilderDefaultPollIntervalMinutes
+	}
 	return config
 }
 
@@ -624,12 +678,14 @@ func defaultConfig() Config {
 	c := Config{
 		DNSListenUDP: "127.0.0.1:5355", DNSListenTCP: "127.0.0.1:5355", HTTPListen: "127.0.0.1:18765", ReloadSecs: 5,
 		DNSQueryTimeoutSeconds: 15, DoHTimeoutSeconds: 10, DNSMaxConcurrent: 256,
-		Health:              HealthConfig{IntervalSeconds: 25 * 60, TimeoutSeconds: 5, FailureThreshold: 1, SuccessThreshold: 1},
-		Cache:               CacheConfig{Enabled: true, MinTTL: 5, MaxTTL: 300, NegativeTTL: 15, StaleTTL: 1800, MaxEntries: 8192, MaxBytes: defaultCacheMaxBytes},
-		SmartDNSEnabled:     false,
-		SmartHostsEnabled:   false,
-		SmartHostsSourceURL: smartHostsSourceURL,
-		IPv6Enabled:         false,
+		Health:                              HealthConfig{IntervalSeconds: 25 * 60, TimeoutSeconds: 5, FailureThreshold: 1, SuccessThreshold: 1},
+		Cache:                               CacheConfig{Enabled: true, MinTTL: 5, MaxTTL: 300, NegativeTTL: 15, StaleTTL: 1800, MaxEntries: 8192, MaxBytes: defaultCacheMaxBytes},
+		SmartDNSEnabled:                     false,
+		SmartHostsEnabled:                   false,
+		SmartHostsSourceURL:                 smartHostsSourceURL,
+		SmartHostsSourceMode:                smartHostsSourceModeMultiSource,
+		SmartHostsSourcePollIntervalMinutes: smartHostsBuilderDefaultPollIntervalMinutes,
+		IPv6Enabled:                         false,
 
 		LocalHosts:         map[string]LocalHost{},
 		BootstrapResolvers: []string{"1.1.1.1", "8.8.8.8"},
@@ -686,6 +742,12 @@ func validateConfig(c Config) error {
 			return err
 		}
 	}
+	if !validSmartHostsSourceMode(c.SmartHostsSourceMode) {
+		return fmt.Errorf("smart_hosts_source_mode must be %q or %q", smartHostsSourceModeMultiSource, smartHostsSourceModeRussiaFancy)
+	}
+	if c.SmartHostsSourcePollIntervalMinutes < 30 || c.SmartHostsSourcePollIntervalMinutes > 60 {
+		return errors.New("smart_hosts_source_poll_interval_minutes must be 30..60")
+	}
 	if len(c.Upstreams) == 0 {
 		return errors.New("at least one upstream is required")
 	}
@@ -705,7 +767,7 @@ func validateConfig(c Config) error {
 			return fmt.Errorf("duplicate local_hosts hostname after normalization: %q", host)
 		}
 		normalizedHosts[normalized] = true
-		if !validDNSHostname(normalized) {
+		if !validLocalHostHostname(normalized) {
 			return fmt.Errorf("invalid local_hosts hostname %q", host)
 		}
 		for _, raw := range entry.IPv4 {
@@ -792,11 +854,34 @@ func validateConfig(c Config) error {
 	return nil
 }
 func validDNSHostname(host string) bool {
+	return validDNSHostnameWithServiceLabels(host, false)
+}
+
+// validLocalHostHostname additionally accepts underscore-prefixed DNS service
+// labels such as _dmarc and _acme-challenge. Remote host catalogs continue to
+// use the stricter validDNSHostname policy.
+func validLocalHostHostname(host string) bool {
+	return validDNSHostnameWithServiceLabels(host, true)
+}
+
+func validDNSHostnameWithServiceLabels(host string, allowServiceLabels bool) bool {
 	if host == "" || len(host) > 253 || net.ParseIP(host) != nil {
 		return false
 	}
 	for _, label := range strings.Split(host, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '_' {
+			if !allowServiceLabels {
+				return false
+			}
+			label = label[1:]
+			if len(label) == 0 {
+				return false
+			}
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}
 		for _, r := range label {
@@ -833,13 +918,22 @@ func normalizeDomain(s string) string {
 }
 func buildSnapshot(c Config, dohURLs map[string]string) (*Snapshot, error) {
 	s := &Snapshot{cfg: c, upstreams: map[string]*UpstreamRuntime{}, groups: map[string]Group{}, localHosts: map[string]LocalHost{}, loadedAt: time.Now().UTC()}
+	// ActiveDoH generation covers both endpoint configuration and every input
+	// that changes the probe plan. A changed Check/QType or address-family plan
+	// invalidates completed cycles so Builder cannot consume stale health results.
 	s.activeDoHGeneration = configGeneration(struct {
-		Upstreams  []Upstream
-		DoHURLs    map[string]string
-		Bootstrap  []string
-		Cache      CacheConfig
-		LocalHosts map[string]LocalHost
-	}{c.Upstreams, dohURLs, c.BootstrapResolvers, c.Cache, c.LocalHosts})
+		Upstreams       []Upstream
+		DoHURLs         map[string]string
+		Bootstrap       []string
+		Cache           CacheConfig
+		LocalHosts      map[string]LocalHost
+		Groups          []Group
+		SmartDNSEnabled bool
+		IPv6Enabled     bool
+	}{
+		c.Upstreams, dohURLs, c.BootstrapResolvers, c.Cache, c.LocalHosts,
+		c.Groups, c.SmartDNSEnabled, c.IPv6Enabled,
+	})
 	for host, entry := range c.LocalHosts {
 		s.localHosts[normalizeDomain(host)] = entry
 	}
@@ -1239,18 +1333,11 @@ func (b *bootstrapResolver) fastestIPDetailed(ctx context.Context, ips []string,
 	return bestIP, bestLatency, probeResults, nil
 }
 
-func probeDoHIP(ctx context.Context, endpoint, ip string, timeout time.Duration) (time.Duration, error) {
-	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
-		return 0, errors.New("invalid DoH endpoint URL")
-	}
-	port := parsed.Port()
-	if port == "" {
-		port = "443"
-	}
-	start := time.Now()
+type doHIPProbeClientFactory func(host, ip, port string, timeout time.Duration) (*http.Client, func())
+
+func newDoHIPProbeHTTPClient(host, ip, port string, timeout time.Duration) (*http.Client, func()) {
 	transport := &http.Transport{
-		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, ServerName: parsed.Hostname()},
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host},
 		ForceAttemptHTTP2: true, DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: minDuration(timeout, 5*time.Second)}).
@@ -1261,8 +1348,42 @@ func probeDoHIP(ctx context.Context, endpoint, ip string, timeout time.Duration)
 		Transport: transport, Timeout: timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	defer transport.CloseIdleConnections()
+	return client, transport.CloseIdleConnections
+}
 
+func probeDoHIP(ctx context.Context, endpoint, ip string, timeout time.Duration) (time.Duration, error) {
+	return probeDoHIPWithClientFactory(ctx, endpoint, ip, timeout, nil)
+}
+
+func probeDoHIPWithClientFactory(
+	ctx context.Context,
+	endpoint, ip string,
+	timeout time.Duration,
+	factory doHIPProbeClientFactory,
+) (time.Duration, error) {
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
+		return 0, errors.New("invalid DoH endpoint URL")
+	}
+	port := parsed.Port()
+	if port == "" {
+		port = "443"
+	}
+	if factory == nil {
+		factory = newDoHIPProbeHTTPClient
+	}
+	client, cleanup := factory(parsed.Hostname(), ip, port, timeout)
+	if client == nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		return 0, errors.New("DoH probe HTTP client is unavailable")
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	start := time.Now()
 	probe := &UpstreamRuntime{
 		cfg:    Upstream{ID: parsed.Hostname(), URL: endpoint},
 		client: client,
@@ -1400,12 +1521,20 @@ func sendDoH(ctx context.Context, u *UpstreamRuntime, packet []byte) ([]byte, er
 	return b, nil
 }
 func (r *Runtime) serveUDP(ctx context.Context, c *net.UDPConn) {
-	r.serveUDPWithHandler(ctx, c, r.handleDNS)
+	r.serveUDPWithPeerHandler(ctx, c, r.handleDNSFromPeer)
 }
 
 // serveUDPWithHandler separates queue/worker scheduling from DNS resolution so
 // the bounded-queue behavior can be tested deterministically.
 func (r *Runtime) serveUDPWithHandler(ctx context.Context, c *net.UDPConn, handle func([]byte) []byte) {
+	r.serveUDPWithPeerHandler(ctx, c, func(packet []byte, _ net.Addr) []byte {
+		return handle(packet)
+	})
+}
+
+// serveUDPWithPeerHandler preserves the client address so loopback-only
+// diagnostic requests can be distinguished from ordinary DNS clients.
+func (r *Runtime) serveUDPWithPeerHandler(ctx context.Context, c *net.UDPConn, handle func([]byte, net.Addr) []byte) {
 	type udpJob struct {
 		addr   *net.UDPAddr
 		packet []byte
@@ -1433,7 +1562,9 @@ func (r *Runtime) serveUDPWithHandler(ctx context.Context, c *net.UDPConn, handl
 					}
 					r.udpQueueDepth.Add(-1)
 					r.activeUDP.Add(1)
-					resp := invokeDNSHandlerSafely("UDP", handle, job.packet)
+					resp := invokeDNSHandlerSafely("UDP", func(packet []byte) []byte {
+						return handle(packet, job.addr)
+					}, job.packet)
 					r.activeUDP.Add(-1)
 					if len(resp) == 0 {
 						continue // dropped on purpose (e.g. QR=1 packet)
@@ -1558,7 +1689,9 @@ func (r *Runtime) handleTCPConn(ctx context.Context, c net.Conn) {
 		if _, err := io.ReadFull(c, q); err != nil {
 			return
 		}
-		resp := invokeDNSHandlerSafely("TCP", r.handleDNS, q)
+		resp := invokeDNSHandlerSafely("TCP", func(packet []byte) []byte {
+			return r.handleDNSFromPeer(packet, c.RemoteAddr())
+		}, q)
 		if len(resp) == 0 || len(resp) > maxDNSMessage {
 			return
 		}
@@ -1578,6 +1711,15 @@ func (r *Runtime) handleTCPConn(ctx context.Context, c net.Conn) {
 func dnsIsResponse(packet []byte) bool { return len(packet) >= 3 && packet[2]&0x80 != 0 }
 
 func (r *Runtime) handleDNS(packet []byte) []byte {
+	return r.handleDNSWithDiagnosticMode(packet, false)
+}
+
+func (r *Runtime) handleDNSFromPeer(packet []byte, peer net.Addr) []byte {
+	diagnostic := isDNSDiagnosticRequest(packet, peer)
+	return r.handleDNSWithDiagnosticMode(packet, diagnostic)
+}
+
+func (r *Runtime) handleDNSWithDiagnosticMode(packet []byte, diagnostic bool) []byte {
 	if dnsIsResponse(packet) {
 		return nil
 	}
@@ -1602,7 +1744,7 @@ func (r *Runtime) handleDNS(packet []byte) []byte {
 	host := normalizeDomain(name)
 	// With Smart Hosts enabled, source/cache membership and manual local-host
 	// membership suppress AAAA before any upstream query.
-	if qtype == 28 && s.cfg.SmartHostsEnabled && r.smartHosts != nil {
+	if !diagnostic && qtype == 28 && s.cfg.SmartHostsEnabled && r.smartHosts != nil {
 		if response, matched := r.smartHosts.aaaaResponse(packet, host, s.localHosts); matched {
 			return response
 		}
@@ -1613,21 +1755,111 @@ func (r *Runtime) handleDNS(packet []byte) []byte {
 			return response
 		}
 	}
-	if qtype == 1 && s.cfg.SmartHostsEnabled && r.smartHosts != nil {
-		if addresses, lease, ok := r.smartHosts.resolveA(host); ok {
-			response, published := r.smartHosts.withActiveResponse(lease, func() []byte {
-				current := r.currentSnapshot()
-				if current == nil || !current.cfg.SmartHostsEnabled {
-					return nil
-				}
-				return smartHostsDNSResponse(packet, addresses)
-			})
-			if published && response != nil {
+	if !diagnostic && qtype == 1 && s.cfg.SmartHostsEnabled {
+		return r.handleSmartHostsARequest(packet, host, s)
+	}
+
+	if diagnostic {
+		packet = stripDNSDiagnosticEDNSOption(packet)
+	}
+	return r.activeDoHDNSResponseWithOptions(packet, s, diagnostic)
+}
+func (r *Runtime) smartHostsBaseDNSResponse(packet []byte, host string, manager *smartHostsManager, lease smartHostsLease) ([]byte, bool) {
+	return manager.withActiveResponse(lease, func() []byte {
+		addresses := manager.readyAddressesLocked(host)
+		if len(addresses) == 0 {
+			return nil
+		}
+		current := r.currentSnapshot()
+		if current == nil || !current.cfg.SmartHostsEnabled {
+			return nil
+		}
+		return smartHostsDNSResponse(packet, addresses)
+	})
+}
+
+func (r *Runtime) handleSmartHostsARequest(packet []byte, host string, snapshot *Snapshot) []byte {
+	manager := r.smartHosts
+	if manager == nil {
+		return servfailResponse(packet)
+	}
+
+	identity, identityValid := r.smartDNSFallbackIdentity(snapshot)
+	_, fallbackHit := manager.fallbackFor(host, identity, identityValid)
+
+	// Existing, identity-matched fallback is a cache hit: start any due
+	// base checks but do not spend another 750 ms waiting for them.
+	_, lease, baseReady := manager.resolveAWithWait(host, !fallbackHit)
+	if baseReady {
+		if response, published := r.smartHostsBaseDNSResponse(packet, host, manager, lease); published && response != nil {
+			return response
+		}
+		baseReady = false
+	}
+
+	// The operation may have completed as the 750 ms timer expired. Check
+	// once more without waiting; the helper keeps its manager read lease
+	// through DNS response construction.
+	if !baseReady {
+		if _, retryLease, retryReady := manager.resolveAWithWait(host, false); retryReady {
+			if response, published := r.smartHostsBaseDNSResponse(packet, host, manager, retryLease); published && response != nil {
 				return response
 			}
+		} else {
+			lease = retryLease
 		}
 	}
-	return r.activeDoHDNSResponse(packet, s)
+
+	current := r.currentSnapshot()
+	identity, identityValid = r.smartDNSFallbackIdentity(current)
+	if !identityValid {
+		// This also removes a persisted entry when SmartDNS has been disabled
+		// or its selection can no longer be confirmed.
+		manager.fallbackFor(host, smartHostsFallbackIdentity{}, false)
+		return servfailResponse(packet)
+	}
+	fallback, exists := manager.fallbackFor(host, identity, true)
+	if !exists {
+		var stored bool
+		fallback, stored = manager.storeFallback(host, identity)
+		if !stored {
+			return servfailResponse(packet)
+		}
+	}
+	if !r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
+		manager.fallbackFor(host, identity, false)
+		return servfailResponse(packet)
+	}
+
+	response, published := manager.withActiveResponse(lease, func() []byte {
+		// A base pair which finished after the wait budget always wins over
+		// the fallback, including the final response-publication race.
+		if addresses := manager.readyAddressesLocked(host); len(addresses) > 0 {
+			current := r.currentSnapshot()
+			if current == nil || !current.cfg.SmartHostsEnabled {
+				return nil
+			}
+			return smartHostsDNSResponse(packet, addresses)
+		}
+		current := r.currentSnapshot()
+		if current == nil || !current.cfg.SmartHostsEnabled ||
+			!r.smartDNSFallbackIdentityCurrent(current, identity) || !fallback.matches(identity) {
+			return nil
+		}
+		_, _, questionEnd, questionErr := parseQuestion(packet)
+		if questionErr != nil {
+			return formerrResponse(packet)
+		}
+		return smartDNSAddressDNSResponse(packet, questionEnd, 1, identity.IPv4)
+	})
+	if published && response != nil &&
+		r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
+		return response
+	}
+	if !r.smartDNSFallbackIdentityCurrent(r.currentSnapshot(), identity) {
+		manager.fallbackFor(host, identity, false)
+	}
+	return servfailResponse(packet)
 }
 
 const localHostsTTL uint32 = 60
@@ -1869,6 +2101,8 @@ func (r *Runtime) cachePut(key string, packet []byte, c CacheConfig) {
 			return
 		}
 	}
+	// MinTTL is an admission threshold, not a TTL floor: a response below it
+	// is deliberately not cached and its upstream TTL is never increased.
 	if ttl == 0 || (c.MinTTL > 0 && ttl < uint32(c.MinTTL)) {
 		return
 	}
@@ -1878,172 +2112,209 @@ func (r *Runtime) cachePut(key string, packet []byte, c CacheConfig) {
 	if ttl == 0 {
 		return
 	}
-	const cacheItemOverheadEstimate = 128
-	cost := len(key) + len(packet) + cacheItemOverheadEstimate
-	if cost > c.MaxBytes {
-		return
-	}
-
-	now := time.Now()
-	r.cacheMu.Lock()
-	defer r.cacheMu.Unlock()
-	if previous, exists := r.cache[key]; exists {
-		delete(r.cache, key)
-		r.cacheBytes -= previous.size
-	}
-	r.cacheSeq++
-	item := cacheItem{
-		packet:   append([]byte(nil), packet...),
-		expires:  now.Add(time.Duration(ttl) * time.Second),
-		inserted: now, size: cost, generation: r.cacheSeq,
-	}
-	r.cache[key] = item
-	r.cacheBytes += cost
-	r.cacheOrder = append(r.cacheOrder, cacheOrderEntry{key: key, generation: item.generation})
-
-	for len(r.cache) > c.MaxEntries || r.cacheBytes > c.MaxBytes {
-		if !r.evictOldestCacheLocked() {
-			break
-		}
-	}
-	r.compactCacheOrderLocked(c.MaxEntries)
+	r.cacheStoreWithTTL(key, packet, time.Duration(ttl)*time.Second, c)
 }
 
-func cacheKey(p []byte) string {
-	b := append([]byte(nil), p...)
-	if len(b) >= 2 {
-		b[0] = 0
-		b[1] = 0
-	}
-	sum := sha256.Sum256(b)
-	return string(sum[:])
-}
 func packetID(p []byte) uint16 {
 	if len(p) < 2 {
 		return 0
 	}
 	return binary.BigEndian.Uint16(p[:2])
 }
+func sharedCheckCycleInterval(health HealthConfig) time.Duration {
+	// Health.IntervalSeconds may request a faster shared cycle, but the
+	// historical five-minute ActiveDoH cadence remains the upper bound.
+	interval := activeDoHProbeInterval
+	if health.IntervalSeconds > 0 {
+		configured := time.Duration(health.IntervalSeconds) * time.Second
+		if configured < interval {
+			interval = configured
+		}
+	}
+	return interval
+}
+
 func (r *Runtime) monitorLoop(ctx context.Context) {
+	r.monitorLoopWith(ctx, r.runChecks, waitForActiveDoH, r.healthCheckTrigger)
+}
+
+func (r *Runtime) monitorLoopWith(
+	ctx context.Context,
+	runChecks func(context.Context) bool,
+	wait func(context.Context, time.Duration, <-chan struct{}) bool,
+	trigger <-chan struct{},
+) {
+	if ctx == nil || runChecks == nil || wait == nil {
+		return
+	}
+	failures := 0
 	for {
-		r.runChecks(ctx)
-		s := r.currentSnapshot()
-		t := time.NewTimer(time.Duration(s.cfg.Health.IntervalSeconds) * time.Second)
-		select {
-		case <-ctx.Done():
-			t.Stop()
+		if ctx.Err() != nil {
 			return
-		case <-r.healthCheckTrigger:
-			if !t.Stop() {
-				select {
-				case <-t.C:
-				default:
-				}
+		}
+		healthy := runChecks(ctx)
+		snapshot := r.currentSnapshot()
+		health := HealthConfig{}
+		if snapshot != nil {
+			health = snapshot.cfg.Health
+		}
+		delay := sharedCheckCycleInterval(health)
+		if healthy {
+			if failures > 0 {
+				logLine("INFO", "CHECK_EXECUTOR selection recovered; shared cadence restored interval=%s", delay)
 			}
-		case <-t.C:
+			failures = 0
+		} else {
+			failures++
+			retry := activeDoHRetryDelay(failures)
+			if retry < delay {
+				delay = retry
+			}
+			logLine("WARN", "CHECK_EXECUTOR no active selection; shared cycle retry scheduled failures=%d delay=%s", failures, delay)
+		}
+		if !wait(ctx, delay, trigger) {
+			return
 		}
 	}
 }
-func (r *Runtime) runChecks(ctx context.Context) {
-	s := r.currentSnapshot()
-	sem := make(chan struct{}, 12)
-	var wg sync.WaitGroup
-	for gid, g := range s.groups {
-		for _, uid := range g.Upstreams {
-			u := s.upstreams[uid]
-			if u == nil {
-				continue
-			}
-			wg.Add(1)
-			go func(gid string, g Group, uid string, u *UpstreamRuntime) {
-				defer wg.Done()
-				select {
-				case sem <- struct{}{}:
-					defer func() { <-sem }()
-				case <-ctx.Done():
-					return
-				}
-				start := time.Now()
-				ok := true
-				lastErr := ""
-				httpStatus := 0
-				probeResults := make([]ProbeStatus, 0, len(g.Checks))
-				for _, ch := range g.Checks {
-					pr := ProbeStatus{Domain: ch.Domain, Required: ch.Required}
-					qtypes := ch.QTypes
-					if len(qtypes) == 0 {
-						qtypes = []uint16{1, 28}
-					}
-					dnsOK := false
-					var dnsErr error
-					for _, qt := range qtypes {
-						cctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.Health.TimeoutSeconds)*time.Second)
-						resp, _, err := r.queryVia(cctx, u, makeDNSQuery(ch.Domain, qt))
-						cancel()
-						if err == nil && dnsRCode(resp) == 0 && dnsAnswerCount(resp) > 0 {
-							dnsOK = true
-							break
-						}
-						if err != nil {
-							dnsErr = err
-						} else {
-							dnsErr = fmt.Errorf("DNS qtype=%d rcode=%d answers=%d", qt, dnsRCode(resp), dnsAnswerCount(resp))
-						}
-					}
-					pr.DNSOK = dnsOK
-					if !dnsOK {
-						pr.Error = "DNS: " + fmt.Sprint(dnsErr)
-						if ch.Required {
-							ok = false
-							lastErr = ch.Domain + ": " + pr.Error
-						}
-						probeResults = append(probeResults, pr)
-						continue
-					}
-					if ch.HTTPURL != "" {
-						pr.HTTPChecked = true
-						probeCtx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.Health.TimeoutSeconds)*time.Second)
-						hs, he := r.httpProbe(probeCtx, u, ch)
-						cancel()
-						httpStatus = hs
-						pr.HTTPStatus = hs
-						pr.HTTPOK = he == nil
-						if he != nil {
-							pr.Error = "HTTP: " + he.Error()
-							if ch.Required {
-								ok = false
-								lastErr = ch.Domain + ": " + pr.Error
-							}
-						}
-					}
-					probeResults = append(probeResults, pr)
-				}
-				gemState := "disabled"
-				if s.cfg.GeminiAPI.Enabled && s.cfg.GeminiAPI.GroupID == gid {
-					if r.geminiDue(uid, s.cfg.GeminiAPI.IntervalSeconds) {
-						apiCtx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.DoHTimeoutSeconds+5)*time.Second)
-						_, ge := r.geminiProbe(apiCtx, u, s.cfg.GeminiAPI)
-						cancel()
-						if ge != nil {
-							gemState = "failed"
-							logLine("WARN", "Gemini API probe failed group=%s upstream=%s error=%s", gid, uid, ge.Error())
-							if s.cfg.GeminiAPI.RequiredForGroup && !geminiAuthOrQuotaError(ge) {
-								ok = false
-								lastErr = "Gemini API: " + ge.Error()
-							}
-						} else {
-							gemState = "ok"
-						}
-					} else {
-						gemState = "not_due"
-					}
-				}
-				r.updateHealth(gid, uid, ok, time.Since(start), lastErr, httpStatus, gemState, probeResults, s.cfg.Health)
-			}(gid, g, uid, u)
+
+// runChecks is now the sole network CheckExecutor cycle. It returns the ActiveDoH
+// selection health for cadence control; the same ProbeResult values update Health
+// Monitor and ActiveDoHSelector, so a candidate/domain is never probed twice.
+func (r *Runtime) runChecks(ctx context.Context) bool {
+	return r.runChecksWithProbe(ctx, nil)
+}
+
+// runChecksWithProbe preserves the production cycle while exposing a deterministic
+// CheckExecutor seam for tests. Production monitorLoop always passes nil.
+func (r *Runtime) runChecksWithProbe(
+	ctx context.Context,
+	probe func(context.Context, activeDoHProbeJob, time.Time) activedoh.ProbeResult,
+) bool {
+	return r.runActiveDoHSelectionWithProbe(ctx, probe)
+}
+
+// publishHealthFromCheckResults applies the Health Monitor's own thresholds to
+// the observations already produced by the shared CheckExecutor. Selector
+// hysteresis and scoring are applied separately to the same observations.
+func (r *Runtime) publishHealthFromCheckResults(ctx context.Context, snapshot *Snapshot, candidates []activedoh.Candidate, results []activedoh.ProbeResult) {
+	if ctx == nil {
+		return
+	}
+	if r == nil || snapshot == nil || !r.activeDoHConfigMatches(snapshot) {
+		return
+	}
+	candidateIDs := make(map[string]struct{}, len(candidates))
+	for _, candidate := range candidates {
+		candidateIDs[candidate.ServerID] = struct{}{}
+	}
+	byKey := make(map[string]activedoh.ProbeResult, len(results))
+	for _, result := range results {
+		byKey[result.ServerID+"\x00"+normalizeDomain(result.Domain)] = result
+	}
+
+	type healthJob struct {
+		groupID string
+		group   Group
+		server  string
+	}
+	var jobs []healthJob
+	for groupID, group := range snapshot.groups {
+		for _, serverID := range group.Upstreams {
+			jobs = append(jobs, healthJob{groupID: groupID, group: group, server: serverID})
 		}
 	}
+
+	sem := make(chan struct{}, 12)
+	var wg sync.WaitGroup
+	for _, item := range jobs {
+		job := item
+		upstream := snapshot.upstreams[job.server]
+		if upstream == nil {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+
+			var probeDuration time.Duration
+			ok := true
+			lastErr := ""
+			httpStatus := 0
+			probeStatuses := make([]ProbeStatus, 0, len(job.group.Checks))
+			for _, check := range job.group.Checks {
+				domain := normalizeDomain(check.Domain)
+				if domain == "" {
+					continue
+				}
+				probe := ProbeStatus{Domain: domain, Required: check.Required}
+				result, found := byKey[job.server+"\x00"+domain]
+				if !found {
+					probe.Error = "CheckExecutor did not produce an observation"
+					if _, eligible := candidateIDs[job.server]; !eligible {
+						probe.Error = "DoH endpoint was not eligible for the shared check cycle"
+					}
+				} else {
+					probe.DNSOK = result.DNSOK
+					probe.HTTPChecked = result.HTTPChecked
+					probe.HTTPOK = result.HTTPOK
+					probe.HTTPStatus = result.HTTPStatus
+					probe.Error = result.Error
+					probeDuration += result.Duration
+					if result.HTTPStatus > 0 {
+						httpStatus = result.HTTPStatus
+					}
+				}
+				if check.Required && (!probe.DNSOK || !probe.HTTPChecked || !probe.HTTPOK) {
+					ok = false
+					lastErr = domain + ": " + probe.Error
+					if probe.Error == "" {
+						lastErr = domain + ": required DNS/HTTPS check failed"
+					}
+				}
+				probeStatuses = append(probeStatuses, probe)
+			}
+			if !r.activeDoHConfigMatches(snapshot) {
+				return
+			}
+			gemState := "disabled"
+			if snapshot.cfg.GeminiAPI.Enabled && snapshot.cfg.GeminiAPI.GroupID == job.groupID {
+				if r.geminiDue(job.server, snapshot.cfg.GeminiAPI.IntervalSeconds) {
+					geminiStarted := time.Now()
+					apiCtx, cancel := context.WithTimeout(ctx, time.Duration(snapshot.cfg.DoHTimeoutSeconds+5)*time.Second)
+					_, geminiErr := r.geminiProbe(apiCtx, upstream, snapshot.cfg.GeminiAPI)
+					cancel()
+					probeDuration += time.Since(geminiStarted)
+					if geminiErr != nil {
+						gemState = "failed"
+						logLine("WARN", "Gemini API probe failed group=%s upstream=%s error=%s", job.groupID, job.server, geminiErr.Error())
+						if snapshot.cfg.GeminiAPI.RequiredForGroup && !geminiAuthOrQuotaError(geminiErr) {
+							ok = false
+							lastErr = "Gemini API: " + geminiErr.Error()
+						}
+					} else {
+						gemState = "ok"
+					}
+				} else {
+					gemState = "not_due"
+				}
+			}
+			if !r.activeDoHConfigMatches(snapshot) {
+				return
+			}
+			r.updateHealth(job.groupID, job.server, ok, probeDuration, lastErr, httpStatus, gemState, probeStatuses, snapshot.cfg.Health)
+		}()
+	}
 	wg.Wait()
-	r.publishHealthState()
+	if r.activeDoHConfigMatches(snapshot) {
+		r.publishHealthState()
+	}
 }
 
 func (r *Runtime) queryVia(ctx context.Context, u *UpstreamRuntime, q []byte) ([]byte, string, error) {
@@ -2136,67 +2407,6 @@ func geminiRegionBlocked(body []byte) bool {
 	return false
 }
 
-func (r *Runtime) httpProbe(ctx context.Context, u *UpstreamRuntime, ch Check) (int, error) {
-	pu, e := url.Parse(ch.HTTPURL)
-	if e != nil {
-		return 0, e
-	}
-	ips, e := r.resolveA(ctx, u, pu.Hostname())
-	if e != nil {
-		return 0, e
-	}
-	if len(ips) == 0 {
-		return 0, errors.New("no A records")
-	}
-	client := newPinnedHTTPClient(ips[0], pu.Hostname(), time.Duration(r.currentSnapshot().cfg.DoHTimeoutSeconds)*time.Second)
-	defer client.CloseIdleConnections()
-	req, e := http.NewRequestWithContext(ctx, http.MethodGet, ch.HTTPURL, nil)
-	if e != nil {
-		return 0, e
-	}
-	req.Header.Set("User-Agent", "LucX-DoH-HealthMonitor/3.1.2")
-	resp, e := client.Do(req)
-	if e != nil {
-		return 0, e
-	}
-	defer resp.Body.Close()
-	body, readErr := readHTTPProbeBody(resp.Body)
-	if readErr != nil {
-		return resp.StatusCode, fmt.Errorf("read HTTP probe response: %w", readErr)
-	}
-	isGemini := strings.EqualFold(ch.Domain, "gemini.google.com")
-	if isGemini && geminiRegionBlocked(body) {
-		return resp.StatusCode, errors.New("gemini regional restriction detected in response body")
-	}
-	ok := len(ch.ExpectedStatus) == 0 && resp.StatusCode >= 200 && resp.StatusCode < 400
-	for _, s := range ch.ExpectedStatus {
-		if s == resp.StatusCode {
-			ok = true
-		}
-	}
-	if isGemini {
-		// A Google-owned HTTPS redirect can be a normal sign-in or consent flow.
-		// Do not follow it with this IP-pinned client; validate and report its target.
-		ok = (resp.StatusCode >= 200 && resp.StatusCode < 300) || geminiRedirectAllowed(resp)
-		if !ok && resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			location := ""
-			if target, err := resp.Location(); err == nil {
-				location = target.String()
-			}
-			return resp.StatusCode, fmt.Errorf("unexpected Gemini redirect to %q", location)
-		}
-	}
-	if !ok {
-		return resp.StatusCode, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
-	}
-	if ch.VerifyOIDC {
-		if err := verifyOIDCIssuer(body, ch.HTTPURL); err != nil {
-			return resp.StatusCode, err
-		}
-	}
-	return resp.StatusCode, nil
-}
-
 func verifyOIDCIssuer(body []byte, discoveryURL string) error {
 	const suffix = "/.well-known/openid-configuration"
 	u, err := url.Parse(discoveryURL)
@@ -2239,6 +2449,13 @@ func newPinnedHTTPClient(ip, host string, timeout time.Duration) *http.Client {
 		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+}
+
+func (r *Runtime) geminiHTTPClient(ip, host string, timeout time.Duration) *http.Client {
+	if r != nil && r.geminiHTTPClientFactory != nil {
+		return r.geminiHTTPClientFactory(ip, host, timeout)
+	}
+	return newPinnedHTTPClient(ip, host, timeout)
 }
 
 func (r *Runtime) resolveA(ctx context.Context, u *UpstreamRuntime, domain string) ([]string, error) {
@@ -2337,7 +2554,14 @@ func (r *Runtime) geminiProbe(ctx context.Context, u *UpstreamRuntime, c GeminiA
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", key)
-	client := newPinnedHTTPClient(ips[0], host, time.Duration(r.currentSnapshot().cfg.DoHTimeoutSeconds)*time.Second)
+	snapshot := r.currentSnapshot()
+	if snapshot == nil {
+		return "", errors.New("plugin configuration is unavailable")
+	}
+	client := r.geminiHTTPClient(ips[0], host, time.Duration(snapshot.cfg.DoHTimeoutSeconds)*time.Second)
+	if client == nil {
+		return "", errors.New("gemini API HTTP client is unavailable")
+	}
 	defer client.CloseIdleConnections()
 	resp, e := client.Do(req)
 	if e != nil {
@@ -2397,6 +2621,9 @@ func (r *Runtime) updateHealth(gid, uid string, ok bool, lat time.Duration, last
 		if !found {
 			return
 		}
+	}
+	if r.health == nil {
+		r.health = make(map[string]map[string]HealthEntry)
 	}
 	if r.health[gid] == nil {
 		r.health[gid] = map[string]HealthEntry{}
@@ -2493,6 +2720,14 @@ func restoreRequestedListenerSettings(persisted, requested Config) Config {
 	return persisted
 }
 
+func readConfigFingerprint(path string) ([32]byte, error) {
+	data, err := readRegularPluginFileNoFollow(path, maxHTTPBody)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(data), nil
+}
+
 func (r *Runtime) reloadLoop(ctx context.Context) {
 	initial := r.currentSnapshot()
 	interval := configSourcePollInterval
@@ -2508,129 +2743,135 @@ func (r *Runtime) reloadLoop(ctx context.Context) {
 		case <-ticker.C:
 		}
 
-		// Lock before reading either config.json or its managed source files so
-		// a writer cannot race the read/merge/write transaction.
-		dnsConfigWriteMu.Lock()
-		releaseFileLock, lockErr := acquireDNSConfigFileLock(r.dataDir)
-		if lockErr != nil {
-			dnsConfigWriteMu.Unlock()
-			r.rejectConfigReload("config-lock:"+lockErr.Error(), "CONFIG reload rejected: cannot lock config sources: %v", lockErr)
-			continue
-		}
-		unlockConfigWrite := func() {
-			releaseFileLock()
-			dnsConfigWriteMu.Unlock()
-		}
-
-		old := r.currentSnapshot()
-		cfi, err := os.Stat(r.configPath)
-		if err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload("config-stat:"+err.Error(), "CONFIG reload rejected: cannot stat config.json: %v", err)
-			continue
-		}
-		sources, sourceErr := readConfigSources(r.dohPath, r.checksPath, filepath.Join(r.dataDir, localHostsSourceFile))
-		if sourceErr != nil {
-			rejectedHash := sources.Checksums.Combined
-			if rejectedHash == "" {
-				rejectedHash = "source-read-error:" + sourceErr.Error()
+		func() {
+			// Lock before reading either config.json or its managed source files so
+			// a writer cannot race the read/merge/write transaction.
+			dnsConfigWriteMu.Lock()
+			releaseFileLock, lockErr := acquireDNSConfigFileLock(r.dataDir)
+			if lockErr != nil {
+				dnsConfigWriteMu.Unlock()
+				r.rejectConfigReload("config-lock:"+lockErr.Error(), "CONFIG reload rejected: cannot lock config sources: %v", lockErr)
+				return
 			}
-			unlockConfigWrite()
-			r.rejectConfigReload(rejectedHash, "CONFIG source reload rejected: %v", sourceErr)
-			continue
-		}
-		sourcesChanged := sources.Checksums != r.sourceHashes
-		configChanged := cfi.ModTime().After(old.configMod)
-		if !sourcesChanged && !configChanged {
-			// A source file may be reverted byte-for-byte after a rejected edit.
-			if r.lastRejectedSourceHash != "" {
-				r.lastRejectedSourceHash = ""
+			var unlockOnce sync.Once
+			unlockConfigWrite := func() {
+				unlockOnce.Do(func() {
+					releaseFileLock()
+					dnsConfigWriteMu.Unlock()
+				})
+			}
+			defer unlockConfigWrite()
+
+			old := r.currentSnapshot()
+			cfi, err := os.Stat(r.configPath)
+			if err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload("config-stat:"+err.Error(), "CONFIG reload rejected: cannot stat config.json: %v", err)
+				return
+			}
+			sources, sourceErr := readConfigSources(r.dohPath, r.checksPath, filepath.Join(r.dataDir, localHostsSourceFile))
+			if sourceErr != nil {
+				rejectedHash := sources.Checksums.Combined
+				if rejectedHash == "" {
+					rejectedHash = "source-read-error:" + sourceErr.Error()
+				}
+				unlockConfigWrite()
+				r.rejectConfigReload(rejectedHash, "CONFIG source reload rejected: %v", sourceErr)
+				return
+			}
+			sourcesChanged := sources.Checksums != r.sourceHashes
+			configBytes, configReadErr := readRegularPluginFileNoFollow(r.configPath, maxHTTPBody)
+			if configReadErr != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload("config-read:"+configReadErr.Error(), "CONFIG reload rejected: cannot read config.json: %v", configReadErr)
+				return
+			}
+			configHash := sha256.Sum256(configBytes)
+			configChanged := configHash != old.configHash
+			if !sourcesChanged && !configChanged {
+				// A source file may be reverted byte-for-byte after a rejected edit.
+				if r.lastRejectedSourceHash != "" {
+					r.lastRejectedSourceHash = ""
+					r.setError("")
+				}
+				unlockConfigWrite()
+				return
+			}
+
+			cfg, err := loadConfigNoCreate(r.configPath)
+			if err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload("config-error:"+cfi.ModTime().UTC().Format(time.RFC3339Nano)+":"+err.Error(), "CONFIG reload rejected: %v", err)
+				return
+			}
+			requestedCfg := cfg
+			pendingListenerRestart := listenerSettingsChanged(requestedCfg, old.cfg)
+			if pendingListenerRestart {
+				// Listeners and the UDP admission semaphore are created at process
+				// start. Keep their active values in the runtime snapshot while
+				// retaining the requested values on disk for the next restart.
+				cfg = preserveActiveListenerSettings(cfg, old.cfg)
+			}
+			cfg, err = applyConfigSources(cfg, sources)
+			if err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload(sources.Checksums.Combined+":generated:"+err.Error(), "CONFIG generation rejected: %v", err)
+				return
+			}
+			ns, err := buildSnapshot(cfg, sources.DoHURLs)
+			if err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload(sources.Checksums.Combined+":snapshot:"+err.Error(), "CONFIG snapshot rejected: %v", err)
+				return
+			}
+			persistedConfig := cfg
+			if pendingListenerRestart {
+				persistedConfig = restoreRequestedListenerSettings(persistedConfig, requestedCfg)
+			}
+			if err := writeConfigAtomic(r.configPath, persistedConfig); err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload(sources.Checksums.Combined+":write:"+err.Error(), "CONFIG generated file write failed: %v", err)
+				return
+			}
+			if fi, err := os.Stat(r.configPath); err == nil {
+				ns.configMod = fi.ModTime()
+			}
+			ns.configHash, err = readConfigFingerprint(r.configPath)
+			if err != nil {
+				unlockConfigWrite()
+				r.rejectConfigReload("config-fingerprint:"+err.Error(), "CONFIG reload rejected: cannot fingerprint generated config: %v", err)
+				return
+			}
+			r.snapshot.Store(ns)
+			if !old.cfg.SmartDNSEnabled && ns.cfg.SmartDNSEnabled {
+				go r.primeSmartDNSFromLastCycle(ns)
+			}
+			ticker.Reset(configReloadInterval(ns.cfg))
+			r.initHealth(ns)
+			if old.activeDoHGeneration != ns.activeDoHGeneration {
+				r.clearActiveDoHCache()
+			}
+			r.sourceHashes = sources.Checksums
+			r.lastRejectedSourceHash = ""
+			r.mu.Lock()
+			r.lastReload = time.Now().UTC()
+			r.mu.Unlock()
+			if pendingListenerRestart {
+				r.setError("Listener configuration saved; restart plugin to apply listener addresses or concurrency changes")
+				logLine("WARN", "CONFIG listener addresses or dns_max_concurrent changed; values saved and will apply after plugin restart")
+			} else {
 				r.setError("")
 			}
 			unlockConfigWrite()
-			continue
-		}
-
-		cfg, err := loadConfigNoCreate(r.configPath)
-		if err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload("config-error:"+cfi.ModTime().UTC().Format(time.RFC3339Nano)+":"+err.Error(), "CONFIG reload rejected: %v", err)
-			continue
-		}
-		requestedCfg := cfg
-		pendingListenerRestart := listenerSettingsChanged(requestedCfg, old.cfg)
-		if pendingListenerRestart {
-			// Listeners and the UDP admission semaphore are created at process
-			// start. Keep their active values in the runtime snapshot while
-			// retaining the requested values on disk for the next restart.
-			cfg = preserveActiveListenerSettings(cfg, old.cfg)
-		}
-		cfg, err = applyConfigSources(cfg, sources)
-		if err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload(sources.Checksums.Combined+":generated:"+err.Error(), "CONFIG generation rejected: %v", err)
-			continue
-		}
-		ns, err := buildSnapshot(cfg, sources.DoHURLs)
-		if err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload(sources.Checksums.Combined+":snapshot:"+err.Error(), "CONFIG snapshot rejected: %v", err)
-			continue
-		}
-		persistedConfig := cfg
-		if pendingListenerRestart {
-			persistedConfig = restoreRequestedListenerSettings(persistedConfig, requestedCfg)
-		}
-		if err := writeConfigAtomic(r.configPath, persistedConfig); err != nil {
-			unlockConfigWrite()
-			r.rejectConfigReload(sources.Checksums.Combined+":write:"+err.Error(), "CONFIG generated file write failed: %v", err)
-			continue
-		}
-		if fi, err := os.Stat(r.configPath); err == nil {
-			ns.configMod = fi.ModTime()
-		}
-		if old.cfg.SmartHostsEnabled && !ns.cfg.SmartHostsEnabled && r.smartHosts != nil {
-			r.smartHosts.setEnabled(false)
-		}
-		r.snapshot.Store(ns)
-		if !old.cfg.SmartDNSEnabled && ns.cfg.SmartDNSEnabled {
-			go r.primeSmartDNSFromLastCycle(ns)
-		}
-		ticker.Reset(configReloadInterval(ns.cfg))
-		r.initHealth(ns)
-		if old.activeDoHGeneration != ns.activeDoHGeneration {
-			r.clearActiveDoHCache()
-		}
-		r.sourceHashes = sources.Checksums
-		r.lastRejectedSourceHash = ""
-		r.mu.Lock()
-		r.lastReload = time.Now().UTC()
-		r.mu.Unlock()
-		if pendingListenerRestart {
-			r.setError("Listener configuration saved; restart plugin to apply listener addresses or concurrency changes")
-			logLine("WARN", "CONFIG listener addresses or dns_max_concurrent changed; values saved and will apply after plugin restart")
-		} else {
-			r.setError("")
-		}
-		unlockConfigWrite()
-		if old.cfg.SmartHostsSourceURL != ns.cfg.SmartHostsSourceURL && r.smartHosts != nil {
-			if err := r.smartHosts.setSourceURL(ns.cfg.SmartHostsSourceURL); err != nil {
-				logLine("ERROR", "SMART_HOSTS source URL update failed: %s", smartHostsSafeRefreshError(err))
+			r.syncSmartHostsLifecycle(ns.cfg.SmartHostsEnabled)
+			// Run health checks immediately against the newly applied source files.
+			select {
+			case r.healthCheckTrigger <- struct{}{}:
+			default:
 			}
-		}
-		if !old.cfg.SmartHostsEnabled && ns.cfg.SmartHostsEnabled && r.smartHosts != nil {
-			r.smartHosts.setEnabled(true)
-		}
-		// Run health checks immediately against the newly applied source files.
-		select {
-		case r.healthCheckTrigger <- struct{}{}:
-		default:
-		}
-		select {
-		case r.activeDoHTrigger <- struct{}{}:
-		default:
-		}
-		logLine("INFO", "CONFIG reloaded upstreams=%d groups=%d checks=%d local_hosts=%d sources_sha256=%s", len(cfg.Upstreams), len(cfg.Groups), len(sources.Checks), len(sources.LocalHosts), sources.Checksums.Combined)
+			logLine("INFO", "CONFIG reloaded upstreams=%d groups=%d checks=%d local_hosts=%d sources_sha256=%s", len(cfg.Upstreams), len(cfg.Groups), len(sources.Checks), len(sources.LocalHosts), sources.Checksums.Combined)
+
+		}()
 	}
 }
 
@@ -2803,8 +3044,8 @@ func (r *Runtime) handleStatus(w http.ResponseWriter, req *http.Request) {
 		Groups: map[string]GroupStatus{}, DoHBootstrap: map[string]DoHBootstrapStatus{},
 		ActiveDoH:  r.activeDoHStatus(),
 		SmartDNS:   r.smartDNSStatus(s),
-		SmartHosts: r.smartHosts.status(),
-		Queries:    r.queries.Load(), CacheHits: r.cacheHits.Load(),
+		SmartHosts: r.smartHosts.status(), SmartHostsBuilder: r.smartHostsBuilder.status(),
+		Queries: r.queries.Load(), CacheHits: r.cacheHits.Load(),
 
 		DNSCoalesced: r.resilience.dnsCoalesced.Load(), StaleCacheHits: r.resilience.staleCacheHits.Load(),
 		ExtraAttempts: r.resilience.bootstrapExtraAttempts.Load(), HedgeWins: r.resilience.hedgeWins.Load(),
@@ -2924,12 +3165,21 @@ func startEventSocket(path string) (net.Listener, *http.Server, error) {
 	if e := removeStaleSocket(path); e != nil {
 		return nil, nil, e
 	}
+	// This listener is created during single-threaded daemon startup, before
+	// application worker goroutines are launched. Applying umask before bind
+	// ensures the socket is never briefly visible with permissive permissions.
+	oldUmask := syscall.Umask(0177)
 	ln, e := net.Listen("unix", path)
+	syscall.Umask(oldUmask)
 	if e != nil {
 		return nil, nil, e
 	}
-	if e = os.Chmod(path, 0600); e != nil {
+	fi, e := os.Lstat(path)
+	if e != nil || fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm()&0077 != 0 {
 		_ = ln.Close()
+		if e == nil {
+			e = fmt.Errorf("event socket permissions are not private: %04o", fi.Mode().Perm())
+		}
 		return nil, nil, e
 	}
 	if unixLn, ok := ln.(*net.UnixListener); ok {

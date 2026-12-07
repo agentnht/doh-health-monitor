@@ -45,10 +45,11 @@ type webUIEditableConfig struct {
 	BootstrapResolvers     []string        `json:"bootstrap_resolvers"`
 	GeminiAPI              GeminiAPIConfig `json:"gemini_api"`
 	// Pointers: a client that omits these fields must not switch SmartDNS off.
-	SmartDNSEnabled     *bool  `json:"smartdns_enabled,omitempty"`
-	SmartHostsEnabled   *bool  `json:"smart_hosts_enabled,omitempty"`
-	SmartHostsSourceURL string `json:"smart_hosts_source_url"`
-	IPv6Enabled         *bool  `json:"ipv6_enabled,omitempty"`
+	SmartDNSEnabled                     *bool  `json:"smartdns_enabled,omitempty"`
+	SmartHostsEnabled                   *bool  `json:"smart_hosts_enabled,omitempty"`
+	SmartHostsSourceMode                string `json:"smart_hosts_source_mode"`
+	SmartHostsSourcePollIntervalMinutes int    `json:"smart_hosts_source_poll_interval_minutes"`
+	IPv6Enabled                         *bool  `json:"ipv6_enabled,omitempty"`
 }
 
 type webUISourceRow struct {
@@ -418,9 +419,10 @@ func editableWebUIConfig(config Config) webUIEditableConfig {
 		ReloadSecs: config.ReloadSecs, DNSQueryTimeoutSeconds: config.DNSQueryTimeoutSeconds,
 		DoHTimeoutSeconds: config.DoHTimeoutSeconds, DNSMaxConcurrent: config.DNSMaxConcurrent,
 		Health: config.Health, Cache: config.Cache,
-		BootstrapResolvers:  append([]string(nil), config.BootstrapResolvers...),
-		GeminiAPI:           config.GeminiAPI,
-		SmartHostsSourceURL: config.SmartHostsSourceURL,
+		BootstrapResolvers:                  append([]string(nil), config.BootstrapResolvers...),
+		GeminiAPI:                           config.GeminiAPI,
+		SmartHostsSourceMode:                config.SmartHostsSourceMode,
+		SmartHostsSourcePollIntervalMinutes: config.SmartHostsSourcePollIntervalMinutes,
 	}
 }
 
@@ -463,10 +465,8 @@ func saveWebUIConfig(dataDir string, view webUIEditableConfig) (bool, error) {
 	if view.IPv6Enabled != nil {
 		config.IPv6Enabled = *view.IPv6Enabled
 	}
-	config.SmartHostsSourceURL = view.SmartHostsSourceURL
-	if !config.SmartHostsEnabled && config.SmartHostsSourceURL != currentConfig.SmartHostsSourceURL {
-		return false, errors.New("enable Smart Hosts before changing its source URL")
-	}
+	config.SmartHostsSourceMode = normalizeSmartHostsSourceMode(view.SmartHostsSourceMode)
+	config.SmartHostsSourcePollIntervalMinutes = view.SmartHostsSourcePollIntervalMinutes
 	config.ReloadSecs = view.ReloadSecs
 	config.DNSQueryTimeoutSeconds = view.DNSQueryTimeoutSeconds
 	config.DoHTimeoutSeconds = view.DoHTimeoutSeconds
@@ -1093,7 +1093,7 @@ func testWebUIHTTPListener(address string) webUITestResult {
 }
 
 func webUIDigArgs(host, port, domain string, qtype uint16, transport string) []string {
-	args := []string{"+time=2", "+tries=1", "+noall", "+comments", "+answer"}
+	args := []string{"+time=2", "+tries=1", "+noall", "+comments", "+answer", dnsDiagnosticEDNSOptionFlag}
 	if transport == "tcp" {
 		args = append(args, "+tcp")
 	}
@@ -1250,16 +1250,51 @@ func dnsQTypeName(value uint16) string {
 	return fmt.Sprintf("TYPE%d", value)
 }
 
+func openTrustedReadOnlyScript(path string) (*os.File, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), path)
+	if file == nil {
+		_ = syscall.Close(fd)
+		return nil, errors.New("could not open diagnostic script")
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, errors.New("diagnostic script is not a regular file")
+	}
+	if info.Mode().Perm()&0022 != 0 {
+		_ = file.Close()
+		return nil, errors.New("diagnostic script must not be group/world writable")
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Uid != uint32(os.Getuid()) && stat.Uid != 0 {
+		_ = file.Close()
+		return nil, errors.New("diagnostic script must be owned by the plugin user or root")
+	}
+	if info.Size() > 1<<20 {
+		_ = file.Close()
+		return nil, errors.New("diagnostic script exceeds 1 MiB")
+	}
+	return file, nil
+}
+
 func runWebUIXrayPolicyCheck(dataDir string) webUITestResult {
 	root, err := webUIDataRoot(dataDir)
 	if err != nil {
 		return webUITest("Approved Xray Geosite DNS path", false, err.Error())
 	}
 	script := filepath.Join(filepath.Dir(root), "scripts", "check-dns-integration.sh")
-	info, err := os.Lstat(script)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-		return webUITest("Approved Xray Geosite DNS path", false, "Не найден штатный read-only scripts/check-dns-integration.sh")
+	scriptFile, err := openTrustedReadOnlyScript(script)
+	if err != nil {
+		return webUITest("Approved Xray Geosite DNS path", false, "Не удалось безопасно открыть штатный read-only scripts/check-dns-integration.sh: "+err.Error())
 	}
+	defer scriptFile.Close()
 	config, err := loadConfigNoCreate(filepath.Join(root, "config.json"))
 	if err != nil {
 		return webUITest("Approved Xray Geosite DNS path", false, "Не удалось прочитать config.json: "+err.Error())
@@ -1275,7 +1310,8 @@ func runWebUIXrayPolicyCheck(dataDir string) webUITestResult {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, "bash", script)
+	command := exec.CommandContext(ctx, "bash", "/dev/fd/3")
+	command.ExtraFiles = []*os.File{scriptFile}
 	command.Env = append(os.Environ(),
 		"LUCX_PLUGIN_DATA="+root,
 		"DOH_SKIP_PLUGIN_HEALTH_CHECK=1",

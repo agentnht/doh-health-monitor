@@ -31,6 +31,10 @@ type ProbeResult struct {
 	Domain           string
 	Success          bool
 	Required         bool
+	DNSOK            bool
+	HTTPChecked      bool
+	HTTPOK           bool
+	HTTPStatus       int
 	CheckedAt        time.Time
 	Duration         time.Duration
 	Addresses        []string

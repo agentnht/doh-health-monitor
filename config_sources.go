@@ -203,7 +203,7 @@ func splitLocalHostIPs(raw string) []string {
 
 func normalizeLocalHostEntry(rawHost string, entry LocalHost) (string, LocalHost, error) {
 	host := normalizeDomain(rawHost)
-	if !validDNSHostname(host) {
+	if !validLocalHostHostname(host) {
 		return "", LocalHost{}, fmt.Errorf("invalid hostname %q", rawHost)
 	}
 	if len(entry.IPv4) > maxLocalHostIPsPerFamily || len(entry.IPv6) > maxLocalHostIPsPerFamily {

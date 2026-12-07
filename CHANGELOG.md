@@ -1,5 +1,51 @@
 ## [Unreleased]
 
+### DNS cache: семантика ключей, TTL и ограниченное ожидание
+- DNS cache и singleflight используют нормализованный ключ: transaction ID не влияет на совпадение, ASCII-регистр QNAME нормализуется, а из OPT удаляется только EDNS Padding (option 12). COOKIE, ECS, DO/CD, QTYPE/QCLASS и остальные значимые поля сохраняют различия.
+- Cache hit и singleflight follower получают собственные transaction ID и исходное написание QNAME. Ожидание follower ограничено `dns_query_timeout_seconds` (резервно 5 секунд без актуального config snapshot); при таймауте возвращается SERVFAIL.
+- `min_ttl_seconds` трактуется как порог допуска ответа в cache, а не как минимальный TTL: ответ с RR TTL ниже порога не кэшируется, upstream TTL никогда не повышается.
+- Обычные ответы и fixed-TTL transient responses используют общий ограниченный путь вставки в cache; политика выбора TTL остаётся у вызывающей стороны.
+
+### Security и Web UI
+- Trusted diagnostic script проверяется и запускается через один открытый file descriptor: symlink запрещён, проверяются тип, владелец, права записи и размер файла; TOCTOU окно между проверкой и исполнением закрыто.
+- Unix event socket создаётся с правами `0600` непосредственно при bind под ограничивающим `umask`.
+- Fingerprint перезагружаемого config основан на SHA-256 содержимого и обнаруживает замену файла даже при сохранённом mtime.
+- Reload transaction освобождает lock через scoped deferred cleanup; ранние выходы не оставляют блокировки.
+- Web UI обменивает одноразовый bootstrap ticket на случайную сессию с 8-часовым сроком действия; сервер проверяет expiry, а POST logout отзывает сессию и очищает cookie.
+
+### Локальные DNS-имена и тестовое покрытие
+- `local-hosts.txt` принимает DNS service labels с ведущим underscore (например, `_dmarc` и `_acme-challenge`); удалённые Smart Hosts каталоги продолжают использовать строгую проверку.
+- Smart Hosts A-response ветка вынесена из верхнего dispatch path без потери lease/generation/fallback revalidation.
+- Добавлены положительные и error-path тесты оставшихся critical entry points; coverage gate проверяет каждый перечисленный путь, включая monitor loops, DoH/HTTPS probes, event socket, Web UI и Gemini probe.
+
+### Health Monitor, ActiveDoH и Smart Hosts Runtime
+
+- Health Monitor и ActiveDoH selection используют общий CheckExecutor: одна DNS/pinned HTTPS-проба создаёт подробный результат для обоих потребителей; собственные Health thresholds и Selector hysteresis сохранены.
+- ActiveDoH исполняет настроенные `Check.QTypes`; пустой список использует A+AAAA default с учётом SmartDNS IPv4-only policy. Изменение QTypes инвалидирует старый ActiveDoH generation.
+- Добавлен typed Smart Hosts Runtime cache v2 с раздельными `base_verified` и per-domain `smartdns_fallback`; fallback связан с server ID, ActiveDoH config/selection generations и IPv4, перепроверяется перед ответом и уступает успешной base-проверке.
+- При Smart Hosts miss запрещён неявный QNAME-specific forwarding: SmartDNS ON может ответить только текущим проверенным глобальным IPv4; без подходящей base/fallback записи возвращается SERVFAIL.
+
+
+### Smart Hosts Builder
+- Разделены verified source и Runtime cache: Builder записывает все пары DoH endpoint IP + domain, прошедшие DNS и pinned HTTPS/TLS-проверку доступности сайта (с Host/SNI и проверкой сертификата по модели PR #44), только в `smart-hosts-source.txt`; `smart-hosts-cache.txt` после сборки остаётся пустым.
+- Runtime cache заполняется лениво только при A-запросе клиента. Трёхчасовая проверка ограничена уже клиентскими cache-парами и не обходит полный source-каталог.
+- Одноразовая миграция очищает eager cache, созданный предыдущей версией Builder, сохраняя verified source. Per-IP freshness и retry/backoff PR #43 сохранены.
+- DNS-проверки из Web UI помечаются loopback-only EDNS-маркером: тесты обходят Smart Hosts и обычный DNS cache, не попадают в клиентский on-demand cache path; маркер удаляется перед отправкой upstream.
+
+## [3.2.0] - 2026-12-04
+
+### Smart Hosts Builder: собственная проверенная база из нескольких источников
+- Добавлен режим `multi-source` по умолчанию: доменные каталоги импортируются из Dartraiden/no-russia-hosts, ASTRACAT2022/host-DNS, ImMALWARE/dns.malw.link и Internet-Helper/GeoHideDNS. Альтернативный режим `russiafancylists` использует только `Noktomezo/RussiaFancyLists/lists/hosts/smart.hosts`.
+- Для каждого исходного файла отслеживается последний commit SHA; опрос выполняется с настраиваемым интервалом 30–60 минут (по умолчанию 60), а неизменившиеся файлы не скачиваются и не запускают повторную полную проверку пар. Сигнал ActiveDoH может повторить только первоначальную сборку после прогрева DoH-пула.
+- Домены нормализуются, дедуплицируются и объединяются с сохранением происхождения. IP из сторонних hosts-файлов не считаются доверенными; sinkhole/loopback/private mappings исключаются из каталога.
+- Кандидаты IPv4 обнаруживаются через недавно прогретые и проверенные ActiveDoH upstream-ы. В рабочую базу попадают только публичные IPv4, которые прошли отдельную pinned HTTPS/TLS-проверку с правильными SNI, Host и проверкой сертификата.
+- Проверенные пары ранжируются по задержке; для каждого домена сохраняются несколько рабочих адресов. Новая source/cache база публикуется атомарно только после успешного завершения сборки. При ошибке или пустом результате предыдущая база сохраняется.
+- Отдельный цикл каждые 3 часа повторно проверяет уже известные пары и атомарно обновляет только `smart-hosts-cache.txt`; `smart-hosts-source.txt` не меняется, а при полном сбое предыдущий Runtime-кэш сохраняется.
+- Добавлены ограничения на размер источников, число доменов, кандидатов и проверок, общий лимит HTTPS-проб, сохранённые копии источников и checkpoint-файл Builder.
+- В Web UI добавлен выбор режима источников и настройка интервала опроса 30–60 минут (по умолчанию 60 минут).
+- Для каждого файла сохраняются commit SHA, content hash, время последней успешной загрузки/проверки и последняя ошибка; состояние выводится в диагностике. Web UI показывает путь файла, время проверки и сокращённый content hash; ранее опубликованные домены/provenance сохраняются при временной недоступности источника и локального snapshot.
+- Старое `smart_hosts_source_url` оставлено в config schema для совместимости, но больше не управляет Builder.
+
 ## [3.1.2] - 2026-12-04
 
 ### Smart Hosts: проверка по запросу с независимым backoff для каждого IP

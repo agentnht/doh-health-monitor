@@ -17,15 +17,25 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"lucx-doh-health-monitor/internal/activedoh"
 )
 
 func smartHostsCacheSnapshot(manager *smartHostsManager, host string) []string {
 	manager.mu.RLock()
 	defer manager.mu.RUnlock()
 	return append([]string(nil), manager.cache[host]...)
+}
+
+func TestSmartHostsManagerDefaultsToBuilderOwnedRefresh(t *testing.T) {
+	manager := newSmartHostsManager(t.TempDir())
+	if manager.externalRefresh {
+		t.Fatal("legacy URL polling must remain opt-in; production source ownership belongs to Builder")
+	}
 }
 
 func TestValidateSmartHostsSourceURLRequiresSafeHTTPSURL(t *testing.T) {
@@ -148,6 +158,158 @@ func newEnabledSmartHostsForTest(t *testing.T, source smartHostsSource, probe fu
 	manager.probe = probe
 	t.Cleanup(manager.stop)
 	return manager
+}
+
+func TestSmartHostsPeriodicCacheRefreshUpdatesCacheWithoutChangingSource(t *testing.T) {
+	rawSource := []byte("8.8.8.8 example.com\n1.1.1.1 example.com\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(_ context.Context, ip, host string) error {
+		if host != "example.com" {
+			return errors.New("unexpected hostname")
+		}
+		if ip == "8.8.8.8" {
+			return nil
+		}
+		return errors.New("candidate is no longer reachable")
+	})
+	manager.cache = map[string][]string{"example.com": {"8.8.8.8", "1.1.1.1"}}
+	sourcePath := filepath.Join(manager.dataDir, smartHostsSourceFile)
+	cachePath := filepath.Join(manager.dataDir, smartHostsCacheFile)
+	if err := writeAtomicFile(sourcePath, rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicFile(cachePath, serializeSmartHostsCache(manager.cache), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	manager.refreshVerifiedCache(manager.ctx, manager.generation)
+
+	manager.mu.RLock()
+	gotCache := append([]string(nil), manager.cache["example.com"]...)
+	gotSource := append([]string(nil), manager.source.domains["example.com"]...)
+	failedState := manager.probeStates[smartHostsProbeKey{host: "example.com", ip: "1.1.1.1"}]
+	manager.mu.RUnlock()
+	if !reflect.DeepEqual(gotCache, []string{"8.8.8.8"}) {
+		t.Fatalf("Runtime cache=%v, want only the reachable IP", gotCache)
+	}
+	if !reflect.DeepEqual(gotSource, []string{"1.1.1.1", "8.8.8.8"}) {
+		t.Fatalf("Builder source candidates changed during cache-only refresh: %v", gotSource)
+	}
+	if failedState.verified || failedState.consecutiveFailures != 1 || failedState.nextProbeAt.IsZero() {
+		t.Fatalf("failed candidate retry state was not retained: %+v", failedState)
+	}
+
+	sourceAfter, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sourceAfter, rawSource) {
+		t.Fatalf("source snapshot was modified by cache-only refresh: %q", sourceAfter)
+	}
+	cacheAfter, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedCache, err := parseSmartHostsCache(cacheAfter, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(parsedCache["example.com"], []string{"8.8.8.8"}) {
+		t.Fatalf("persisted Runtime cache=%v, want only the reachable IP", parsedCache["example.com"])
+	}
+}
+
+func TestSmartHostsPeriodicCacheRefreshDoesNotPromoteUnrequestedSourceCandidates(t *testing.T) {
+	rawSource := []byte("8.8.8.8 queried.example\n1.1.1.1 unqueried.example\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var probeCalls atomic.Int32
+	manager := newEnabledSmartHostsForTest(t, source, func(_ context.Context, ip, host string) error {
+		probeCalls.Add(1)
+		if ip != "8.8.8.8" || host != "queried.example" {
+			return errors.New("periodic refresh touched a pair that no client requested")
+		}
+		return nil
+	})
+	manager.cache = map[string][]string{"queried.example": {"8.8.8.8"}}
+	sourcePath := filepath.Join(manager.dataDir, smartHostsSourceFile)
+	cachePath := filepath.Join(manager.dataDir, smartHostsCacheFile)
+	if err := writeAtomicFile(sourcePath, rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomicFile(cachePath, serializeSmartHostsCache(manager.cache), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	manager.refreshVerifiedCache(manager.ctx, manager.generation)
+
+	if got := probeCalls.Load(); got != 1 {
+		t.Fatalf("periodic refresh probed %d pairs, want only the one already in Runtime cache", got)
+	}
+	if got := smartHostsCacheSnapshot(manager, "queried.example"); !reflect.DeepEqual(got, []string{"8.8.8.8"}) {
+		t.Fatalf("queried domain cache changed unexpectedly: %v", got)
+	}
+	if got := smartHostsCacheSnapshot(manager, "unqueried.example"); len(got) != 0 {
+		t.Fatalf("periodic refresh promoted an unrequested source candidate into cache: %v", got)
+	}
+	if status := manager.status(); status.SourceDomains != 2 || status.SourceIPv4Candidates != 2 ||
+		status.CacheDomains != 1 || status.CacheIPv4 != 1 {
+		t.Fatalf("periodic cache refresh changed the source/cache separation: %+v", status)
+	}
+
+	sourceAfter, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sourceAfter, rawSource) {
+		t.Fatalf("periodic refresh modified Builder source: %q", sourceAfter)
+	}
+}
+
+func TestSmartHostsPeriodicCacheRefreshKeepsPreviousCacheWhenAllCandidatesFail(t *testing.T) {
+	rawSource := []byte("8.8.8.8 example.com\n1.1.1.1 example.com\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error {
+		return errors.New("temporary network outage")
+	})
+	manager.cache = map[string][]string{"example.com": {"8.8.8.8", "1.1.1.1"}}
+	sourcePath := filepath.Join(manager.dataDir, smartHostsSourceFile)
+	cachePath := filepath.Join(manager.dataDir, smartHostsCacheFile)
+	if err := writeAtomicFile(sourcePath, rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cacheBefore := serializeSmartHostsCache(manager.cache)
+	if err := writeAtomicFile(cachePath, cacheBefore, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	manager.refreshVerifiedCache(manager.ctx, manager.generation)
+
+	if got := smartHostsCacheSnapshot(manager, "example.com"); !reflect.DeepEqual(got, []string{"8.8.8.8", "1.1.1.1"}) {
+		t.Fatalf("previous cache was lost during a fully unsuccessful sweep: %v", got)
+	}
+	cacheAfter, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(cacheAfter, cacheBefore) {
+		t.Fatalf("persisted cache changed after a fully unsuccessful sweep: before=%q after=%q", cacheBefore, cacheAfter)
+	}
+	sourceAfter, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sourceAfter, rawSource) {
+		t.Fatalf("source snapshot changed after failed cache refresh: %q", sourceAfter)
+	}
 }
 
 func TestSmartHostsRetryBackoffMatchesActiveDoH(t *testing.T) {
@@ -324,6 +486,7 @@ func TestSmartHostsFailedRevalidationRemovesPersistedAddressAndSchedulesRetry(t 
 	if got := smartHostsCacheSnapshot(manager, "example.com"); len(got) != 0 {
 		t.Fatalf("failed address remained in runtime cache: %v", got)
 	}
+	manager.flushRuntimeCachePersistence()
 	cacheBytes, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsCacheFile))
 	if err != nil {
 		t.Fatal(err)
@@ -392,6 +555,7 @@ func TestSmartHostsCoalescesDomainChecksAndCachesOnlyVerifiedIPs(t *testing.T) {
 	if got := smartHostsCacheSnapshot(manager, "example.com"); !reflect.DeepEqual(got, []string{"8.8.8.8"}) {
 		t.Fatalf("verified cache=%v", got)
 	}
+	manager.flushRuntimeCachePersistence()
 	cacheBytes, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsCacheFile))
 	if err != nil {
 		t.Fatal(err)
@@ -715,6 +879,7 @@ func TestSmartHostsStartRestoresPersistedSourceAndCacheBeforeRefreshFailure(t *t
 
 	manager := newSmartHostsManager(dataDir)
 	manager.sourceURL = server.URL
+	manager.setExternalRefresh(true) // explicitly exercise the legacy URL-poller mode
 	manager.start()
 	t.Cleanup(manager.stop)
 	select {
@@ -983,6 +1148,55 @@ func TestSmartHostsManualLocalAOverrideHasPriorityOverDynamicCache(t *testing.T)
 	}
 }
 
+func TestSmartHostsClientAMissFailsClosedInsteadOfForwardingQNAME(t *testing.T) {
+	runtime, snapshot := sdFixture("primary")
+	snapshot.cfg.SmartDNSEnabled = false
+	snapshot.cfg.SmartHostsEnabled = true
+	runtime.snapshot.Store(snapshot)
+	runtime.dnsSem = make(chan struct{}, 1)
+	runtime.smartHosts = newSmartHostsManager(t.TempDir())
+
+	var forwardCalls atomic.Int32
+	runtime.activeDoHForwarder = func(_ context.Context, _ activedoh.Candidate, query []byte, _ time.Duration, _ *activeDoHForwardMetrics) ([]byte, error) {
+		forwardCalls.Add(1)
+		return smartHostsDNSResponse(query, []string{"142.250.1.1"}), nil
+	}
+
+	var probeMu sync.Mutex
+	runtime.runActiveDoHSelectionWithProbe(context.Background(), sdProbe(
+		map[string]sdPlan{"primary": sdGreen("142.250.1.1")}, &probeMu,
+	))
+	if _, ok := runtime.activeDoHSelector.Current(time.Now()); !ok {
+		t.Fatal("fixture did not establish a healthy ActiveDoH selection")
+	}
+
+	// Prove the forwarding seam would return a normal QNAME-specific answer.
+	control := runtime.activeDoHDNSResponse(makeDNSQuery("control.example", 1), snapshot)
+	if dnsRCode(control) != 0 || dnsAnswerCount(control) == 0 || forwardCalls.Load() != 1 {
+		t.Fatalf("ActiveDoH forwarding fixture failed: rcode=%d answers=%d calls=%d",
+			dnsRCode(control), dnsAnswerCount(control), forwardCalls.Load())
+	}
+	forwardCalls.Store(0)
+
+	response := runtime.handleDNS(makeDNSQuery("not-in-smart-hosts.example", 1))
+	if dnsRCode(response) != 2 {
+		t.Fatalf("Smart Hosts miss must return SERVFAIL, rcode=%d", dnsRCode(response))
+	}
+	if calls := forwardCalls.Load(); calls != 0 {
+		t.Fatalf("Smart Hosts miss fell through to QNAME-specific ActiveDoH forwarding: calls=%d", calls)
+	}
+
+	// An unavailable manager is the same safe-failure condition.
+	runtime.smartHosts = nil
+	response = runtime.handleDNS(makeDNSQuery("manager-unavailable.example", 1))
+	if dnsRCode(response) != 2 {
+		t.Fatalf("missing Smart Hosts manager must return SERVFAIL, rcode=%d", dnsRCode(response))
+	}
+	if calls := forwardCalls.Load(); calls != 0 {
+		t.Fatalf("missing Smart Hosts manager fell through to ActiveDoH: calls=%d", calls)
+	}
+}
+
 func TestSmartHostsChangedSourceClearsOnlyAutoCacheAndPreservesManualHosts(t *testing.T) {
 	dataDir := t.TempDir()
 	oldRaw := []byte("8.8.8.8 old.example\n")
@@ -1145,5 +1359,407 @@ func TestSmartHostsDisabledDoesNotFetchOrAnswerFromSavedDynamicFiles(t *testing.
 		if !reflect.DeepEqual(got, item.want) {
 			t.Fatalf("disabled Smart Hosts modified saved file %q", item.path)
 		}
+	}
+}
+
+func TestTypedSmartHostsRuntimeCacheSeparatesBaseAndFallback(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 base.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	base := map[string][]string{"base.example": {"8.8.8.8"}}
+	states := map[smartHostsProbeKey]smartHostsProbeState{
+		{host: "base.example", ip: "8.8.8.8"}: {
+			verified: true, lastChecked: now, nextProbeAt: now.Add(time.Minute),
+		},
+	}
+	fallbacks := map[string]smartHostsFallbackEntry{
+		"unlisted.example": {
+			Hostname: "unlisted.example", IPv4: "1.1.1.1", ServerID: "selected-id",
+			ActiveDoHGeneration: 7, SelectionGeneration: 3, CreatedAt: now,
+		},
+	}
+	data, err := marshalSmartHostsRuntimeCache(source, base, states, fallbacks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document smartHostsRuntimeCacheDocument
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	if document.Version != smartHostsRuntimeCacheVersion || len(document.BaseVerified) != 1 || len(document.SmartDNSFallback) != 1 {
+		t.Fatalf("unexpected typed cache shape: %+v", document)
+	}
+	parsedBase, parsedFallbacks, err := parseSmartHostsRuntimeCache(data, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(parsedBase["base.example"], []string{"8.8.8.8"}) {
+		t.Fatalf("base_verified addresses=%v", parsedBase)
+	}
+	if _, exists := parsedBase["unlisted.example"]; exists {
+		t.Fatal("SmartDNS fallback was incorrectly admitted as a Source base pair")
+	}
+	entry, exists := parsedFallbacks["unlisted.example"]
+	if !exists || entry.IPv4 != "1.1.1.1" || entry.ServerID != "selected-id" ||
+		entry.ActiveDoHGeneration != 7 || entry.SelectionGeneration != 3 {
+		t.Fatalf("typed fallback identity was not round-tripped: %+v", entry)
+	}
+}
+
+func TestSmartHostsFallbackCacheUsesFullIdentityAndInvalidatesStaleEntries(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 base.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	identity := smartHostsFallbackIdentity{
+		ServerID: "active-a", ActiveDoHGeneration: 11, SelectionGeneration: 5, IPv4: "1.1.1.1",
+	}
+	if _, ok := manager.storeFallback("not-in-source.example", identity); !ok {
+		t.Fatal("valid current SmartDNS identity was not admitted")
+	}
+	if entry, ok := manager.fallbackFor("not-in-source.example", identity, true); !ok || !entry.matches(identity) {
+		t.Fatalf("matching fallback did not hit: %+v, present=%t", entry, ok)
+	}
+	manager.flushRuntimeCachePersistence()
+	data, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsRuntimeCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, persisted, err := parseSmartHostsRuntimeCache(data, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := persisted["not-in-source.example"]; !ok {
+		t.Fatal("fallback was not persisted outside Source membership")
+	}
+
+	stale := identity
+	stale.SelectionGeneration++
+	if _, ok := manager.fallbackFor("not-in-source.example", stale, true); ok {
+		t.Fatal("fallback with a stale selection generation was accepted")
+	}
+	manager.mu.RLock()
+	_, staleFallbackRemains := manager.fallbacks["not-in-source.example"]
+	manager.mu.RUnlock()
+	if staleFallbackRemains {
+		t.Fatal("stale fallback remained in the in-memory cache")
+	}
+	manager.flushRuntimeCachePersistence()
+	data, err = os.ReadFile(filepath.Join(manager.dataDir, smartHostsRuntimeCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, persisted, err = parseSmartHostsRuntimeCache(data, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := persisted["not-in-source.example"]; exists {
+		t.Fatal("stale fallback remained in the persisted cache")
+	}
+}
+
+func TestSmartHostsBaseVerificationReplacesPerDomainFallback(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 example.test\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	identity := smartHostsFallbackIdentity{
+		ServerID: "active-a", ActiveDoHGeneration: 11, SelectionGeneration: 5, IPv4: "1.1.1.1",
+	}
+	if _, ok := manager.storeFallback("example.test", identity); !ok {
+		t.Fatal("failed to create initial fallback")
+	}
+	operation := &smartHostsOperation{cancel: func() {}}
+	manager.mu.Lock()
+	manager.operations["example.test"] = operation
+	lease := smartHostsLease{generation: manager.generation, sourceGeneration: manager.sourceGeneration}
+	manager.mu.Unlock()
+
+	if !manager.persistVerifiedAddress("example.test", "8.8.8.8", lease, operation) {
+		t.Fatal("successful base verification was not persisted")
+	}
+	manager.mu.RLock()
+	_, fallbackRemains := manager.fallbacks["example.test"]
+	manager.mu.RUnlock()
+	if fallbackRemains {
+		t.Fatal("base_verified did not replace smartdns_fallback")
+	}
+	manager.mu.RLock()
+	ready := manager.readyAddressesLocked("example.test")
+	manager.mu.RUnlock()
+	if !reflect.DeepEqual(ready, []string{"8.8.8.8"}) {
+		t.Fatalf("ready base addresses=%v", ready)
+	}
+	manager.flushRuntimeCachePersistence()
+	data, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsRuntimeCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, fallbacks, err := parseSmartHostsRuntimeCache(data, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(base["example.test"], []string{"8.8.8.8"}) {
+		t.Fatalf("verified base missing from typed cache: %+v", base)
+	}
+	if _, exists := fallbacks["example.test"]; exists {
+		t.Fatal("fallback was not removed from persisted cache after base verification")
+	}
+}
+
+func TestSmartHostsLegacyCacheMigrationNeverCreatesFallbackRecords(t *testing.T) {
+	dataDir := t.TempDir()
+	rawSource := []byte("8.8.8.8 source.example\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, smartHostsSourceFile), rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, smartHostsCacheFile),
+		[]byte("# hostname;ipv4[,ipv4...]\nsource.example;8.8.8.8\nunlisted.example;1.1.1.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager := newSmartHostsManager(dataDir)
+	manager.start()
+	t.Cleanup(manager.stop)
+	if len(manager.fallbacks) != 0 {
+		t.Fatalf("legacy cache was misinterpreted as fallback: %+v", manager.fallbacks)
+	}
+	if !reflect.DeepEqual(manager.cache["source.example"], []string{"8.8.8.8"}) {
+		t.Fatalf("legacy Source candidate was not retained for revalidation: %+v", manager.cache)
+	}
+	data, err := os.ReadFile(filepath.Join(dataDir, smartHostsRuntimeCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, fallbacks, err := parseSmartHostsRuntimeCache(data, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(base) != 0 || len(fallbacks) != 0 {
+		t.Fatalf("legacy cache migration trusted stale entries: base=%+v fallback=%+v", base, fallbacks)
+	}
+}
+
+func TestSmartHostsClientAMissUsesAndPersistsCurrentSmartDNSFallback(t *testing.T) {
+	runtime, snapshot := sdFixture("primary")
+	snapshot.cfg.SmartHostsEnabled = true
+	runtime.snapshot.Store(snapshot)
+	runtime.dnsSem = make(chan struct{}, 1)
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 listed.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	runtime.smartHosts = manager
+
+	var probeMu sync.Mutex
+	if !runtime.runActiveDoHSelectionWithProbe(context.Background(),
+		sdProbe(map[string]sdPlan{"primary": sdGreen(sdEndpointIPv4)}, &probeMu)) {
+		t.Fatal("fixture did not establish the ActiveDoH/SmartDNS selection")
+	}
+	identity, ok := runtime.smartDNSFallbackIdentity(snapshot)
+	if !ok {
+		t.Fatal("fixture did not publish a current IPv4 SmartDNS identity")
+	}
+
+	query := makeDNSQuery("not-in-source.example", 1)
+	response := runtime.handleDNS(query)
+	addresses, err := parseARecords(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dnsRCode(response) != 0 || !reflect.DeepEqual(addresses, []string{identity.IPv4}) {
+		t.Fatalf("SmartDNS fallback answer rcode=%d addresses=%v, want %s", dnsRCode(response), addresses, identity.IPv4)
+	}
+	if entry, hit := manager.fallbackFor("not-in-source.example", identity, true); !hit || !entry.matches(identity) {
+		t.Fatalf("client fallback was not stored under its full endpoint identity: %+v hit=%t", entry, hit)
+	}
+	manager.flushRuntimeCachePersistence()
+	cacheBytes, err := os.ReadFile(filepath.Join(manager.dataDir, smartHostsRuntimeCacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, persisted, err := parseSmartHostsRuntimeCache(cacheBytes, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry, exists := persisted["not-in-source.example"]; !exists || !entry.matches(identity) {
+		t.Fatalf("fallback was not persisted in the typed per-domain section: %+v", persisted)
+	}
+
+	// A persisted fallback is no longer applicable as soon as SmartDNS is
+	// disabled, even though its old numeric IPv4 remains unchanged.
+	snapshot.cfg.SmartDNSEnabled = false
+	response = runtime.handleDNS(query)
+	if dnsRCode(response) != 2 {
+		t.Fatalf("disabled SmartDNS must invalidate fallback and return SERVFAIL, rcode=%d", dnsRCode(response))
+	}
+	manager.mu.RLock()
+	_, fallbackRemains := manager.fallbacks["not-in-source.example"]
+	manager.mu.RUnlock()
+	if fallbackRemains {
+		t.Fatal("fallback survived SmartDNS disablement")
+	}
+}
+
+func TestSmartHostsFallbackRejectsEveryChangedIdentityField(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 source.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := smartHostsFallbackIdentity{
+		ServerID: "server-a", ActiveDoHGeneration: 21, SelectionGeneration: 8, IPv4: "1.1.1.1",
+	}
+	mutations := []struct {
+		name  string
+		apply func(*smartHostsFallbackIdentity)
+	}{
+		{name: "server_id", apply: func(identity *smartHostsFallbackIdentity) { identity.ServerID = "server-b" }},
+		{name: "active_doh_generation", apply: func(identity *smartHostsFallbackIdentity) { identity.ActiveDoHGeneration++ }},
+		{name: "selection_generation", apply: func(identity *smartHostsFallbackIdentity) { identity.SelectionGeneration++ }},
+		{name: "ipv4", apply: func(identity *smartHostsFallbackIdentity) { identity.IPv4 = "8.8.8.8" }},
+	}
+	for _, mutation := range mutations {
+		t.Run(mutation.name, func(t *testing.T) {
+			manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+			if _, ok := manager.storeFallback("qname.example", base); !ok {
+				t.Fatal("could not store the baseline fallback")
+			}
+			changed := base
+			mutation.apply(&changed)
+			if _, ok := manager.fallbackFor("qname.example", changed, true); ok {
+				t.Fatalf("fallback was accepted after changing %s", mutation.name)
+			}
+		})
+	}
+}
+
+func TestSmartHostsFallbackSurvivesRestartButMustMatchTheNewRuntimeIdentity(t *testing.T) {
+	dataDir := t.TempDir()
+	rawSource := []byte("8.8.8.8 source.example\n")
+	source, err := parseSmartHostsSource(rawSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, smartHostsSourceFile), rawSource, 0600); err != nil {
+		t.Fatal(err)
+	}
+	first := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	first.dataDir = dataDir
+	identity := smartHostsFallbackIdentity{
+		ServerID: "server-a", ActiveDoHGeneration: 21, SelectionGeneration: 8, IPv4: "1.1.1.1",
+	}
+	if _, ok := first.storeFallback("qname.example", identity); !ok {
+		t.Fatal("could not persist fallback before restart")
+	}
+	first.stop()
+
+	reloaded := newSmartHostsManager(dataDir)
+	reloaded.start()
+	t.Cleanup(reloaded.stop)
+	if entry, ok := reloaded.fallbackFor("qname.example", identity, true); !ok || !entry.matches(identity) {
+		t.Fatalf("valid persisted fallback did not survive restart: %+v, present=%t", entry, ok)
+	}
+	changed := identity
+	changed.ActiveDoHGeneration++
+	if _, ok := reloaded.fallbackFor("qname.example", changed, true); ok {
+		t.Fatal("fallback loaded after restart survived an ActiveDoH config generation change")
+	}
+}
+
+func TestSmartHostsFallbackCacheWriteFailureAllowsOnlyCurrentMemoryFallback(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 source.example\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newEnabledSmartHostsForTest(t, source, func(context.Context, string, string) error { return nil })
+	blockingPath := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blockingPath, []byte("file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager.dataDir = blockingPath
+	identity := smartHostsFallbackIdentity{
+		ServerID: "server-a", ActiveDoHGeneration: 21, SelectionGeneration: 8, IPv4: "1.1.1.1",
+	}
+	entry, ok := manager.storeFallback("qname.example", identity)
+	if !ok || !entry.matches(identity) {
+		t.Fatal("validated current fallback was not retained in memory after disk write failure")
+	}
+	manager.flushRuntimeCachePersistence()
+	manager.mu.RLock()
+	lastError := manager.lastError
+	manager.mu.RUnlock()
+	if lastError == "" {
+		t.Fatal("cache write failure was not surfaced operationally")
+	}
+	if _, ok := manager.fallbackFor("qname.example", identity, true); !ok {
+		t.Fatal("disk write failure incorrectly discarded the current in-memory fallback")
+	}
+	if _, err := os.Stat(filepath.Join(blockingPath, smartHostsRuntimeCacheFile)); err == nil {
+		t.Fatal("runtime cache unexpectedly persisted beneath a non-directory path")
+	}
+}
+
+func TestSmartHostsValidFallbackHitDoesNotWaitForDueBaseProbe(t *testing.T) {
+	source, err := parseSmartHostsSource([]byte("8.8.8.8 example.test\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	manager := newEnabledSmartHostsForTest(t, source, func(ctx context.Context, _, _ string) error {
+		close(entered)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	identity := smartHostsFallbackIdentity{
+		ServerID: "selected", ActiveDoHGeneration: 4, SelectionGeneration: 2, IPv4: "1.1.1.1",
+	}
+	if _, ok := manager.storeFallback("example.test", identity); !ok {
+		t.Fatal("could not seed valid fallback cache hit")
+	}
+
+	started := time.Now()
+	_, lease, ready := manager.resolveAWithWait("example.test", false)
+	if ready {
+		t.Fatal("unverified base candidate was returned before its probe completed")
+	}
+	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
+		t.Fatalf("fallback cache hit waited for base probe: %s", elapsed)
+	}
+
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("base probe was not started in the background")
+	}
+	manager.mu.RLock()
+	operation := manager.operations["example.test"]
+	manager.mu.RUnlock()
+	if operation == nil {
+		t.Fatal("background base operation disappeared before completion")
+	}
+	close(release)
+	select {
+	case <-operation.done:
+	case <-time.After(time.Second):
+		t.Fatal("background base probe did not finish")
+	}
+	manager.mu.RLock()
+	base := manager.readyAddressesLocked("example.test")
+	manager.mu.RUnlock()
+	if !reflect.DeepEqual(base, []string{"8.8.8.8"}) {
+		t.Fatalf("background base verification did not supersede fallback: %v (lease=%+v)", base, lease)
 	}
 }

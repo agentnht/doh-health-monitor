@@ -25,7 +25,7 @@ const (
 	activeDoHProbeWorkers     = 6
 	activeDoHMaxServers       = 64
 	activeDoHMaxWebsiteIPs    = 8
-	activeDoHUserAgent        = "LucX-DoH-HealthMonitor/3.1.2"
+	activeDoHUserAgent        = "LucX-DoH-HealthMonitor/3.2.0"
 )
 
 type activeDoHProbeJob struct {
@@ -36,33 +36,82 @@ type activeDoHProbeJob struct {
 	plan     activeDoHProbePlan
 }
 
-// activeDoHProbePlan bounds the work one domain probe may do. The zero value is
-// the full probe (A and AAAA, every address), so a job built without a plan
-// behaves exactly as before.
-type activeDoHProbePlan struct {
-	// skipIPv6 omits the AAAA lookup and IPv6 address checks.
-	skipIPv6 bool
-	// stopAtFirstSuccess ends the per-address checks after the first verified address.
-	stopAtFirstSuccess bool
+// checkExecutor is the single network executor shared by Health Monitor and
+// ActiveDoH selection. Its observations are projected independently into Health
+// thresholds and Selector scoring/hysteresis; the DNS/HTTPS work itself runs once.
+type checkExecutor struct {
+	runtime *Runtime
 }
 
-// activeDoHProbePlanFor derives the cheapest probe that still produces what the
-// current configuration consumes. Only SmartDNS needs the whole set of verified
-// addresses (to find one that passes every required check); without it the
-// selector only needs to know that a domain works. And when SmartDNS answers
-// are IPv4-only, an IPv6 address can never be served, so it is not probed.
+// activeDoHProbePlan bounds the work one domain probe may do. Explicit Check.QTypes
+// remain authoritative; IPv4-only SmartDNS narrows only the implicit A+AAAA default.
+type activeDoHProbePlan struct {
+	stopAtFirstSuccess bool
+	skipIPv6           bool
+}
+
 func activeDoHProbePlanFor(cfg Config) activeDoHProbePlan {
 	return activeDoHProbePlan{
-		skipIPv6:           cfg.SmartDNSEnabled && !cfg.IPv6Enabled,
 		stopAtFirstSuccess: !cfg.SmartDNSEnabled,
+		skipIPv6:           cfg.SmartDNSEnabled && !cfg.IPv6Enabled,
 	}
 }
 
-func (p activeDoHProbePlan) qtypes() []uint16 {
-	if p.skipIPv6 {
-		return []uint16{1}
+func (p activeDoHProbePlan) qtypes(checks ...Check) []uint16 {
+	check := Check{}
+	if len(checks) > 0 {
+		check = checks[0]
 	}
-	return []uint16{1, 28}
+	qtypes := activeDoHCheckQTypes(check)
+	// An explicit Check.QTypes list is authoritative, including AAAA in
+	// IPv4-only SmartDNS mode: DNS health semantics are independent of which
+	// address families SmartDNS is allowed to publish. The legacy default plan
+	// still suppresses AAAA when SmartDNS is configured IPv4-only.
+	if len(check.QTypes) > 0 || !p.skipIPv6 {
+		return qtypes
+	}
+	return []uint16{1}
+}
+
+func activeDoHCheckQTypes(check Check) []uint16 {
+	if len(check.QTypes) == 0 {
+		return []uint16{1, 28}
+	}
+	out := make([]uint16, 0, len(check.QTypes))
+	seen := make(map[uint16]struct{}, len(check.QTypes))
+	for _, qtype := range check.QTypes {
+		if qtype == 0 {
+			continue
+		}
+		if _, exists := seen[qtype]; exists {
+			continue
+		}
+		seen[qtype] = struct{}{}
+		out = append(out, qtype)
+	}
+	if len(out) == 0 {
+		return []uint16{1, 28}
+	}
+	return out
+}
+
+func mergeActiveDoHCheckQTypes(first, second []uint16) []uint16 {
+	left := activeDoHCheckQTypes(Check{QTypes: first})
+	right := activeDoHCheckQTypes(Check{QTypes: second})
+	out := append([]uint16(nil), left...)
+	for _, qtype := range right {
+		found := false
+		for _, existing := range out {
+			if existing == qtype {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out = append(out, qtype)
+		}
+	}
+	return out
 }
 
 type ActiveDoHStatus struct {
@@ -154,7 +203,7 @@ func (r *Runtime) runActiveDoHSelection(parent context.Context) bool {
 
 func (r *Runtime) runActiveDoHSelectionWithProbe(parent context.Context, probeActive func(context.Context, activeDoHProbeJob, time.Time) activedoh.ProbeResult) bool {
 	if probeActive == nil {
-		probeActive = r.probeActiveDoHDomain
+		probeActive = (checkExecutor{runtime: r}).Execute
 	}
 	if r.activeDoHSelector == nil {
 		return true
@@ -178,6 +227,7 @@ func (r *Runtime) runActiveDoHSelectionWithProbe(parent context.Context, probeAc
 	// have refreshed ResolvedAt during candidate collection, so it must not appear future-dated.
 	now := time.Now().UTC()
 	if len(candidates) == 0 {
+		r.publishHealthFromCheckResults(ctx, s, nil, nil)
 		r.smartDNSActive.clear()
 		previousGeneration := r.activeDoHSelector.Generation()
 		_, _ = r.activeDoHSelector.Select(nil, nil, now)
@@ -195,6 +245,7 @@ func (r *Runtime) runActiveDoHSelectionWithProbe(parent context.Context, probeAc
 	}
 	sort.Strings(domains)
 	if len(domains) == 0 {
+		r.publishHealthFromCheckResults(ctx, s, candidates, nil)
 		r.smartDNSActive.clear()
 		previousGeneration := r.activeDoHSelector.Generation()
 		_, _ = r.activeDoHSelector.Select(nil, nil, now)
@@ -265,6 +316,7 @@ sendJobs:
 		logLine("INFO", "ACTIVE_DOH selection cycle discarded: configuration changed during probes")
 		return true
 	}
+	r.publishHealthFromCheckResults(ctx, s, candidates, results)
 	previousGeneration := r.activeDoHSelector.Generation()
 	selected, ok := r.activeDoHSelector.Select(candidates, results, now)
 	if r.activeDoHSelector.Generation() != previousGeneration {
@@ -276,6 +328,9 @@ sendJobs:
 		return false
 	}
 	r.smartDNSCycle.store(results, selected.Candidate.ServerID, selected.Generation)
+	if r.smartHostsBuilder != nil {
+		r.smartHostsBuilder.triggerNow()
+	}
 	if s.cfg.SmartDNSEnabled {
 		r.setSmartDNSActiveDoHEndpointAddress(s, selected.Candidate, selected.Generation)
 	} else {
@@ -379,23 +434,31 @@ func activeDoHChecks(snapshot *Snapshot) map[string]Check {
 	for _, groupID := range groupIDs {
 		group := snapshot.groups[groupID]
 		for _, check := range group.Checks {
-			domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(check.Domain)), ".")
+			domain := normalizeDomain(check.Domain)
 			if domain == "" {
 				continue
 			}
+			check.Domain = domain
 			if existing, exists := out[domain]; exists {
-				// A duplicate domain is required if any configured group marks it required.
 				existing.Required = existing.Required || check.Required
+				existing.QTypes = mergeActiveDoHCheckQTypes(existing.QTypes, check.QTypes)
+				if existing.HTTPURL == "" {
+					existing.HTTPURL = check.HTTPURL
+				}
+				if len(existing.ExpectedStatus) == 0 {
+					existing.ExpectedStatus = append([]int(nil), check.ExpectedStatus...)
+				}
+				existing.VerifyOIDC = existing.VerifyOIDC || check.VerifyOIDC
 				out[domain] = existing
 			} else {
 				out[domain] = check
 			}
 		}
 	}
-	// tst-domen.txt (loaded into snapshot.groups) is the sole source of
-	// health-check domains in both ordinary mode 1 and SmartDNS mode.
 	return out
 }
+
+// tst-domen.txt is the sole source of health-check domains and DNS QTypes.
 
 // activeDoHProbeTarget returns the HTTPS URL and hostname used to verify one
 // website IP for a configured check.
@@ -414,12 +477,28 @@ func activeDoHProbeTarget(check Check, domain string) (probeURL, host string, er
 // probeActiveDoHIPFunc is a seam so the acceptance rules can be tested without the network.
 var probeActiveDoHIPFunc = probeActiveDoHIP
 
+// queryActiveDoHDNSFunc keeps the CheckExecutor's configured-QType query path
+// deterministic in unit tests while production uses the standard DoH transport.
+var queryActiveDoHDNSFunc = func(ctx context.Context, upstream *UpstreamRuntime, query []byte) ([]byte, string, error) {
+	response, err := sendUpstreamDNS(ctx, upstream, query)
+	serverID := ""
+	if upstream != nil {
+		serverID = upstream.cfg.ID
+	}
+	return response, serverID, err
+}
+
 // verifyActiveDoHWebsiteIP applies the acceptance rules of one configured
 // check (status, Gemini region/redirect rules, OIDC issuer) to one website IP.
 func verifyActiveDoHWebsiteIP(ctx context.Context, check Check, domain, probeURL, host, ip string) error {
+	_, err := verifyActiveDoHWebsiteIPStatus(ctx, check, domain, probeURL, host, ip)
+	return err
+}
+
+func verifyActiveDoHWebsiteIPStatus(ctx context.Context, check Check, domain, probeURL, host, ip string) (int, error) {
 	status, body, probeErr := probeActiveDoHIPFunc(ctx, probeURL, host, ip)
 	if probeErr != nil {
-		return probeErr
+		return status, probeErr
 	}
 	accepted := len(check.ExpectedStatus) == 0 && status >= 200 && status < 400
 	for _, expected := range check.ExpectedStatus {
@@ -429,21 +508,20 @@ func verifyActiveDoHWebsiteIP(ctx context.Context, check Check, domain, probeURL
 		}
 	}
 	if strings.EqualFold(domain, "gemini.google.com") {
-		// probeActiveDoHIP already rejected redirects outside Google's allowed hosts.
 		accepted = status >= 200 && status < 400
 		if geminiRegionBlocked(body) {
-			return fmt.Errorf("gemini regional restriction detected")
+			return status, fmt.Errorf("gemini regional restriction detected")
 		}
 	}
 	if !accepted {
-		return fmt.Errorf("unexpected HTTP status %d", status)
+		return status, fmt.Errorf("unexpected HTTP status %d", status)
 	}
 	if check.VerifyOIDC {
 		if err := verifyOIDCIssuer(body, probeURL); err != nil {
-			return err
+			return status, err
 		}
 	}
-	return nil
+	return status, nil
 }
 
 // verifyActiveDoHIP verifies one (domain, IP) pair; tests may inject a verifier.
@@ -460,20 +538,34 @@ func (r *Runtime) verifyActiveDoHIP(ctx context.Context, check Check, domain, ip
 	return time.Since(started), err
 }
 
-func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJob, now time.Time) (result activedoh.ProbeResult) {
+func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJob, now time.Time) activedoh.ProbeResult {
+	return (checkExecutor{runtime: r}).Execute(ctx, job, now)
+}
+
+func (executor checkExecutor) Execute(ctx context.Context, job activeDoHProbeJob, now time.Time) (result activedoh.ProbeResult) {
+	r := executor.runtime
 	result = activedoh.ProbeResult{
-		ServerID:  job.serverID,
-		Domain:    job.domain,
-		Required:  job.check.Required,
-		CheckedAt: now,
+		ServerID: job.serverID, Domain: job.domain, Required: job.check.Required, CheckedAt: now,
+	}
+	if r == nil {
+		result.Error = "CheckExecutor runtime is unavailable"
+		return result
 	}
 	started := time.Now()
 	defer func() { result.Duration = time.Since(started) }()
 
-	websiteIPs, lastErr := r.lookupActiveDoHWebsiteIPs(ctx, job)
+	websiteIPs, dnsOK, lastErr := r.lookupActiveDoHWebsiteIPs(ctx, job)
+	result.DNSOK = dnsOK
+	if !dnsOK {
+		if lastErr == nil {
+			lastErr = fmt.Errorf("none of the configured DNS QTypes returned an answer")
+		}
+		result.Error = "DNS: " + lastErr.Error()
+		return result
+	}
 	if len(websiteIPs) == 0 {
 		if lastErr == nil {
-			lastErr = fmt.Errorf("DNS returned no globally routable A/AAAA addresses")
+			lastErr = fmt.Errorf("DNS returned no globally routable address for pinned HTTPS verification")
 		}
 		result.Error = lastErr.Error()
 		return result
@@ -484,8 +576,12 @@ func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJo
 		result.Error = targetErr.Error()
 		return result
 	}
-
-	addresses, latencies, verifyErr := verifyActiveDoHWebsiteIPs(ctx, job.check, job.domain, probeURL, probeHost, websiteIPs, job.plan.stopAtFirstSuccess)
+	result.HTTPChecked = true
+	addresses, latencies, status, verifyErr := verifyActiveDoHWebsiteIPsDetailed(
+		ctx, job.check, job.domain, probeURL, probeHost, websiteIPs, job.plan.stopAtFirstSuccess,
+	)
+	result.HTTPStatus = status
+	result.HTTPOK = len(addresses) > 0
 	if len(addresses) > 0 {
 		result.Success = true
 		result.Addresses, result.AddressLatencies = addresses, latencies
@@ -497,59 +593,110 @@ func (r *Runtime) probeActiveDoHDomain(ctx context.Context, job activeDoHProbeJo
 	return result
 }
 
-// lookupActiveDoHWebsiteIPs resolves the checked domain through the candidate DoH
-// server and returns at most activeDoHMaxWebsiteIPs globally routable addresses,
-// IPv4 first. The AAAA lookup is skipped when the plan excludes IPv6 or when the
-// IPv4 answers already filled the budget.
-func (r *Runtime) lookupActiveDoHWebsiteIPs(ctx context.Context, job activeDoHProbeJob) ([]string, error) {
+// lookupActiveDoHWebsiteIPs executes the Check's configured DNS QTypes and, when
+// needed, performs auxiliary A/AAAA discovery solely to pin the required HTTPS check.
+func (r *Runtime) lookupActiveDoHWebsiteIPs(ctx context.Context, job activeDoHProbeJob) ([]string, bool, error) {
 	websiteIPs := make([]string, 0, activeDoHMaxWebsiteIPs)
+	requested := make(map[uint16]struct{})
+	var dnsOK bool
 	var lastErr error
-	for _, qtype := range job.plan.qtypes() {
-		if len(websiteIPs) >= activeDoHMaxWebsiteIPs {
-			break
+
+	queryType := func(qtype uint16, configuredCheck bool) {
+		if ctx.Err() != nil {
+			lastErr = ctx.Err()
+			return
 		}
 		query := makeDNSQuery(job.domain, qtype)
 		queryCtx, cancel := context.WithTimeout(ctx, activeDoHLookupTimeout)
-		response, _, queryErr := r.queryVia(queryCtx, job.upstream, query)
+		response, _, queryErr := queryActiveDoHDNSFunc(queryCtx, job.upstream, query)
 		cancel()
 		if queryErr != nil {
-			lastErr = fmt.Errorf("upstream DNS A/AAAA query: %w", queryErr)
-			continue
+			lastErr = fmt.Errorf("upstream DNS qtype=%d query: %w", qtype, queryErr)
+			return
 		}
 		if err := validateDNSResponse(query, response, job.serverID); err != nil {
 			lastErr = fmt.Errorf("invalid DoH DNS response: %w", err)
-			continue
+			return
 		}
 		if dnsRCode(response) != 0 {
 			lastErr = fmt.Errorf("DNS qtype=%d rcode=%d", qtype, dnsRCode(response))
-			continue
+			return
 		}
 		if dnsTruncated(response) {
 			lastErr = fmt.Errorf("DNS qtype=%d response is truncated", qtype)
-			continue
+			return
+		}
+		if configuredCheck && dnsAnswerCount(response) > 0 {
+			dnsOK = true
+		}
+		if qtype != 1 && qtype != 28 {
+			return
+		}
+		if qtype == 28 && job.plan.skipIPv6 {
+			return
 		}
 		ips, parseErr := parseActiveDoHAddressRecords(response, qtype)
 		if parseErr != nil {
 			lastErr = fmt.Errorf("DNS qtype=%d parse: %w", qtype, parseErr)
-			continue
+			return
 		}
 		for _, raw := range ips {
-			if !isPublicDoHIP(net.ParseIP(raw)) {
-				continue
-			}
-			websiteIPs = appendUniqueString(websiteIPs, raw)
-			if len(websiteIPs) >= activeDoHMaxWebsiteIPs {
-				break
+			if isPublicDoHIP(net.ParseIP(raw)) {
+				websiteIPs = appendUniqueString(websiteIPs, raw)
+				if len(websiteIPs) >= activeDoHMaxWebsiteIPs {
+					break
+				}
 			}
 		}
 	}
-	return websiteIPs, lastErr
+
+	// QTypes are alternatives: one configured type with an answer is enough
+	// for DNS health. All enabled types are queried, unless the address budget
+	// is already full or SmartDNS IPv4-only policy excludes AAAA.
+	configuredQTypes := job.plan.qtypes(job.check)
+	if len(configuredQTypes) == 0 {
+		return nil, false, fmt.Errorf("all configured DNS QTypes are disabled by the IPv4-only SmartDNS policy")
+	}
+	for _, qtype := range configuredQTypes {
+		requested[qtype] = struct{}{}
+		queryType(qtype, true)
+		if len(websiteIPs) >= activeDoHMaxWebsiteIPs {
+			break
+		}
+	}
+	if !dnsOK {
+		return websiteIPs, false, lastErr
+	}
+
+	// HTTPS verification requires a pinned destination. For non-address QTypes,
+	// or when configured A/AAAA answers contain no public IP, obtain a public
+	// address only for pinning; this lookup never changes the configured DNSOK.
+	if len(websiteIPs) == 0 {
+		for _, qtype := range []uint16{1, 28} {
+			if qtype == 28 && job.plan.skipIPv6 {
+				continue
+			}
+			if _, checked := requested[qtype]; checked {
+				continue
+			}
+			queryType(qtype, false)
+		}
+	}
+	if len(websiteIPs) == 0 && lastErr == nil {
+		lastErr = fmt.Errorf("DNS returned no globally routable address for pinned HTTPS verification (configured QTypes succeeded but no public A/AAAA address was available)")
+	}
+	return websiteIPs, dnsOK, lastErr
 }
 
 // verifyActiveDoHWebsiteIPs checks the addresses one by one. With stopAtFirst it
 // returns after the first verified address; otherwise it verifies all of them.
 // It stops early when the cycle context is cancelled.
 func verifyActiveDoHWebsiteIPs(ctx context.Context, check Check, domain, probeURL, host string, ips []string, stopAtFirst bool) (addresses []string, latencies []time.Duration, lastErr error) {
+	addresses, latencies, _, lastErr = verifyActiveDoHWebsiteIPsDetailed(ctx, check, domain, probeURL, host, ips, stopAtFirst)
+	return addresses, latencies, lastErr
+}
+
+func verifyActiveDoHWebsiteIPsDetailed(ctx context.Context, check Check, domain, probeURL, host string, ips []string, stopAtFirst bool) (addresses []string, latencies []time.Duration, status int, lastErr error) {
 	for _, ip := range ips {
 		if ctx.Err() != nil {
 			if lastErr == nil {
@@ -558,7 +705,11 @@ func verifyActiveDoHWebsiteIPs(ctx context.Context, check Check, domain, probeUR
 			break
 		}
 		started := time.Now()
-		if err := verifyActiveDoHWebsiteIP(ctx, check, domain, probeURL, host, ip); err != nil {
+		probeStatus, err := verifyActiveDoHWebsiteIPStatus(ctx, check, domain, probeURL, host, ip)
+		if probeStatus > 0 {
+			status = probeStatus
+		}
+		if err != nil {
 			lastErr = err
 			continue
 		}
@@ -568,7 +719,7 @@ func verifyActiveDoHWebsiteIPs(ctx context.Context, check Check, domain, probeUR
 			break
 		}
 	}
-	return addresses, latencies, lastErr
+	return addresses, latencies, status, lastErr
 }
 
 func validActiveDoHProbeURL(parsed *url.URL, domain string) bool {

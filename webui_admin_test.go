@@ -35,8 +35,11 @@ var webUITestSessionCookies sync.Map
 func newAuthenticatedWebUIRequest(t *testing.T, handler http.Handler, method, path string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
 	const host = "127.0.0.1:19876"
-	const bootstrapToken = "test-session"
-	cookieValue, ok := webUITestSessionCookies.Load(bootstrapToken)
+	bootstrapToken := "test-session"
+	if provider, ok := handler.(interface{ webUITestBootstrapToken() string }); ok {
+		bootstrapToken = provider.webUITestBootstrapToken()
+	}
+	cookieValue, ok := webUITestSessionCookies.Load(handler)
 	if !ok {
 		root := httptest.NewRequest(http.MethodGet, "http://"+host+"/?token="+bootstrapToken, nil)
 		root.Host = host
@@ -47,7 +50,7 @@ func newAuthenticatedWebUIRequest(t *testing.T, handler http.Handler, method, pa
 			t.Fatalf("valid bootstrap ticket exchange returned status=%d cookies=%d", rootRecorder.Code, len(cookies))
 		}
 		cookieValue = cookies[0]
-		webUITestSessionCookies.Store(bootstrapToken, cookieValue)
+		webUITestSessionCookies.Store(handler, cookieValue)
 	}
 	cookie := cookieValue.(*http.Cookie)
 
@@ -122,7 +125,7 @@ func TestWebUIConfigAPIUpdatesValidatedSettingsAndDefaults(t *testing.T) {
 	}
 }
 
-func TestWebUIConfigPersistsAndValidatesSmartHostsSourceURL(t *testing.T) {
+func TestWebUIConfigPersistsAndValidatesSmartHostsSourceMode(t *testing.T) {
 	dir := newTestWebUIData(t)
 	handler := newWebUIHandlerWithDataDir("http://127.0.0.1:18765/status", "test-session", dir)
 	get := newAuthenticatedWebUIRequest(t, handler, http.MethodGet, "/api/v1/config", nil)
@@ -133,10 +136,14 @@ func TestWebUIConfigPersistsAndValidatesSmartHostsSourceURL(t *testing.T) {
 	if err := json.Unmarshal(get.Body.Bytes(), &view); err != nil {
 		t.Fatal(err)
 	}
-	if view.SmartHostsSourceURL != smartHostsSourceURL {
-		t.Fatalf("default source URL=%q, want %q", view.SmartHostsSourceURL, smartHostsSourceURL)
+	if view.SmartHostsSourceMode != smartHostsSourceModeMultiSource {
+		t.Fatalf("default source mode=%q, want %q", view.SmartHostsSourceMode, smartHostsSourceModeMultiSource)
 	}
-	view.SmartHostsSourceURL = "https://example.net/custom/smart.hosts"
+	if view.SmartHostsSourcePollIntervalMinutes != 60 {
+		t.Fatalf("default source poll interval=%d, want 60", view.SmartHostsSourcePollIntervalMinutes)
+	}
+	view.SmartHostsSourcePollIntervalMinutes = 45
+	view.SmartHostsSourceMode = smartHostsSourceModeRussiaFancy
 	enabled := true
 	view.SmartHostsEnabled = &enabled
 	body, err := json.Marshal(view)
@@ -151,28 +158,29 @@ func TestWebUIConfigPersistsAndValidatesSmartHostsSourceURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config.SmartHostsSourceURL != view.SmartHostsSourceURL || !config.SmartHostsEnabled {
-		t.Fatalf("saved source settings mismatch: URL=%q enabled=%t", config.SmartHostsSourceURL, config.SmartHostsEnabled)
+	if config.SmartHostsSourceMode != smartHostsSourceModeRussiaFancy || !config.SmartHostsEnabled ||
+		config.SmartHostsSourcePollIntervalMinutes != 45 {
+		t.Fatalf("saved source settings mismatch: mode=%q enabled=%t interval=%d", config.SmartHostsSourceMode, config.SmartHostsEnabled, config.SmartHostsSourcePollIntervalMinutes)
 	}
-	view.SmartHostsSourceURL = "http://example.net/hosts"
+
+	view.SmartHostsSourceMode = "unknown"
 	body, err = json.Marshal(view)
 	if err != nil {
 		t.Fatal(err)
 	}
 	badSave := newAuthenticatedWebUIRequest(t, handler, http.MethodPost, "/api/v1/config", body)
 	if badSave.Code != http.StatusBadRequest {
-		t.Fatalf("non-HTTPS source URL status=%d body=%s", badSave.Code, badSave.Body.String())
+		t.Fatalf("unknown source mode status=%d body=%s", badSave.Code, badSave.Body.String())
 	}
-	view.SmartHostsSourceURL = "https://example.net/disabled-change.hosts"
-	disabled := false
-	view.SmartHostsEnabled = &disabled
-	body, err = json.Marshal(view)
+	view.SmartHostsSourceMode = smartHostsSourceModeMultiSource
+	view.SmartHostsSourcePollIntervalMinutes = 61
+	badIntervalBody, err := json.Marshal(view)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lockedSave := newAuthenticatedWebUIRequest(t, handler, http.MethodPost, "/api/v1/config", body)
-	if lockedSave.Code != http.StatusBadRequest {
-		t.Fatalf("source URL change while Smart Hosts is disabled status=%d body=%s", lockedSave.Code, lockedSave.Body.String())
+	badInterval := newAuthenticatedWebUIRequest(t, handler, http.MethodPost, "/api/v1/config", badIntervalBody)
+	if badInterval.Code != http.StatusBadRequest {
+		t.Fatalf("invalid source poll interval status=%d body=%s", badInterval.Code, badInterval.Body.String())
 	}
 }
 
@@ -563,6 +571,9 @@ func TestWebUIDigArgsSelectTransport(t *testing.T) {
 	}
 	if !strings.Contains(tcp, "+tcp") {
 		t.Fatalf("TCP args missing +tcp: %s", tcp)
+	}
+	if !strings.Contains(udp, dnsDiagnosticEDNSOptionFlag) || !strings.Contains(tcp, dnsDiagnosticEDNSOptionFlag) {
+		t.Fatalf("Web UI dig checks must carry the diagnostic no-cache marker: UDP=%s TCP=%s", udp, tcp)
 	}
 }
 
