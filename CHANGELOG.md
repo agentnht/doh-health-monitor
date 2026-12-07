@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-07
+
+### Release scope
+- Audit item L13 (LICENSE) is deliberately deferred for v3.2.0 by repository-owner decision; no LICENSE file is introduced in this release.
+
 ### DNS cache: семантика ключей, TTL и ограниченное ожидание
 - DNS cache и singleflight используют нормализованный ключ: transaction ID не влияет на совпадение, ASCII-регистр QNAME нормализуется, а из OPT удаляется только EDNS Padding (option 12). COOKIE, ECS, DO/CD, QTYPE/QCLASS и остальные значимые поля сохраняют различия.
 - Cache hit и singleflight follower получают собственные transaction ID и исходное написание QNAME. Ожидание follower ограничено `dns_query_timeout_seconds` (резервно 5 секунд без актуального config snapshot); при таймауте возвращается SERVFAIL.
@@ -32,7 +37,6 @@
 - Одноразовая миграция очищает eager cache, созданный предыдущей версией Builder, сохраняя verified source. Per-IP freshness и retry/backoff PR #43 сохранены.
 - DNS-проверки из Web UI помечаются loopback-only EDNS-маркером: тесты обходят Smart Hosts и обычный DNS cache, не попадают в клиентский on-demand cache path; маркер удаляется перед отправкой upstream.
 
-## [3.2.0] - 2026-12-04
 
 ### Smart Hosts Builder: собственная проверенная база из нескольких источников
 - Добавлен режим `multi-source` по умолчанию: доменные каталоги импортируются из Dartraiden/no-russia-hosts, ASTRACAT2022/host-DNS, ImMALWARE/dns.malw.link и Internet-Helper/GeoHideDNS. Альтернативный режим `russiafancylists` использует только `Noktomezo/RussiaFancyLists/lists/hosts/smart.hosts`.
