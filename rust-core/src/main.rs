@@ -3,6 +3,8 @@
 #[allow(dead_code)]
 mod active_doh_probe;
 #[allow(dead_code)]
+mod bootstrap_resolver;
+#[allow(dead_code)]
 mod active_doh_selector;
 #[allow(dead_code)] // The module is wired into the runtime in the next migration slice.
 mod dns_cache;
