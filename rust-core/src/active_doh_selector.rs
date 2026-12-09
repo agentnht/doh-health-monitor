@@ -233,12 +233,15 @@ impl Selector {
             let cooled = self.last_switch.is_none_or(|t| {
                 now.duration_since(t).unwrap_or_default() >= self.policy.switch_cooldown
             });
+            if confirmed
+                && held
+                && cooled
+                && let Some((next, score, _)) = best
+                && next.server_id != candidate.server_id
+            {
+                return Some(self.set_current(next, score, check_count, now));
+            }
             if confirmed && held && cooled {
-                if let Some((next, score, _)) = best {
-                    if next.server_id != candidate.server_id {
-                        return Some(self.set_current(next, score, check_count, now));
-                    }
-                }
                 self.clear_current();
                 return None;
             }
