@@ -190,7 +190,7 @@ fn build_query(domain: &str, qtype: u16) -> Result<Vec<u8>, QueryBuildError> {
             || label.starts_with('-')
             || label.ends_with('-')
         {
-            return Err(());
+            return Err(QueryBuildError::InvalidDomain);
         }
         packet.push(label.len() as u8);
         packet.extend_from_slice(label.as_bytes());
