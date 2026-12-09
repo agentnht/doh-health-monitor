@@ -29,6 +29,9 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup component add rustfmt clippy
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
       - name: Check formatting
         run: cargo fmt --manifest-path rust-core/Cargo.toml -- --check
       - name: Run unit tests
@@ -38,8 +41,8 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --manifest-path rust-core/Cargo.toml --offline -- -D warnings
       - name: Build Linux x86_64 executable
-        run: cargo build --manifest-path rust-core/Cargo.toml --offline --release --target x86_64-unknown-linux-gnu
+        run: cargo build --manifest-path rust-core/Cargo.toml --offline --release --target x86_64-unknown-linux-musl
       - name: Verify executable and embedded UI
         run: |
-          rust-core/target/x86_64-unknown-linux-gnu/release/doh-health-monitor --self-check
+          rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor --self-check
           file rust-core/target/x86_64-unknown-linux-gnu/release/doh-health-monitor
