@@ -98,6 +98,7 @@ pub fn run_probe_cycle(
 }
 
 /// Execute a probe cycle and immediately feed its complete result set to the selector.
+#[allow(clippy::too_many_arguments)]
 pub fn run_and_select(
     selector: &mut Selector,
     candidates: &[Candidate],
