@@ -160,14 +160,14 @@ fn probe_candidate(
                     // check. A/AAAA answers are also retained for the pinned
                     // HTTPS verification path; they are not SmartDNS output.
                     success = true;
-                    if matches!(*qtype, 1 | 28) {
-                        if let Ok(parsed) = crate::bootstrap_resolver::parse_response(
+                    if matches!(*qtype, 1 | 28)
+                        && let Ok(parsed) = crate::bootstrap_resolver::parse_response(
                             &query,
                             &response,
                             *qtype,
-                        ) {
-                            addresses.extend(parsed.into_iter().filter(is_public_ip).map(|ip| ip.to_string()));
-                        }
+                        )
+                    {
+                        addresses.extend(parsed.into_iter().filter(is_public_ip).map(|ip| ip.to_string()));
                     }
                     break;
                 }
