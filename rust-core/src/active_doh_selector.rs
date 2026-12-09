@@ -219,8 +219,13 @@ impl Selector {
         // Expired/missing endpoint or zero successes is an emergency.
         if current_candidate.is_none() || current_score == 0 {
             self.required_failure_streak = 0;
-            return best
-                .map(|(candidate, score, _)| self.set_current(candidate, score, check_count, now));
+            return match best {
+                Some((candidate, score, _)) => Some(self.set_current(candidate, score, check_count, now)),
+                None => {
+                    self.clear_current();
+                    None
+                }
+            };
         }
 
         let candidate = current_candidate.expect("checked above");
@@ -497,6 +502,19 @@ mod tests {
             .unwrap();
         assert_eq!(next.candidate.server_id, "b");
         assert_eq!(next.generation, 2);
+    }
+
+    #[test]
+    fn losing_all_eligible_candidates_clears_current_selection_and_advances_generation() {
+        let now = SystemTime::now();
+        let mut selector = Selector::new(Policy::default());
+        let active = candidate("active", now);
+        selector.select(&[active.clone()], &[probe("active", "health.example", true, true, now, 10)], now);
+        let before = selector.generation();
+        assert!(selector.select(&[], &[], now).is_none());
+        assert_eq!(selector.generation(), before + 1);
+        assert!(selector.current(now).is_none());
+        assert!(selector.last_selection().is_none());
     }
 
     #[test]
