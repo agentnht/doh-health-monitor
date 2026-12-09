@@ -5,7 +5,7 @@
 //! than resolving the endpoint hostname through the system resolver.
 
 use crate::active_doh_probe::ProbePlan;
-use crate::active_doh_selector::{Candidate, ProbeResult};
+use crate::active_doh_selector::{Candidate, ProbeResult, Selection, Selector};
 use crate::doh_client;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -92,6 +92,23 @@ pub fn run_probe_cycle(
             .then_with(|| a.domain.cmp(&b.domain))
     });
     Ok(output)
+}
+
+/// Execute a probe cycle and immediately feed its complete result set to the selector.
+pub fn run_and_select(
+    selector: &mut Selector,
+    candidates: &[Candidate],
+    targets: &[ProbeTarget],
+    plan: ProbePlan,
+    configured_qtypes: &[u16],
+    timeout: Duration,
+    max_parallel: usize,
+    now: SystemTime,
+) -> Result<Option<Selection>, ProbeRunnerError> {
+    let results = run_probe_cycle(
+        candidates, targets, plan, configured_qtypes, timeout, max_parallel, now,
+    )?;
+    Ok(selector.select(candidates, &results, now))
 }
 
 fn probe_candidate(
@@ -227,22 +244,29 @@ mod tests {
             Err(ProbeRunnerError::EmptyTargets)
         );
         assert_eq!(
-            run_probe_cycle(&[candidate("one")], &[target.clone()], plan, &[], Duration::from_secs(1), 0, SystemTime::now()),
-            Err(ProbeRunnerError::InvalidConcurrency)
+            run_probe_cycle(&[candidate("one")], &[target.clone()], plan, &[], Duration::from_secs(1), 0, SystemTime::now()).unwrap_err(),
+            ProbeRunnerError::InvalidConcurrency
         );
         assert_eq!(
-            run_probe_cycle(&[candidate("one")], &[target], plan, &[], Duration::ZERO, 1, SystemTime::now()),
-            Err(ProbeRunnerError::InvalidTimeout)
+            run_probe_cycle(&[candidate("one")], &[target], plan, &[], Duration::ZERO, 1, SystemTime::now()).unwrap_err(),
+            ProbeRunnerError::InvalidTimeout
         );
     }
 
     #[test]
     fn empty_candidate_list_returns_empty_cycle() {
         let target = ProbeTarget { domain: "health.example".into(), required: true };
-        assert_eq!(
-            run_probe_cycle(&[], &[target], ProbePlan::new(true, true), &[], Duration::from_secs(1), 2, SystemTime::now()).unwrap(),
-            Vec::<ProbeResult>::new()
-        );
+        assert!(run_probe_cycle(
+            &[],
+            &[target],
+            ProbePlan::new(true, true),
+            &[],
+            Duration::from_secs(1),
+            2,
+            SystemTime::now(),
+        )
+        .unwrap()
+        .is_empty());
     }
 
     #[test]
