@@ -34,7 +34,7 @@ The Rust executable statically links its Rust/TLS dependencies; Cargo.lock pins 
 
 1. DNS wire parser, cache policy, cache concurrency/eviction and packet regression tests. **In progress.**
 2. UDP/TCP DNS transport with bounded workers/connections, framing, timeouts, overload handling and shutdown. **Transport foundation implemented; resolver callback not yet wired to production request routing.**
-3. DoH HTTPS transport, bootstrap resolver, upstream health probes and ActiveDoH selector.
+3. DoH HTTPS transport with bootstrap IP pinning. **HTTP/TLS transport implemented; bootstrap resolver integration, upstream health probes and ActiveDoH selector remain pending.**
 4. Configuration compatibility, status/events JSON, HTTP API, sessions and health endpoint.
 5. SmartDNS and Smart Hosts/Builder background tasks and persistence.
 6. Embed/serve the existing Web UI and verify API/UI parity.
