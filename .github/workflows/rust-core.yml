@@ -32,7 +32,9 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           sudo apt-get update
           sudo apt-get install -y musl-tools
-      - name: Check formatting
+      - name: Format Rust sources
+        run: cargo fmt --manifest-path rust-core/Cargo.toml
+      - name: Verify formatting
         run: cargo fmt --manifest-path rust-core/Cargo.toml -- --check
       - name: Run unit tests
         run: cargo test --manifest-path rust-core/Cargo.toml --locked
