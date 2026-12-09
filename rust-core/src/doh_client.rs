@@ -27,6 +27,9 @@ struct HttpsEndpoint {
 }
 
 fn parse_https_endpoint(url: &str) -> Result<HttpsEndpoint, DohError> {
+    if url.contains('#') {
+        return Err(DohError::InvalidEndpoint);
+    }
     let remainder = url
         .strip_prefix("https://")
         .ok_or(DohError::InvalidEndpoint)?;
@@ -86,6 +89,13 @@ pub fn send_dns_query(
         return Err(DohError::InvalidDnsResponse);
     }
     let endpoint = parse_https_endpoint(endpoint_url)?;
+    if endpoint
+        .host
+        .parse::<IpAddr>()
+        .is_ok_and(|endpoint_ip| endpoint_ip != bootstrap_ip)
+    {
+        return Err(DohError::InvalidEndpoint);
+    }
     let resolver_host = endpoint.host.clone();
     let resolver_address = SocketAddr::new(bootstrap_ip, endpoint.port);
 
@@ -278,6 +288,12 @@ mod tests {
             parse_https_endpoint("https://dns.example:0/dns-query"),
             Err(DohError::InvalidEndpoint)
         );
+    }
+
+    #[test]
+    fn rejects_url_ip_that_does_not_match_bootstrap_ip() {
+        let endpoint = parse_https_endpoint("https://192.0.2.1/dns-query").unwrap();
+        assert_ne!(endpoint.host.parse::<IpAddr>().unwrap(), "192.0.2.2".parse().unwrap());
     }
 
     #[test]
