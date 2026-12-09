@@ -18,10 +18,11 @@ This branch is an isolated migration experiment. The production Go runtime, rele
 - ActiveDoH selector policy: candidate freshness/URL/IP validation, deterministic success scoring, latency EWMA tie-breaking, sticky active selection, required-check failure confirmation, hold/cooldown windows, selection generations and healthy fallback enumeration.
 - ActiveDoH probe planning and execution: A/AAAA defaults, IPv4-only SmartDNS default narrowing, explicit QType precedence, QType deduplication, bounded candidate-level worker concurrency, per-target timings, required-check propagation, pinned DoH requests, DNS A/AAAA answer extraction with public-IP filtering and deterministic result ordering.
 - Direct bootstrap DNS resolver: literal resolver IPs, A/AAAA lookup, bounded UDP/TCP I/O, TCP retry on truncated UDP responses, DNS transaction/question validation and answer parsing.
+- ActiveDoH candidate refresh: HTTPS endpoint hostname extraction, literal-IP endpoints, six concurrent bootstrap lookups, 64-endpoint cap, public-address filtering, deterministic candidate ordering and retention of the previous active endpoint's pinned addresses when a refresh temporarily fails.
 - Standalone executable foundation: existing UI assets embedded, CLI version/self-check.
 - Committed Cargo.lock and dedicated Rust CI for formatting, tests, Clippy, static Linux x86_64 musl build and static-link verification.
 
-The Rust executable currently contains **51 unit tests**. Probe execution has been added as a reusable cycle runner, but it is not yet connected to configuration loading, candidate refresh, scheduled runtime orchestration or the selector's persistent state. Probe results retain public A/AAAA answers for the pinned HTTPS-verification path. As in the Go implementation, website answer IPs are not SmartDNS client answers and are not used as a shared-IP gate for selecting the DoH endpoint.
+The Rust executable currently contains **55 unit tests**. Probe execution has been added as a reusable cycle runner, but it is not yet connected to configuration loading, candidate refresh, scheduled runtime orchestration or the selector's persistent state. Probe results retain public A/AAAA answers for the pinned HTTPS-verification path. As in the Go implementation, website answer IPs are not SmartDNS client answers and are not used as a shared-IP gate for selecting the DoH endpoint.
 
 ## Migration order and remaining work
 
