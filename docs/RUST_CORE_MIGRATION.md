@@ -10,34 +10,27 @@ This branch is an isolated migration experiment. The production Go runtime, rele
 - Embed the existing `webui/index.html` and `webui/app.js` in the executable; do not introduce a separate UI process or runtime.
 - Migrate backend behavior in small slices and preserve observable Go semantics before switching the release build.
 
-## Current slice
+## Implemented Rust slices
 
-The first ports are the DNS response cache policy from `resolver_dns.go`, bounded cache storage from `main.go` / `cache_fixed_ttl.go`, and the UDP/TCP transport layer from `main.go`:
+- DNS response cache policy and bounded cache storage: SOA-derived negative TTL, EDNS OPT exclusion, malformed packet rejection, TTL clamping, owned packet copies, byte/entry limits, generation-safe FIFO eviction, request-ID restoration, TTL aging and explicit stale serving.
+- DNS UDP/TCP transport foundation: bounded UDP queue/worker pool, overload SERVFAIL, QR=1 drop, UDP truncation with TC, TCP DNS framing, connection cap, deadlines, shutdown checks and handler panic containment.
+- DoH HTTPS POST transport: pinned ureq + rustls, bootstrap-IP socket pinning with hostname-based TLS verification, redirects/proxy disabled, timeouts/size bounds, HTTP/content-type checks and DNS response validation.
+- ActiveDoH selector policy: candidate freshness/URL/IP validation, deterministic success scoring, latency EWMA tie-breaking, sticky active selection, required-check failure confirmation, hold/cooldown windows, selection generations and healthy fallback enumeration.
+- ActiveDoH probe planning and execution: A/AAAA defaults, IPv4-only SmartDNS default narrowing, explicit QType precedence, QType deduplication, bounded candidate-level worker concurrency, per-target timings, required-check propagation, pinned DoH requests and deterministic result ordering.
+- Direct bootstrap DNS resolver: literal resolver IPs, A/AAAA lookup, bounded UDP/TCP I/O, TCP retry on truncated UDP responses, DNS transaction/question validation and answer parsing.
+- Standalone executable foundation: existing UI assets embedded, CLI version/self-check.
+- Committed Cargo.lock and dedicated Rust CI for formatting, tests, Clippy, static Linux x86_64 musl build and static-link verification.
 
-- Cache only NOERROR and NXDOMAIN responses.
-- Treat NOERROR without the requested answer type as NODATA.
-- Require a usable SOA-derived negative TTL for NXDOMAIN/NODATA.
-- Derive negative TTL as `min(SOA RR TTL, SOA MINIMUM)`.
-- Clamp ordinary RR TTLs to the configured maximum and reject malformed or zero-TTL responses.
-- Exclude EDNS OPT pseudo-records from RR TTL calculations; their TTL-shaped field carries EDNS flags/version.
-- Store owned packet copies in a mutex-protected cache with byte/entry bounds and generation-safe FIFO eviction.
-- Serve DNS/UDP through a bounded queue and worker pool; return SERVFAIL on queue saturation.
-- Serve DNS/TCP with two-byte framing, bounded concurrent connections, read/write deadlines, and graceful stop checks.
-- Drop QR=1 packets, contain handler panics as SERVFAIL, and truncate oversized UDP responses at a DNS question boundary with TC set.
-- Send DoH POST requests using a pure-Rust TLS HTTP client; pin the socket to the configured bootstrap IP while keeping the endpoint hostname for SNI/certificate verification.
-- Require HTTPS, disable redirects/proxy environment lookup, enforce request timeout and response-size bounds, require application/dns-message, and validate response ID/opcode/question.
-- Restore each request's DNS transaction ID, age TTLs on fresh hits, and return recently expired answers only through the explicit stale path with RR TTL=1.
+The Rust executable currently contains **46 unit tests**. Probe execution has been added as a reusable cycle runner, but it is not yet connected to configuration loading, candidate refresh, scheduled runtime orchestration or the selector's persistent state. Probe results currently establish endpoint/domain success and latency; SmartDNS common-IP comparison and answer-address extraction remain pending.
 
-The Rust executable statically links its Rust/TLS dependencies; Cargo.lock pins the complete dependency graph. Forty-one unit tests cover DNS TTL semantics, EDNS OPT preservation, malformed compression pointers, cache copy isolation, transaction-ID restoration, stale serving/expiry, FIFO generation safety, byte/entry limits, disabled-cache behavior, UDP/TCP request handling, TCP framing rejection, SERVFAIL construction, handler-panic containment, UDP truncation, DoH endpoint parsing, bootstrap pin validation, DNS response validation, ActiveDoH candidate validation, deterministic scoring, sticky selection, immediate emergency failover, stale-bootstrap rejection, and healthy fallback filtering, ActiveDoH probe QType defaults, explicit-QType precedence, deduplication, and QType merging, direct bootstrap DNS A/AAAA queries over literal resolver IPs, TCP retry for truncated UDP responses, DNS answer parsing, and response/question validation.
+## Migration order and remaining work
 
-## Migration order
-
-1. DNS wire parser, cache policy, cache concurrency/eviction and packet regression tests. **In progress.**
+1. DNS wire parser, cache policy, cache concurrency/eviction and packet regression tests. **Core cache behavior implemented; broader Go parity still needs integration tests.**
 2. UDP/TCP DNS transport with bounded workers/connections, framing, timeouts, overload handling and shutdown. **Transport foundation implemented; resolver callback not yet wired to production request routing.**
-3. DoH HTTPS transport with bootstrap IP pinning. **HTTP/TLS transport and the standalone ActiveDoH selector policy implemented.** The selector ports candidate freshness checks, deterministic success scoring, latency EWMA tie-breaking, sticky active selection, required-check failure confirmation, hold/cooldown windows, generation changes, and request-scoped healthy fallback enumeration. Pure ActiveDoH probe planning is also ported: default A/AAAA selection, IPv4-only SmartDNS default narrowing, explicit QType precedence, deduplication and merging. A direct bootstrap resolver is now implemented: it queries configured literal DNS resolver addresses for A/AAAA, validates transaction/question metadata, bounds UDP/TCP I/O, and retries truncated UDP responses over TCP. It is not yet wired to configuration loading or candidate refresh. Active health-probe execution/orchestration, SmartDNS common-IP gating, and wiring the selector to the DoH client remain pending.
+3. DoH HTTPS transport, bootstrap DNS and ActiveDoH. **Transport, bootstrap resolver, selector policy, probe planning and bounded probe execution implemented.** Still pending: config integration, candidate refresh, recurring probe orchestration, SmartDNS common-IP gating, selector-to-DoH request failover and DNS listener integration.
 4. Configuration compatibility, status/events JSON, HTTP API, sessions and health endpoint.
 5. SmartDNS and Smart Hosts/Builder background tasks and persistence.
-6. Embed/serve the existing Web UI and verify API/UI parity.
+6. Serve the existing Web UI from the executable and verify API/UI parity.
 7. Replace the Go release build only after parity tests pass.
 
 ## Validation and release gate
@@ -51,4 +44,4 @@ cargo clippy --manifest-path rust-core/Cargo.toml --locked -- -D warnings
 cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl
 ```
 
-The CI build is a statically linked musl ELF for Linux x86_64 and embeds the existing Web UI. This executable is deliberately **not a production replacement**: it only exposes version/self-check commands and does not yet serve DNS/HTTP. The current Go binary remains authoritative until the Rust server implements and passes the existing contract and regression suite. No Rust release is published from this branch.
+The CI build targets a statically linked musl ELF for Linux x86_64 and verifies the embedded Web UI. CI formats sources before checking formatting so a newly added module cannot fail the entire job solely because rustfmt output was not committed. This executable is deliberately **not a production replacement**: it only exposes version/self-check commands and does not yet serve DNS/HTTP. The current Go binary remains authoritative until the Rust server implements and passes the existing contract and regression suite. No Rust release is published from this branch.
