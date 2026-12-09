@@ -273,7 +273,7 @@ mod tests {
         let mut p = base_packet(0x8180, 1, 1, 0);
         append_a(&mut p, 900);
         assert!(prepare_dns_response_for_cache(&mut p, 120));
-        assert_eq!(read_u32(&p, 12 + 3 + 4 + 4).unwrap(), 120);
+        assert_eq!(read_u32(&p, 12 + 3 + 4 + 6).unwrap(), 120);
     }
 
     #[test]
@@ -281,7 +281,7 @@ mod tests {
         let mut p = base_packet(0x8183, 1, 0, 1);
         append_soa(&mut p, 300, 180);
         assert!(prepare_dns_response_for_cache(&mut p, 90));
-        assert_eq!(read_u32(&p, 12 + 3 + 4 + 4).unwrap(), 90);
+        assert_eq!(read_u32(&p, 12 + 3 + 4 + 6).unwrap(), 90);
     }
 
     #[test]
