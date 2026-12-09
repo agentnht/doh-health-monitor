@@ -55,7 +55,9 @@ pub struct DnsCache {
 
 impl DnsCache {
     fn lock(&self) -> MutexGuard<'_, CacheState> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn store_with_ttl(
@@ -144,12 +146,7 @@ impl DnsCache {
 
     /// Return a recently expired answer only when the caller has already
     /// decided that the upstream request failed. Stale RR TTLs are set to 1.
-    pub fn get_stale(
-        &self,
-        key: &str,
-        request_id: u16,
-        stale_window: Duration,
-    ) -> Option<Vec<u8>> {
+    pub fn get_stale(&self, key: &str, request_id: u16, stale_window: Duration) -> Option<Vec<u8>> {
         if stale_window.is_zero() {
             return None;
         }
@@ -335,7 +332,11 @@ mod tests {
             "a",
             &packet,
             Duration::from_secs(60),
-            CacheLimits { enabled: false, max_entries: 8, max_bytes: 4096 }
+            CacheLimits {
+                enabled: false,
+                max_entries: 8,
+                max_bytes: 4096,
+            }
         ));
         assert!(!cache.store_with_ttl("b", &packet, Duration::from_secs(60), limits(0, 4096)));
         assert_eq!(cache.stats().entries, 0);
