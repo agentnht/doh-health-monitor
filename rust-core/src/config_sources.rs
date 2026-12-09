@@ -195,12 +195,12 @@ fn url_hostname(raw: &str) -> Option<String> {
         if host.is_empty() { return None; }
         if !suffix.is_empty() {
             let port = suffix.strip_prefix(':')?;
-            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) { return None; }
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u64>().is_err() { return None; }
         }
         host
     } else if let Some((host, port)) = authority.rsplit_once(':') {
         if host.is_empty() || host.contains(':') || port.is_empty()
-            || !port.bytes().all(|b| b.is_ascii_digit()) { return None; }
+            || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u64>().is_err() { return None; }
         host
     } else {
         authority
@@ -226,6 +226,7 @@ mod tests {
         assert!(parse_doh_servers("a;https://user@one.example/dns\n").is_err());
         assert!(parse_doh_servers("a;https://one.example:abc/dns\n").is_err());
         assert!(parse_doh_servers("a;https://one.example:/dns\n").is_err());
+        assert!(parse_doh_servers("a;https://one.example:999999999999999999999999/dns\n").is_err());
         assert_eq!(url_hostname("https://[2001:db8::1]:8443/dns").as_deref(), Some("2001:db8::1"));
     }
 
