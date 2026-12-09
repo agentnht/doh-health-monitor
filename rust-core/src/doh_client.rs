@@ -72,6 +72,17 @@ fn parse_https_endpoint(url: &str) -> Result<HttpsEndpoint, DohError> {
     Ok(HttpsEndpoint { host, port })
 }
 
+fn validate_bootstrap_ip(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr) -> Result<(), DohError> {
+    if endpoint
+        .host
+        .parse::<IpAddr>()
+        .is_ok_and(|endpoint_ip| endpoint_ip != bootstrap_ip)
+    {
+        return Err(DohError::InvalidEndpoint);
+    }
+    Ok(())
+}
+
 /// Send one DNS wire query to a DoH endpoint, pinning the TCP destination to
 /// the supplied bootstrap IP while retaining the URL hostname for TLS verification.
 pub fn send_dns_query(
@@ -89,13 +100,7 @@ pub fn send_dns_query(
         return Err(DohError::InvalidDnsResponse);
     }
     let endpoint = parse_https_endpoint(endpoint_url)?;
-    if endpoint
-        .host
-        .parse::<IpAddr>()
-        .is_ok_and(|endpoint_ip| endpoint_ip != bootstrap_ip)
-    {
-        return Err(DohError::InvalidEndpoint);
-    }
+    validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
     let resolver_host = endpoint.host.clone();
     let resolver_address = SocketAddr::new(bootstrap_ip, endpoint.port);
 
@@ -293,7 +298,14 @@ mod tests {
     #[test]
     fn rejects_url_ip_that_does_not_match_bootstrap_ip() {
         let endpoint = parse_https_endpoint("https://192.0.2.1/dns-query").unwrap();
-        assert_ne!(endpoint.host.parse::<IpAddr>().unwrap(), "192.0.2.2".parse().unwrap());
+        assert_eq!(
+            validate_bootstrap_ip(&endpoint, "192.0.2.2".parse().unwrap()),
+            Err(DohError::InvalidEndpoint)
+        );
+        assert_eq!(
+            validate_bootstrap_ip(&endpoint, "192.0.2.1".parse().unwrap()),
+            Ok(())
+        );
     }
 
     #[test]
