@@ -72,7 +72,12 @@ pub fn send_dns_query(
     query: &[u8],
     timeout: Duration,
 ) -> Result<Vec<u8>, DohError> {
-    if query.len() < 12 || query.len() > MAX_DOH_RESPONSE || timeout.is_zero() {
+    if query.len() < 12
+        || query.len() > MAX_DOH_RESPONSE
+        || timeout.is_zero()
+        || read_u16(query, 2).is_none_or(|flags| flags & 0x8000 != 0)
+        || question(query).is_none()
+    {
         return Err(DohError::InvalidDnsResponse);
     }
     let endpoint = parse_https_endpoint(endpoint_url)?;
@@ -275,6 +280,18 @@ mod tests {
         let mut not_response = response();
         not_response[2] &= !0x80;
         assert!(!validate_dns_response(&query, &not_response));
+    }
+
+    #[test]
+    fn response_validator_rejects_malformed_query_and_wrong_opcode() {
+        let query = query();
+        let mut malformed = query.clone();
+        malformed[4..6].copy_from_slice(&0u16.to_be_bytes());
+        assert!(!validate_dns_response(&malformed, &response()));
+
+        let mut wrong_opcode = response();
+        wrong_opcode[2] ^= 0x08;
+        assert!(!validate_dns_response(&query, &wrong_opcode));
     }
 
     #[test]
