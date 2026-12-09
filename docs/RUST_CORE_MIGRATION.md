@@ -12,7 +12,7 @@ This branch is an isolated migration experiment. The production Go runtime, rele
 
 ## Current slice
 
-The first ports are the DNS response cache policy from `resolver_dns.go` and the bounded cache storage path from `main.go` / `cache_fixed_ttl.go`:
+The first ports are the DNS response cache policy from `resolver_dns.go`, bounded cache storage from `main.go` / `cache_fixed_ttl.go`, and the UDP/TCP transport layer from `main.go`:
 
 - Cache only NOERROR and NXDOMAIN responses.
 - Treat NOERROR without the requested answer type as NODATA.
@@ -21,15 +21,18 @@ The first ports are the DNS response cache policy from `resolver_dns.go` and the
 - Clamp ordinary RR TTLs to the configured maximum and reject malformed or zero-TTL responses.
 - Exclude EDNS OPT pseudo-records from RR TTL calculations; their TTL-shaped field carries EDNS flags/version.
 - Store owned packet copies in a mutex-protected cache with byte/entry bounds and generation-safe FIFO eviction.
+- Serve DNS/UDP through a bounded queue and worker pool; return SERVFAIL on queue saturation.
+- Serve DNS/TCP with two-byte framing, bounded concurrent connections, read/write deadlines, and graceful stop checks.
+- Drop QR=1 packets, contain handler panics as SERVFAIL, and truncate oversized UDP responses at a DNS question boundary with TC set.
 - Restore each request's DNS transaction ID, age TTLs on fresh hits, and return recently expired answers only through the explicit stale path with RR TTL=1.
 
-The Rust implementation has no third-party crate dependencies. Twelve unit tests cover DNS TTL semantics, EDNS OPT preservation, malformed compression pointers, cache copy isolation, transaction-ID restoration, stale serving/expiry, FIFO generation safety, byte/entry limits, and disabled-cache behavior.
+The Rust implementation has no third-party crate dependencies. Eighteen unit tests cover DNS TTL semantics, EDNS OPT preservation, malformed compression pointers, cache copy isolation, transaction-ID restoration, stale serving/expiry, FIFO generation safety, byte/entry limits, disabled-cache behavior, UDP/TCP request handling, TCP framing rejection, SERVFAIL construction, and UDP truncation.
 
 ## Migration order
 
-1. DNS wire parser, cache policy, cache concurrency/eviction and packet regression tests.
-2. DoH transport, bootstrap resolver, upstream health probes and ActiveDoH selector.
-3. UDP/TCP DNS listeners, bounded workers, timeouts, graceful shutdown and process lock.
+1. DNS wire parser, cache policy, cache concurrency/eviction and packet regression tests. **In progress.**
+2. UDP/TCP DNS transport with bounded workers/connections, framing, timeouts, overload handling and shutdown. **Transport foundation implemented; resolver callback not yet wired to production request routing.**
+3. DoH HTTPS transport, bootstrap resolver, upstream health probes and ActiveDoH selector.
 4. Configuration compatibility, status/events JSON, HTTP API, sessions and health endpoint.
 5. SmartDNS and Smart Hosts/Builder background tasks and persistence.
 6. Embed/serve the existing Web UI and verify API/UI parity.
