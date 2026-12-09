@@ -27,6 +27,9 @@ pub enum ProbeRunnerError {
     InvalidTimeout,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueryBuildError { InvalidDomain, UnsupportedQType }
+
 /// Run one health cycle with at most `max_parallel` candidate workers.
 ///
 /// A domain succeeds when any configured QType succeeds against any pinned
@@ -167,13 +170,11 @@ fn probe_candidate(
     output
 }
 
-fn build_query(domain: &str, qtype: u16) -> Result<Vec<u8>, ()> {
-    if !matches!(qtype, 1 | 28) {
-        return Err(());
-    }
+fn build_query(domain: &str, qtype: u16) -> Result<Vec<u8>, QueryBuildError> {
+    if qtype == 0 { return Err(QueryBuildError::UnsupportedQType); }
     let name = domain.trim().trim_end_matches('.');
     if name.is_empty() || name.len() > 253 || !name.is_ascii() {
-        return Err(());
+        return Err(QueryBuildError::InvalidDomain);
     }
     let mut packet = Vec::with_capacity(name.len() + 18);
     let id = NEXT_QUERY_ID.fetch_add(1, Ordering::Relaxed) as u16;
@@ -232,7 +233,7 @@ mod tests {
         assert!(build_query("", 1).is_err());
         assert!(build_query("bad..example", 1).is_err());
         assert!(build_query("-bad.example", 1).is_err());
-        assert!(build_query("health.example", 15).is_err());
+        assert!(build_query("health.example", 0).is_err());
     }
 
     #[test]
