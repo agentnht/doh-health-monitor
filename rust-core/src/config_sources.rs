@@ -91,6 +91,7 @@ fn parse_local_ip_list(raw: &str, want_v4: bool) -> Result<Vec<String>, String> 
         let ip = value.parse::<IpAddr>().map_err(|_| format!("invalid IP address {value:?}"))?;
         let normalized = match ip {
             IpAddr::V4(v4) if want_v4 => v4.to_string(),
+            IpAddr::V6(v6) if want_v4 => v6.to_ipv4_mapped()?.to_string(),
             IpAddr::V6(v6) if !want_v4 && v6.to_ipv4_mapped().is_none() => v6.to_string(),
             _ => return Err(format!("IP address {value:?} has the wrong address family")),
         };
@@ -290,8 +291,8 @@ mod tests {
 
     #[test]
     fn parses_local_hosts_and_preserves_empty_nodata_entries() {
-        let hosts = parse_local_hosts("# hosts\nLOCAL.example.;192.0.2.1,192.0.2.2;2001:db8::1\nforced.example;;\n_dmarc.example;192.0.2.3;\n").unwrap();
-        assert_eq!(hosts["local.example"].ipv4, vec!["192.0.2.1", "192.0.2.2"]);
+        let hosts = parse_local_hosts("# hosts\nLOCAL.example.;192.0.2.1,192.0.2.2,::ffff:192.0.2.3;2001:db8::1\nforced.example;;\n_dmarc.example;192.0.2.3;\n").unwrap();
+        assert_eq!(hosts["local.example"].ipv4, vec!["192.0.2.1", "192.0.2.2", "192.0.2.3"]);
         assert_eq!(hosts["local.example"].ipv6, vec!["2001:db8::1"]);
         assert_eq!(hosts["forced.example"], LocalHost::default());
         assert!(hosts.contains_key("_dmarc.example"));
@@ -308,6 +309,7 @@ mod tests {
             "bad.example;192.0.2.1;2001:db8::1;extra",
             "bad.example;192.0.2.1,192.0.2.1;",
             "bad.example;;::ffff:192.0.2.1",
+            "bad.example;192.0.2.1,::ffff:192.0.2.1;",
         ] {
             assert!(parse_local_hosts(row).is_err(), "accepted invalid row: {row:?}");
         }
