@@ -202,7 +202,7 @@ mod tests {
     fn endpoint_limit_is_applied_deterministically_before_resolution() {
         let endpoints = (0..70).rev().map(|n| UpstreamEndpoint {
             server_id: format!("server-{n:02}"),
-            url: format!("https://192.0.2.{}/dns-query", n + 1),
+            url: "https://1.1.1.1/dns-query".into(),
         }).collect::<Vec<_>>();
         let candidates = refresh_candidates(
             &endpoints,
@@ -212,7 +212,9 @@ mod tests {
             SystemTime::now(),
             None,
         ).unwrap();
-        assert_eq!(candidates.len(), 0); // Documentation IPs are deliberately rejected.
+        assert_eq!(candidates.len(), MAX_CANDIDATES);
+        assert_eq!(candidates.first().unwrap().server_id, "server-00");
+        assert_eq!(candidates.last().unwrap().server_id, "server-63");
     }
 
     #[test]
