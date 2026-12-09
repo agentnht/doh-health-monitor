@@ -1,0 +1,37 @@
+#![forbid(unsafe_code)]
+
+mod dns_cache;
+
+// Keep the existing UI inside the eventual single executable. These constants
+// intentionally compile the current, unchanged UI into this binary already.
+#[allow(dead_code)]
+const WEB_UI_INDEX: &str = include_str!("../../webui/index.html");
+#[allow(dead_code)]
+const WEB_UI_APP: &str = include_str!("../../webui/app.js");
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("--version") | Some("-V") => {
+            println!("doh-health-monitor {}", env!("CARGO_PKG_VERSION"));
+        }
+        Some("--self-check") => {
+            println!(
+                "rust-core={} ui=index.html:{}B,app.js:{}B",
+                env!("CARGO_PKG_VERSION"),
+                WEB_UI_INDEX.len(),
+                WEB_UI_APP.len()
+            );
+        }
+        Some(other) => {
+            eprintln!("unknown argument: {other}");
+            std::process::exit(2);
+        }
+        None => {
+            eprintln!(
+                "Rust core migration is experimental; the Go runtime remains production.                  Use --self-check to verify the embedded UI."
+            );
+            std::process::exit(2);
+        }
+    }
+}
