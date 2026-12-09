@@ -211,7 +211,7 @@ fn is_public_ip(ip: &IpAddr) -> bool {
         }
         IpAddr::V6(ip) => {
             let octets = ip.octets();
-            ip.is_global() // Rust's global scope classification excludes ULA/link-local.
+            (octets[0] & 0xe0) == 0x20 // Global unicast allocation 2000::/3.
                 && !(octets[0] == 0x20 && octets[1] == 0x01 && octets[2] <= 0x01)
                 && !(octets[0] == 0x20 && octets[1] == 0x01 && octets[2] == 0x0d && octets[3] == 0xb8)
                 && !(octets[0] == 0x20 && octets[1] == 0x02)
