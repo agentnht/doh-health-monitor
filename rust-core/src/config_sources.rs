@@ -118,7 +118,7 @@ pub fn parse_health_checks(data: &str) -> Result<Vec<HealthCheck>, SourceParseEr
 
 fn valid_provider_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64
-        && !id.starts_with(['-', '_', '.'])
+        && !id.chars().next().is_some_and(|c| matches!(c, '-' | '_' | '.'))
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
