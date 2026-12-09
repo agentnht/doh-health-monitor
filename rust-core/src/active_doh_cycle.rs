@@ -83,27 +83,25 @@ mod tests {
     fn empty_configured_upstreams_withdraws_existing_selection() {
         let now = SystemTime::now();
         let mut selector = Selector::new(Policy::default());
-        let endpoints = [UpstreamEndpoint {
+        let active = Candidate {
             server_id: "active".into(),
             url: "https://1.1.1.1/dns-query".into(),
-        }];
-        // Bootstrap IP literal gives a deterministic candidate without network I/O.
-        let initial = run_selection_cycle(
-            &mut selector,
-            &endpoints,
-            &["1.1.1.1:53".parse().unwrap()],
-            &[ProbeTarget { domain: "health.example".into(), required: true }],
-            ProbePlan::new(true, true),
-            &[1],
-            Duration::from_secs(1),
-            Duration::from_millis(50),
-            1,
-            1,
-            now,
-        );
-        // Port 53 is only used for hostnames; the literal candidate is selected
-        // after a deliberately unreachable HTTPS probe only if a real answer exists.
-        assert!(initial.is_ok());
+            hostname: "1.1.1.1".into(),
+            ipv4: vec!["1.1.1.1".into()],
+            ipv6: vec![],
+            resolved_at: now,
+            config_generation: 1,
+        };
+        let result = ProbeResult {
+            server_id: "active".into(),
+            domain: "health.example".into(),
+            success: true,
+            required: true,
+            checked_at: now,
+            duration: Duration::from_millis(10),
+            addresses: vec![],
+        };
+        assert!(selector.select(&[active], &[result], now).is_some());
         let before = selector.generation();
         let cleared = run_selection_cycle(
             &mut selector,
@@ -119,7 +117,8 @@ mod tests {
             now,
         ).unwrap();
         assert!(cleared.selection.is_none());
-        assert_eq!(selector.generation(), before);
+        assert_eq!(selector.generation(), before + 1);
+        assert!(selector.current(now).is_none());
     }
 
     #[test]
