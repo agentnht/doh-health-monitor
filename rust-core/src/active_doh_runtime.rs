@@ -55,8 +55,8 @@ impl ProbeSchedule {
         loop {
             let delay = self.record_cycle(cycle());
             match stop_or_wake.recv_timeout(delay) {
-                Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) => {}
+                Ok(()) | Err(RecvTimeoutError::Timeout) => {},
+                Err(RecvTimeoutError::Disconnected) => return
             }
         }
     }
@@ -65,6 +65,9 @@ impl ProbeSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::sync::mpsc;
 
     #[test]
     fn outage_retry_backoff_matches_go_cadence_and_caps_at_interval() {
@@ -87,6 +90,20 @@ mod tests {
         assert_eq!(schedule.record_cycle(true), DEFAULT_PROBE_INTERVAL);
         assert_eq!(schedule.consecutive_failures(), 0);
         assert_eq!(schedule.record_cycle(false), DEFAULT_RETRY_BASE);
+    }
+
+    #[test]
+    fn run_executes_immediately_and_channel_message_wakes_another_cycle() {
+        let (sender, receiver) = mpsc::channel();
+        sender.send(()).unwrap();
+        drop(sender);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        ProbeSchedule::default().run(receiver, move || {
+            observed.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
