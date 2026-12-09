@@ -141,6 +141,44 @@ fn read_u16(packet: &[u8], offset: usize) -> Option<u16> {
     Some(u16::from_be_bytes(packet.get(offset..offset + 2)?.try_into().ok()?))
 }
 
+fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
+    let mut cursor = start;
+    let mut next = None;
+    let mut labels = Vec::new();
+    let mut visited = BTreeSet::new();
+    loop {
+        let length = *packet.get(cursor)?;
+        match length & 0xc0 {
+            0xc0 => {
+                let target = (((length & 0x3f) as usize) << 8) | *packet.get(cursor + 1)? as usize;
+                if target >= packet.len() || !visited.insert(target) {
+                    return None;
+                }
+                next.get_or_insert(cursor.checked_add(2)?);
+                cursor = target;
+            }
+            0x00 => {
+                cursor += 1;
+                if length == 0 {
+                    return Some((labels, next.unwrap_or(cursor)));
+                }
+                if length > 63 {
+                    return None;
+                }
+                let end = cursor.checked_add(length as usize)?;
+                let label = packet.get(cursor..end)?;
+                labels.extend(label.iter().map(u8::to_ascii_lowercase));
+                labels.push(b'.');
+                cursor = end;
+            }
+            _ => return None,
+        }
+        if visited.len() > packet.len() {
+            return None;
+        }
+    }
+}
+
 fn skip_name(packet: &[u8], start: usize) -> Option<usize> {
     let mut cursor = start;
     let mut jumped = false;
@@ -191,8 +229,14 @@ pub fn parse_response(query: &[u8], response: &[u8], qtype: u16) -> Result<Vec<I
     if rcode != 0 {
         return Err(BootstrapError::ServerFailure(rcode));
     }
-    let question_end = skip_name(response, 12).ok_or(BootstrapError::InvalidResponse)?;
-    if read_u16(response, question_end) != Some(qtype)
+    let (query_name, query_name_end) =
+        decode_name(query, 12).ok_or(BootstrapError::InvalidResponse)?;
+    let (response_name, question_end) =
+        decode_name(response, 12).ok_or(BootstrapError::InvalidResponse)?;
+    if query_name != response_name
+        || read_u16(query, query_name_end) != Some(qtype)
+        || read_u16(query, query_name_end + 2) != Some(1)
+        || read_u16(response, question_end) != Some(qtype)
         || read_u16(response, question_end + 2) != Some(1) {
         return Err(BootstrapError::InvalidResponse);
     }
