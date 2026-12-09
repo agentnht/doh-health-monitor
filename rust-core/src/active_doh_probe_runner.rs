@@ -7,6 +7,7 @@
 use crate::active_doh_probe::ProbePlan;
 use crate::active_doh_selector::{Candidate, ProbeResult, Selection, Selector};
 use crate::doh_client;
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -134,23 +135,41 @@ fn probe_candidate(
     for target in targets {
         let started = Instant::now();
         let mut success = false;
+        let mut addresses = BTreeSet::new();
         if !bootstrap_ips.is_empty() {
-            'qtypes: for qtype in qtypes {
+            for qtype in qtypes {
                 let Ok(query) = build_query(&target.domain, *qtype) else {
                     break;
                 };
                 for bootstrap_ip in &bootstrap_ips {
-                    if doh_client::send_dns_query(
+                    let Ok(response) = doh_client::send_dns_query(
                         &candidate.url,
                         *bootstrap_ip,
                         &query,
                         timeout,
-                    )
-                    .is_ok_and(|response| response.get(3).is_some_and(|rcode| rcode & 0x0f == 0))
+                    ) else {
+                        continue;
+                    };
+                    if response.get(3).is_none_or(|rcode| rcode & 0x0f != 0)
+                        || response.get(6..8).is_none_or(|count| count == [0, 0])
                     {
-                        success = true;
-                        break 'qtypes;
+                        continue;
                     }
+
+                    // A valid DNS answer is sufficient for the configured
+                    // check. A/AAAA answers are also retained for the pinned
+                    // HTTPS verification path; they are not SmartDNS output.
+                    success = true;
+                    if matches!(*qtype, 1 | 28) {
+                        if let Ok(parsed) = crate::bootstrap_resolver::parse_response(
+                            &query,
+                            &response,
+                            *qtype,
+                        ) {
+                            addresses.extend(parsed.into_iter().filter(is_public_ip).map(|ip| ip.to_string()));
+                        }
+                    }
+                    break;
                 }
             }
         }
@@ -162,13 +181,42 @@ fn probe_candidate(
             required: target.required,
             checked_at,
             duration: started.elapsed(),
-            addresses: Vec::new(),
+            addresses: addresses.into_iter().collect(),
         });
         if success && stop_at_first_success {
             break;
         }
     }
     output
+}
+
+/// Match the public-address filter used by the Go ActiveDoH probe path.
+fn is_public_ip(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !ip.is_private()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_multicast()
+                && !ip.is_unspecified()
+                && !ip.is_broadcast()
+                && !(a == 0 || a >= 224)
+                && !(a == 100 && (64..=127).contains(&b))
+                && !(a == 192 && b == 0 && (c == 0 || c == 2))
+                && !(a == 192 && b == 88 && c == 99)
+                && !(a == 198 && (b == 18 || b == 19))
+                && !(a == 198 && b == 51 && c == 100)
+                && !(a == 203 && b == 0 && c == 113)
+        }
+        IpAddr::V6(ip) => {
+            let octets = ip.octets();
+            ip.is_global() // Rust's global scope classification excludes ULA/link-local.
+                && !(octets[0] == 0x20 && octets[1] == 0x01 && octets[2] <= 0x01)
+                && !(octets[0] == 0x20 && octets[1] == 0x01 && octets[2] == 0x0d && octets[3] == 0xb8)
+                && !(octets[0] == 0x20 && octets[1] == 0x02)
+        }
+    }
 }
 
 fn build_query(domain: &str, qtype: u16) -> Result<Vec<u8>, QueryBuildError> {
@@ -215,6 +263,22 @@ mod tests {
             resolved_at: SystemTime::now(),
             config_generation: 1,
         }
+    }
+
+    #[test]
+    fn public_address_filter_rejects_private_and_documentation_ranges() {
+        for raw in ["127.0.0.1", "10.0.0.1", "100.64.0.1", "192.0.2.1", "198.51.100.1", "203.0.113.1"] {
+            assert!(!is_public_ip(&raw.parse().unwrap()), "{raw}");
+        }
+        assert!(is_public_ip(&"1.1.1.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn public_address_filter_rejects_ipv6_documentation_and_tunnel_ranges() {
+        for raw in ["::1", "fc00::1", "fe80::1", "2001:db8::1", "2002::1"] {
+            assert!(!is_public_ip(&raw.parse().unwrap()), "{raw}");
+        }
+        assert!(is_public_ip(&"2606:4700:4700::1111".parse().unwrap()));
     }
 
     #[test]
