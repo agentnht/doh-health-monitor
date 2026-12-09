@@ -162,6 +162,9 @@ fn min_response_ttl(packet: &[u8]) -> Option<u32> {
     let mut minimum = None;
     for section in 0..3 {
         for rr in records_in_section(packet, section)? {
+            if rr.kind == 41 {
+                continue; // EDNS OPT TTL carries extended RCODE/version/flags, not a cache TTL.
+            }
             let ttl = read_u32(packet, rr.ttl_offset)?;
             minimum = Some(minimum.map_or(ttl, |current: u32| current.min(ttl)));
         }
@@ -212,7 +215,12 @@ pub fn prepare_dns_response_for_cache(response: &mut [u8], max_ttl: u32) -> bool
         let Some(records) = records_in_section(response, section) else {
             return false;
         };
-        positions.extend(records.into_iter().map(|rr| rr.ttl_offset));
+        positions.extend(
+            records
+                .into_iter()
+                .filter(|rr| rr.kind != 41)
+                .map(|rr| rr.ttl_offset),
+        );
     }
     if positions.is_empty() {
         return false;
@@ -282,6 +290,19 @@ mod tests {
         append_soa(&mut p, 300, 180);
         assert!(prepare_dns_response_for_cache(&mut p, 90));
         assert_eq!(read_u32(&p, 12 + 3 + 4 + 6).unwrap(), 90);
+    }
+
+    #[test]
+    fn edns_opt_flags_are_not_treated_as_a_record_ttl() {
+        let mut p = base_packet(0x8180, 1, 1, 0);
+        append_a(&mut p, 120);
+        p[10..12].copy_from_slice(&1u16.to_be_bytes());
+        // Root owner, OPT type, UDP payload size, EDNS flags/version, empty options.
+        p.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0x80, 0, 0, 0, 0]);
+        let opt_ttl_offset = p.len() - 6;
+        assert!(prepare_dns_response_for_cache(&mut p, 60));
+        assert_eq!(read_u32(&p, 25).unwrap(), 60);
+        assert_eq!(read_u32(&p, opt_ttl_offset).unwrap(), 0x8000);
     }
 
     #[test]
