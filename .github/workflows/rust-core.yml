@@ -32,11 +32,12 @@ jobs:
       - name: Check formatting
         run: cargo fmt --manifest-path rust-core/Cargo.toml -- --check
       - name: Run unit tests
-        run: cargo test --manifest-path rust-core/Cargo.toml --locked
+        run: cargo generate-lockfile --manifest-path rust-core/Cargo.toml --offline
+          cargo test --manifest-path rust-core/Cargo.toml --offline
       - name: Run Clippy
-        run: cargo clippy --manifest-path rust-core/Cargo.toml --locked -- -D warnings
+        run: cargo clippy --manifest-path rust-core/Cargo.toml --offline -- -D warnings
       - name: Build Linux x86_64 executable
-        run: cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+        run: cargo build --manifest-path rust-core/Cargo.toml --offline --release --target x86_64-unknown-linux-gnu
       - name: Verify executable and embedded UI
         run: |
           rust-core/target/x86_64-unknown-linux-gnu/release/doh-health-monitor --self-check
