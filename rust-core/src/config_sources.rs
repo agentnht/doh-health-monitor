@@ -191,10 +191,19 @@ fn url_hostname(raw: &str) -> Option<String> {
     let authority = rest.split(['/', '?', '#']).next()?;
     if authority.is_empty() || authority.contains('@') { return None; }
     let host = if let Some(bracketed) = authority.strip_prefix('[') {
-        bracketed.split_once(']')?.0
+        let (host, suffix) = bracketed.split_once(']')?;
+        if host.is_empty() { return None; }
+        if !suffix.is_empty() {
+            let port = suffix.strip_prefix(':')?;
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) { return None; }
+        }
+        host
+    } else if let Some((host, port)) = authority.rsplit_once(':') {
+        if host.is_empty() || host.contains(':') || port.is_empty()
+            || !port.bytes().all(|b| b.is_ascii_digit()) { return None; }
+        host
     } else {
-        authority.rsplit_once(':').filter(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
-            .map_or(authority, |(host, _)| host)
+        authority
     };
     Some(host.to_owned())
 }
@@ -215,6 +224,9 @@ mod tests {
         assert!(parse_doh_servers("system-dns;https://one.example/dns\n").is_err());
         assert!(parse_doh_servers("a;http://one.example/dns\n").is_err());
         assert!(parse_doh_servers("a;https://user@one.example/dns\n").is_err());
+        assert!(parse_doh_servers("a;https://one.example:abc/dns\n").is_err());
+        assert!(parse_doh_servers("a;https://one.example:/dns\n").is_err());
+        assert_eq!(url_hostname("https://[2001:db8::1]:8443/dns").as_deref(), Some("2001:db8::1"));
     }
 
     #[test]
