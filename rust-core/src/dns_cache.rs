@@ -158,7 +158,7 @@ fn set_soa_ttls(packet: &mut [u8], ttl: u32) -> bool {
     found
 }
 
-fn min_response_ttl(packet: &[u8]) -> Option<u32> {
+pub fn minimum_response_ttl(packet: &[u8]) -> Option<u32> {
     let mut minimum = None;
     for section in 0..3 {
         for rr in records_in_section(packet, section)? {
@@ -170,6 +170,35 @@ fn min_response_ttl(packet: &[u8]) -> Option<u32> {
         }
     }
     minimum
+}
+
+/// Return TTL offsets for ordinary resource records, excluding EDNS OPT pseudo-records.
+pub fn rr_ttl_positions(packet: &[u8]) -> Option<Vec<usize>> {
+    let mut positions = Vec::new();
+    for section in 0..3 {
+        positions.extend(
+            records_in_section(packet, section)?
+                .into_iter()
+                .filter(|rr| rr.kind != 41)
+                .map(|rr| rr.ttl_offset),
+        );
+    }
+    (!positions.is_empty()).then_some(positions)
+}
+
+/// Decrement all ordinary RR TTLs by elapsed seconds, saturating at zero.
+pub fn decrement_ttls(packet: &mut [u8], elapsed_seconds: u32) -> bool {
+    let Some(positions) = rr_ttl_positions(packet) else {
+        return false;
+    };
+    for offset in positions {
+        let Some(ttl) = read_u32(packet, offset) else {
+            return false;
+        };
+        packet[offset..offset + 4]
+            .copy_from_slice(&ttl.saturating_sub(elapsed_seconds).to_be_bytes());
+    }
+    true
 }
 
 /// Validate and normalize a DNS response in-place before caching it.
@@ -210,21 +239,9 @@ pub fn prepare_dns_response_for_cache(response: &mut [u8], max_ttl: u32) -> bool
         return false;
     }
 
-    let mut positions = Vec::new();
-    for section in 0..3 {
-        let Some(records) = records_in_section(response, section) else {
-            return false;
-        };
-        positions.extend(
-            records
-                .into_iter()
-                .filter(|rr| rr.kind != 41)
-                .map(|rr| rr.ttl_offset),
-        );
-    }
-    if positions.is_empty() {
+    let Some(positions) = rr_ttl_positions(response) else {
         return false;
-    }
+    };
     for offset in positions {
         let Some(ttl) = read_u32(response, offset) else {
             return false;
@@ -233,7 +250,7 @@ pub fn prepare_dns_response_for_cache(response: &mut [u8], max_ttl: u32) -> bool
             response[offset..offset + 4].copy_from_slice(&max_ttl.to_be_bytes());
         }
     }
-    min_response_ttl(response).is_some_and(|ttl| ttl > 0)
+    minimum_response_ttl(response).is_some_and(|ttl| ttl > 0)
 }
 
 #[cfg(test)]
