@@ -81,7 +81,7 @@ pub fn serve_udp(
     let receiver = Arc::new(Mutex::new(rx));
     let mut workers = Vec::new();
 
-    for _ in 0..config.udp_workers.max(1) {
+    for _ in 0..config.udp_workers.clamp(1, 64) {
         let receiver = Arc::clone(&receiver);
         let socket = sender_socket.try_clone()?;
         let handler = Arc::clone(&handler);
@@ -163,7 +163,7 @@ pub fn serve_tcp(
         match listener.accept() {
             Ok((stream, _)) => {
                 let previous = active.fetch_add(1, Ordering::AcqRel);
-                if previous >= config.tcp_max_connections {
+                if previous >= config.tcp_max_connections.clamp(1, 512) {
                     active.fetch_sub(1, Ordering::AcqRel);
                     counters.tcp_rejected.fetch_add(1, Ordering::Relaxed);
                     drop(stream);
