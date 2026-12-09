@@ -3,6 +3,8 @@
 #[allow(dead_code)]
 mod active_doh_candidates;
 #[allow(dead_code)]
+mod active_doh_cycle;
+#[allow(dead_code)]
 mod active_doh_probe;
 #[allow(dead_code)]
 mod active_doh_probe_runner;
