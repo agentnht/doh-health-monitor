@@ -1,0 +1,306 @@
+//! DNS response validation and TTL normalization used by the bounded response cache.
+//!
+//! This is a byte-for-byte semantic port of the established Go cache policy:
+//! only NOERROR/NXDOMAIN are cacheable; negative answers require an SOA-derived
+//! TTL; all RR TTLs are clamped before the packet is admitted.
+
+use std::collections::HashSet;
+
+const DNS_HEADER_LEN: usize = 12;
+const TYPE_SOA: u16 = 6;
+
+#[derive(Clone, Copy, Debug)]
+struct Record {
+    kind: u16,
+    ttl_offset: usize,
+    rdata_offset: usize,
+    end: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Question {
+    qtype: u16,
+}
+
+fn read_u16(packet: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(packet.get(at..at + 2)?.try_into().ok()?))
+}
+
+fn read_u32(packet: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(packet.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// Skip a possibly compressed DNS name and return the first byte after its
+/// on-wire representation. Compression pointers are followed only for
+/// validation; the returned offset remains in the original stream.
+fn skip_name(packet: &[u8], start: usize) -> Option<usize> {
+    if start >= packet.len() {
+        return None;
+    }
+    let mut cursor = start;
+    let mut next = None;
+    let mut visited = HashSet::new();
+    loop {
+        let length = *packet.get(cursor)?;
+        match length & 0xc0 {
+            0xc0 => {
+                let second = *packet.get(cursor + 1)?;
+                let target = (((length & 0x3f) as usize) << 8) | second as usize;
+                if target >= packet.len() || !visited.insert(target) {
+                    return None;
+                }
+                next.get_or_insert(cursor + 2);
+                cursor = target;
+            }
+            0x00 => {
+                cursor += 1;
+                if length == 0 {
+                    return Some(next.unwrap_or(cursor));
+                }
+                if length > 63 {
+                    return None;
+                }
+                cursor = cursor.checked_add(length as usize)?;
+                if cursor > packet.len() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        if visited.len() > packet.len() {
+            return None;
+        }
+    }
+}
+
+fn parse_question(packet: &[u8]) -> Option<Question> {
+    if packet.len() < DNS_HEADER_LEN || read_u16(packet, 4)? != 1 {
+        return None;
+    }
+    let end = skip_name(packet, DNS_HEADER_LEN)?;
+    Some(Question {
+        qtype: read_u16(packet, end)?,
+    })
+}
+
+fn records_in_section(packet: &[u8], wanted: usize) -> Option<Vec<Record>> {
+    if packet.len() < DNS_HEADER_LEN || wanted > 2 {
+        return None;
+    }
+    let qd = read_u16(packet, 4)? as usize;
+    let counts = [
+        read_u16(packet, 6)? as usize,
+        read_u16(packet, 8)? as usize,
+        read_u16(packet, 10)? as usize,
+    ];
+    let mut offset = DNS_HEADER_LEN;
+    for _ in 0..qd {
+        offset = skip_name(packet, offset)?.checked_add(4)?;
+        if offset > packet.len() {
+            return None;
+        }
+    }
+    let mut found = Vec::new();
+    for (section, count) in counts.into_iter().enumerate() {
+        for _ in 0..count {
+            let fixed = skip_name(packet, offset)?;
+            let kind = read_u16(packet, fixed)?;
+            let rdlength = read_u16(packet, fixed + 8)? as usize;
+            let rdata_offset = fixed.checked_add(10)?;
+            let end = rdata_offset.checked_add(rdlength)?;
+            if end > packet.len() {
+                return None;
+            }
+            if section == wanted {
+                found.push(Record {
+                    kind,
+                    ttl_offset: fixed + 4,
+                    rdata_offset,
+                    end,
+                });
+            }
+            offset = end;
+        }
+    }
+    Some(found)
+}
+
+fn negative_soa_ttl(packet: &[u8]) -> Option<u32> {
+    let mut best: Option<u32> = None;
+    for rr in records_in_section(packet, 1)? {
+        if rr.kind != TYPE_SOA {
+            continue;
+        }
+        let mname_end = skip_name(packet, rr.rdata_offset)?;
+        let rname_end = skip_name(packet, mname_end)?;
+        if rname_end.checked_add(20)? != rr.end {
+            continue;
+        }
+        let soa_ttl = read_u32(packet, rr.ttl_offset)?;
+        let minimum = read_u32(packet, rname_end + 16)?;
+        let ttl = soa_ttl.min(minimum);
+        best = Some(best.map_or(ttl, |current| current.min(ttl)));
+    }
+    best
+}
+
+fn set_soa_ttls(packet: &mut [u8], ttl: u32) -> bool {
+    let Some(records) = records_in_section(packet, 1) else {
+        return false;
+    };
+    let mut found = false;
+    for rr in records {
+        if rr.kind == TYPE_SOA {
+            packet[rr.ttl_offset..rr.ttl_offset + 4].copy_from_slice(&ttl.to_be_bytes());
+            found = true;
+        }
+    }
+    found
+}
+
+fn min_response_ttl(packet: &[u8]) -> Option<u32> {
+    let mut minimum = None;
+    for section in 0..3 {
+        for rr in records_in_section(packet, section)? {
+            let ttl = read_u32(packet, rr.ttl_offset)?;
+            minimum = Some(minimum.map_or(ttl, |current: u32| current.min(ttl)));
+        }
+    }
+    minimum
+}
+
+/// Validate and normalize a DNS response in-place before caching it.
+/// Returns false for malformed, incomplete, unsupported, or zero-TTL answers.
+pub fn prepare_dns_response_for_cache(response: &mut [u8], max_ttl: u32) -> bool {
+    if response.len() < DNS_HEADER_LEN || max_ttl == 0 {
+        return false;
+    }
+    let Some(flags) = read_u16(response, 2) else {
+        return false;
+    };
+    let rcode = flags & 0x000f;
+    if rcode != 0 && rcode != 3 {
+        return false;
+    }
+
+    let answer_count = read_u16(response, 6).unwrap_or(0);
+    let negative = if rcode == 3 {
+        true
+    } else {
+        let Some(question) = parse_question(response) else {
+            return false;
+        };
+        match records_in_section(response, 0) {
+            Some(answers) => !answers.iter().any(|rr| rr.kind == question.qtype),
+            None => return false,
+        }
+    };
+
+    if negative {
+        let Some(ttl) = negative_soa_ttl(response) else {
+            return false;
+        };
+        if ttl == 0 || !set_soa_ttls(response, ttl.min(max_ttl)) {
+            return false;
+        }
+    } else if answer_count == 0 {
+        return false;
+    }
+
+    let mut positions = Vec::new();
+    for section in 0..3 {
+        let Some(records) = records_in_section(response, section) else {
+            return false;
+        };
+        positions.extend(records.into_iter().map(|rr| rr.ttl_offset));
+    }
+    if positions.is_empty() {
+        return false;
+    }
+    for offset in positions {
+        let Some(ttl) = read_u32(response, offset) else {
+            return false;
+        };
+        if ttl > max_ttl {
+            response[offset..offset + 4].copy_from_slice(&max_ttl.to_be_bytes());
+        }
+    }
+    min_response_ttl(response).is_some_and(|ttl| ttl > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_packet(flags: u16, qtype: u16, answers: u16, authority: u16) -> Vec<u8> {
+        let mut p = vec![0x12, 0x34];
+        p.extend_from_slice(&flags.to_be_bytes());
+        p.extend_from_slice(&1u16.to_be_bytes());
+        p.extend_from_slice(&answers.to_be_bytes());
+        p.extend_from_slice(&authority.to_be_bytes());
+        p.extend_from_slice(&0u16.to_be_bytes());
+        p.extend_from_slice(&[1, b'x', 0]);
+        p.extend_from_slice(&qtype.to_be_bytes());
+        p.extend_from_slice(&1u16.to_be_bytes());
+        p
+    }
+
+    fn append_soa(p: &mut Vec<u8>, ttl: u32, minimum: u32) {
+        p.extend_from_slice(&[0xc0, 0x0c]);
+        p.extend_from_slice(&TYPE_SOA.to_be_bytes());
+        p.extend_from_slice(&1u16.to_be_bytes());
+        p.extend_from_slice(&ttl.to_be_bytes());
+        p.extend_from_slice(&22u16.to_be_bytes());
+        p.extend_from_slice(&[0, 0]); // MNAME and RNAME: root
+        p.extend_from_slice(&1u32.to_be_bytes()); // serial
+        p.extend_from_slice(&2u32.to_be_bytes()); // refresh
+        p.extend_from_slice(&3u32.to_be_bytes()); // retry
+        p.extend_from_slice(&4u32.to_be_bytes()); // expire
+        p.extend_from_slice(&minimum.to_be_bytes());
+    }
+
+    fn append_a(p: &mut Vec<u8>, ttl: u32) {
+        p.extend_from_slice(&[0xc0, 0x0c]);
+        p.extend_from_slice(&1u16.to_be_bytes());
+        p.extend_from_slice(&1u16.to_be_bytes());
+        p.extend_from_slice(&ttl.to_be_bytes());
+        p.extend_from_slice(&4u16.to_be_bytes());
+        p.extend_from_slice(&[192, 0, 2, 1]);
+    }
+
+    #[test]
+    fn positive_answer_ttl_is_clamped() {
+        let mut p = base_packet(0x8180, 1, 1, 0);
+        append_a(&mut p, 900);
+        assert!(prepare_dns_response_for_cache(&mut p, 120));
+        assert_eq!(read_u32(&p, 12 + 3 + 4 + 4).unwrap(), 120);
+    }
+
+    #[test]
+    fn nxdomain_uses_soa_minimum_and_clamps_it() {
+        let mut p = base_packet(0x8183, 1, 0, 1);
+        append_soa(&mut p, 300, 180);
+        assert!(prepare_dns_response_for_cache(&mut p, 90));
+        assert_eq!(read_u32(&p, 12 + 3 + 4 + 4).unwrap(), 90);
+    }
+
+    #[test]
+    fn nodata_without_soa_is_not_cacheable() {
+        let mut p = base_packet(0x8180, 1, 0, 0);
+        assert!(!prepare_dns_response_for_cache(&mut p, 300));
+    }
+
+    #[test]
+    fn unsupported_rcode_is_not_cacheable() {
+        let mut p = base_packet(0x8182, 1, 0, 0);
+        assert!(!prepare_dns_response_for_cache(&mut p, 300));
+    }
+
+    #[test]
+    fn malformed_compression_pointer_is_rejected() {
+        let mut p = base_packet(0x8180, 1, 1, 0);
+        p.truncate(12);
+        p.extend_from_slice(&[0xc0, 0xff]);
+        assert!(!prepare_dns_response_for_cache(&mut p, 300));
+    }
+}
