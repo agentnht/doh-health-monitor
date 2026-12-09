@@ -303,10 +303,10 @@ mod tests {
     fn extracts_ipv4_and_ipv6_answers() {
         let a = build_query("dns.example", 1).unwrap();
         let a_response = answer(&a, 1, &[192, 0, 2, 10]);
-        assert_eq!(parse_response(&a, &a_response, 1).unwrap(), vec!["192.0.2.10".parse().unwrap()]);
+        assert_eq!(parse_response(&a, &a_response, 1).unwrap(), vec!["192.0.2.10".parse::<IpAddr>().unwrap()]);
         let aaaa = build_query("dns.example", 28).unwrap();
         let aaaa_response = answer(&aaaa, 28, &[0x20,1,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,1]);
-        assert_eq!(parse_response(&aaaa, &aaaa_response, 28).unwrap(), vec!["2001:db8::1".parse().unwrap()]);
+        assert_eq!(parse_response(&aaaa, &aaaa_response, 28).unwrap(), vec!["2001:db8::1".parse::<IpAddr>().unwrap()]);
     }
 
     #[test]
@@ -316,7 +316,8 @@ mod tests {
         wrong_id[0] ^= 1;
         assert_eq!(parse_response(&query, &wrong_id, 1), Err(BootstrapError::InvalidResponse));
         let mut malformed = answer(&query, 1, &[192,0,2,1]);
-        malformed[malformed.len()-1] = 1;
+        let last = malformed.len() - 1;
+        malformed[last] = 1;
         malformed.truncate(malformed.len()-1);
         assert_eq!(parse_response(&query, &malformed, 1), Err(BootstrapError::InvalidResponse));
     }
