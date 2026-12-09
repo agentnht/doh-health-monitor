@@ -21,13 +21,13 @@ This branch is an isolated migration experiment. The production Go runtime, rele
 - Standalone executable foundation: existing UI assets embedded, CLI version/self-check.
 - Committed Cargo.lock and dedicated Rust CI for formatting, tests, Clippy, static Linux x86_64 musl build and static-link verification.
 
-The Rust executable currently contains **48 unit tests**. Probe execution has been added as a reusable cycle runner, but it is not yet connected to configuration loading, candidate refresh, scheduled runtime orchestration or the selector's persistent state. Probe results retain public A/AAAA answers for the pinned HTTPS-verification path. As in the Go implementation, website answer IPs are not SmartDNS client answers and are not used as a shared-IP gate for selecting the DoH endpoint.
+The Rust executable currently contains **51 unit tests**. Probe execution has been added as a reusable cycle runner, but it is not yet connected to configuration loading, candidate refresh, scheduled runtime orchestration or the selector's persistent state. Probe results retain public A/AAAA answers for the pinned HTTPS-verification path. As in the Go implementation, website answer IPs are not SmartDNS client answers and are not used as a shared-IP gate for selecting the DoH endpoint.
 
 ## Migration order and remaining work
 
 1. DNS wire parser, cache policy, cache concurrency/eviction and packet regression tests. **Core cache behavior implemented; broader Go parity still needs integration tests.**
 2. UDP/TCP DNS transport with bounded workers/connections, framing, timeouts, overload handling and shutdown. **Transport foundation implemented; resolver callback not yet wired to production request routing.**
-3. DoH HTTPS transport, bootstrap DNS and ActiveDoH. **Transport, bootstrap resolver, selector policy, probe planning and bounded probe execution implemented.** Still pending: config integration, candidate refresh, recurring probe orchestration, selector-to-DoH request failover and DNS listener integration.
+3. DoH HTTPS transport, bootstrap DNS and ActiveDoH. **Transport, bootstrap resolver, selector policy, probe planning and bounded probe execution implemented.** Still pending: config integration, candidate refresh, connecting the recurring scheduler to configuration/candidate refresh, selector-to-DoH request failover and DNS listener integration.
 4. Configuration compatibility, status/events JSON, HTTP API, sessions and health endpoint.
 5. SmartDNS and Smart Hosts/Builder background tasks and persistence.
 6. Serve the existing Web UI from the executable and verify API/UI parity.
