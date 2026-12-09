@@ -1,0 +1,236 @@
+//! Parsers for the two line-oriented ActiveDoH source files.
+//!
+//! The accepted syntax mirrors config_sources.go: provider rows are
+//! "id;https://host/path"; health rows are
+//! "domain;qtypes;required;http_url;expected_status;verify_oidc".
+
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DoHProvider {
+    pub id: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HealthCheck {
+    pub domain: String,
+    pub qtypes: Vec<u16>,
+    pub required: bool,
+    pub http_url: Option<String>,
+    pub expected_status: Vec<u16>,
+    pub verify_oidc: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceParseError {
+    pub line: usize,
+    pub message: String,
+}
+
+impl std::fmt::Display for SourceParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "line {}: {}", self.line, self.message)
+    }
+}
+impl std::error::Error for SourceParseError {}
+
+fn error(line: usize, message: impl Into<String>) -> SourceParseError {
+    SourceParseError { line, message: message.into() }
+}
+
+pub fn parse_doh_servers(data: &str) -> Result<Vec<DoHProvider>, SourceParseError> {
+    if data.is_empty() {
+        return Err(error(1, "file is empty; keep the header comment even when no providers are configured"));
+    }
+    let mut seen = BTreeSet::new();
+    let mut providers = Vec::new();
+    for (index, raw) in data.lines().enumerate() {
+        let line_no = index + 1;
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') { continue; }
+        let Some((raw_id, raw_url)) = line.split_once(';') else {
+            return Err(error(line_no, "expected id;https://host/dns-query"));
+        };
+        let id = raw_id.trim().to_ascii_lowercase();
+        let url = raw_url.trim();
+        if !valid_provider_id(&id) {
+            return Err(error(line_no, format!("invalid provider ID {id:?}")));
+        }
+        if id == "system-dns" {
+            return Err(error(line_no, "system-dns is not an ActiveDoH candidate; delete this row"));
+        }
+        if !seen.insert(id.clone()) {
+            return Err(error(line_no, format!("duplicate provider ID {id:?}")));
+        }
+        if !valid_https_url(url, false) {
+            return Err(error(line_no, "endpoint must be an HTTPS URL with a path and without userinfo or fragment"));
+        }
+        providers.push(DoHProvider { id, url: url.to_owned() });
+    }
+    Ok(providers)
+}
+
+pub fn parse_health_checks(data: &str) -> Result<Vec<HealthCheck>, SourceParseError> {
+    let mut seen = BTreeSet::new();
+    let mut checks = Vec::new();
+    for (index, raw) in data.lines().enumerate() {
+        let line_no = index + 1;
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') { continue; }
+        let fields: Vec<_> = line.splitn(6, ';').collect();
+        if fields.len() != 6 {
+            return Err(error(line_no, "expected domain;qtypes;required;http_url;expected_status;verify_oidc"));
+        }
+        let domain = normalize_domain(fields[0]);
+        if !valid_hostname(&domain) {
+            return Err(error(line_no, format!("invalid domain {:?}", fields[0])));
+        }
+        if !seen.insert(domain.clone()) {
+            return Err(error(line_no, format!("duplicate domain {domain:?}")));
+        }
+        let qtypes = parse_qtypes(fields[1]).map_err(|e| error(line_no, e))?;
+        let required = parse_flag(fields[2]).map_err(|e| error(line_no, format!("required: {e}")))?;
+        let http_url = fields[3].trim();
+        let expected_status = parse_statuses(fields[4]).map_err(|e| error(line_no, e))?;
+        let verify_oidc = parse_flag(fields[5]).map_err(|e| error(line_no, format!("verify_oidc: {e}")))?;
+        if http_url.is_empty() {
+            if !expected_status.is_empty() || verify_oidc {
+                return Err(error(line_no, "expected_status and verify_oidc require http_url"));
+            }
+        } else if !valid_https_url(http_url, true) || !url_hostname(http_url).is_some_and(|h| h.eq_ignore_ascii_case(&domain)) {
+            return Err(error(line_no, "http_url must be HTTPS on the same hostname as domain"));
+        }
+        if verify_oidc && (http_url.contains('?') || !http_url.ends_with("/.well-known/openid-configuration")) {
+            return Err(error(line_no, "verify_oidc requires an exact OIDC discovery URL without query, fragment or trailing slash"));
+        }
+        checks.push(HealthCheck {
+            domain, qtypes, required,
+            http_url: (!http_url.is_empty()).then(|| http_url.to_owned()),
+            expected_status, verify_oidc,
+        });
+    }
+    if checks.is_empty() {
+        return Err(error(1, "no health checks configured"));
+    }
+    Ok(checks)
+}
+
+fn valid_provider_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64
+        && !id.starts_with(['-', '_', '.'])
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn normalize_domain(raw: &str) -> String {
+    raw.trim().trim_matches('.').to_ascii_lowercase()
+}
+
+fn valid_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || host.parse::<std::net::IpAddr>().is_ok() { return false; }
+    host.split('.').all(|label| {
+        !label.is_empty() && label.len() <= 63
+            && !label.starts_with('-') && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+fn parse_flag(raw: &str) -> Result<bool, String> {
+    match raw.trim() {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        other => Err(format!("expected 0 or 1, got {other:?}")),
+    }
+}
+
+fn parse_qtypes(raw: &str) -> Result<Vec<u16>, String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in raw.trim().split(',') {
+        let name = item.trim().to_ascii_uppercase();
+        let value = match name.as_str() {
+            "A" => 1, "NS" => 2, "CNAME" => 5, "SOA" => 6, "PTR" => 12,
+            "MX" => 15, "TXT" => 16, "AAAA" => 28, "SRV" => 33,
+            "SVCB" => 64, "HTTPS" => 65, "CAA" => 257,
+            _ => name.parse::<u16>().ok().filter(|v| *v != 0)
+                .ok_or_else(|| format!("unsupported DNS qtype {item:?}"))?,
+        };
+        if !seen.insert(value) { return Err(format!("duplicate DNS qtype {name}")); }
+        out.push(value);
+    }
+    if out.is_empty() { return Err("qtypes must contain one or more comma-separated DNS types".into()); }
+    Ok(out)
+}
+
+fn parse_statuses(raw: &str) -> Result<Vec<u16>, String> {
+    if raw.trim().is_empty() { return Ok(Vec::new()); }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in raw.split(',') {
+        let value = item.trim().parse::<u16>().ok().filter(|v| (100..=599).contains(v))
+            .ok_or_else(|| format!("invalid expected HTTP status {item:?}"))?;
+        if !seen.insert(value) { return Err(format!("duplicate expected HTTP status {value}")); }
+        out.push(value);
+    }
+    Ok(out)
+}
+
+fn valid_https_url(raw: &str, allow_empty_path: bool) -> bool {
+    let Some(rest) = raw.strip_prefix("https://") else { return false; };
+    if raw.contains('#') || rest.is_empty() { return false; }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') { return false; }
+    let host = url_hostname(raw);
+    if !host.is_some_and(|h| !h.is_empty() && !h.bytes().any(|b| b.is_ascii_whitespace())) { return false; }
+    let path = rest.strip_prefix(authority).unwrap_or("");
+    allow_empty_path || path.starts_with('/')
+}
+
+fn url_hostname(raw: &str) -> Option<String> {
+    let rest = raw.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') { return None; }
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split_once(']')?.0
+    } else {
+        authority.rsplit_once(':').filter(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(authority, |(host, _)| host)
+    };
+    Some(host.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_normalizes_provider_rows() {
+        let parsed = parse_doh_servers("# providers\nCloud;https://dns.example/dns-query\n").unwrap();
+        assert_eq!(parsed, vec![DoHProvider { id: "cloud".into(), url: "https://dns.example/dns-query".into() }]);
+    }
+
+    #[test]
+    fn rejects_duplicate_reserved_and_malformed_providers() {
+        assert!(parse_doh_servers("a;https://one.example/dns\nA;https://two.example/dns\n").unwrap_err().message.contains("duplicate"));
+        assert!(parse_doh_servers("system-dns;https://one.example/dns\n").is_err());
+        assert!(parse_doh_servers("a;http://one.example/dns\n").is_err());
+        assert!(parse_doh_servers("a;https://user@one.example/dns\n").is_err());
+    }
+
+    #[test]
+    fn parses_health_rows_with_qtypes_and_http_policy() {
+        let checks = parse_health_checks("example.com;A,AAAA,65;1;https://example.com/health;200,204;0\n").unwrap();
+        assert_eq!(checks[0].domain, "example.com");
+        assert_eq!(checks[0].qtypes, vec![1, 28, 65]);
+        assert!(checks[0].required);
+        assert_eq!(checks[0].expected_status, vec![200, 204]);
+    }
+
+    #[test]
+    fn validates_required_flags_oidc_and_duplicate_domains() {
+        assert!(parse_health_checks("example.com;A;2;;;0\n").is_err());
+        assert!(parse_health_checks("example.com;A;1;;200;0\n").is_err());
+        assert!(parse_health_checks("example.com;A;1;https://example.com/.well-known/openid-configuration;;1\n").is_ok());
+        assert!(parse_health_checks("example.com;A;1;;;0\nexample.com.;AAAA;0;;;0\n").unwrap_err().message.contains("duplicate"));
+    }
+}
