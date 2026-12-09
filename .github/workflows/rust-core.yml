@@ -32,7 +32,8 @@ jobs:
       - name: Check formatting
         run: cargo fmt --manifest-path rust-core/Cargo.toml -- --check
       - name: Run unit tests
-        run: cargo generate-lockfile --manifest-path rust-core/Cargo.toml --offline
+        run: |
+          cargo generate-lockfile --manifest-path rust-core/Cargo.toml --offline
           cargo test --manifest-path rust-core/Cargo.toml --offline
       - name: Run Clippy
         run: cargo clippy --manifest-path rust-core/Cargo.toml --offline -- -D warnings
