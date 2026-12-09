@@ -22,6 +22,8 @@ mod dns_cache_store;
 mod dns_server;
 #[allow(dead_code)]
 mod doh_client;
+#[allow(dead_code)]
+mod config_sources;
 
 // Keep the existing UI inside the eventual single executable. These constants
 // intentionally compile the current, unchanged UI into this binary already.
