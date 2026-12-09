@@ -24,9 +24,11 @@ The first ports are the DNS response cache policy from `resolver_dns.go`, bounde
 - Serve DNS/UDP through a bounded queue and worker pool; return SERVFAIL on queue saturation.
 - Serve DNS/TCP with two-byte framing, bounded concurrent connections, read/write deadlines, and graceful stop checks.
 - Drop QR=1 packets, contain handler panics as SERVFAIL, and truncate oversized UDP responses at a DNS question boundary with TC set.
+- Send DoH POST requests using a pure-Rust TLS HTTP client; pin the socket to the configured bootstrap IP while keeping the endpoint hostname for SNI/certificate verification.
+- Require HTTPS, disable redirects/proxy environment lookup, enforce request timeout and response-size bounds, require application/dns-message, and validate response ID/opcode/question.
 - Restore each request's DNS transaction ID, age TTLs on fresh hits, and return recently expired answers only through the explicit stale path with RR TTL=1.
 
-The Rust implementation has no third-party crate dependencies. Nineteen unit tests cover DNS TTL semantics, EDNS OPT preservation, malformed compression pointers, cache copy isolation, transaction-ID restoration, stale serving/expiry, FIFO generation safety, byte/entry limits, disabled-cache behavior, UDP/TCP request handling, TCP framing rejection, SERVFAIL construction, handler-panic containment, and UDP truncation.
+The Rust executable statically links its Rust/TLS dependencies; Cargo.lock pins the complete dependency graph. Twenty-seven unit tests cover DNS TTL semantics, EDNS OPT preservation, malformed compression pointers, cache copy isolation, transaction-ID restoration, stale serving/expiry, FIFO generation safety, byte/entry limits, disabled-cache behavior, UDP/TCP request handling, TCP framing rejection, SERVFAIL construction, handler-panic containment, UDP truncation, DoH endpoint parsing, bootstrap pin validation, and DNS response validation.
 
 ## Migration order
 
@@ -44,9 +46,9 @@ Run from the repository root:
 
 ```sh
 cargo fmt --manifest-path rust-core/Cargo.toml -- --check
-cargo test --manifest-path rust-core/Cargo.toml
-cargo clippy --manifest-path rust-core/Cargo.toml -- -D warnings
-cargo build --manifest-path rust-core/Cargo.toml --release --target x86_64-unknown-linux-musl
+cargo test --manifest-path rust-core/Cargo.toml --locked
+cargo clippy --manifest-path rust-core/Cargo.toml --locked -- -D warnings
+cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl
 ```
 
 The CI build is a statically linked musl ELF for Linux x86_64 and embeds the existing Web UI. This executable is deliberately **not a production replacement**: it only exposes version/self-check commands and does not yet serve DNS/HTTP. The current Go binary remains authoritative until the Rust server implements and passes the existing contract and regression suite. No Rust release is published from this branch.
