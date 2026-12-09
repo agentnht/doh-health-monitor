@@ -1,0 +1,99 @@
+//! ActiveDoH recurring probe cadence and outage retry policy.
+//!
+//! Mirrors the Go runtime: normal probes run every five minutes; after a
+//! withdrawn selection, retries use 15s, 30s, 60s... capped at the normal
+//! interval. A successful cycle resets the retry streak. The runner executes
+//! the first cycle immediately and can be stopped or woken through a channel.
+
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
+
+pub const DEFAULT_PROBE_INTERVAL: Duration = Duration::from_secs(5 * 60);
+pub const DEFAULT_RETRY_BASE: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Debug)]
+pub struct ProbeSchedule {
+    interval: Duration,
+    retry_base: Duration,
+    consecutive_failures: u32,
+}
+
+impl Default for ProbeSchedule {
+    fn default() -> Self {
+        Self::new(DEFAULT_PROBE_INTERVAL, DEFAULT_RETRY_BASE)
+    }
+}
+
+impl ProbeSchedule {
+    pub fn new(interval: Duration, retry_base: Duration) -> Self {
+        let interval = if interval.is_zero() { DEFAULT_PROBE_INTERVAL } else { interval };
+        let retry_base = if retry_base.is_zero() { DEFAULT_RETRY_BASE } else { retry_base.min(interval) };
+        Self { interval, retry_base, consecutive_failures: 0 }
+    }
+
+    /// Record the outcome of one complete selection cycle and return the delay
+    /// before the next cycle.
+    pub fn record_cycle(&mut self, selection_available: bool) -> Duration {
+        if selection_available {
+            self.consecutive_failures = 0;
+            return self.interval;
+        }
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        let shift = self.consecutive_failures.saturating_sub(1).min(31);
+        self.retry_base
+            .checked_mul(1u32 << shift)
+            .unwrap_or(self.interval)
+            .min(self.interval)
+    }
+
+    pub fn consecutive_failures(&self) -> u32 { self.consecutive_failures }
+
+    /// Run cycles immediately, then wait according to the retry policy.
+    /// Sending a message wakes the runner; dropping the sender stops it.
+    pub fn run<F>(mut self, stop_or_wake: Receiver<()>, mut cycle: F)
+    where F: FnMut() -> bool {
+        loop {
+            let delay = self.record_cycle(cycle());
+            match stop_or_wake.recv_timeout(delay) {
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outage_retry_backoff_matches_go_cadence_and_caps_at_interval() {
+        let mut schedule = ProbeSchedule::default();
+        assert_eq!(schedule.record_cycle(false), Duration::from_secs(15));
+        assert_eq!(schedule.record_cycle(false), Duration::from_secs(30));
+        assert_eq!(schedule.record_cycle(false), Duration::from_secs(60));
+        assert_eq!(schedule.record_cycle(false), Duration::from_secs(120));
+        assert_eq!(schedule.record_cycle(false), Duration::from_secs(240));
+        assert_eq!(schedule.record_cycle(false), Duration::from_secs(300));
+        assert_eq!(schedule.record_cycle(false), Duration::from_secs(300));
+    }
+
+    #[test]
+    fn successful_cycle_resets_retry_streak() {
+        let mut schedule = ProbeSchedule::default();
+        schedule.record_cycle(false);
+        schedule.record_cycle(false);
+        assert_eq!(schedule.consecutive_failures(), 2);
+        assert_eq!(schedule.record_cycle(true), DEFAULT_PROBE_INTERVAL);
+        assert_eq!(schedule.consecutive_failures(), 0);
+        assert_eq!(schedule.record_cycle(false), DEFAULT_RETRY_BASE);
+    }
+
+    #[test]
+    fn zero_intervals_use_safe_defaults_and_retry_base_is_bounded() {
+        let mut schedule = ProbeSchedule::new(Duration::ZERO, Duration::ZERO);
+        assert_eq!(schedule.record_cycle(false), DEFAULT_RETRY_BASE);
+        let mut short = ProbeSchedule::new(Duration::from_secs(10), Duration::from_secs(30));
+        assert_eq!(short.record_cycle(false), Duration::from_secs(10));
+    }
+}
