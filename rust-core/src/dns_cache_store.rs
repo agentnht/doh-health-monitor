@@ -192,14 +192,15 @@ fn remove_entry(state: &mut CacheState, key: &str) {
 
 fn evict_oldest(state: &mut CacheState) -> bool {
     while state.order_head < state.order.len() {
-        let queued = &state.order[state.order_head];
+        let queued_key = state.order[state.order_head].key.clone();
+        let queued_generation = state.order[state.order_head].generation;
         state.order_head += 1;
         let is_current = state
             .entries
-            .get(&queued.key)
-            .is_some_and(|entry| entry.generation == queued.generation);
+            .get(&queued_key)
+            .is_some_and(|entry| entry.generation == queued_generation);
         if is_current {
-            remove_entry(state, &queued.key);
+            remove_entry(state, &queued_key);
             return true;
         }
     }
