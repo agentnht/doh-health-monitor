@@ -7,7 +7,7 @@
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -86,26 +86,28 @@ pub fn serve_udp(
         let socket = sender_socket.try_clone()?;
         let handler = Arc::clone(&handler);
         let stop = Arc::clone(&stop);
-        workers.push(thread::spawn(move || loop {
-            if stop.load(Ordering::Acquire) {
-                break;
+        workers.push(thread::spawn(move || {
+            loop {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let job = {
+                    let guard = receiver.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.recv_timeout(Duration::from_millis(100))
+                };
+                let Ok(job) = job else {
+                    continue;
+                };
+                if job.packet.len() < 12 || is_response(&job.packet) {
+                    continue;
+                }
+                let response = invoke_handler(&handler, &job.packet);
+                if response.is_empty() {
+                    continue;
+                }
+                let response = truncate_udp_response(response, UDP_RESPONSE_LIMIT);
+                let _ = socket.send_to(&response, job.peer);
             }
-            let job = {
-                let guard = receiver.lock().unwrap_or_else(|p| p.into_inner());
-                guard.recv_timeout(Duration::from_millis(100))
-            };
-            let Ok(job) = job else {
-                continue;
-            };
-            if job.packet.len() < 12 || is_response(&job.packet) {
-                continue;
-            }
-            let response = invoke_handler(&handler, &job.packet);
-            if response.is_empty() {
-                continue;
-            }
-            let response = truncate_udp_response(response, UDP_RESPONSE_LIMIT);
-            let _ = socket.send_to(&response, job.peer);
         }));
     }
 
@@ -217,7 +219,10 @@ fn handle_tcp_connection(
             Err(error)
                 if error.kind() == io::ErrorKind::UnexpectedEof
                     || error.kind() == io::ErrorKind::WouldBlock
-                    || error.kind() == io::ErrorKind::TimedOut => return Ok(()),
+                    || error.kind() == io::ErrorKind::TimedOut =>
+            {
+                return Ok(());
+            }
             Err(error) => return Err(error),
         }
         let size = u16::from_be_bytes(length) as usize;
@@ -362,13 +367,21 @@ mod tests {
         let thread_stop = Arc::clone(&stop);
         let thread_counters = Arc::clone(&counters);
         let thread = thread::spawn(move || {
-            serve_udp(socket, echo_handler(), thread_stop, DnsServerConfig::default(), thread_counters)
+            serve_udp(
+                socket,
+                echo_handler(),
+                thread_stop,
+                DnsServerConfig::default(),
+                thread_counters,
+            )
         });
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         client.send_to(&query(), address).unwrap();
         let mut response = [0u8; 512];
-        let (n, _) = client.recv_from(&mut response).unwrap();
+        let (_n, _) = client.recv_from(&mut response).unwrap();
         assert_eq!(&response[..2], &[0x12, 0x34]);
         assert_ne!(response[2] & 0x80, 0);
         stop.store(true, Ordering::Release);
@@ -385,11 +398,19 @@ mod tests {
         let counters = Arc::new(DnsServerCounters::default());
         let thread_counters = Arc::clone(&counters);
         let thread = thread::spawn(move || {
-            serve_tcp(listener, echo_handler(), thread_stop, DnsServerConfig::default(), thread_counters)
+            serve_tcp(
+                listener,
+                echo_handler(),
+                thread_stop,
+                DnsServerConfig::default(),
+                thread_counters,
+            )
         });
         let mut client = TcpStream::connect(address).unwrap();
         let packet = query();
-        client.write_all(&(packet.len() as u16).to_be_bytes()).unwrap();
+        client
+            .write_all(&(packet.len() as u16).to_be_bytes())
+            .unwrap();
         client.write_all(&packet).unwrap();
         let mut length = [0u8; 2];
         client.read_exact(&mut length).unwrap();
@@ -419,7 +440,13 @@ mod tests {
         let counters = Arc::new(DnsServerCounters::default());
         let thread_counters = Arc::clone(&counters);
         let thread = thread::spawn(move || {
-            serve_tcp(listener, handler, thread_stop, DnsServerConfig::default(), thread_counters)
+            serve_tcp(
+                listener,
+                handler,
+                thread_stop,
+                DnsServerConfig::default(),
+                thread_counters,
+            )
         });
         let mut client = TcpStream::connect(address).unwrap();
         client.write_all(&0u16.to_be_bytes()).unwrap();
