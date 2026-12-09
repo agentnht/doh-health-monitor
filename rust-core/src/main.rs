@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+#[allow(dead_code)] // The module is wired into the runtime in the next migration slice.
 mod dns_cache;
 
 // Keep the existing UI inside the eventual single executable. These constants
