@@ -20,16 +20,17 @@ This branch is an isolated migration experiment. The production Go runtime, rele
 - Direct bootstrap DNS resolver: literal resolver IPs, A/AAAA lookup, bounded UDP/TCP I/O, TCP retry on truncated UDP responses, DNS transaction/question validation and answer parsing.
 - ActiveDoH candidate refresh: HTTPS endpoint hostname extraction, literal-IP endpoints, six concurrent bootstrap lookups, 64-endpoint cap, public-address filtering, deterministic candidate ordering and retention of the previous active endpoint's pinned addresses when a refresh temporarily fails.
 - ActiveDoH selection-cycle orchestration: candidate refresh → bounded DoH probe cycle → sticky selector update, with prior active state supplied for bootstrap fallback; the selector now explicitly withdraws and advances its generation when all eligible candidates disappear.
+- ActiveDoH source-file parsers: `doh-servers.txt` provider IDs and HTTPS endpoints, plus `tst-domen.txt` health domains, QTypes, required flags, HTTPS probe URLs, expected statuses and OIDC discovery policy; duplicate IDs/domains and malformed rows are rejected.
 - Standalone executable foundation: existing UI assets embedded, CLI version/self-check.
 - Committed Cargo.lock and dedicated Rust CI for formatting, tests, Clippy, static Linux x86_64 musl build and static-link verification.
 
-The Rust executable currently contains **59 unit tests**. Probe execution has been added as a reusable cycle runner, but it is not yet connected to configuration loading, candidate refresh, scheduled runtime orchestration or the selector's persistent state. Probe results retain public A/AAAA answers for the pinned HTTPS-verification path. As in the Go implementation, website answer IPs are not SmartDNS client answers and are not used as a shared-IP gate for selecting the DoH endpoint.
+The Rust executable currently contains **63 unit tests**. Probe execution and the source-file parsers are reusable modules. The parsers now cover the Go line-oriented provider and health-check formats, but the Rust runtime does not yet load `config.json`, initialize these sources from embedded defaults, or reload them atomically. Probe results retain public A/AAAA answers for the pinned HTTPS-verification path. As in the Go implementation, website answer IPs are not SmartDNS client answers and are not used as a shared-IP gate for selecting the DoH endpoint.
 
 ## Migration order and remaining work
 
 1. DNS wire parser, cache policy, cache concurrency/eviction and packet regression tests. **Core cache behavior implemented; broader Go parity still needs integration tests.**
 2. UDP/TCP DNS transport with bounded workers/connections, framing, timeouts, overload handling and shutdown. **Transport foundation implemented; resolver callback not yet wired to production request routing.**
-3. DoH HTTPS transport, bootstrap DNS and ActiveDoH. **Transport, bootstrap resolver, selector policy, probe planning and bounded probe execution implemented.** Still pending: config integration, candidate refresh, connecting the recurring scheduler to configuration/candidate refresh, selector-to-DoH request failover and DNS listener integration.
+3. DoH HTTPS transport, bootstrap DNS and ActiveDoH. **Transport, bootstrap resolver, selector policy, probe planning, bounded probe execution, candidate refresh, selection-cycle orchestration and line-oriented source parsers implemented.** Still pending: `config.json` decoding/validation, source-file initialization and atomic reload, connecting the recurring scheduler to the full selection cycle, selector-to-DoH request failover and DNS listener integration.
 4. Configuration compatibility, status/events JSON, HTTP API, sessions and health endpoint.
 5. SmartDNS and Smart Hosts/Builder background tasks and persistence.
 6. Serve the existing Web UI from the executable and verify API/UI parity.
