@@ -3,10 +3,12 @@
 #[allow(dead_code)]
 mod active_doh_probe;
 #[allow(dead_code)]
-mod bootstrap_resolver;
+mod active_doh_probe_runner;
 #[allow(dead_code)]
 mod active_doh_selector;
-#[allow(dead_code)] // The module is wired into the runtime in the next migration slice.
+#[allow(dead_code)]
+mod bootstrap_resolver;
+#[allow(dead_code)] // The module is wired into the runtime in a later migration slice.
 mod dns_cache;
 #[allow(dead_code)]
 mod dns_cache_store;
@@ -42,7 +44,7 @@ fn main() {
         }
         None => {
             eprintln!(
-                "Rust core migration is experimental; the Go runtime remains production.                  Use --self-check to verify the embedded UI."
+                "Rust core migration is experimental; the Go runtime remains production. Use --self-check to verify the embedded UI."
             );
             std::process::exit(2);
         }
