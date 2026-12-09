@@ -27,7 +27,9 @@ struct HttpsEndpoint {
 }
 
 fn parse_https_endpoint(url: &str) -> Result<HttpsEndpoint, DohError> {
-    let remainder = url.strip_prefix("https://").ok_or(DohError::InvalidEndpoint)?;
+    let remainder = url
+        .strip_prefix("https://")
+        .ok_or(DohError::InvalidEndpoint)?;
     let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty() || authority.contains('@') {
         return Err(DohError::InvalidEndpoint);
@@ -36,7 +38,8 @@ fn parse_https_endpoint(url: &str) -> Result<HttpsEndpoint, DohError> {
     let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
         let close = bracketed.find(']').ok_or(DohError::InvalidEndpoint)?;
         let host = &bracketed[..close];
-        host.parse::<std::net::Ipv6Addr>().map_err(|_| DohError::InvalidEndpoint)?;
+        host.parse::<std::net::Ipv6Addr>()
+            .map_err(|_| DohError::InvalidEndpoint)?;
         let suffix = &bracketed[close + 1..];
         let port = if suffix.is_empty() {
             443
@@ -52,7 +55,9 @@ fn parse_https_endpoint(url: &str) -> Result<HttpsEndpoint, DohError> {
         if raw_port.is_empty() || !raw_port.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(DohError::InvalidEndpoint);
         }
-        let port = raw_port.parse::<u16>().map_err(|_| DohError::InvalidEndpoint)?;
+        let port = raw_port
+            .parse::<u16>()
+            .map_err(|_| DohError::InvalidEndpoint)?;
         (host.to_owned(), port)
     } else {
         (authority.to_owned(), 443)
@@ -149,7 +154,9 @@ struct Question {
 }
 
 fn read_u16(packet: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(packet.get(offset..offset + 2)?.try_into().ok()?))
+    Some(u16::from_be_bytes(
+        packet.get(offset..offset + 2)?.try_into().ok()?,
+    ))
 }
 
 fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
@@ -224,8 +231,8 @@ mod tests {
 
     fn query() -> Vec<u8> {
         vec![
-            0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 3, b'w', b'w', b'w', 7, b'e',
-            b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1,
+            0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 3, b'w', b'w', b'w', 7, b'e', b'x',
+            b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1,
         ]
     }
 
@@ -259,9 +266,18 @@ mod tests {
 
     #[test]
     fn rejects_non_https_and_ambiguous_authorities() {
-        assert_eq!(parse_https_endpoint("http://dns.example/dns-query"), Err(DohError::InvalidEndpoint));
-        assert_eq!(parse_https_endpoint("https://user@dns.example/dns-query"), Err(DohError::InvalidEndpoint));
-        assert_eq!(parse_https_endpoint("https://dns.example:0/dns-query"), Err(DohError::InvalidEndpoint));
+        assert_eq!(
+            parse_https_endpoint("http://dns.example/dns-query"),
+            Err(DohError::InvalidEndpoint)
+        );
+        assert_eq!(
+            parse_https_endpoint("https://user@dns.example/dns-query"),
+            Err(DohError::InvalidEndpoint)
+        );
+        assert_eq!(
+            parse_https_endpoint("https://dns.example:0/dns-query"),
+            Err(DohError::InvalidEndpoint)
+        );
     }
 
     #[test]
