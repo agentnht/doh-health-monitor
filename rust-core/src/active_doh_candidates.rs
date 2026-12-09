@@ -69,7 +69,7 @@ pub fn refresh_candidates(
                 };
                 let mut ipv4 = BTreeSet::new();
                 let mut ipv6 = BTreeSet::new();
-                for ip in resolved.into_iter().filter(is_public_ip) {
+                for ip in resolved.into_iter().filter(|ip| is_public_ip(*ip)) {
                     match ip {
                         IpAddr::V4(value) => { ipv4.insert(value.to_string()); }
                         IpAddr::V6(value) => { ipv6.insert(value.to_string()); }
