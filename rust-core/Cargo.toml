@@ -15,3 +15,4 @@ strip = true
 opt-level = 3
 
 [dependencies]
+ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
