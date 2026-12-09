@@ -2,6 +2,8 @@
 
 #[allow(dead_code)] // The module is wired into the runtime in the next migration slice.
 mod dns_cache;
+#[allow(dead_code)]
+mod dns_cache_store;
 
 // Keep the existing UI inside the eventual single executable. These constants
 // intentionally compile the current, unchanged UI into this binary already.
