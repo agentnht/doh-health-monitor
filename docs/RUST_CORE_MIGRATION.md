@@ -12,15 +12,18 @@ This branch is an isolated migration experiment. The production Go runtime, rele
 
 ## Current slice
 
-The first port is the DNS response cache admission/TTL policy from `resolver_dns.go`:
+The first ports are the DNS response cache policy from `resolver_dns.go` and the bounded cache storage path from `main.go` / `cache_fixed_ttl.go`:
 
 - Cache only NOERROR and NXDOMAIN responses.
 - Treat NOERROR without the requested answer type as NODATA.
 - Require a usable SOA-derived negative TTL for NXDOMAIN/NODATA.
 - Derive negative TTL as `min(SOA RR TTL, SOA MINIMUM)`.
-- Clamp RR TTLs to the configured maximum and reject malformed or zero-TTL responses.
+- Clamp ordinary RR TTLs to the configured maximum and reject malformed or zero-TTL responses.
+- Exclude EDNS OPT pseudo-records from RR TTL calculations; their TTL-shaped field carries EDNS flags/version.
+- Store owned packet copies in a mutex-protected cache with byte/entry bounds and generation-safe FIFO eviction.
+- Restore each request's DNS transaction ID, age TTLs on fresh hits, and return recently expired answers only through the explicit stale path with RR TTL=1.
 
-The Rust implementation has no third-party crate dependencies. Unit tests cover positive TTL clamping, negative SOA TTL handling, missing SOA, unsupported RCODE, and malformed compression pointers.
+The Rust implementation has no third-party crate dependencies. Twelve unit tests cover DNS TTL semantics, EDNS OPT preservation, malformed compression pointers, cache copy isolation, transaction-ID restoration, stale serving/expiry, FIFO generation safety, byte/entry limits, and disabled-cache behavior.
 
 ## Migration order
 
@@ -40,7 +43,7 @@ Run from the repository root:
 cargo fmt --manifest-path rust-core/Cargo.toml -- --check
 cargo test --manifest-path rust-core/Cargo.toml
 cargo clippy --manifest-path rust-core/Cargo.toml -- -D warnings
-cargo build --manifest-path rust-core/Cargo.toml --release
+cargo build --manifest-path rust-core/Cargo.toml --release --target x86_64-unknown-linux-musl
 ```
 
-This initial executable is deliberately **not a production replacement**: it only exposes version/self-check commands. The current Go binary remains authoritative until the Rust server implements and passes the existing contract and regression suite. No Rust release is published from this branch.
+The CI build is a statically linked musl ELF for Linux x86_64 and embeds the existing Web UI. This executable is deliberately **not a production replacement**: it only exposes version/self-check commands and does not yet serve DNS/HTTP. The current Go binary remains authoritative until the Rust server implements and passes the existing contract and regression suite. No Rust release is published from this branch.
