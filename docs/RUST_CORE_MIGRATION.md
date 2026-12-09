@@ -22,7 +22,7 @@ This branch is an isolated migration experiment. The production Go runtime, rele
 - Standalone executable foundation: existing UI assets embedded, CLI version/self-check.
 - Committed Cargo.lock and dedicated Rust CI for formatting, tests, Clippy, static Linux x86_64 musl build and static-link verification.
 
-The Rust executable currently contains **55 unit tests**. Probe execution has been added as a reusable cycle runner, but it is not yet connected to configuration loading, candidate refresh, scheduled runtime orchestration or the selector's persistent state. Probe results retain public A/AAAA answers for the pinned HTTPS-verification path. As in the Go implementation, website answer IPs are not SmartDNS client answers and are not used as a shared-IP gate for selecting the DoH endpoint.
+The Rust executable currently contains **56 unit tests**. Probe execution has been added as a reusable cycle runner, but it is not yet connected to configuration loading, candidate refresh, scheduled runtime orchestration or the selector's persistent state. Probe results retain public A/AAAA answers for the pinned HTTPS-verification path. As in the Go implementation, website answer IPs are not SmartDNS client answers and are not used as a shared-IP gate for selecting the DoH endpoint.
 
 ## Migration order and remaining work
 
