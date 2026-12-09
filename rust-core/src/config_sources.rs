@@ -91,7 +91,7 @@ fn parse_local_ip_list(raw: &str, want_v4: bool) -> Result<Vec<String>, String> 
         let ip = value.parse::<IpAddr>().map_err(|_| format!("invalid IP address {value:?}"))?;
         let normalized = match ip {
             IpAddr::V4(v4) if want_v4 => v4.to_string(),
-            IpAddr::V6(v6) if want_v4 => v6.to_ipv4_mapped()?.to_string(),
+            IpAddr::V6(v6) if want_v4 => v6.to_ipv4_mapped().map(|v| v.to_string()).ok_or_else(|| format!("IP address {value:?} has the wrong address family"))?,
             IpAddr::V6(v6) if !want_v4 && v6.to_ipv4_mapped().is_none() => v6.to_string(),
             _ => return Err(format!("IP address {value:?} has the wrong address family")),
         };
