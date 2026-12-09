@@ -26,7 +26,7 @@ The first ports are the DNS response cache policy from `resolver_dns.go`, bounde
 - Drop QR=1 packets, contain handler panics as SERVFAIL, and truncate oversized UDP responses at a DNS question boundary with TC set.
 - Restore each request's DNS transaction ID, age TTLs on fresh hits, and return recently expired answers only through the explicit stale path with RR TTL=1.
 
-The Rust implementation has no third-party crate dependencies. Eighteen unit tests cover DNS TTL semantics, EDNS OPT preservation, malformed compression pointers, cache copy isolation, transaction-ID restoration, stale serving/expiry, FIFO generation safety, byte/entry limits, disabled-cache behavior, UDP/TCP request handling, TCP framing rejection, SERVFAIL construction, and UDP truncation.
+The Rust implementation has no third-party crate dependencies. Nineteen unit tests cover DNS TTL semantics, EDNS OPT preservation, malformed compression pointers, cache copy isolation, transaction-ID restoration, stale serving/expiry, FIFO generation safety, byte/entry limits, disabled-cache behavior, UDP/TCP request handling, TCP framing rejection, SERVFAIL construction, handler-panic containment, and UDP truncation.
 
 ## Migration order
 
