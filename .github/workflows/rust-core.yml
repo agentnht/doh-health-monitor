@@ -34,14 +34,16 @@ jobs:
           sudo apt-get install -y musl-tools
       - name: Check formatting
         run: cargo fmt --manifest-path rust-core/Cargo.toml -- --check
+      - name: Generate dependency lockfile
+        run: cargo generate-lockfile --manifest-path rust-core/Cargo.toml
       - name: Run unit tests
-        run: |
-          cargo generate-lockfile --manifest-path rust-core/Cargo.toml --offline
-          cargo test --manifest-path rust-core/Cargo.toml --offline
+        run: cargo test --manifest-path rust-core/Cargo.toml --locked
       - name: Run Clippy
-        run: cargo clippy --manifest-path rust-core/Cargo.toml --offline -- -D warnings
+        run: cargo clippy --manifest-path rust-core/Cargo.toml --locked -- -D warnings
       - name: Build Linux x86_64 executable
-        run: cargo build --manifest-path rust-core/Cargo.toml --offline --release --target x86_64-unknown-linux-musl
+        run: cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl
+      - name: Show generated lockfile (bootstrap only)
+        run: cat rust-core/Cargo.lock
       - name: Verify executable and embedded UI
         run: |
           rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor --self-check
