@@ -1,0 +1,43 @@
+name: Rust core experiment
+
+on:
+  push:
+    branches: [experiment/rust-core]
+  pull_request:
+    branches: [main]
+    paths:
+      - "rust-core/**"
+      - "docs/RUST_CORE_MIGRATION.md"
+      - ".github/workflows/rust-core.yml"
+      - "webui/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install stable Rust
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup component add rustfmt clippy
+      - name: Check formatting
+        run: cargo fmt --manifest-path rust-core/Cargo.toml -- --check
+      - name: Run unit tests
+        run: cargo test --manifest-path rust-core/Cargo.toml --locked
+      - name: Run Clippy
+        run: cargo clippy --manifest-path rust-core/Cargo.toml --locked -- -D warnings
+      - name: Build Linux x86_64 executable
+        run: cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-gnu
+      - name: Verify executable and embedded UI
+        run: |
+          rust-core/target/x86_64-unknown-linux-gnu/release/doh-health-monitor --self-check
+          file rust-core/target/x86_64-unknown-linux-gnu/release/doh-health-monitor
