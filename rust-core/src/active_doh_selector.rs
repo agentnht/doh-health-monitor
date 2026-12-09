@@ -463,6 +463,7 @@ mod tests {
             &[a.clone(), b.clone()],
             &[
                 probe("a", "one", true, false, now, 50),
+                probe("a", "two", true, false, now, 50),
                 probe("b", "one", true, false, now, 10),
             ],
             now,
