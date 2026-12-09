@@ -298,8 +298,8 @@ mod tests {
         append_a(&mut p, 120);
         p[10..12].copy_from_slice(&1u16.to_be_bytes());
         // Root owner, OPT type, UDP payload size, EDNS flags/version, empty options.
-        p.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0x80, 0, 0, 0, 0]);
-        let opt_ttl_offset = p.len() - 7;
+        p.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0x80, 0, 0, 0]);
+        let opt_ttl_offset = p.len() - 6;
         assert!(prepare_dns_response_for_cache(&mut p, 60));
         assert_eq!(read_u32(&p, 25).unwrap(), 60);
         assert_eq!(read_u32(&p, opt_ttl_offset).unwrap(), 0x8000);
