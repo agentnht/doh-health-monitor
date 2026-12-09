@@ -4,7 +4,19 @@
 //! "id;https://host/path"; health rows are
 //! "domain;qtypes;required;http_url;expected_status;verify_oidc".
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+
+pub const MAX_LOCAL_HOST_ENTRIES: usize = 1_000;
+pub const MAX_LOCAL_HOST_IPS_PER_FAMILY: usize = 16;
+pub const MAX_SOURCE_FILE_BYTES: usize = 2 * 1024 * 1024;
+pub const LOCAL_HOSTS_HEADER: &str = "# hostname;ipv4[,ipv4...];ipv6[,ipv6...]";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalHost {
+    pub ipv4: Vec<String>,
+    pub ipv6: Vec<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DoHProvider {
@@ -37,6 +49,70 @@ impl std::error::Error for SourceParseError {}
 
 fn error(line: usize, message: impl Into<String>) -> SourceParseError {
     SourceParseError { line, message: message.into() }
+}
+
+pub fn parse_local_hosts(data: &str) -> Result<BTreeMap<String, LocalHost>, SourceParseError> {
+    if data.len() > MAX_SOURCE_FILE_BYTES {
+        return Err(error(1, "file exceeds the size limit"));
+    }
+    let mut entries = BTreeMap::new();
+    for (index, raw) in data.lines().enumerate() {
+        let line_no = index + 1;
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') { continue; }
+        let fields: Vec<_> = line.split(';').collect();
+        if fields.len() != 3 {
+            return Err(error(line_no, "expected hostname;ipv4[,ipv4...];ipv6[,ipv6...]"));
+        }
+        let hostname = normalize_domain(fields[0]);
+        if !valid_local_hostname(&hostname) {
+            return Err(error(line_no, format!("invalid hostname {:?}", fields[0])));
+        }
+        let ipv4 = parse_local_ip_list(fields[1], true).map_err(|e| error(line_no, e))?;
+        let ipv6 = parse_local_ip_list(fields[2], false).map_err(|e| error(line_no, e))?;
+        if entries.contains_key(&hostname) {
+            return Err(error(line_no, format!("duplicate hostname {hostname:?}")));
+        }
+        entries.insert(hostname, LocalHost { ipv4, ipv6 });
+        if entries.len() > MAX_LOCAL_HOST_ENTRIES {
+            return Err(error(line_no, format!("more than {MAX_LOCAL_HOST_ENTRIES} host entries")));
+        }
+    }
+    Ok(entries)
+}
+
+fn parse_local_ip_list(raw: &str, want_v4: bool) -> Result<Vec<String>, String> {
+    let raw = raw.trim();
+    if raw.is_empty() { return Ok(Vec::new()); }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in raw.split(',') {
+        let value = item.trim();
+        let ip = value.parse::<IpAddr>().map_err(|_| format!("invalid IP address {value:?}"))?;
+        let normalized = match ip {
+            IpAddr::V4(v4) if want_v4 => v4.to_string(),
+            IpAddr::V6(v6) if !want_v4 && v6.to_ipv4_mapped().is_none() => v6.to_string(),
+            _ => return Err(format!("IP address {value:?} has the wrong address family")),
+        };
+        if !seen.insert(normalized.clone()) {
+            return Err(format!("duplicate IP address {normalized:?}"));
+        }
+        out.push(normalized);
+        if out.len() > MAX_LOCAL_HOST_IPS_PER_FAMILY {
+            return Err(format!("at most {MAX_LOCAL_HOST_IPS_PER_FAMILY} addresses are allowed per family"));
+        }
+    }
+    Ok(out)
+}
+
+fn valid_local_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || host.parse::<IpAddr>().is_ok() { return false; }
+    host.split('.').all(|label| {
+        let label = label.strip_prefix('_').unwrap_or(label);
+        !label.is_empty() && label.len() <= 63
+            && !label.starts_with('-') && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
 }
 
 pub fn parse_doh_servers(data: &str) -> Result<Vec<DoHProvider>, SourceParseError> {
@@ -211,6 +287,31 @@ fn url_hostname(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_local_hosts_and_preserves_empty_nodata_entries() {
+        let hosts = parse_local_hosts("# hosts\nLOCAL.example.;192.0.2.1,192.0.2.2;2001:db8::1\nforced.example;;\n_dmarc.example;192.0.2.3;\n").unwrap();
+        assert_eq!(hosts["local.example"].ipv4, vec!["192.0.2.1", "192.0.2.2"]);
+        assert_eq!(hosts["local.example"].ipv6, vec!["2001:db8::1"]);
+        assert_eq!(hosts["forced.example"], LocalHost::default());
+        assert!(hosts.contains_key("_dmarc.example"));
+    }
+
+    #[test]
+    fn rejects_invalid_local_hosts_rows_and_address_families() {
+        for row in [
+            "bad..example;192.0.2.1;",
+            "bad.example;2001:db8::1;",
+            "bad.example;;192.0.2.1",
+            "dup.example;192.0.2.1;\nDUP.example.;192.0.2.2;",
+            "bad.example;192.0.2.1,;",
+            "bad.example;192.0.2.1;2001:db8::1;extra",
+            "bad.example;192.0.2.1,192.0.2.1;",
+            "bad.example;;::ffff:192.0.2.1",
+        ] {
+            assert!(parse_local_hosts(row).is_err(), "accepted invalid row: {row:?}");
+        }
+    }
 
     #[test]
     fn parses_and_normalizes_provider_rows() {
