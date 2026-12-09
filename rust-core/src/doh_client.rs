@@ -1,0 +1,297 @@
+//! DNS-over-HTTPS (RFC 8484) POST transport.
+//!
+//! The request uses the configured HTTPS hostname for TLS SNI and certificate
+//! verification, while a supplied bootstrap IP is used for the TCP connection.
+//! Redirects and ambient proxy settings are disabled to preserve endpoint pinning.
+
+use std::io::Read;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+
+pub const MAX_DOH_RESPONSE: usize = 4096;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DohError {
+    InvalidEndpoint,
+    Transport,
+    HttpStatus(u16),
+    InvalidContentType,
+    ResponseTooLarge,
+    InvalidDnsResponse,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HttpsEndpoint {
+    host: String,
+    port: u16,
+}
+
+fn parse_https_endpoint(url: &str) -> Result<HttpsEndpoint, DohError> {
+    let remainder = url.strip_prefix("https://").ok_or(DohError::InvalidEndpoint)?;
+    let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return Err(DohError::InvalidEndpoint);
+    }
+
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let close = bracketed.find(']').ok_or(DohError::InvalidEndpoint)?;
+        let host = &bracketed[..close];
+        host.parse::<std::net::Ipv6Addr>().map_err(|_| DohError::InvalidEndpoint)?;
+        let suffix = &bracketed[close + 1..];
+        let port = if suffix.is_empty() {
+            443
+        } else {
+            suffix
+                .strip_prefix(':')
+                .ok_or(DohError::InvalidEndpoint)?
+                .parse::<u16>()
+                .map_err(|_| DohError::InvalidEndpoint)?
+        };
+        (host.to_owned(), port)
+    } else if let Some((host, raw_port)) = authority.rsplit_once(':') {
+        if raw_port.is_empty() || !raw_port.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(DohError::InvalidEndpoint);
+        }
+        let port = raw_port.parse::<u16>().map_err(|_| DohError::InvalidEndpoint)?;
+        (host.to_owned(), port)
+    } else {
+        (authority.to_owned(), 443)
+    };
+
+    if host.is_empty() || port == 0 || host.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        return Err(DohError::InvalidEndpoint);
+    }
+    Ok(HttpsEndpoint { host, port })
+}
+
+/// Send one DNS wire query to a DoH endpoint, pinning the TCP destination to
+/// the supplied bootstrap IP while retaining the URL hostname for TLS verification.
+pub fn send_dns_query(
+    endpoint_url: &str,
+    bootstrap_ip: IpAddr,
+    query: &[u8],
+    timeout: Duration,
+) -> Result<Vec<u8>, DohError> {
+    if query.len() < 12 || query.len() > MAX_DOH_RESPONSE || timeout.is_zero() {
+        return Err(DohError::InvalidDnsResponse);
+    }
+    let endpoint = parse_https_endpoint(endpoint_url)?;
+    let resolver_host = endpoint.host.clone();
+    let resolver_address = SocketAddr::new(bootstrap_ip, endpoint.port);
+
+    let agent = ureq::AgentBuilder::new()
+        .https_only(true)
+        .redirects(0)
+        .try_proxy_from_env(false)
+        .timeout(timeout)
+        .resolver(move |requested: &str| {
+            if requested == resolver_host {
+                Ok(vec![resolver_address])
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "DoH bootstrap resolver only permits the configured endpoint",
+                ))
+            }
+        })
+        .build();
+
+    let response = match agent
+        .post(endpoint_url)
+        .set("Accept", "application/dns-message")
+        .set("Content-Type", "application/dns-message")
+        .send_bytes(query)
+    {
+        Ok(response) => response,
+        Err(ureq::Error::Status(status, _)) => return Err(DohError::HttpStatus(status)),
+        Err(_) => return Err(DohError::Transport),
+    };
+
+    if response.status() != 200 {
+        return Err(DohError::HttpStatus(response.status()));
+    }
+    let content_type = response.header("Content-Type").unwrap_or_default();
+    if !content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case("application/dns-message")
+    {
+        return Err(DohError::InvalidContentType);
+    }
+
+    let mut body = Vec::new();
+    response
+        .into_reader()
+        .take((MAX_DOH_RESPONSE + 1) as u64)
+        .read_to_end(&mut body)
+        .map_err(|_| DohError::Transport)?;
+    if body.len() > MAX_DOH_RESPONSE {
+        return Err(DohError::ResponseTooLarge);
+    }
+    if !validate_dns_response(query, &body) {
+        return Err(DohError::InvalidDnsResponse);
+    }
+    Ok(body)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Question {
+    name: Vec<u8>,
+    qtype: u16,
+    qclass: u16,
+}
+
+fn read_u16(packet: &[u8], offset: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(packet.get(offset..offset + 2)?.try_into().ok()?))
+}
+
+fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
+    let mut labels = Vec::new();
+    let mut cursor = start;
+    let mut next = None;
+    let mut visited = std::collections::HashSet::new();
+    loop {
+        let length = *packet.get(cursor)?;
+        match length & 0xc0 {
+            0xc0 => {
+                let second = *packet.get(cursor + 1)?;
+                let target = (((length & 0x3f) as usize) << 8) | second as usize;
+                if target >= packet.len() || !visited.insert(target) {
+                    return None;
+                }
+                next.get_or_insert(cursor + 2);
+                cursor = target;
+            }
+            0x00 => {
+                cursor += 1;
+                if length == 0 {
+                    return Some((labels, next.unwrap_or(cursor)));
+                }
+                if length > 63 {
+                    return None;
+                }
+                let end = cursor.checked_add(length as usize)?;
+                let label = packet.get(cursor..end)?;
+                labels.extend(label.iter().map(u8::to_ascii_lowercase));
+                labels.push(b'.');
+                cursor = end;
+            }
+            _ => return None,
+        }
+        if visited.len() > packet.len() {
+            return None;
+        }
+    }
+}
+
+fn question(packet: &[u8]) -> Option<Question> {
+    if packet.len() < 12 || read_u16(packet, 4)? != 1 {
+        return None;
+    }
+    let (name, end) = decode_name(packet, 12)?;
+    Some(Question {
+        name,
+        qtype: read_u16(packet, end)?,
+        qclass: read_u16(packet, end + 2)?,
+    })
+}
+
+pub fn validate_dns_response(query: &[u8], response: &[u8]) -> bool {
+    if query.len() < 12 || response.len() < 12 || query[..2] != response[..2] {
+        return false;
+    }
+    let query_flags = read_u16(query, 2).unwrap_or(0);
+    let response_flags = read_u16(response, 2).unwrap_or(0);
+    if response_flags & 0x8000 == 0
+        || response_flags & 0x7800 != query_flags & 0x7800
+        || read_u16(response, 4) != Some(1)
+    {
+        return false;
+    }
+    matches!((question(query), question(response)), (Some(q), Some(r)) if q == r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn query() -> Vec<u8> {
+        vec![
+            0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 3, b'w', b'w', b'w', 7, b'e',
+            b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1,
+        ]
+    }
+
+    fn response() -> Vec<u8> {
+        let mut packet = query();
+        packet[2] |= 0x80;
+        packet
+    }
+
+    #[test]
+    fn parses_https_authority_and_default_port() {
+        assert_eq!(
+            parse_https_endpoint("https://dns.example/dns-query").unwrap(),
+            HttpsEndpoint {
+                host: "dns.example".into(),
+                port: 443
+            }
+        );
+    }
+
+    #[test]
+    fn parses_ipv6_literal_and_custom_port() {
+        assert_eq!(
+            parse_https_endpoint("https://[2001:db8::1]:8443/dns-query").unwrap(),
+            HttpsEndpoint {
+                host: "2001:db8::1".into(),
+                port: 8443
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_non_https_and_ambiguous_authorities() {
+        assert_eq!(parse_https_endpoint("http://dns.example/dns-query"), Err(DohError::InvalidEndpoint));
+        assert_eq!(parse_https_endpoint("https://user@dns.example/dns-query"), Err(DohError::InvalidEndpoint));
+        assert_eq!(parse_https_endpoint("https://dns.example:0/dns-query"), Err(DohError::InvalidEndpoint));
+    }
+
+    #[test]
+    fn validates_transaction_id_opcode_and_question() {
+        let query = query();
+        assert!(validate_dns_response(&query, &response()));
+
+        let mut wrong_id = response();
+        wrong_id[0] ^= 1;
+        assert!(!validate_dns_response(&query, &wrong_id));
+
+        let mut wrong_question = response();
+        wrong_question[13] = b'x';
+        assert!(!validate_dns_response(&query, &wrong_question));
+
+        let mut not_response = response();
+        not_response[2] &= !0x80;
+        assert!(!validate_dns_response(&query, &not_response));
+    }
+
+    #[test]
+    fn question_name_comparison_is_case_insensitive() {
+        let query = query();
+        let mut answer = response();
+        answer[13] = b'W';
+        answer[14] = b'W';
+        answer[15] = b'W';
+        assert!(validate_dns_response(&query, &answer));
+    }
+
+    #[test]
+    fn malformed_compression_pointer_is_rejected() {
+        let mut packet = response();
+        packet[12] = 0xc0;
+        packet[13] = 0x0c;
+        assert!(!validate_dns_response(&query(), &packet));
+    }
+}
