@@ -241,8 +241,8 @@ mod tests {
         let target = ProbeTarget { domain: "health.example".into(), required: true };
         let plan = ProbePlan::new(true, true);
         assert_eq!(
-            run_probe_cycle(&[candidate("one")], &[], plan, &[], Duration::from_secs(1), 1, SystemTime::now()),
-            Err(ProbeRunnerError::EmptyTargets)
+            run_probe_cycle(&[candidate("one")], &[], plan, &[], Duration::from_secs(1), 1, SystemTime::now()).unwrap_err(),
+            ProbeRunnerError::EmptyTargets
         );
         assert_eq!(
             run_probe_cycle(&[candidate("one")], &[target.clone()], plan, &[], Duration::from_secs(1), 0, SystemTime::now()).unwrap_err(),
