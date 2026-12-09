@@ -337,6 +337,13 @@ mod tests {
     }
 
     #[test]
+    fn handler_panic_is_contained_as_servfail() {
+        let handler: Arc<DnsHandler> = Arc::new(|_| panic!("test handler panic"));
+        let response = invoke_handler(&handler, &query());
+        assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 2);
+    }
+
+    #[test]
     fn servfail_preserves_question_and_transaction_id() {
         let query = query();
         let response = servfail_response(&query);
