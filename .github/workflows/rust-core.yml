@@ -41,6 +41,8 @@ jobs:
         run: cargo fmt --manifest-path rust-core/Cargo.toml
       - name: Verify formatting
         run: cargo fmt --manifest-path rust-core/Cargo.toml -- --check
+      - name: Check runtime smoke script syntax
+        run: bash -n scripts/test-rust-core-runtime.sh
       - name: Run unit tests
         run: cargo test --manifest-path rust-core/Cargo.toml --locked
       - name: Run Clippy

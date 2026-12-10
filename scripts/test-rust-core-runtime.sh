@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd -- "$(dirname -- "\${BASH_SOURCE[0]}")/.." && pwd -P)"
-BIN="\${1:-$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor}"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+BIN="${1:-$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor}"
 [[ -x "$BIN" ]] || { echo "Rust daemon binary is not executable: $BIN" >&2; exit 1; }
 command -v python3 >/dev/null
 command -v curl >/dev/null
@@ -62,8 +62,8 @@ with open(path, "w", encoding="utf-8") as stream:
     json.dump(config, stream)
     stream.write("\n")
 PY
-printf 'smoke;https://127.0.0.1:1/dns-query\\n' > "$DATA/doh-servers.txt"
-printf 'smoke.test;A;0;;;0\\n' > "$DATA/tst-domen.txt"
+printf 'smoke;https://127.0.0.1:1/dns-query\n' > "$DATA/doh-servers.txt"
+printf 'smoke.test;A;0;;;0\n' > "$DATA/tst-domen.txt"
 
 PID=""
 cleanup() {
@@ -111,7 +111,7 @@ fi
 
 READY="$(grep -m1 '^WEB_UI_READY ' "$LOG" || true)"
 [[ -n "$READY" ]] || { cat "$LOG" >&2; echo "missing WEB_UI_READY line" >&2; exit 1; }
-TOKEN="\${READY##* token=}"
+TOKEN="${READY##* token=}"
 [[ -n "$TOKEN" ]] || { echo "missing Web UI bootstrap token" >&2; exit 1; }
 
 BOOTSTRAP_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -D "$TMP/bootstrap.headers" -o /dev/null -w '%{http_code}' \
