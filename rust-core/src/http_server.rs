@@ -1126,7 +1126,7 @@ fn run_admin_dns_query(
                 let _ = stream.set_read_timeout(Some(timeout));
                 let _ = stream.set_write_timeout(Some(timeout));
                 let size = packet.len() as u16;
-                let mut result = stream.write_all(&size.to_be_bytes())
+                let result = stream.write_all(&size.to_be_bytes())
                     .and_then(|_| stream.write_all(&packet))
                     .and_then(|_| {
                         let mut prefix = [0u8; 2];
@@ -1898,7 +1898,7 @@ fn response_for(
                 return management_error(503, "Service Unavailable", "configuration unavailable");
             };
             let output = run_webui_admin_tests(data_dir);
-            let ok = output.contains("\"status\":\"OK\"") || output.contains("\"status\":\"Warning\"");
+            let ok = output.starts_with("{\"status\":\"OK\"") || output.starts_with("{\"status\":\"Warning\"");
             let message = crate::config::json_quote(&output);
             HttpResponse::new(
                 200,
@@ -2236,6 +2236,104 @@ mod tests {
             &[("Cookie", "doh_web_session=a"), ("Cookie", "doh_web_session=b")],
         );
         assert_eq!(response_for(&duplicate_cookie, "secret", &mut session, &|| "{}".into()).status, 400);
+    }
+
+    #[test]
+    fn tests_run_api_returns_authenticated_structured_diagnostics() {
+        let data_dir = fresh_config_data_dir();
+        std::fs::remove_file(data_dir.join("config.json")).unwrap();
+        let (mut session, cookie) = exchanged_session(&data_dir);
+        let response = response_for(
+            &request_with_body("POST", "/api/v1/tests/run", &[("Cookie", &cookie)], b"{}"),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        let body = String::from_utf8(response.body).unwrap();
+        assert!(body.starts_with("{\"status\":\"NotOK\""));
+        assert!(body.contains("\"tests\":["));
+        assert!(body.contains("\"name\":\"Read config.json\""));
+        assert!(body.contains("\"failed\":"));
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn integration_api_only_allows_read_only_check_and_rejects_panel_changes() {
+        let data_dir = fresh_config_data_dir();
+        std::fs::remove_file(data_dir.join("config.json")).unwrap();
+        let (mut session, cookie) = exchanged_session(&data_dir);
+
+        let check = response_for(
+            &request_with_body(
+                "POST",
+                "/api/v1/integration",
+                &[("Cookie", &cookie)],
+                br#"{"action":"check"}"#,
+            ),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(check.status, 200);
+        let check_body = String::from_utf8(check.body).unwrap();
+        assert!(check_body.contains("\"action\":\"check\""));
+        assert!(check_body.contains("\"ok\":false"));
+        assert!(check_body.contains("Read config.json"));
+
+        for action in ["integrate", "remove"] {
+            let request_body = format!("{{\"action\":\"{action}\",\"confirmed\":true}}");
+            let response = response_for(
+                &request_with_body(
+                    "POST",
+                    "/api/v1/integration",
+                    &[("Cookie", &cookie)],
+                    request_body.as_bytes(),
+                ),
+                "status-secret",
+                &mut session,
+                &|| "{}".into(),
+            );
+            assert_eq!(response.status, 410);
+            assert!(String::from_utf8_lossy(&response.body).contains("panel-changing"));
+        }
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn admin_diagnostic_routes_require_session_method_and_valid_json() {
+        let data_dir = fresh_config_data_dir();
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
+        let unauthorized = response_for(
+            &request_with_body("POST", "/api/v1/tests/run", &[], b"{}"),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(unauthorized.status, 401);
+
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+        let wrong_method = response_for(
+            &request("GET", "/api/v1/tests/run", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(wrong_method.status, 405);
+        let invalid = response_for(
+            &request_with_body("POST", "/api/v1/tests/run", &[("Cookie", &cookie)], b"{"),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(invalid.status, 400);
+        std::fs::remove_dir_all(data_dir).unwrap();
     }
 
     #[test]
