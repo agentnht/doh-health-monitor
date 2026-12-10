@@ -269,7 +269,7 @@ fn safe_config_data_root(data_dir: &Path) -> Result<PathBuf, String> {
 }
 
 fn read_config_nofollow(path: &Path) -> Result<Vec<u8>, String> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let mut options = OpenOptions::new();
     options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
@@ -1081,7 +1081,7 @@ fn handle_connection(
             if request.len() >= expected {
                 break;
             }
-        } else if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+        } else if request.windows(4).any(|window| window == b"\r\n\r\n") {
             break;
         }
         if request.len() > MAX_HTTP_HEADER_BYTES + MAX_HTTP_BODY_BYTES {
@@ -1139,6 +1139,47 @@ mod tests {
 
     fn cookie_value(response: &HttpResponse) -> String {
         cookie_from(response).split_once('=').unwrap().1.to_string()
+    }
+
+    fn request_with_body(
+        method: &str,
+        target: &str,
+        extra_headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Vec<u8> {
+        let mut request = format!(
+            "{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:18765\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len(),
+        ).into_bytes();
+        for (name, value) in extra_headers {
+            request.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+        }
+        request.extend_from_slice(b"\r\n");
+        request.extend_from_slice(body);
+        request
+    }
+
+    fn fresh_config_data_dir() -> PathBuf {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("rust-webui-config-save-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        crate::config_sources::initialize_files(&path).unwrap();
+        crate::config::Config::load_directory(&path).unwrap();
+        path
+    }
+
+    fn exchanged_session(data_dir: &Path) -> (WebUiSession, String) {
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.to_path_buf());
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(exchange.status, 303);
+        let cookie = cookie_from(&exchange);
+        (session, cookie)
     }
 
     #[test]
@@ -1726,6 +1767,181 @@ mod tests {
         assert!(body.contains("\"source\":\"no log source\""));
         assert!(body.contains("Записи журнала пока недоступны"));
         std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn config_api_saves_validated_values_atomically_and_creates_a_backup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let data_dir = fresh_config_data_dir();
+        let config_path = data_dir.join("config.json");
+        let original = std::fs::read(&config_path).unwrap();
+        let current = crate::config::Config::load_directory(&data_dir).unwrap().0;
+        let body = editable_config_json(&current).replace(
+            "\"timeout_seconds\":5",
+            "\"timeout_seconds\":9",
+        );
+        assert!(body.contains("\"timeout_seconds\":9"));
+
+        let (mut session, cookie) = exchanged_session(&data_dir);
+        let response = response_for(
+            &request_with_body(
+                "POST",
+                "/api/v1/config",
+                &[("Cookie", &cookie)],
+                body.as_bytes(),
+            ),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        let result = String::from_utf8(response.body).unwrap();
+        assert!(result.contains("\"ok\":true"));
+        assert!(result.contains("\"restart_required\":false"));
+        assert!(result.contains("\"timeout_seconds\":9"));
+
+        let saved = crate::config::Config::load_directory_unpersisted(&data_dir).unwrap().0;
+        assert_eq!(saved.health.timeout_seconds, 9);
+        let backup = std::fs::read(data_dir.join("config.json.bak")).unwrap();
+        assert_eq!(backup, original);
+        assert_eq!(std::fs::metadata(config_path).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn config_defaults_api_resets_only_the_requested_section() {
+        let data_dir = fresh_config_data_dir();
+        let current = crate::config::Config::load_directory(&data_dir).unwrap().0;
+        let mut modified = current.clone();
+        modified.health.timeout_seconds = 9;
+        modified.cache.min_ttl_seconds = 7;
+        modified.bootstrap_resolvers = vec!["9.9.9.9".parse().unwrap()];
+        crate::config::Config::persist_snapshot(&data_dir, &modified).unwrap();
+
+        let (mut session, cookie) = exchanged_session(&data_dir);
+        let response = response_for(
+            &request_with_body(
+                "POST",
+                "/api/v1/config/defaults",
+                &[("Cookie", &cookie)],
+                br#"{"section":"health"}"#,
+            ),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        let result = String::from_utf8(response.body).unwrap();
+        assert!(result.contains("\"restart_required\":false"));
+        let saved = crate::config::Config::load_directory_unpersisted(&data_dir).unwrap().0;
+        assert_eq!(saved.health, current.health);
+        assert_eq!(saved.cache, modified.cache);
+        assert_eq!(saved.bootstrap_resolvers, modified.bootstrap_resolvers);
+        assert!(data_dir.join("config.json.bak").exists());
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_config_update_does_not_change_config_or_create_backup() {
+        let data_dir = fresh_config_data_dir();
+        let config_path = data_dir.join("config.json");
+        let original = std::fs::read(&config_path).unwrap();
+        let current = crate::config::Config::load_directory(&data_dir).unwrap().0;
+        let body = editable_config_json(&current).replace(
+            "\"smart_hosts_source_poll_interval_minutes\":60",
+            "\"smart_hosts_source_poll_interval_minutes\":61",
+        );
+        let (mut session, cookie) = exchanged_session(&data_dir);
+        let response = response_for(
+            &request_with_body("POST", "/api/v1/config", &[("Cookie", &cookie)], body.as_bytes()),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 400);
+        assert_eq!(std::fs::read(&config_path).unwrap(), original);
+        assert!(!data_dir.join("config.json.bak").exists());
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn config_update_rejects_listener_port_conflicts_before_writing() {
+        use std::net::TcpListener;
+
+        let data_dir = fresh_config_data_dir();
+        let config_path = data_dir.join("config.json");
+        let original = std::fs::read(&config_path).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let occupied = listener.local_addr().unwrap();
+        let current = crate::config::Config::load_directory(&data_dir).unwrap().0;
+        let body = editable_config_json(&current).replace(
+            "\"http_listen\":\"127.0.0.1:18765\"",
+            &format!("\"http_listen\":\"{occupied}\""),
+        );
+        let (mut session, cookie) = exchanged_session(&data_dir);
+        let response = response_for(
+            &request_with_body("POST", "/api/v1/config", &[("Cookie", &cookie)], body.as_bytes()),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 400);
+        assert!(String::from_utf8_lossy(&response.body).contains("cannot be bound"));
+        assert_eq!(std::fs::read(&config_path).unwrap(), original);
+        assert!(!data_dir.join("config.json.bak").exists());
+        drop(listener);
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn config_update_refuses_symlinked_backup_without_touching_target() {
+        let data_dir = fresh_config_data_dir();
+        let config_path = data_dir.join("config.json");
+        let original = std::fs::read(&config_path).unwrap();
+        let target = data_dir.join("backup-target");
+        std::fs::write(&target, b"keep me").unwrap();
+        std::os::unix::fs::symlink(&target, data_dir.join("config.json.bak")).unwrap();
+        let current = crate::config::Config::load_directory(&data_dir).unwrap().0;
+        let body = editable_config_json(&current).replace(
+            "\"timeout_seconds\":5",
+            "\"timeout_seconds\":9",
+        );
+        let (mut session, cookie) = exchanged_session(&data_dir);
+        let response = response_for(
+            &request_with_body("POST", "/api/v1/config", &[("Cookie", &cookie)], body.as_bytes()),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 400);
+        assert_eq!(std::fs::read(&config_path).unwrap(), original);
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep me");
+        std::fs::remove_file(data_dir.join("config.json.bak")).unwrap();
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn http_request_body_parser_requires_one_bounded_content_length() {
+        let body = br#"{"section":"health"}"#;
+        let valid = request_with_body("POST", "/api/v1/config/defaults", &[], body);
+        assert_eq!(expected_http_request_size(&valid), Some(valid.len()));
+        assert_eq!(request_body(&valid), Some(body.as_slice()));
+
+        let missing_length = b"POST /api/v1/config HTTP/1.1\r\nHost: localhost\r\n\r\n{}";
+        assert_eq!(
+            response_for(missing_length, "secret", &mut WebUiSession::new("bootstrap".into()), &|| "{}".into()).status,
+            400
+        );
+        let duplicate_length = b"POST /api/v1/config HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}";
+        assert_eq!(expected_http_request_size(duplicate_length), None);
+        let chunked = b"POST /api/v1/config HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        assert_eq!(expected_http_request_size(chunked), None);
+        let oversized = format!(
+            "POST /api/v1/config HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+            MAX_HTTP_BODY_BYTES + 1,
+        );
+        assert_eq!(expected_http_request_size(oversized.as_bytes()), None);
     }
 
     #[test]
