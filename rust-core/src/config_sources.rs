@@ -91,7 +91,12 @@ pub fn atomic_write_regular_file(path: &Path, contents: &[u8]) -> Result<(), Str
     match fs::symlink_metadata(path) {
         Ok(_) => atomic_replace_regular_file(path, contents),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if atomic_create(path, contents)? { Ok(()) } else { atomic_replace_regular_file(path, contents) }
+            atomic_create(path, contents)?;
+            if read_regular_text(path, MAX_SOURCE_FILE_BYTES).is_ok_and(|current| current.as_bytes() == contents) {
+                Ok(())
+            } else {
+                atomic_replace_regular_file(path, contents)
+            }
         }
         Err(error) => Err(format!("inspect {}: {error}", path.display())),
     }
