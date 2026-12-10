@@ -196,11 +196,18 @@ impl ActiveDohService {
     /// rejected without disturbing the last known-good runtime state.
     pub fn reload_from_disk(&mut self) -> Result<bool, String> {
         let Some(data_dir) = self.data_dir.clone() else { return Ok(false); };
-        let (config, doh_urls) = Config::load_directory(&data_dir)?;
+        let (config, doh_urls) = Config::load_directory_unpersisted(&data_dir)?;
+        if config.dns_listen_udp != self.config.dns_listen_udp
+            || config.dns_listen_tcp != self.config.dns_listen_tcp
+            || config.http_listen != self.config.http_listen
+        {
+            return Err("listener address changes require a process restart".into());
+        }
         if config == self.config && doh_urls == self.doh_urls {
             return Ok(false);
         }
         let (endpoints, targets) = build_runtime_inputs(&config, &doh_urls)?;
+        Config::persist_snapshot(&data_dir, &config)?;
         let bootstrap_resolvers = config.bootstrap_sockets();
         let settings = ResolverSettings::from_config(&config);
         self.resolver.cache.clear();
