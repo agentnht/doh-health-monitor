@@ -11,6 +11,8 @@ mod active_doh_probe_runner;
 #[allow(dead_code)]
 mod active_doh_runtime;
 #[allow(dead_code)]
+mod active_doh_service;
+#[allow(dead_code)]
 mod active_doh_selector;
 #[allow(dead_code)]
 mod bootstrap_resolver;
