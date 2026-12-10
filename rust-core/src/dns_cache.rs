@@ -11,6 +11,7 @@ const TYPE_SOA: u16 = 6;
 
 #[derive(Clone, Copy, Debug)]
 struct Record {
+    start: usize,
     kind: u16,
     ttl_offset: usize,
     rdata_offset: usize,
@@ -103,6 +104,24 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<Vec<u8>>, usize)> {
     }
 }
 
+/// Return the normalized IN question name, type, class and end offset.
+pub fn question_info(packet: &[u8]) -> Option<(String, u16, u16, usize)> {
+    if packet.len() < DNS_HEADER_LEN || read_u16(packet, 4)? != 1 { return None; }
+    let (labels, end) = decode_name(packet, DNS_HEADER_LEN)?;
+    let qtype = read_u16(packet, end)?;
+    let qclass = read_u16(packet, end + 2)?;
+    let name = labels.into_iter().map(|label| {
+        String::from_utf8(label).ok().map(|value| value.to_ascii_lowercase())
+    }).collect::<Option<Vec<_>>>()?.join(".");
+    Some((name, qtype, qclass, end + 4))
+}
+
+/// Copy the first EDNS OPT record from the request's additional section.
+pub fn extract_edns_opt(packet: &[u8]) -> Option<Vec<u8>> {
+    records_in_section(packet, 2)?.into_iter().find(|rr| rr.kind == 41)
+        .map(|rr| packet.get(rr.start..rr.end).map(ToOwned::to_owned)).flatten()
+}
+
 /// Canonical cache key: DNS name (case-insensitive), QType/QClass, opcode,
 /// checking-disabled flag and EDNS DNSSEC-OK bit. Transaction IDs and OPT
 /// payload sizes are intentionally excluded.
@@ -164,6 +183,7 @@ fn records_in_section(packet: &[u8], wanted: usize) -> Option<Vec<Record>> {
             }
             if section == wanted {
                 found.push(Record {
+                    start: offset,
                     kind,
                     ttl_offset: fixed + 4,
                     rdata_offset,
