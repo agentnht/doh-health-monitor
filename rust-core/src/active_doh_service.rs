@@ -445,7 +445,7 @@ impl ActiveDohService {
                     "{{\"id\":\"doh-health-monitor\",\"version\":{},",
                     "\"dns_udp\":{},\"dns_tcp\":{},\"dns_mode\":{},\"http\":{},\"config\":\"ok\",",
                     "\"cache\":{},{}",
-                    "\"groups\":{{}},",
+                    "\"groups\":{},",
                     "\"smartdns\":{},",
                     "\"smart_hosts\":{},\"smart_hosts_builder\":{},",
                     "\"gemini_api\":{},\"queries\":0,\"cache_hits\":0,\"dns_coalesced\":0,\"stale_cache_hits\":{},",
@@ -550,9 +550,6 @@ impl ActiveDohService {
 
         let mut upstream_health = BTreeMap::new();
         for upstream_id in &self.config.groups[0].upstreams {
-            let results = cycle.results.iter()
-                .filter(|result| result.server_id == *upstream_id && result.domain != "__gemini_api__")
-                .collect::<Vec<_>>();
             let has_candidate = cycle.candidates.iter().any(|candidate| candidate.server_id == *upstream_id);
             let required_failed = cycle.results.iter().any(|result| {
                 result.server_id == *upstream_id && result.required && !result.success
@@ -1431,6 +1428,31 @@ mod tests {
         assert_eq!(service.persisted_config.dns_listen_udp.to_string(), "127.0.0.1:5356");
         assert_eq!(service.config_generation, original_generation + 1);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn groups_status_json_exposes_upstream_and_gemini_fields_expected_by_web_ui() {
+        let mut snapshot = ResolverSnapshot::default();
+        snapshot.upstream_health.insert(
+            "provider-a".into(),
+            UpstreamHealthStatus {
+                state: "up".into(),
+                success_streak: 3,
+                failure_streak: 0,
+                last_check_ms: 1_765_000_000_000,
+                check_duration_ms: 125,
+                last_error: String::new(),
+                gemini_api_state: "ok".into(),
+            },
+        );
+        let settings = ResolverSettings::from_config(&Config::default_config());
+        let groups = groups_status_json(&snapshot, &settings);
+        assert!(groups.contains("\"google\""));
+        assert!(groups.contains("\"provider-a\""));
+        assert!(groups.contains("\"state\":\"up\""));
+        assert!(groups.contains("\"success_streak\":3"));
+        assert!(groups.contains("\"gemini_api_state\":\"ok\""));
+        assert!(groups.contains("\"checks\":[]"));
     }
 
     #[test]

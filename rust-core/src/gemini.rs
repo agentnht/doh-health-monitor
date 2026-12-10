@@ -6,7 +6,7 @@
 
 use crate::active_doh_selector::Candidate;
 use crate::config::{GeminiApi, Json, json_quote, parse_json_value};
-use crate::doh_client::{self, DohError, MAX_HTTPS_RESPONSE};
+use crate::doh_client::{self, MAX_HTTPS_RESPONSE};
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr};
@@ -284,6 +284,7 @@ pub fn probe(
 mod tests {
     use super::*;
     use crate::config::GeminiApi;
+    use crate::doh_client::DohError;
 
     fn config() -> GeminiApi {
         GeminiApi {
