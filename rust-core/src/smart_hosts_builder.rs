@@ -232,13 +232,34 @@ pub fn catalog_candidates(
     candidates: &BTreeMap<String, Vec<String>>,
 ) -> BTreeMap<String, Vec<String>> {
     domains.iter().map(|domain| {
+        // discover_candidates has already ranked candidates by successful
+        // DNS+HTTPS latency. Preserve that order while filtering and
+        // deduplicating; a lexical sort here would silently discard ranking.
+        let mut seen = BTreeSet::new();
         let mut ips = candidates.get(domain).cloned().unwrap_or_default();
-        ips.retain(|raw| raw.parse::<Ipv4Addr>().is_ok_and(|ip| crate::smart_hosts::is_public_ipv4(&ip)));
-        ips.sort();
-        ips.dedup();
+        ips.retain(|raw| {
+            raw.parse::<Ipv4Addr>()
+                .is_ok_and(|ip| crate::smart_hosts::is_public_ipv4(&ip))
+                && seen.insert(raw.clone())
+        });
         ips.truncate(MAX_CANDIDATES_PER_DOMAIN);
         (domain.clone(), ips)
     }).collect()
+}
+
+fn publish_catalog(
+    data_dir: &Path,
+    manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
+    domains: &[String],
+    verified: &BTreeMap<String, Vec<String>>,
+) -> Result<(bool, BTreeMap<String, Vec<String>>), String> {
+    let catalog = catalog_candidates(domains, verified);
+    let raw_source = serialize_source(&catalog);
+    if raw_source.is_empty() || raw_source.len() > crate::smart_hosts::MAX_SOURCE_BYTES {
+        return Err(format!("generated Source size invalid: {} bytes", raw_source.len()));
+    }
+    let source_changed = manager.publish_source(data_dir, &raw_source)?;
+    Ok((source_changed, catalog))
 }
 
 pub fn serialize_source(catalog: &BTreeMap<String, Vec<String>>) -> Vec<u8> {
@@ -838,12 +859,7 @@ where
     if !initial_pool.same_ready_pool(&after_preheat) {
         return Err("ActiveDoH pool changed during domain prewarm; generated Source discarded".into());
     }
-    let catalog = catalog_candidates(&domains, &verified);
-    let raw_source = serialize_source(&catalog);
-    if raw_source.is_empty() || raw_source.len() > MAX_SOURCE_FILE_BYTES {
-        return Err(format!("generated Source size invalid: {} bytes", raw_source.len()));
-    }
-    let source_changed = manager.publish_source(data_dir, &raw_source)?;
+    let (source_changed, catalog) = publish_catalog(data_dir, manager, &domains, &verified)?;
 
     // The catalogue can be byte-identical while the resolver fingerprint has
     // changed. Persist the successful build checkpoint even when Runtime did
@@ -871,6 +887,27 @@ fn discover_candidates(
     started: std::time::Instant,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<(BTreeMap<String, Vec<String>>, usize), String> {
+    discover_candidates_with(domains, resolvers, started, stop, |domain, resolver, cycle_started, stop| {
+        lookup_domain_via_resolver(domain, resolver, cycle_started, stop)
+    })
+}
+
+fn discover_candidates_with<F>(
+    domains: &[String],
+    resolvers: &[crate::active_doh_selector::Candidate],
+    started: std::time::Instant,
+    stop: &std::sync::atomic::AtomicBool,
+    lookup: F,
+) -> Result<(BTreeMap<String, Vec<String>>, usize), String>
+where
+    F: Fn(
+            &str,
+            &crate::active_doh_selector::Candidate,
+            std::time::Instant,
+            &std::sync::atomic::AtomicBool,
+        ) -> Option<(String, Duration)>
+        + Sync,
+{
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
@@ -883,7 +920,8 @@ fn discover_candidates(
     let cycle_timeout = Duration::from_secs(2 * 60 * 60);
     thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
+            let lookup = &lookup;
+            scope.spawn(move || loop {
                 if stop.load(Ordering::Acquire) || started.elapsed() >= cycle_timeout { break; }
                 let index = next.fetch_add(1, Ordering::Relaxed);
                 if index >= total { break; }
@@ -892,7 +930,7 @@ fn discover_candidates(
                 let domain = &domains[domain_index];
                 let resolver = &resolvers[resolver_index];
                 checked.fetch_add(1, Ordering::Relaxed);
-                if let Some((endpoint_ip, latency)) = lookup_domain_via_resolver(domain, resolver, started, stop) {
+                if let Some((endpoint_ip, latency)) = lookup(domain, resolver, started, stop) {
                     let mut guard = found.lock().unwrap_or_else(|p| p.into_inner());
                     let by_ip = guard.entry(domain.clone()).or_default();
                     by_ip.entry(endpoint_ip).and_modify(|existing| {
@@ -1246,6 +1284,98 @@ mod tests {
         let catalog = catalog_candidates(&domains, &candidates);
         assert_eq!(catalog["alpha.example"], vec!["1.1.1.1", "8.8.8.8"]);
         assert!(catalog["empty.example"].is_empty());
+    }
+
+    #[test]
+    fn builder_prewarms_positive_candidates_and_publishes_pinned_endpoint_ips() {
+        use crate::active_doh_selector::{Candidate, EndpointProbe};
+        use crate::smart_hosts::{PairProbe, SmartHostsRuntime};
+        use std::sync::atomic::AtomicBool;
+
+        let now = SystemTime::now();
+        let make_resolver = |id: &str, endpoint_ip: &str| Candidate {
+            server_id: id.into(),
+            url: format!("https://{id}.example/dns-query"),
+            hostname: format!("{id}.example"),
+            ipv4: vec![endpoint_ip.into()],
+            ipv6: Vec::new(),
+            endpoint_probes: vec![EndpointProbe {
+                ip: endpoint_ip.into(),
+                success: true,
+                duration: Duration::from_millis(1),
+            }],
+            selected_endpoint_ip: Some(endpoint_ip.into()),
+            resolved_at: now,
+            config_generation: 7,
+        };
+        let resolvers = vec![
+            make_resolver("selected", "8.8.8.8"),
+            make_resolver("fallback", "1.1.1.1"),
+        ];
+        let domains = vec!["cold.example".to_owned(), "ready.example".to_owned()];
+        let stop = AtomicBool::new(false);
+        // This controlled transport seam represents the two independent
+        // checks in the production lookup: DoH DNS success and pinned HTTPS
+        // access to the domain A record. The returned candidate is the DoH
+        // socket destination, never the website A record.
+        let lookup = |domain: &str,
+                      candidate: &Candidate,
+                      _started: std::time::Instant,
+                      stop: &AtomicBool| {
+            if stop.load(std::sync::atomic::Ordering::Acquire) || domain == "cold.example" {
+                return None;
+            }
+            let endpoint_ip = resolver_ipv4(candidate)?;
+            let website_a_ip = "93.184.216.34";
+            if endpoint_ip == website_a_ip {
+                return None;
+            }
+            let latency = if candidate.server_id == "selected" {
+                Duration::from_millis(4)
+            } else {
+                Duration::from_millis(9)
+            };
+            Some((endpoint_ip, latency))
+        };
+        let (verified, checked_pairs) = discover_candidates_with(
+            &domains, &resolvers, std::time::Instant::now(), &stop, lookup,
+        ).unwrap();
+        assert_eq!(checked_pairs, 4, "every domain must be checked against both admitted resolvers");
+        assert_eq!(
+            verified.get("ready.example"),
+            Some(&vec!["8.8.8.8".to_owned(), "1.1.1.1".to_owned()]),
+            "successful candidates must retain measured-latency ranking",
+        );
+        assert!(!verified.contains_key("cold.example"), "failed domains are completed as sentinels at publication");
+
+        let data_dir = std::env::temp_dir().join(format!(
+            "rust-builder-publish-{}-{}",
+            std::process::id(),
+            now.duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        fs::create_dir_all(&data_dir).unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| false);
+        let manager = SmartHostsRuntime::new(probe);
+        let (published, catalog) = publish_catalog(&data_dir, &manager, &domains, &verified).unwrap();
+        assert!(published, "positive Builder output should publish a new Source");
+        assert_eq!(catalog.get("ready.example").unwrap(), &vec![
+            "8.8.8.8".to_owned(), "1.1.1.1".to_owned()
+        ]);
+        assert_eq!(catalog.get("cold.example").unwrap(), &Vec::<String>::new());
+        assert_eq!(manager.status().source_domains, 2);
+        assert_eq!(manager.status().source_ipv4_candidates, 2);
+        assert_eq!(manager.status().cache_ipv4, 0, "Builder publication must not eagerly populate AUTO-CACHE");
+        assert_eq!(manager.domains_without_candidates(), 1);
+
+        let source = fs::read(data_dir.join("smart-hosts-source.txt")).unwrap();
+        let source = String::from_utf8(source).unwrap();
+        assert_eq!(
+            source,
+            "0.0.0.0 cold.example\n8.8.8.8 ready.example\n1.1.1.1 ready.example\n",
+            "Source must contain pinned DoH endpoint addresses in measured order, not website A records",
+        );
+        assert!(!source.contains("93.184.216.34"), "website A record leaked into the published Source");
+        fs::remove_dir_all(data_dir).unwrap();
     }
 
     #[test]
