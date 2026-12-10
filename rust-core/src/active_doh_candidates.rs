@@ -4,13 +4,13 @@
 //! resolver socket addresses. Work is bounded to six concurrent candidates and
 //! sixty-four configured endpoints, then returned in deterministic ID order.
 
-use crate::active_doh_selector::Candidate;
+use crate::active_doh_selector::{Candidate, EndpointProbe};
 use crate::bootstrap_resolver::BootstrapResolver;
 use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_PARALLEL_LOOKUPS: usize = 6;
@@ -35,6 +35,27 @@ pub fn refresh_candidates(
     now: SystemTime,
     previous_active: Option<&Candidate>,
 ) -> Result<Vec<Candidate>, RefreshError> {
+    refresh_candidates_with_probe(
+        endpoints, bootstrap_resolvers, timeout, config_generation, now, previous_active,
+        &|url, ip, probe_timeout| {
+            crate::doh_client::probe_endpoint_ip(url, ip, probe_timeout).map_err(|_| ())
+        },
+    )
+}
+
+/// Injectable refresh variant for deterministic tests.
+pub fn refresh_candidates_with_probe<F>(
+    endpoints: &[UpstreamEndpoint],
+    bootstrap_resolvers: &[SocketAddr],
+    timeout: Duration,
+    config_generation: u64,
+    now: SystemTime,
+    previous_active: Option<&Candidate>,
+    probe: &F,
+) -> Result<Vec<Candidate>, RefreshError>
+where
+    F: Fn(&str, IpAddr, Duration) -> Result<Duration, ()> + Sync,
+{
     if bootstrap_resolvers.is_empty() {
         return Err(RefreshError::NoBootstrapResolvers);
     }
@@ -76,9 +97,8 @@ pub fn refresh_candidates(
                     }
                 }
 
-                // A failed refresh is not proof that the currently selected
-                // endpoint is unhealthy. Keep its previous pinned addresses,
-                // matching the Go runtime's active-endpoint revalidation path.
+                // Revalidate the last pinned IPs of the selected endpoint if
+                // DNS refresh temporarily failed.
                 let mut resolved_at = now;
                 if ipv4.is_empty() && ipv6.is_empty()
                     && let Some(previous) = previous_active
@@ -89,16 +109,26 @@ pub fn refresh_candidates(
                     ipv6.extend(previous.ipv6.iter().cloned());
                     resolved_at = now;
                 }
-
                 if ipv4.is_empty() && ipv6.is_empty() { continue; }
+
+                let probe_ips = ipv4.iter().chain(ipv6.iter())
+                    .filter_map(|value| value.parse::<IpAddr>().ok())
+                    .collect::<Vec<_>>();
+                let (endpoint_probes, selected_endpoint_ip) =
+                    probe_endpoint_ips(&endpoint.url, &probe_ips, timeout, probe);
+                // A hostname resolution alone is not proof that the DoH
+                // endpoint can serve queries. Go requires this probe before
+                // endpoint health checks can pass.
+                if selected_endpoint_ip.is_none() { continue; }
+
                 let candidate = Candidate {
                     server_id: endpoint.server_id.clone(),
                     url: endpoint.url.clone(),
                     hostname,
                     ipv4: ipv4.into_iter().collect(),
                     ipv6: ipv6.into_iter().collect(),
-                    endpoint_probes: Vec::new(),
-                    selected_endpoint_ip: None,
+                    endpoint_probes,
+                    selected_endpoint_ip,
                     resolved_at,
                     config_generation,
                 };
@@ -112,6 +142,45 @@ pub fn refresh_candidates(
     Ok(candidates)
 }
 
+fn probe_endpoint_ips<F>(
+    endpoint_url: &str,
+    ips: &[IpAddr],
+    timeout: Duration,
+    probe: &F,
+) -> (Vec<EndpointProbe>, Option<String>)
+where
+    F: Fn(&str, IpAddr, Duration) -> Result<Duration, ()> + Sync,
+{
+    if ips.is_empty() { return (Vec::new(), None); }
+    let next = AtomicUsize::new(0);
+    let output = Mutex::new(Vec::with_capacity(ips.len()));
+    let workers = MAX_PARALLEL_LOOKUPS.min(ips.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(ip) = ips.get(index).copied() else { break };
+                let started = Instant::now();
+                let result = probe(endpoint_url, ip, timeout.min(Duration::from_secs(5)));
+                let (success, duration) = match result {
+                    Ok(duration) => (true, duration),
+                    Err(()) => (false, started.elapsed()),
+                };
+                output.lock().unwrap_or_else(|p| p.into_inner()).push(EndpointProbe {
+                    ip: ip.to_string(), success, duration,
+                });
+            });
+        }
+    });
+    let mut probes = output.into_inner().unwrap_or_else(|p| p.into_inner());
+    probes.sort_by(|a, b| {
+        (!a.success).cmp(&(!b.success))
+            .then_with(|| a.duration.cmp(&b.duration))
+            .then_with(|| a.ip.cmp(&b.ip))
+    });
+    let selected = probes.iter().find(|item| item.success).map(|item| item.ip.clone());
+    (probes, selected)
+}
 fn https_hostname(url: &str) -> Option<String> {
     let remainder = url.strip_prefix("https://")?;
     let authority = remainder.split(['/', '?', '#']).next()?;
@@ -206,13 +275,14 @@ mod tests {
             server_id: format!("server-{n:02}"),
             url: "https://1.1.1.1/dns-query".into(),
         }).collect::<Vec<_>>();
-        let candidates = refresh_candidates(
+        let candidates = refresh_candidates_with_probe(
             &endpoints,
             &["1.1.1.1:53".parse().unwrap()],
             Duration::from_secs(1),
             7,
             SystemTime::now(),
             None,
+            &|_, _, _| Ok(Duration::from_millis(5)),
         ).unwrap();
         assert_eq!(candidates.len(), MAX_CANDIDATES);
         assert_eq!(candidates.first().unwrap().server_id, "server-00");
@@ -233,7 +303,7 @@ mod tests {
             resolved_at: now,
             config_generation: 1,
         };
-        let candidates = refresh_candidates(
+        let candidates = refresh_candidates_with_probe(
             &[UpstreamEndpoint {
                 server_id: "active".into(),
                 url: previous.url.clone(),
@@ -243,9 +313,36 @@ mod tests {
             2,
             now,
             Some(&previous),
+            &|_, _, _| Ok(Duration::from_millis(3)),
         ).unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].ipv4, vec!["1.1.1.1"]);
         assert_eq!(candidates[0].config_generation, 2);
+        assert_eq!(candidates[0].selected_endpoint_ip.as_deref(), Some("1.1.1.1"));
+    }
+
+    #[test]
+    fn endpoint_probe_details_choose_fastest_success_and_keep_failures_separate() {
+        let ips = [
+            "1.1.1.1".parse::<IpAddr>().unwrap(),
+            "8.8.8.8".parse::<IpAddr>().unwrap(),
+            "9.9.9.9".parse::<IpAddr>().unwrap(),
+        ];
+        let (probes, selected) = probe_endpoint_ips(
+            "https://resolver.example/dns-query",
+            &ips,
+            Duration::from_secs(2),
+            &|_, ip, _| match ip.to_string().as_str() {
+                "1.1.1.1" => Ok(Duration::from_millis(25)),
+                "8.8.8.8" => Ok(Duration::from_millis(10)),
+                _ => Err(()),
+            },
+        );
+        assert_eq!(selected.as_deref(), Some("8.8.8.8"));
+        assert_eq!(probes.len(), 3);
+        assert_eq!(probes[0].ip, "8.8.8.8");
+        assert_eq!(probes[1].ip, "1.1.1.1");
+        assert_eq!(probes[2].ip, "9.9.9.9");
+        assert!(!probes[2].success);
     }
 }

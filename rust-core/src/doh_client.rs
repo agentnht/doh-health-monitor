@@ -6,7 +6,7 @@
 
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const MAX_DOH_RESPONSE: usize = 4096;
 pub const MAX_HTTPS_RESPONSE: usize = 2 * 1024 * 1024;
@@ -160,6 +160,24 @@ pub fn send_dns_query(
         return Err(DohError::InvalidDnsResponse);
     }
     Ok(body)
+}
+
+/// Probe a specific IP of the configured DoH endpoint itself.
+///
+/// Website IPs returned by health-check domains are deliberately not used here.
+pub fn probe_endpoint_ip(
+    endpoint_url: &str,
+    bootstrap_ip: IpAddr,
+    timeout: Duration,
+) -> Result<Duration, DohError> {
+    const QUERY: [u8; 29] = [
+        0x52, 0x54, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm',
+        0x00, 0x00, 0x01, 0x00, 0x01,
+    ];
+    let started = Instant::now();
+    send_dns_query(endpoint_url, bootstrap_ip, &QUERY, timeout)?;
+    Ok(started.elapsed())
 }
 
 /// Perform a GET request against a checked website hostname while pinning
