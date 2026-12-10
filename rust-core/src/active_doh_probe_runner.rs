@@ -372,8 +372,8 @@ mod tests {
     #[test]
     fn explicit_per_domain_qtypes_override_ipv4_only_implicit_default() {
         let plan = ProbePlan::new(true, false);
-        let explicit = ProbeTarget { domain: "v6.example".into(), qtypes: vec![28], required: true };
-        let implicit = ProbeTarget { domain: "v4.example".into(), qtypes: Vec::new(), required: true };
+        let explicit = ProbeTarget { domain: "v6.example".into(), qtypes: vec![28], required: true, http_url: None, expected_status: Vec::new(), verify_oidc: false };
+        let implicit = ProbeTarget { domain: "v4.example".into(), qtypes: Vec::new(), required: true, http_url: None, expected_status: Vec::new(), verify_oidc: false };
         assert_eq!(qtypes_for_target(&explicit, plan, &[]), vec![28]);
         assert_eq!(qtypes_for_target(&implicit, plan, &[]), vec![1]);
     }
@@ -451,7 +451,7 @@ mod tests {
     #[test]
     fn results_are_deterministically_sorted_by_candidate_and_domain() {
         let targets = vec![
-            ProbeTarget { domain: "z.example".into(), qtypes: Vec::new(), required: false },
+            ProbeTarget { domain: "z.example".into(), qtypes: Vec::new(), required: false, http_url: None, expected_status: Vec::new(), verify_oidc: false },
             ProbeTarget { domain: "a.example".into(), qtypes: Vec::new(), required: true },
         ];
         // Invalid network destinations fail quickly, but still produce a
