@@ -35,11 +35,11 @@ if ! command -v musl-gcc >/dev/null 2>&1; then
     fi
 
     if [[ "$EUID" -eq 0 ]]; then
-        apt-get update
-        apt-get install -y musl-tools
+        apt-get -o APT::Architecture-Variants= update
+        apt-get -o APT::Architecture-Variants= install -y musl-tools
     else
-        sudo apt-get update
-        sudo apt-get install -y musl-tools
+        sudo apt-get -o APT::Architecture-Variants= update
+        sudo apt-get -o APT::Architecture-Variants= install -y musl-tools
     fi
 fi
 

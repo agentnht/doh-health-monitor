@@ -29,6 +29,9 @@ rustup target add x86_64-unknown-linux-musl
 cargo fmt --manifest-path rust-core/Cargo.toml -- --check
 cargo test --manifest-path rust-core/Cargo.toml --locked
 cargo clippy --manifest-path rust-core/Cargo.toml --locked -- -D warnings
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64"
+export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-musl-gcc}"
+export CFLAGS_x86_64_unknown_linux_musl="${CFLAGS_x86_64_unknown_linux_musl:--march=x86-64 -mtune=generic}"
 cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl
 
 BIN="$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor"
@@ -37,6 +40,12 @@ BIN="$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor
 file "$BIN"
 if readelf -l "$BIN" | grep -q INTERP; then
     echo "Expected a statically linked Linux x86_64 executable" >&2
+    exit 1
+fi
+readelf -n "$BIN" > "$ROOT/dist/elf-notes.txt"
+if grep -Eiq 'x86-64-v[2-9]|x86 ISA needed:.*v[2-9]' "$ROOT/dist/elf-notes.txt"; then
+    echo "The sidecar requires a non-baseline x86-64 CPU feature set" >&2
+    cat "$ROOT/dist/elf-notes.txt" >&2
     exit 1
 fi
 bash scripts/test-rust-core-runtime.sh "$BIN"

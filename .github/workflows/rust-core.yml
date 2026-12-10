@@ -53,6 +53,10 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --manifest-path rust-core/Cargo.toml --locked -- -D warnings
       - name: Build Linux x86_64 executable
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64"
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CFLAGS_x86_64_unknown_linux_musl: "-march=x86-64 -mtune=generic"
         run: cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl
       - name: Verify executable and embedded UI
         run: |
@@ -60,6 +64,12 @@ jobs:
           file rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor
           if readelf -l rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor | grep -q INTERP; then
             echo 'Expected a statically linked Linux executable'
+            exit 1
+          fi
+          readelf -n rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor > /tmp/doh-health-monitor-elf-notes.txt
+          if grep -Eiq 'x86-64-v[2-9]|x86 ISA needed:.*v[2-9]' /tmp/doh-health-monitor-elf-notes.txt; then
+            echo 'The sidecar requires a non-baseline x86-64 CPU feature set'
+            cat /tmp/doh-health-monitor-elf-notes.txt
             exit 1
           fi
       - name: Smoke-test the real daemon and Plugin Manager entrypoint
