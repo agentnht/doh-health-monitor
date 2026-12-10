@@ -42,6 +42,35 @@ struct SharedResolver {
     cache_negative_ttl: u32,
 }
 
+fn cached_response(resolver: &SharedResolver, key: Option<&str>, request_id: u16) -> Option<Vec<u8>> {
+    if !resolver.cache_limits.enabled { return None; }
+    resolver.cache.get(key?, request_id, resolver.cache_stale_window)
+}
+
+fn store_response(resolver: &SharedResolver, key: Option<&str>, response: &[u8]) {
+    if !resolver.cache_limits.enabled { return; }
+    let Some(key) = key else { return; };
+    let mut packet = response.to_vec();
+    if prepare_dns_response_for_cache_with_policy(
+        &mut packet,
+        resolver.cache_min_ttl,
+        resolver.cache_max_ttl,
+        resolver.cache_negative_ttl,
+    ) && let Some(ttl) = minimum_response_ttl(&packet) {
+        let _ = resolver.cache.store_with_ttl(
+            key,
+            &packet,
+            Duration::from_secs(ttl as u64),
+            resolver.cache_limits,
+        );
+    }
+}
+
+fn stale_response(resolver: &SharedResolver, key: Option<&str>, request_id: u16) -> Option<Vec<u8>> {
+    if !resolver.cache_limits.enabled { return None; }
+    resolver.cache.get_stale(key?, request_id, resolver.cache_stale_window)
+}
+
 pub struct ActiveDohService {
     config: Config,
     endpoints: Vec<UpstreamEndpoint>,
@@ -107,12 +136,8 @@ impl ActiveDohService {
             let key = cache_key(query);
             let request_id = query.get(..2).and_then(|bytes| bytes.try_into().ok())
                 .map(u16::from_be_bytes).unwrap_or_default();
-            if resolver.cache_limits.enabled {
-                if let Some(key) = key.as_deref() {
-                    if let Some(cached) = resolver.cache.get(key, request_id, resolver.cache_stale_window) {
-                        return cached;
-                    }
-                }
+            if let Some(cached) = cached_response(&resolver, key.as_deref(), request_id) {
+                return cached;
             }
 
             let snapshot = resolver.snapshot.read()
@@ -129,35 +154,12 @@ impl ActiveDohService {
                     if response.get(3).is_some_and(|flags| flags & 0x0f == 2) {
                         continue;
                     }
-                    if resolver.cache_limits.enabled {
-                        if let Some(key) = key.as_deref() {
-                            let mut cache_packet = response.clone();
-                            if prepare_dns_response_for_cache_with_policy(
-                                &mut cache_packet,
-                                resolver.cache_min_ttl,
-                                resolver.cache_max_ttl,
-                                resolver.cache_negative_ttl,
-                            ) {
-                                if let Some(ttl) = minimum_response_ttl(&cache_packet) {
-                                    let _ = resolver.cache.store_with_ttl(
-                                        key,
-                                        &cache_packet,
-                                        Duration::from_secs(ttl as u64),
-                                        resolver.cache_limits,
-                                    );
-                                }
-                            }
-                        }
-                    }
+                    store_response(&resolver, key.as_deref(), &response);
                     return response;
                 }
             }
-            if resolver.cache_limits.enabled {
-                if let Some(key) = key.as_deref() {
-                    if let Some(stale) = resolver.cache.get_stale(key, request_id, resolver.cache_stale_window) {
-                        return stale;
-                    }
-                }
+            if let Some(stale) = stale_response(&resolver, key.as_deref(), request_id) {
+                return stale;
             }
             dns_server::servfail_response(query)
         })
