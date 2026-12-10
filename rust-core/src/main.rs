@@ -180,8 +180,9 @@ fn run_daemon() -> Result<(), String> {
     });
 
     let http_stop = Arc::clone(&stop);
+    let http_data_dir = data_path.to_path_buf();
     let http_thread = thread::spawn(move || {
-        let result = serve_http(http, status_token, webui_bootstrap_token, data_path.to_path_buf(), status_handler, Arc::clone(&http_stop));
+        let result = serve_http(http, status_token, webui_bootstrap_token, http_data_dir, status_handler, Arc::clone(&http_stop));
         http_stop.store(true, Ordering::Release);
         result
     });
