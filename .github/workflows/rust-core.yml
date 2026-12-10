@@ -15,6 +15,9 @@ on:
       - "scripts/test-rust-core-runtime.sh"
       - "scripts/plugin-management.sh"
       - "scripts/check-dns-integration.sh"
+      - "scripts/build-rust-core-release.sh"
+      - "scripts/build-release.ps1"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 permissions:

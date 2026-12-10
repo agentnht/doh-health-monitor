@@ -42,6 +42,7 @@ fi
 bash scripts/test-rust-core-runtime.sh "$BIN"
 
 DIST="$ROOT/dist"
+mkdir -p "$DIST"
 STAGE="$(mktemp -d "$DIST/.rust-release-stage.XXXXXX")"
 cleanup() {
     rm -rf "$STAGE"
