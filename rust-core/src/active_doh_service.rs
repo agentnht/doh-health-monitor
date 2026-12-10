@@ -14,6 +14,8 @@ use crate::dns_cache::{cache_key, minimum_response_ttl, prepare_dns_response_for
 use crate::dns_cache_store::{CacheLimits, DnsCache};
 use crate::dns_server::{self, DnsHandler};
 use crate::config::Config;
+use crate::config_sources::LocalHost;
+use crate::local_hosts;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
@@ -40,6 +42,7 @@ struct SharedResolver {
     cache_min_ttl: u32,
     cache_max_ttl: u32,
     cache_negative_ttl: u32,
+    local_hosts: BTreeMap<String, LocalHost>,
 }
 
 fn cached_response(resolver: &SharedResolver, key: Option<&str>, request_id: u16) -> Option<Vec<u8>> {
@@ -115,6 +118,7 @@ impl ActiveDohService {
         let cache_min_ttl = config.cache.min_ttl_seconds.max(1).min(u32::MAX as u64) as u32;
         let cache_max_ttl = config.cache.max_ttl_seconds.min(u32::MAX as u64) as u32;
         let cache_negative_ttl = config.cache.negative_ttl_seconds.min(u32::MAX as u64) as u32;
+        let local_hosts = config.local_hosts.clone();
         Ok(Self {
             bootstrap_resolvers,
             config,
@@ -122,7 +126,7 @@ impl ActiveDohService {
             targets,
             selector: Selector::new(Policy::default()),
             config_generation: 1,
-            resolver: Arc::new(SharedResolver { snapshot: RwLock::new(ResolverSnapshot::default()), timeout: doh_timeout, cache: DnsCache::default(), cache_limits, cache_stale_window, cache_min_ttl, cache_max_ttl, cache_negative_ttl }),
+            resolver: Arc::new(SharedResolver { snapshot: RwLock::new(ResolverSnapshot::default()), timeout: doh_timeout, cache: DnsCache::default(), cache_limits, cache_stale_window, cache_min_ttl, cache_max_ttl, cache_negative_ttl, local_hosts }),
         })
     }
 
@@ -133,6 +137,9 @@ impl ActiveDohService {
     pub fn dns_handler(&self) -> Arc<DnsHandler> {
         let resolver = Arc::clone(&self.resolver);
         Arc::new(move |query: &[u8]| {
+            if let Some(response) = local_hosts::response(query, &resolver.local_hosts) {
+                return response;
+            }
             let key = cache_key(query);
             let request_id = query.get(..2).and_then(|bytes| bytes.try_into().ok())
                 .map(u16::from_be_bytes).unwrap_or_default();
@@ -290,6 +297,25 @@ mod tests {
         let stale = handler(&query);
         assert_eq!(&stale[..2], &[0xab, 0xcd]);
         assert_eq!(u32::from_be_bytes(stale[25..29].try_into().unwrap()), 1);
+    }
+
+    #[test]
+    fn local_hosts_are_answered_before_cache_or_upstream_resolution() {
+        let mut config = Config::default_config();
+        config.local_hosts.insert("manual.example".into(), LocalHost {
+            ipv4: vec!["192.0.2.55".into()],
+            ipv6: Vec::new(),
+        });
+        let urls = config.upstreams.iter().map(|upstream| {
+            (upstream.id.clone(), format!("https://{}.example/dns-query", upstream.id))
+        }).collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let handler = service.dns_handler();
+        let mut query = vec![0x11, 0x22, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        query.extend_from_slice(&[6, b'm', b'a', b'n', b'u', b'a', b'l', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1]);
+        let answer = handler(&query);
+        assert_eq!(u16::from_be_bytes(answer[6..8].try_into().unwrap()), 1);
+        assert_eq!(&answer[answer.len() - 4..], &[192, 0, 2, 55]);
     }
 
     #[test]
