@@ -652,7 +652,6 @@ fn validate_and_serialize_source_rows(
     rows: &[SourceRow],
 ) -> Result<(String, String), String> {
     use crate::config_sources::{parse_local_hosts, LocalHost};
-    use std::fmt::Write as _;
 
     let (field_count, file_name, max_rows) = match kind {
         "doh" => (2, "doh-servers.txt", 1000),
@@ -794,258 +793,6 @@ fn save_webui_sources(data_dir: &Path, request_body: &[u8]) -> Result<String, St
     ))
 }
 
-
-
-fn read_source_nofollow(path: &Path) -> Result<Vec<u8>, String> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let mut options = OpenOptions::new();
-    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let file = options.open(path)
-        .map_err(|_| format!("{} is unavailable or is a symlink", path.file_name().unwrap_or_default().to_string_lossy()))?;
-    let metadata = file.metadata().map_err(|_| "source file metadata is unavailable".to_string())?;
-    if !metadata.is_file() || metadata.len() > 2 * 1024 * 1024 {
-        return Err("source file must be regular and within the 2 MiB size limit".into());
-    }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.take((2 * 1024 * 1024 + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "source file could not be read".to_string())?;
-    if bytes.len() > 2 * 1024 * 1024 {
-        return Err("source file exceeds the 2 MiB size limit".into());
-    }
-    Ok(bytes)
-}
-
-fn read_webui_sources(data_dir: &Path) -> Result<String, String> {
-    let root = safe_config_data_root(data_dir)?;
-    let doh = String::from_utf8(read_source_nofollow(&root.join("doh-servers.txt"))?)
-        .map_err(|_| "doh-servers.txt must be UTF-8".to_string())?;
-    let checks = String::from_utf8(read_source_nofollow(&root.join("tst-domen.txt"))?)
-        .map_err(|_| "tst-domen.txt must be UTF-8".to_string())?;
-    let hosts = String::from_utf8(read_source_nofollow(&root.join("local-hosts.txt"))?)
-        .map_err(|_| "local-hosts.txt must be UTF-8".to_string())?;
-    crate::config_sources::parse_local_hosts(&hosts)
-        .map_err(|_| "local-hosts.txt validation failed".to_string())?;
-
-    Ok(format!(
-        "{{\"doh\":{},\"checks\":{},\"hosts\":{}}}",
-        source_rows_json(&doh, 2, "id;url"),
-        source_rows_json(&checks, 6, "domain;qtypes"),
-        source_rows_json(&hosts, 3, "hostname;ipv4"),
-    ))
-}
-
-fn parse_source_update(body: &[u8]) -> Result<(String, Vec<SourceRow>), String> {
-    use crate::config::{parse_json_value, Json};
-
-    if body.is_empty() || body.len() > MAX_HTTP_BODY_BYTES {
-        return Err("request body is empty or exceeds 1 MiB".into());
-    }
-    let text = std::str::from_utf8(body).map_err(|_| "request body must be UTF-8 JSON".to_string())?;
-    let Json::Object(mut root) = parse_json_value(text)? else {
-        return Err("source update must be a JSON object".into());
-    };
-    let kind = match root.remove("kind") {
-        Some(Json::String(value)) => value,
-        _ => return Err("kind must be a string".into()),
-    };
-    let rows = match root.remove("rows") {
-        Some(Json::Array(values)) => values,
-        _ => return Err("rows must be an array".into()),
-    };
-    if !root.is_empty() {
-        return Err(format!("unknown source update field {:?}", root.keys().next().unwrap()));
-    }
-    let mut parsed = Vec::with_capacity(rows.len());
-    for (index, row) in rows.into_iter().enumerate() {
-        let Json::Object(mut fields) = row else {
-            return Err(format!("row {} must be an object", index + 1));
-        };
-        let active = match fields.remove("active") {
-            None => false,
-            Some(Json::Bool(value)) => value,
-            _ => return Err(format!("row {} active must be a boolean", index + 1)),
-        };
-        let editable = match fields.remove("editable") {
-            None => false,
-            Some(Json::Bool(value)) => value,
-            _ => return Err(format!("row {} editable must be a boolean", index + 1)),
-        };
-        let raw = match fields.remove("raw") {
-            None => String::new(),
-            Some(Json::String(value)) => value,
-            _ => return Err(format!("row {} raw must be a string", index + 1)),
-        };
-        let values = match fields.remove("fields") {
-            None => Vec::new(),
-            Some(Json::Array(values)) => values.into_iter().map(|value| {
-                if let Json::String(value) = value { Ok(value) } else { Err("row fields must be strings".to_string()) }
-            }).collect::<Result<Vec<_>, _>>()?,
-            _ => return Err(format!("row {} fields must be an array", index + 1)),
-        };
-        if !fields.is_empty() {
-            return Err(format!("row {} has unknown field {:?}", index + 1, fields.keys().next().unwrap()));
-        }
-        parsed.push(SourceRow { active, editable, raw, fields: values });
-    }
-    Ok((kind, parsed))
-}
-
-#[derive(Debug)]
-struct SourceRow {
-    active: bool,
-    editable: bool,
-    raw: String,
-    fields: Vec<String>,
-}
-
-fn validate_and_serialize_source_rows(
-    kind: &str,
-    rows: &[SourceRow],
-) -> Result<(String, String), String> {
-    use crate::config_sources::{parse_local_hosts, LocalHost};
-    use std::fmt::Write as _;
-
-    let (field_count, file_name, max_rows) = match kind {
-        "doh" => (2, "doh-servers.txt", 1000),
-        "checks" => (6, "tst-domen.txt", 1000),
-        "hosts" => (3, "local-hosts.txt", 1010),
-        _ => return Err("kind must be doh, checks or hosts".into()),
-    };
-    if rows.len() > max_rows {
-        return Err(format!("too many rows; maximum is {max_rows}"));
-    }
-
-    let mut output = String::new();
-    for (index, row) in rows.iter().enumerate() {
-        if !row.editable {
-            let raw = row.raw.trim();
-            if row.active || !raw.starts_with('#') || raw.contains(['\r', '\n']) || raw.len() > 512 {
-                return Err(format!("row {}: only read-only comment rows may use raw text", index + 1));
-            }
-            output.push_str(raw);
-            output.push('\n');
-            continue;
-        }
-        if row.fields.len() != field_count {
-            return Err(format!("row {}: expected {field_count} fields", index + 1));
-        }
-        let mut fields = row.fields.iter().map(|field| field.trim().to_owned()).collect::<Vec<_>>();
-        for (field_index, field) in fields.iter().enumerate() {
-            if field.contains(['\r', '\n', ';']) || field.len() > 2048 {
-                return Err(format!(
-                    "row {} field {} contains an invalid delimiter or is too long",
-                    index + 1, field_index + 1,
-                ));
-            }
-        }
-        if kind == "hosts" {
-            let one = format!("{};{};{}\n", fields[0], fields[1], fields[2]);
-            let parsed = parse_local_hosts(&one)
-                .map_err(|error| format!("row {}: {error}", index + 1))?;
-            let Some((host, LocalHost { ipv4, ipv6 })) = parsed.into_iter().next() else {
-                return Err(format!("row {}: invalid hostname", index + 1));
-            };
-            fields[0] = host;
-            fields[1] = ipv4.join(",");
-            fields[2] = ipv6.join(",");
-        }
-        let mut line = fields.join(";");
-        if !row.active {
-            line = format!("# {line}");
-        }
-        output.push_str(&line);
-        output.push('\n');
-    }
-
-    if output.trim().is_empty() {
-        match kind {
-            "doh" => output = "# id;url — provider ID; HTTPS endpoint\n".into(),
-            "checks" => return Err("tst-domen.txt must keep at least one valid health check".into()),
-            "hosts" => output = "# hostname;ipv4;ipv6\n".into(),
-            _ => unreachable!(),
-        }
-    }
-    if output.len() > 2 * 1024 * 1024 {
-        return Err(format!("{file_name} exceeds the 2 MiB size limit"));
-    }
-    Ok((file_name.into(), output))
-}
-
-fn validate_source_set(
-    root: &Path,
-    changed_kind: &str,
-    changed_data: &str,
-) -> Result<crate::config::Config, String> {
-    use crate::config::Config;
-    use crate::config_sources::{parse_doh_servers, parse_health_checks, parse_local_hosts};
-
-    let read = |name: &str| -> Result<String, String> {
-        String::from_utf8(read_source_nofollow(&root.join(name))?)
-            .map_err(|_| format!("{name} must be UTF-8"))
-    };
-    let doh_text = if changed_kind == "doh" { changed_data.to_owned() } else { read("doh-servers.txt")? };
-    let checks_text = if changed_kind == "checks" { changed_data.to_owned() } else { read("tst-domen.txt")? };
-    let hosts_text = if changed_kind == "hosts" { changed_data.to_owned() } else { read("local-hosts.txt")? };
-
-    let providers = parse_doh_servers(&doh_text)
-        .map_err(|error| format!("doh-servers.txt validation failed: {error}"))?;
-    if providers.is_empty() {
-        return Err("at least one upstream must remain enabled in doh-servers.txt".into());
-    }
-    let checks = parse_health_checks(&checks_text)
-        .map_err(|error| format!("tst-domen.txt validation failed: {error}"))?;
-    let hosts = parse_local_hosts(&hosts_text)
-        .map_err(|error| format!("local-hosts.txt validation failed: {error}"))?;
-    let config_text = std::str::from_utf8(&read_config_nofollow(&root.join("config.json"))?)
-        .map_err(|_| "config.json must be UTF-8".to_string())?;
-    let config = Config::from_json(config_text)
-        .map_err(|error| format!("existing config.json is invalid: {error}"))?;
-    let (config, _) = config.apply_sources(&providers, checks, hosts)
-        .map_err(|error| format!("generated config validation failed: {error}"))?;
-    config.validate()?;
-    Ok(config)
-}
-
-fn save_managed_source_with_backup(
-    path: &Path,
-    original: &[u8],
-    updated: &[u8],
-) -> Result<(), String> {
-    let backup_path = PathBuf::from(format!("{}.bak", path.display()));
-    if let Ok(metadata) = std::fs::symlink_metadata(&backup_path)
-        && (metadata.file_type().is_symlink() || !metadata.is_file())
-    {
-        return Err("refusing to replace a non-regular or symlink backup path".into());
-    }
-    crate::config_sources::atomic_write_regular_file(&backup_path, original)
-        .map_err(|error| format!("create managed source backup: {error}"))?;
-    crate::config_sources::atomic_replace_regular_file(path, updated)
-        .map_err(|error| format!("atomic source replacement failed (backup retained): {error}"))?;
-    Ok(())
-}
-
-fn save_webui_sources(data_dir: &Path, request_body: &[u8]) -> Result<String, String> {
-    let (kind, rows) = parse_source_update(request_body)?;
-    let (file_name, content) = validate_and_serialize_source_rows(&kind, &rows)?;
-    let root = safe_config_data_root(data_dir)?;
-    let _lock = acquire_config_file_lock(&root)?;
-    let path = root.join(&file_name);
-    let original = read_source_nofollow(&path)?;
-    let config = validate_source_set(&root, &kind, &content)?;
-    if kind == "hosts" {
-        save_managed_source_with_backup(&path, &original, content.as_bytes())?;
-    } else {
-        crate::config_sources::atomic_replace_regular_file(&path, content.as_bytes())
-            .map_err(|error| format!("save {file_name}: {error}"))?;
-    }
-    let sources = read_webui_sources(&root)?;
-    Ok(format!(
-        "{{\"ok\":true,\"sources\":{sources},\"reload_interval_seconds\":{}}}",
-        config.reload_interval_seconds,
-    ))
-}
 
 
 fn read_webui_smart_hosts_cache(data_dir: &Path) -> Result<String, String> {
@@ -1457,18 +1204,25 @@ fn response_for(
             }
         }
         "/api/v1/sources" => {
-            if method != "GET" {
-                return method_not_allowed("GET");
-            }
             if !authenticated {
                 return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
             }
             let Some(data_dir) = session.data_dir.as_deref() else {
-                return HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"sources unavailable\"}");
+                return management_error(503, "Service Unavailable", "sources unavailable");
             };
-            match read_webui_sources(data_dir) {
-                Ok(sources) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", sources),
-                Err(_) => HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"sources unavailable\"}"),
+            match method {
+                "GET" => match read_webui_sources(data_dir) {
+                    Ok(sources) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", sources),
+                    Err(_) => management_error(503, "Service Unavailable", "sources unavailable"),
+                },
+                "POST" => {
+                    let Some(body) = request_body(request) else { return bad() };
+                    match save_webui_sources(data_dir, body) {
+                        Ok(result) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", result),
+                        Err(error) => management_error(400, "Bad Request", &error),
+                    }
+                }
+                _ => method_not_allowed("GET, POST"),
             }
         }
         "/api/v1/smart-hosts-cache" => {
