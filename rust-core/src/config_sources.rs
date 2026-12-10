@@ -352,7 +352,7 @@ fn parse_statuses(raw: &str) -> Result<Vec<u16>, String> {
     Ok(out)
 }
 
-fn valid_https_url(raw: &str, allow_empty_path: bool) -> bool {
+pub fn valid_https_url(raw: &str, allow_empty_path: bool) -> bool {
     let Some(rest) = raw.strip_prefix("https://") else { return false; };
     if raw.contains('#') || rest.is_empty() { return false; }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -369,15 +369,15 @@ fn url_hostname(raw: &str) -> Option<String> {
     if authority.is_empty() || authority.contains('@') { return None; }
     let host = if let Some(bracketed) = authority.strip_prefix('[') {
         let (host, suffix) = bracketed.split_once(']')?;
-        if host.is_empty() { return None; }
+        if host.parse::<std::net::Ipv6Addr>().is_err() { return None; }
         if !suffix.is_empty() {
             let port = suffix.strip_prefix(':')?;
-            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u64>().is_err() { return None; }
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || !port.parse::<u16>().is_ok_and(|p| p > 0) { return None; }
         }
         host
     } else if let Some((host, port)) = authority.rsplit_once(':') {
         if host.is_empty() || host.contains(':') || port.is_empty()
-            || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u64>().is_err() { return None; }
+            || !port.bytes().all(|b| b.is_ascii_digit()) || !port.parse::<u16>().is_ok_and(|p| p > 0) { return None; }
         host
     } else {
         authority
