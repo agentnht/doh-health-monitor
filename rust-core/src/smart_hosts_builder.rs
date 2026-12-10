@@ -648,8 +648,8 @@ impl ResolverPool {
     pub fn same_ready_pool(&self, other: &Self) -> bool {
         let signature = |pool: &Self| {
             pool.admitted_resolvers().into_iter().map(|candidate| {
-                (candidate.server_id, candidate.config_generation, candidate.url,
-                    resolver_ipv4(&candidate).unwrap_or_default())
+                let endpoint_ip = resolver_ipv4(&candidate).unwrap_or_default();
+                (candidate.server_id, candidate.config_generation, candidate.url, endpoint_ip)
             }).collect::<Vec<_>>()
         };
         self.selection_generation == other.selection_generation
