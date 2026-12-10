@@ -11,7 +11,7 @@ use crate::doh_client;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -308,7 +308,7 @@ fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
         Some(Json::Object(values)) => values.into_iter().map(|(domain, ids)| {
             let Json::Array(ids) = ids else { return Err("domain_sources entries must be arrays".into()); };
             let ids = ids.into_iter().map(|value| match value {
-                Json::String(value) => Ok(value),
+                Json::String(value) => Ok::<String, String>(value),
                 _ => Err("domain_sources values must be strings".into()),
             }).collect::<Result<Vec<_>, _>>()?;
             Ok((domain, ids))
