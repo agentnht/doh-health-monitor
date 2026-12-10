@@ -6,7 +6,7 @@ cd "$ROOT"
 
 [[ "$(uname -s)" == "Linux" ]] || { echo "Rust sidecar release must be built on Linux" >&2; exit 1; }
 [[ "$(uname -m)" == "x86_64" ]] || { echo "Rust sidecar release target is Linux x86_64 only" >&2; exit 1; }
-for tool in cargo rustup readelf file zip unzip jq sha256sum; do
+for tool in cargo rustup musl-gcc readelf file zip unzip jq sha256sum; do
     command -v "$tool" >/dev/null || { echo "Required release tool is missing: $tool" >&2; exit 1; }
 done
 

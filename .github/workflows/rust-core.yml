@@ -16,6 +16,7 @@ on:
       - "scripts/plugin-management.sh"
       - "scripts/check-dns-integration.sh"
       - "scripts/build-rust-core-release.sh"
+      - "scripts/install-musl-tools.sh"
       - "scripts/build-release.ps1"
       - ".github/workflows/release.yml"
   workflow_dispatch:
@@ -38,14 +39,15 @@ jobs:
           rustup default stable
           rustup component add rustfmt clippy
           rustup target add x86_64-unknown-linux-musl
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
+          sudo bash scripts/install-musl-tools.sh
       - name: Format Rust sources
         run: cargo fmt --manifest-path rust-core/Cargo.toml
       - name: Verify formatting
         run: cargo fmt --manifest-path rust-core/Cargo.toml -- --check
       - name: Check runtime smoke script syntax
-        run: bash -n scripts/test-rust-core-runtime.sh
+        run: |
+          bash -n scripts/test-rust-core-runtime.sh
+          bash -n scripts/install-musl-tools.sh
       - name: Run unit tests
         run: cargo test --manifest-path rust-core/Cargo.toml --locked
       - name: Run Clippy

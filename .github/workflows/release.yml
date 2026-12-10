@@ -33,8 +33,7 @@ jobs:
           rustup default stable
           rustup component add rustfmt clippy
           rustup target add x86_64-unknown-linux-musl
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
+          sudo bash scripts/install-musl-tools.sh
 
       - name: Verify versions match tag
         run: |
