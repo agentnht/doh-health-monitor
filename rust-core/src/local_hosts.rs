@@ -36,7 +36,7 @@ pub fn response(query: &[u8], hosts: &BTreeMap<String, LocalHost>) -> Option<Vec
         28 => {
             for raw in &entry.ipv6 {
                 if let Ok(ip) = raw.trim().parse::<Ipv6Addr>() {
-                    if !ip.to_ipv4_mapped().is_some() {
+                    if ip.to_ipv4_mapped().is_none() {
                         append_rr(&mut packet, 28, &ip.octets());
                         answers = answers.saturating_add(1);
                     }
