@@ -557,6 +557,343 @@ pub fn refresh_source(
     }, content, fetched: true })
 }
 
+
+#[derive(Clone, Debug, Default)]
+pub struct ResolverPool {
+    pub selected: Option<crate::active_doh_selector::Candidate>,
+    pub candidates: Vec<crate::active_doh_selector::Candidate>,
+    pub probe_results: Vec<crate::active_doh_selector::ProbeResult>,
+    pub selection_generation: u64,
+}
+
+impl ResolverPool {
+    pub fn admitted_resolvers(&self) -> Vec<crate::active_doh_selector::Candidate> {
+        let Some(selected) = self.selected.as_ref() else { return Vec::new(); };
+        let mut admitted = vec![selected.clone()];
+        let mut others = self.candidates.iter().filter(|candidate| {
+            if candidate.server_id == selected.server_id
+                || candidate.config_generation != selected.config_generation {
+                return false;
+            }
+            let mut required = 0usize;
+            let mut passed = 0usize;
+            for result in self.probe_results.iter().filter(|result| result.server_id == candidate.server_id) {
+                if result.required {
+                    required += 1;
+                    if result.success { passed += 1; }
+                }
+            }
+            required > 0 && passed == required
+        }).cloned().collect::<Vec<_>>();
+        others.sort_by(|left, right| left.server_id.cmp(&right.server_id));
+        admitted.extend(others);
+        admitted.retain(|candidate| resolver_ipv4(candidate).is_some());
+        admitted.truncate(MAX_RESOLVERS);
+        admitted
+    }
+
+    pub fn resolver_ips(&self) -> BTreeMap<String, String> {
+        self.admitted_resolvers().into_iter().filter_map(|candidate| {
+            resolver_ipv4(&candidate).map(|ip| (candidate.server_id, ip))
+        }).collect()
+    }
+
+    pub fn same_ready_pool(&self, other: &Self) -> bool {
+        self.selection_generation == other.selection_generation
+            && self.selected.as_ref().map(|candidate| &candidate.server_id)
+                == other.selected.as_ref().map(|candidate| &candidate.server_id)
+            && self.resolver_ips() == other.resolver_ips()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BuildCycleResult {
+    pub published: bool,
+    pub domain_count: usize,
+    pub candidate_domain_count: usize,
+    pub checked_pairs: usize,
+    pub resolver_count: usize,
+    pub fingerprint: String,
+}
+
+pub fn run_cycle<F>(
+    data_dir: &Path,
+    mode: &str,
+    bootstrap_resolvers: &[std::net::SocketAddr],
+    manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
+    initial_pool: ResolverPool,
+    current_pool: F,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<BuildCycleResult, String>
+where
+    F: Fn() -> ResolverPool,
+{
+    if stop.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Builder cycle cancelled".into());
+    }
+    if !manager.status().enabled {
+        return Err("Smart Hosts Runtime is disabled".into());
+    }
+    let specs = default_sources(mode);
+    let admitted = initial_pool.admitted_resolvers();
+    let resolver_ips = initial_pool.resolver_ips();
+    if admitted.is_empty() || resolver_ips.is_empty() {
+        return Err("waiting for a current ActiveDoH pool with verified public IPv4 endpoints".into());
+    }
+    let started = std::time::Instant::now();
+    const CYCLE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+    let mut state = load_state(data_dir);
+    let source_directory = data_dir.join(SOURCES_DIR);
+    fs::create_dir_all(&source_directory).map_err(|error| format!("create Builder source directory: {error}"))?;
+
+    let mut raw_by_id = BTreeMap::<String, Vec<u8>>::new();
+    for spec in &specs {
+        if stop.load(std::sync::atomic::Ordering::Acquire) || started.elapsed() >= CYCLE_TIMEOUT {
+            return Err("Builder source refresh cancelled or timed out".into());
+        }
+        let previous = state.source_files.get(&spec.id).cloned().unwrap_or_else(|| SourceState {
+            source_id: spec.id.clone(),
+            repository: spec.repository.clone(),
+            file_path: spec.path.clone(),
+            last_commit_sha: state.source_commits.get(&spec.id).cloned().unwrap_or_default(),
+            ..SourceState::default()
+        });
+        match refresh_source(data_dir, spec, &previous, bootstrap_resolvers, HTTP_TIMEOUT) {
+            Ok(snapshot) => {
+                state.source_commits.insert(spec.id.clone(), snapshot.state.last_commit_sha.clone());
+                state.source_files.insert(spec.id.clone(), snapshot.state.clone());
+                raw_by_id.insert(spec.id.clone(), snapshot.content);
+            }
+            Err(error) => {
+                let mut failed = previous;
+                failed.source_id = spec.id.clone();
+                failed.repository = spec.repository.clone();
+                failed.file_path = spec.path.clone();
+                failed.last_checked_at = rfc3339_utc(SystemTime::now());
+                failed.last_error = error.clone();
+                state.source_files.insert(spec.id.clone(), failed.clone());
+
+                let cached_path = source_snapshot_path(data_dir, &spec.id)?;
+                if let Ok(cached) = read_regular_file(&cached_path, MAX_SOURCE_FILE_BYTES) {
+                    if snapshot_matches(&cached, &failed.content_hash, &spec.format) {
+                        raw_by_id.insert(spec.id.clone(), cached);
+                    } else {
+                        if let Some(source) = state.source_files.get_mut(&spec.id) {
+                            source.last_error = "source snapshot integrity check failed".into();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut domain_sources = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut parsed_sources = BTreeSet::new();
+    for spec in &specs {
+        let Some(raw) = raw_by_id.get(&spec.id) else { continue; };
+        match parse_imported_domains(raw, &spec.format) {
+            Ok(domains) => {
+                parsed_sources.insert(spec.id.clone());
+                for domain in domains {
+                    domain_sources.entry(domain).or_default().insert(spec.id.clone());
+                }
+            }
+            Err(_) => {
+                if let Some(source) = state.source_files.get_mut(&spec.id) {
+                    source.last_error = "source format validation failed".into();
+                }
+            }
+        }
+    }
+    let _restored = restore_unavailable_domains(&mut domain_sources, &state.domain_sources, &specs, &parsed_sources);
+    save_state(data_dir, &state)?;
+    if raw_by_id.is_empty() {
+        return Err("no source files are currently available; previous Runtime Source retained".into());
+    }
+    if domain_sources.is_empty() {
+        return Err("source catalogue contains no valid domains; previous Runtime Source retained".into());
+    }
+    if domain_sources.len() > MAX_DOMAINS {
+        return Err(format!("Builder domain limit exceeded: {}", domain_sources.len()));
+    }
+
+    let domains = domain_sources.keys().cloned().collect::<Vec<_>>();
+    let provenance = domain_sources.iter().map(|(domain, sources)| {
+        (domain.clone(), sources.iter().cloned().collect::<Vec<_>>())
+    }).collect::<BTreeMap<_, _>>();
+
+    let before_preheat = current_pool();
+    if !initial_pool.same_ready_pool(&before_preheat) {
+        return Err("ActiveDoH pool changed before domain prewarm".into());
+    }
+    let fingerprint = fingerprint(&specs, &state.source_commits, &resolver_ips);
+    let runtime_status = manager.status();
+    if fingerprint == state.last_build_fingerprint && runtime_status.source_domains == domains.len() {
+        return Ok(BuildCycleResult {
+            published: false, domain_count: domains.len(), candidate_domain_count: runtime_status.source_domains.saturating_sub(manager.domains_without_candidates()),
+            checked_pairs: 0, resolver_count: admitted.len(), fingerprint,
+        });
+    }
+
+    let (verified, checked_pairs) = discover_candidates(
+        &domains, &admitted, started, stop,
+    )?;
+    if stop.load(std::sync::atomic::Ordering::Acquire) || started.elapsed() >= CYCLE_TIMEOUT {
+        return Err("Builder prewarm cancelled or timed out".into());
+    }
+    let after_preheat = current_pool();
+    if !initial_pool.same_ready_pool(&after_preheat) {
+        return Err("ActiveDoH pool changed during domain prewarm; generated Source discarded".into());
+    }
+    let catalog = catalog_candidates(&domains, &verified);
+    let raw_source = serialize_source(&catalog);
+    if raw_source.is_empty() || raw_source.len() > MAX_SOURCE_FILE_BYTES {
+        return Err(format!("generated Source size invalid: {} bytes", raw_source.len()));
+    }
+    let published = manager.publish_source(data_dir, &raw_source)?;
+    if !published {
+        return Ok(BuildCycleResult {
+            published: false,
+            domain_count: domains.len(),
+            candidate_domain_count: catalog.values().filter(|ips| !ips.is_empty()).count(),
+            checked_pairs,
+            resolver_count: admitted.len(),
+            fingerprint,
+        });
+    }
+
+    state.last_build_fingerprint = fingerprint.clone();
+    state.last_build_at = rfc3339_utc(SystemTime::now());
+    state.cache_population_version = CACHE_POPULATION_VERSION;
+    state.domain_sources = provenance;
+    save_state(data_dir, &state)?;
+
+    Ok(BuildCycleResult {
+        published: true,
+        domain_count: domains.len(),
+        candidate_domain_count: catalog.values().filter(|ips| !ips.is_empty()).count(),
+        checked_pairs,
+        resolver_count: admitted.len(),
+        fingerprint,
+    })
+}
+
+fn discover_candidates(
+    domains: &[String],
+    resolvers: &[crate::active_doh_selector::Candidate],
+    started: std::time::Instant,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<(BTreeMap<String, Vec<String>>, usize), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    let total = domains.len().saturating_mul(resolvers.len());
+    if total == 0 { return Err("no Builder domain/resolver lookup jobs".into()); }
+    let next = AtomicUsize::new(0);
+    let checked = AtomicUsize::new(0);
+    let found = Mutex::new(BTreeMap::<String, BTreeMap<String, Duration>>::new());
+    let workers = MAX_LOOKUP_WORKERS.min(total);
+    let cycle_timeout = Duration::from_secs(2 * 60 * 60);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if stop.load(Ordering::Acquire) || started.elapsed() >= cycle_timeout { break; }
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                if index >= total { break; }
+                let domain_index = index / resolvers.len();
+                let resolver_index = index % resolvers.len();
+                let domain = &domains[domain_index];
+                let resolver = &resolvers[resolver_index];
+                checked.fetch_add(1, Ordering::Relaxed);
+                if let Some((endpoint_ip, latency)) = lookup_domain_via_resolver(domain, resolver, started, stop) {
+                    let mut guard = found.lock().unwrap_or_else(|p| p.into_inner());
+                    let by_ip = guard.entry(domain.clone()).or_default();
+                    by_ip.entry(endpoint_ip).and_modify(|existing| {
+                        if latency < *existing { *existing = latency; }
+                    }).or_insert(latency);
+                }
+            });
+        }
+    });
+    if stop.load(Ordering::Acquire) || started.elapsed() >= cycle_timeout {
+        return Err("Builder domain discovery cancelled or timed out".into());
+    }
+    let found = found.into_inner().unwrap_or_else(|p| p.into_inner());
+    let mut verified = BTreeMap::new();
+    for (domain, endpoints) in found {
+        let mut values = endpoints.into_iter().collect::<Vec<_>>();
+        values.sort_by(|(left_ip, left_latency), (right_ip, right_latency)| {
+            left_latency.cmp(right_latency).then_with(|| left_ip.cmp(right_ip))
+        });
+        values.truncate(MAX_CANDIDATES_PER_DOMAIN);
+        verified.insert(domain, values.into_iter().map(|(ip, _)| ip).collect());
+    }
+    Ok((verified, checked.load(Ordering::Relaxed)))
+}
+
+fn lookup_domain_via_resolver(
+    domain: &str,
+    candidate: &crate::active_doh_selector::Candidate,
+    cycle_started: std::time::Instant,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Option<(String, Duration)> {
+    use std::net::IpAddr;
+    if stop.load(std::sync::atomic::Ordering::Acquire)
+        || cycle_started.elapsed() >= Duration::from_secs(2 * 60 * 60) {
+        return None;
+    }
+    let endpoint_ip = resolver_ipv4(candidate)?;
+    let endpoint_ip_parsed = endpoint_ip.parse::<Ipv4Addr>().ok()?;
+    let query = crate::bootstrap_resolver::build_query(domain, 1).ok()?;
+    let started = std::time::Instant::now();
+    let response = doh_client::send_dns_query(
+        &candidate.url,
+        IpAddr::V4(endpoint_ip_parsed),
+        &query,
+        LOOKUP_TIMEOUT,
+    ).ok()?;
+    if response.len() < 12 || response[2] & 0x02 != 0 || response[3] & 0x0f != 0
+        || u16::from_be_bytes([response[6], response[7]]) == 0 {
+        return None;
+    }
+    let records = crate::bootstrap_resolver::parse_response(&query, &response, 1).ok()?;
+    let mut website_ips = records.into_iter().filter_map(|ip| match ip {
+        IpAddr::V4(ip) if crate::smart_hosts::is_public_ipv4(&ip) => Some(ip),
+        _ => None,
+    }).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    website_ips.sort();
+    website_ips.truncate(8);
+    for target_ip in website_ips {
+        if stop.load(std::sync::atomic::Ordering::Acquire)
+            || cycle_started.elapsed() >= Duration::from_secs(2 * 60 * 60) {
+            return None;
+        }
+        let url = format!("https://{domain}/");
+        let (status, body) = doh_client::send_pinned_https_get(
+            &url,
+            domain,
+            IpAddr::V4(target_ip),
+            LOOKUP_TIMEOUT,
+        ).ok()?;
+        if !(200..400).contains(&status) { continue; }
+        if domain.eq_ignore_ascii_case("gemini.google.com") {
+            if !(200..300).contains(&status) { continue; }
+            let body = String::from_utf8_lossy(&body).to_ascii_lowercase();
+            if [
+                "not available in your country",
+                "not supported in your country",
+                "not available in your region",
+                "not supported in your region",
+                "gemini isn't currently supported",
+            ].iter().any(|needle| body.contains(needle)) {
+                continue;
+            }
+        }
+        return Some((endpoint_ip, started.elapsed()));
+    }
+    None
+}
+
 fn rfc3339_utc(value: SystemTime) -> String {
     let seconds = value.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     let days = seconds.div_euclid(86_400);
