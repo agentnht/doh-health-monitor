@@ -443,6 +443,26 @@ impl SmartHostsRuntime {
         state.enabled && (state.source.domains.contains_key(&host) || state.cache.contains_key(&host))
     }
 
+    /// Publish a fully validated Builder catalogue atomically, then make the
+    /// new Source generation visible to Runtime. Existing probes are invalidated
+    /// by reload(), and persisted addresses are never reused as fresh proofs.
+    pub fn publish_source(self: &Arc<Self>, data_dir: &Path, bytes: &[u8]) -> Result<bool, String> {
+        if bytes.is_empty() || bytes.len() > MAX_SOURCE_BYTES {
+            return Err(format!("Smart Hosts Source size must be 1..{MAX_SOURCE_BYTES} bytes"));
+        }
+        parse_source(bytes)?;
+        atomic_write(&data_dir.join(SOURCE_FILE), bytes, MAX_SOURCE_BYTES)?;
+        self.reload(data_dir, true)
+    }
+
+    pub fn domains_without_candidates(&self) -> usize {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if !state.enabled { return 0; }
+        state.source.domains.iter().filter(|(host, candidates)| {
+            candidates.is_empty() || state.cache.get(*host).is_none_or(Vec::is_empty)
+        }).count()
+    }
+
     pub fn status(&self) -> SmartHostsStatus {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         SmartHostsStatus {
