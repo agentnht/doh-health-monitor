@@ -52,10 +52,18 @@ with open(path, encoding="utf-8") as stream:
 config["dns_listen_udp"] = f"127.0.0.1:{dns_port}"
 config["dns_listen_tcp"] = f"127.0.0.1:{dns_port}"
 config["http_listen"] = f"127.0.0.1:{http_port}"
+config["upstreams"] = [{"id": "smoke", "name": "Smoke test"}]
+config["groups"] = [{"id": "google", "upstreams": ["smoke"]}]
+config["bootstrap_resolvers"] = []
+config["smartdns_enabled"] = False
+config["smart_hosts_enabled"] = False
+config["gemini_api"]["enabled"] = False
 with open(path, "w", encoding="utf-8") as stream:
     json.dump(config, stream)
     stream.write("\n")
 PY
+printf 'smoke;https://127.0.0.1:1/dns-query\\n' > "$DATA/doh-servers.txt"
+printf 'smoke.test;A;0;;;0\\n' > "$DATA/tst-domen.txt"
 
 PID=""
 cleanup() {
