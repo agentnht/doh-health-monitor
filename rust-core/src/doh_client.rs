@@ -194,6 +194,13 @@ pub fn send_pinned_https_get(
 
 /// Bounded pinned HTTPS GET for catalogue downloads and other callers with
 /// an explicit response-size contract.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedHttpsGetResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub location: Option<String>,
+}
+
 pub fn send_pinned_https_get_with_limit(
     url: &str,
     expected_host: &str,
@@ -201,6 +208,21 @@ pub fn send_pinned_https_get_with_limit(
     timeout: Duration,
     max_response_bytes: usize,
 ) -> Result<(u16, Vec<u8>), DohError> {
+    let response = send_pinned_https_get_detailed(
+        url, expected_host, bootstrap_ip, timeout, max_response_bytes,
+    )?;
+    Ok((response.status, response.body))
+}
+
+/// Detailed response variant retains Location for Go-compatible Gemini
+/// redirects; connection pinning, SNI and body limits are unchanged.
+pub fn send_pinned_https_get_detailed(
+    url: &str,
+    expected_host: &str,
+    bootstrap_ip: IpAddr,
+    timeout: Duration,
+    max_response_bytes: usize,
+) -> Result<PinnedHttpsGetResponse, DohError> {
     if timeout.is_zero() || max_response_bytes == 0 {
         return Err(DohError::InvalidEndpoint);
     }
@@ -233,13 +255,14 @@ pub fn send_pinned_https_get_with_limit(
         Err(_) => return Err(DohError::Transport),
     };
     let status = response.status();
+    let location = response.header("Location").map(str::to_owned);
     let mut body = Vec::new();
     response.into_reader().take(max_response_bytes.saturating_add(1) as u64)
         .read_to_end(&mut body).map_err(|_| DohError::Transport)?;
     if body.len() > max_response_bytes {
         return Err(DohError::ResponseTooLarge);
     }
-    Ok((status, body))
+    Ok(PinnedHttpsGetResponse { status, body, location })
 }
 
 #[derive(Debug, PartialEq, Eq)]

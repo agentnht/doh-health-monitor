@@ -915,29 +915,56 @@ fn lookup_domain_via_resolver(
             return None;
         }
         let url = format!("https://{domain}/");
-        let Ok((status, body)) = doh_client::send_pinned_https_get(
-            &url,
-            domain,
-            IpAddr::V4(target_ip),
-            LOOKUP_TIMEOUT,
+        let Ok(response) = doh_client::send_pinned_https_get_detailed(
+            &url, domain, IpAddr::V4(target_ip), LOOKUP_TIMEOUT,
+            doh_client::MAX_HTTPS_RESPONSE,
         ) else { continue; };
-        if !(200..400).contains(&status) { continue; }
-        if domain.eq_ignore_ascii_case("gemini.google.com") {
-            if !(200..300).contains(&status) { continue; }
-            let body = String::from_utf8_lossy(&body).to_ascii_lowercase();
-            if [
-                "not available in your country",
-                "not supported in your country",
-                "not available in your region",
-                "not supported in your region",
-                "gemini isn't currently supported",
-            ].iter().any(|needle| body.contains(needle)) {
-                continue;
-            }
+        let is_gemini = domain.eq_ignore_ascii_case("gemini.google.com");
+        if !is_gemini && (200..400).contains(&response.status) {
+            return Some((endpoint_ip, started.elapsed()));
         }
-        return Some((endpoint_ip, started.elapsed()));
+        if is_gemini && !gemini_region_blocked(&response.body)
+            && ((200..300).contains(&response.status)
+                || gemini_redirect_allowed(response.status, response.location.as_deref()))
+        {
+            return Some((endpoint_ip, started.elapsed()));
+        }
     }
     None
+}
+
+fn gemini_region_blocked(body: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(body).to_ascii_lowercase();
+    [
+        "not available in your country",
+        "not available in your region",
+        "not available in your location",
+        "not supported in your country",
+        "not supported in your region",
+        "not supported in your location",
+        "isn't available in your country",
+        "is not available where you are",
+        "error code 1060",
+    ].iter().any(|needle| text.contains(needle))
+}
+
+fn gemini_redirect_allowed(status: u16, location: Option<&str>) -> bool {
+    if !(300..400).contains(&status) { return false; }
+    let Some(location) = location else { return false; };
+    let Some(remainder) = location.trim().strip_prefix("https://") else { return false; };
+    if remainder.contains('@') { return false; }
+    let authority = remainder.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() { return false; }
+    let host = authority.split(':').next().unwrap_or("")
+        .trim_end_matches('.').to_ascii_lowercase();
+    if !matches!(host.as_str(),
+        "gemini.google.com" | "accounts.google.com" | "consent.google.com" |
+        "google.com" | "www.google.com") {
+        return false;
+    }
+    let path = remainder.find('/').map(|index| &remainder[index..]).unwrap_or("");
+    let path = path.to_ascii_lowercase();
+    !path.contains("sorry") && !path.contains("unsupported")
 }
 
 fn rfc3339_utc(value: SystemTime) -> String {
