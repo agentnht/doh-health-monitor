@@ -414,7 +414,7 @@ mod tests {
 
     #[test]
     fn validates_cycle_limits_before_starting_workers() {
-        let target = ProbeTarget { domain: "health.example".into(), qtypes: Vec::new(), required: true };
+        let target = ProbeTarget { domain: "health.example".into(), qtypes: Vec::new(), required: true, http_url: None, expected_status: Vec::new(), verify_oidc: false };
         let plan = ProbePlan::new(true, true);
         assert_eq!(
             run_probe_cycle(&[candidate("one")], &[], plan, &[], Duration::from_secs(1), 1, SystemTime::now()).unwrap_err(),
