@@ -1293,6 +1293,143 @@ fn finalize_admin_tests(results: &[AdminTestResult]) -> String {
     )
 }
 
+fn read_trusted_xray_policy_script(root: &Path) -> Result<Vec<u8>, String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let parent = root.parent().ok_or("plugin data directory has no parent")?;
+    let scripts_dir = parent.join("scripts");
+    let dir_meta = std::fs::symlink_metadata(&scripts_dir)
+        .map_err(|error| format!("trusted scripts directory is unavailable: {error}"))?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Err("trusted scripts directory must be a real non-symlink directory".into());
+    }
+
+    let script_path = scripts_dir.join("check-dns-integration.sh");
+    let mut options = OpenOptions::new();
+    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let mut file = options.open(&script_path)
+        .map_err(|error| format!("could not safely open trusted scripts/check-dns-integration.sh: {error}"))?;
+    let metadata = file.metadata()
+        .map_err(|_| "trusted Xray policy script metadata is unavailable".to_string())?;
+    if !metadata.is_file() {
+        return Err("trusted Xray policy script must be a regular file".into());
+    }
+    if metadata.mode() & 0o022 != 0 {
+        return Err("trusted Xray policy script must not be group/world writable".into());
+    }
+    // SAFETY: getuid/geteuid have no preconditions and only return process IDs.
+    let uid = unsafe { libc::getuid() };
+    if metadata.uid() != uid && metadata.uid() != 0 {
+        return Err("trusted Xray policy script must be owned by the plugin user or root".into());
+    }
+    if metadata.len() > 1 << 20 {
+        return Err("trusted Xray policy script exceeds 1 MiB".into());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take((1 << 20) + 1).read_to_end(&mut bytes)
+        .map_err(|_| "could not read trusted Xray policy script".to_string())?;
+    if bytes.len() > 1 << 20 {
+        return Err("trusted Xray policy script exceeds 1 MiB".into());
+    }
+    Ok(bytes)
+}
+
+fn run_trusted_xray_policy_script(
+    script: &[u8],
+    root: &Path,
+    config: &crate::config::Config,
+) -> Result<(bool, String), String> {
+    use std::process::{Command, Stdio};
+    use std::thread;
+
+    let bash = find_preflight_executable(&["/usr/bin/bash", "/bin/bash"])?;
+    let mut child = Command::new(bash)
+        .arg("/dev/stdin")
+        .env("LUCX_PLUGIN_DATA", root)
+        .env("DOH_SKIP_PLUGIN_HEALTH_CHECK", "1")
+        .env("DOH_PLUGIN_PORT", config.dns_listen_udp.port().to_string())
+        .env("DOH_STATUS_URL", format!("http://{}/status", config.http_listen))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| "could not start trusted Xray policy script".to_string())?;
+
+    let mut stdin = child.stdin.take()
+        .ok_or("trusted Xray policy script stdin is unavailable")?;
+    stdin.write_all(script)
+        .map_err(|_| "could not provide trusted Xray policy script to bash".to_string())?;
+    drop(stdin);
+
+    let stdout = child.stdout.take().ok_or("Xray policy stdout pipe is unavailable")?;
+    let stderr = child.stderr.take().ok_or("Xray policy stderr pipe is unavailable")?;
+    let stdout_reader = thread::spawn(move || drain_command_output(stdout));
+    let stderr_reader = thread::spawn(move || drain_command_output(stderr));
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if started.elapsed() < Duration::from_secs(35) => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err("Xray policy check exceeded the 35 second timeout".to_string());
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err("could not wait for Xray policy script".to_string());
+            }
+        }
+    };
+    let stdout = stdout_reader.join()
+        .map_err(|_| "Xray policy stdout reader panicked".to_string())?
+        .map_err(|_| "could not read Xray policy stdout".to_string())?;
+    let stderr = stderr_reader.join()
+        .map_err(|_| "Xray policy stderr reader panicked".to_string())?
+        .map_err(|_| "could not read Xray policy stderr".to_string())?;
+
+    let mut output = String::from_utf8_lossy(&stdout).into_owned();
+    if !stderr.is_empty() {
+        if !output.is_empty() { output.push('\n'); }
+        output.push_str(&String::from_utf8_lossy(&stderr));
+    }
+    let output = output.trim().to_owned();
+    let output = if output.len() > 4096 {
+        output[output.len() - 4096..].to_owned()
+    } else {
+        output
+    };
+    let output = redact_webui_log_line(&output);
+    let status = status?;
+    Ok((status.success(), if output.is_empty() {
+        if status.success() {
+            "Read-only Xray policy check completed successfully".into()
+        } else {
+            "Read-only Xray policy check failed".into()
+        }
+    } else {
+        output
+    }))
+}
+
+fn run_webui_xray_policy_check(
+    root: &Path,
+    config: &crate::config::Config,
+) -> AdminTestResult {
+    let script = match read_trusted_xray_policy_script(root) {
+        Ok(script) => script,
+        Err(error) => return admin_test("Approved Xray Geosite DNS path", "NotOK", error),
+    };
+    match run_trusted_xray_policy_script(&script, root, config) {
+        Ok((true, output)) => admin_test("Approved Xray Geosite DNS path", "OK", output),
+        Ok((false, output)) => admin_test("Approved Xray Geosite DNS path", "NotOK", output),
+        Err(error) => admin_test("Approved Xray Geosite DNS path", "NotOK", error),
+    }
+}
+
 fn run_webui_admin_tests(data_dir: &Path) -> String {
     use crate::config::Config;
     use crate::config_sources::read_sources;
@@ -1302,6 +1439,14 @@ fn run_webui_admin_tests(data_dir: &Path) -> String {
         Ok(root) => root,
         Err(error) => return finalize_admin_tests(&[admin_test("Configuration directory", "NotOK", error)]),
     };
+
+    match run_webui_plugin_preflight(&root) {
+        Ok(output) => results.push(admin_test("Plugin service preflight", "OK", output.trim())),
+        Err((output, error)) => {
+            let reason = if output.trim().is_empty() { error } else { format!("{}\n{error}", output.trim()) };
+            results.push(admin_test("Plugin service preflight", "NotOK", reason));
+        }
+    }
 
     match read_source_nofollow(&root.join("daemon.lock")) {
         Ok(bytes) => {
@@ -1377,6 +1522,7 @@ fn run_webui_admin_tests(data_dir: &Path) -> String {
     results.push(admin_dns_listener_summary("tcp", config.dns_listen_tcp, &tcp_results));
 
     results.push(admin_http_listener_test(config.http_listen));
+    results.push(run_webui_xray_policy_check(&root, &config));
     finalize_admin_tests(&results)
 }
 
@@ -2481,6 +2627,56 @@ mod tests {
         assert!(body.contains("\"name\":\"Read config.json\""));
         assert!(body.contains("\"failed\":"));
         std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn trusted_xray_script_reader_rejects_symlinks_and_group_writable_files() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let parent = fresh_config_data_dir();
+        let data_dir = parent.join("data");
+        let scripts = parent.join("scripts");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&scripts).unwrap();
+        let script = scripts.join("check-dns-integration.sh");
+        std::fs::write(&script, b"printf 'safe\\n'\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_trusted_xray_policy_script(&data_dir).unwrap(), b"printf 'safe\\n'\n");
+
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(read_trusted_xray_policy_script(&data_dir).unwrap_err().contains("group/world writable"));
+
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let target = parent.join("outside-script");
+        std::fs::write(&target, b"echo outside\n").unwrap();
+        std::fs::remove_file(&script).unwrap();
+        symlink(&target, &script).unwrap();
+        assert!(read_trusted_xray_policy_script(&data_dir).is_err());
+        std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn trusted_xray_policy_script_executes_only_the_supplied_script_and_captures_output() {
+        let parent = fresh_config_data_dir();
+        let data_dir = parent.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let config = crate::config::Config::default_config();
+        let (ok, output) = run_trusted_xray_policy_script(
+            b"printf 'port=%s\\n' \"$DOH_PLUGIN_PORT\"; exit 0\n",
+            &data_dir,
+            &config,
+        ).unwrap();
+        assert!(ok);
+        assert_eq!(output, format!("port={}", config.dns_listen_udp.port()));
+
+        let (ok, output) = run_trusted_xray_policy_script(
+            b"printf 'expected failure\\n'; exit 7\n",
+            &data_dir,
+            &config,
+        ).unwrap();
+        assert!(!ok);
+        assert!(output.contains("expected failure"));
+        std::fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
