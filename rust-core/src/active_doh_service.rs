@@ -239,19 +239,19 @@ impl ActiveDohService {
     /// Run immediately and then follow the production retry cadence. A closed
     /// channel stops the service; sending a unit value requests an early cycle.
     pub fn run(self, wake_or_stop: Receiver<()>) {
-        let mut service = self;
-        let reload_interval = Duration::from_secs(service.config.reload_interval_seconds);
+        let service = std::cell::RefCell::new(self);
+        let reload_interval = Duration::from_secs(service.borrow().config.reload_interval_seconds);
         ProbeSchedule::default().run_with_reload(
             wake_or_stop,
             reload_interval,
-            || match service.reload_from_disk() {
+            || match service.borrow_mut().reload_from_disk() {
                 Ok(changed) => changed,
                 Err(error) => {
                     eprintln!("configuration reload rejected: {error}");
                     false
                 }
             },
-            || service.run_cycle(SystemTime::now())
+            || service.borrow_mut().run_cycle(SystemTime::now())
                 .is_ok_and(|cycle| cycle.selection.is_some()),
         );
     }
