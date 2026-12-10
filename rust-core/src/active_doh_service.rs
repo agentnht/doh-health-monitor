@@ -356,7 +356,7 @@ mod tests {
         assert_eq!(&answer[answer.len() - 4..], &[1, 1, 1, 1]);
 
         assert!(service.resolver.cache.store_with_ttl(
-            &key, &response, Duration::from_millis(10), service.resolver.cache_limits,
+            &key, &response, Duration::from_millis(10), service.resolver.settings.read().unwrap().cache_limits,
         ));
         std::thread::sleep(Duration::from_millis(20));
         let stale = handler(&query);
