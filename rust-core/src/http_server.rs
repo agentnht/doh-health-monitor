@@ -1770,14 +1770,14 @@ mod tests {
         let path = data_dir.join("local-hosts.txt");
         let original = std::fs::read(&path).unwrap();
         let (mut session, cookie) = exchanged_session(&data_dir);
-        let body = br#"{
+        let body = br##"{
             "kind":"hosts",
             "rows":[
                 {"active":false,"editable":false,"raw":"# hostname;ipv4;ipv6"},
                 {"active":true,"editable":true,"fields":["HOME.example.","192.0.2.40, 192.0.2.41","2001:db8::40"]},
                 {"active":false,"editable":true,"fields":["disabled.example","192.0.2.42",""]}
             ]
-        }"#;
+        }"##;
         let response = response_for(
             &request_with_body("POST", "/api/v1/sources", &[("Cookie", &cookie)], body),
             "status-secret",
