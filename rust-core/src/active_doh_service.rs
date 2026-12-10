@@ -13,7 +13,7 @@ use crate::smart_hosts::{SmartDnsFallbackIdentity, SmartHostsRuntime};
 use crate::doh_client;
 use crate::dns_cache::{cache_key, extract_edns_opt, minimum_response_ttl, prepare_dns_response_for_cache_with_policy, question_info};
 use crate::dns_cache_store::{CacheLimits, DnsCache};
-use crate::dns_server::{self, DnsHandler};
+use crate::dns_server::{self, DnsHandler, PeerDnsHandler};
 use crate::config::Config;
 use crate::local_hosts;
 use crate::http_server::StatusHandler;
@@ -193,53 +193,12 @@ impl ActiveDohService {
     /// and never holds the selector lock while performing network I/O.
     pub fn dns_handler(&self) -> Arc<DnsHandler> {
         let resolver = Arc::clone(&self.resolver);
-        Arc::new(move |query: &[u8]| {
-            let settings = resolver.settings.read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-            if let Some(response) = local_hosts::response(query, &settings.local_hosts) {
-                return response;
-            }
-            let snapshot = resolver.snapshot.read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-            if settings.smart_hosts_enabled
-                && question_info(query).is_some_and(|(_, qtype, qclass, _)| qtype == 1 && qclass == 1)
-            {
-                return smart_hosts_dns_response(&resolver, query, &snapshot, settings.smartdns_enabled);
-            }
-            if settings.smartdns_enabled {
-                return smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled);
-            }
-            let key = cache_key(query);
-            let request_id = query.get(..2).and_then(|bytes| bytes.try_into().ok())
-                .map(u16::from_be_bytes).unwrap_or_default();
-            if let Some(cached) = cached_response(&resolver, &settings, key.as_deref(), request_id) {
-                return cached;
-            }
+        Arc::new(move |query: &[u8]| handle_dns_query(&resolver, query, None))
+    }
 
-            let mut candidates = Vec::new();
-            if let Some(selected) = snapshot.selected { candidates.push(selected); }
-            candidates.extend(snapshot.fallbacks);
-            for candidate in candidates {
-                for raw_ip in candidate.endpoint_probes.iter()
-                    .filter(|probe| probe.success)
-                    .map(|probe| probe.ip.as_str())
-                {
-                    let Ok(ip) = raw_ip.parse::<IpAddr>() else { continue };
-                    let Ok(response) = doh_client::send_dns_query(
-                        &candidate.url, ip, query, settings.timeout,
-                    ) else { continue };
-                    if response.get(3).is_some_and(|flags| flags & 0x0f == 2) {
-                        continue;
-                    }
-                    store_response(&resolver, &settings, key.as_deref(), &response);
-                    return response;
-                }
-            }
-            if let Some(stale) = stale_response(&resolver, &settings, key.as_deref(), request_id) {
-                return stale;
-            }
-            dns_server::servfail_response(query)
-        })
+    pub fn peer_dns_handler(&self) -> Arc<PeerDnsHandler> {
+        let resolver = Arc::clone(&self.resolver);
+        Arc::new(move |query: &[u8], peer: SocketAddr| handle_dns_query(&resolver, query, Some(peer)))
     }
 
     /// Reload the complete configuration/source snapshot. Invalid edits are
@@ -406,6 +365,68 @@ impl ActiveDohService {
     }
 }
 
+
+fn handle_dns_query(resolver: &Arc<SharedResolver>, query: &[u8], peer: Option<SocketAddr>) -> Vec<u8> {
+    if query.len() < 12 || query[2] & 0x80 != 0 { return Vec::new(); }
+    let mut request = query.to_vec();
+    let diagnostic = peer.is_some_and(|source| crate::dns_diagnostic::strip_loopback_marker(&mut request, source));
+    let query = request.as_slice();
+    let flags = u16::from_be_bytes([query[2], query[3]]);
+    if (flags >> 11) & 0x0f != 0 { return dns_server::notimp_response(query); }
+    let settings = resolver.settings.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    if let Some(response) = local_hosts::response(query, &settings.local_hosts) { return response; }
+    let snapshot = resolver.snapshot.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    if !diagnostic && settings.smart_hosts_enabled
+        && let Some((host, qtype, qclass, _)) = question_info(query)
+        && qtype == 28 && qclass == 1
+        && resolver.smart_hosts.suppresses_aaaa(&host)
+    {
+        return smart_hosts_nodata_response(query);
+    }
+    if !diagnostic && settings.smart_hosts_enabled
+        && question_info(query).is_some_and(|(_, qtype, qclass, _)| qtype == 1 && qclass == 1)
+    {
+        return smart_hosts_dns_response(resolver, query, &snapshot, settings.smartdns_enabled);
+    }
+    if settings.smartdns_enabled { return smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled); }
+    let key = if diagnostic { None } else { cache_key(query) };
+    let request_id = query.get(..2).and_then(|bytes| bytes.try_into().ok()).map(u16::from_be_bytes).unwrap_or_default();
+    if !diagnostic && let Some(cached) = cached_response(resolver, &settings, key.as_deref(), request_id) { return cached; }
+    let mut candidates = Vec::new();
+    if let Some(selected) = snapshot.selected { candidates.push(selected); }
+    candidates.extend(snapshot.fallbacks);
+    for candidate in candidates {
+        for raw_ip in candidate.endpoint_probes.iter().filter(|probe| probe.success).map(|probe| probe.ip.as_str()) {
+            let Ok(ip) = raw_ip.parse::<IpAddr>() else { continue; };
+            let Ok(response) = doh_client::send_dns_query(&candidate.url, ip, query, settings.timeout) else { continue; };
+            if response.get(3).is_some_and(|flags| flags & 0x0f == 2) { continue; }
+            if !diagnostic { store_response(resolver, &settings, key.as_deref(), &response); }
+            return response;
+        }
+    }
+    if !diagnostic && let Some(stale) = stale_response(resolver, &settings, key.as_deref(), request_id) { return stale; }
+    dns_server::servfail_response(query)
+}
+
+fn smart_hosts_nodata_response(query: &[u8]) -> Vec<u8> {
+    if query.len() < 12 { return Vec::new(); }
+    let Some((_, qtype, qclass, question_end)) = question_info(query) else { return dns_server::servfail_response(query); };
+    if qtype != 28 || qclass != 1 { return dns_server::servfail_response(query); }
+    let flags = u16::from_be_bytes([query[2], query[3]]);
+    let mut response = query[..12].to_vec();
+    response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8080).to_be_bytes());
+    response[4..6].copy_from_slice(&1u16.to_be_bytes());
+    response[6..12].fill(0);
+    response.extend_from_slice(&query[12..question_end]);
+    if let Some(opt) = crate::dns_cache::extract_edns_opt(query) {
+        if opt.len() >= 11 {
+            response.extend_from_slice(&[0,0,41,opt[3],opt[4],0,opt[6],0,opt[8]&0x80,0,0]);
+            let count = u16::from_be_bytes([response[10],response[11]]).saturating_add(1);
+            response[10..12].copy_from_slice(&count.to_be_bytes());
+        }
+    }
+    response
+}
 
 fn current_smartdns_fallback_identity(snapshot: &ResolverSnapshot) -> Option<SmartDnsFallbackIdentity> {
     let selected = snapshot.selected.as_ref()?;

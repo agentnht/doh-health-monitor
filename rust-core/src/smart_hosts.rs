@@ -427,6 +427,15 @@ impl SmartHostsRuntime {
         state.last_error.clear();
     }
 
+    /// Suppress AAAA for names present in Source or the verified cache.
+    /// Manual local-host overrides are evaluated before this membership check.
+    pub fn suppresses_aaaa(&self, raw_host: &str) -> bool {
+        let host = normalize_host(raw_host);
+        if !valid_host(&host) { return false; }
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.enabled && (state.source.domains.contains_key(&host) || state.cache.contains_key(&host))
+    }
+
     pub fn status(&self) -> SmartHostsStatus {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         SmartHostsStatus {

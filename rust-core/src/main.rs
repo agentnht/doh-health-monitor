@@ -51,6 +51,8 @@ fn acquire_process_lock(data_dir: &std::path::Path) -> Result<File, String> {
 }
 
 #[allow(dead_code)]
+mod dns_diagnostic;
+#[allow(dead_code)]
 mod smart_hosts;
 #[allow(dead_code)]
 mod active_doh_candidates;
@@ -127,7 +129,7 @@ fn main() {
 
 fn run_daemon() -> Result<(), String> {
     use crate::active_doh_service::ActiveDohService;
-    use crate::dns_server::{serve_tcp, serve_udp, DnsServerConfig, DnsServerCounters};
+    use crate::dns_server::{serve_tcp_with_peer, serve_udp_with_peer, DnsServerConfig, DnsServerCounters};
     use crate::http_server::{serve as serve_http, write_status_token};
     use std::net::{TcpListener, UdpSocket};
     use std::sync::{mpsc, Arc};
@@ -142,7 +144,7 @@ fn run_daemon() -> Result<(), String> {
     install_shutdown_handlers()?;
     let service = ActiveDohService::load(data_path)?;
     let config = service.config().clone();
-    let handler = service.dns_handler();
+    let handler = service.peer_dns_handler();
     let status_handler = service.status_handler();
     let status_token = write_status_token(std::path::Path::new(&data_dir))?;
 
@@ -164,7 +166,7 @@ fn run_daemon() -> Result<(), String> {
     let udp_counters = Arc::clone(&counters);
     let udp_handler = Arc::clone(&handler);
     let udp_thread = thread::spawn(move || {
-        let result = serve_udp(udp, udp_handler, Arc::clone(&udp_stop), dns_config, udp_counters);
+        let result = serve_udp_with_peer(udp, udp_handler, Arc::clone(&udp_stop), dns_config, udp_counters);
         udp_stop.store(true, Ordering::Release);
         result
     });
@@ -179,7 +181,7 @@ fn run_daemon() -> Result<(), String> {
     let tcp_stop = Arc::clone(&stop);
     let tcp_counters = Arc::clone(&counters);
     let tcp_thread = thread::spawn(move || {
-        let result = serve_tcp(tcp, handler, Arc::clone(&tcp_stop), dns_config, tcp_counters);
+        let result = serve_tcp_with_peer(tcp, handler, Arc::clone(&tcp_stop), dns_config, tcp_counters);
         tcp_stop.store(true, Ordering::Release);
         result
     });

@@ -18,6 +18,7 @@ const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub type DnsHandler = dyn Fn(&[u8]) -> Vec<u8> + Send + Sync + 'static;
+pub type PeerDnsHandler = dyn Fn(&[u8], SocketAddr) -> Vec<u8> + Send + Sync + 'static;
 
 #[derive(Clone, Copy, Debug)]
 pub struct DnsServerConfig {
@@ -75,6 +76,17 @@ pub fn serve_udp(
     config: DnsServerConfig,
     counters: Arc<DnsServerCounters>,
 ) -> io::Result<()> {
+    let peer_handler: Arc<PeerDnsHandler> = Arc::new(move |packet, _peer| handler(packet));
+    serve_udp_with_peer(socket, peer_handler, stop, config, counters)
+}
+
+pub fn serve_udp_with_peer(
+    socket: UdpSocket,
+    handler: Arc<PeerDnsHandler>,
+    stop: Arc<AtomicBool>,
+    config: DnsServerConfig,
+    counters: Arc<DnsServerCounters>,
+) -> io::Result<()> {
     socket.set_read_timeout(Some(Duration::from_millis(200)))?;
     let sender_socket = socket.try_clone()?;
     let (tx, rx) = mpsc::sync_channel::<UdpJob>(UDP_QUEUE_CAPACITY);
@@ -101,7 +113,7 @@ pub fn serve_udp(
                 if job.packet.len() < 12 || is_response(&job.packet) {
                     continue;
                 }
-                let response = invoke_handler(&handler, &job.packet);
+                let response = invoke_peer_handler(&handler, &job.packet, job.peer);
                 if response.is_empty() {
                     continue;
                 }
@@ -157,13 +169,24 @@ pub fn serve_tcp(
     config: DnsServerConfig,
     counters: Arc<DnsServerCounters>,
 ) -> io::Result<()> {
+    let peer_handler: Arc<PeerDnsHandler> = Arc::new(move |packet, _peer| handler(packet));
+    serve_tcp_with_peer(listener, peer_handler, stop, config, counters)
+}
+
+pub fn serve_tcp_with_peer(
+    listener: TcpListener,
+    handler: Arc<PeerDnsHandler>,
+    stop: Arc<AtomicBool>,
+    config: DnsServerConfig,
+    counters: Arc<DnsServerCounters>,
+) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     let active = Arc::new(AtomicUsize::new(0));
     let mut connections = Vec::new();
 
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok((stream, peer)) => {
                 let previous = active.fetch_add(1, Ordering::AcqRel);
                 if previous >= config.tcp_max_connections.clamp(1, 512) {
                     active.fetch_sub(1, Ordering::AcqRel);
@@ -177,7 +200,7 @@ pub fn serve_tcp(
                 let active = Arc::clone(&active);
                 connections.push(thread::spawn(move || {
                     let _guard = ActiveConnection(active);
-                    let _ = handle_tcp_connection(stream, &handler, &stop);
+                    let _ = handle_tcp_connection(stream, peer, &handler, &stop);
                 }));
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -204,7 +227,8 @@ impl Drop for ActiveConnection {
 
 fn handle_tcp_connection(
     mut stream: TcpStream,
-    handler: &Arc<DnsHandler>,
+    peer: SocketAddr,
+    handler: &Arc<PeerDnsHandler>,
     stop: &AtomicBool,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(TCP_IDLE_TIMEOUT))?;
@@ -234,7 +258,7 @@ fn handle_tcp_connection(
         if is_response(&query) {
             continue;
         }
-        let response = invoke_handler(handler, &query);
+        let response = invoke_peer_handler(handler, &query, peer);
         if response.is_empty() || response.len() > u16::MAX as usize {
             return Ok(());
         }
@@ -245,6 +269,11 @@ fn handle_tcp_connection(
 
 fn invoke_handler(handler: &Arc<DnsHandler>, packet: &[u8]) -> Vec<u8> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(packet)))
+        .unwrap_or_else(|_| servfail_response(packet))
+}
+
+fn invoke_peer_handler(handler: &Arc<PeerDnsHandler>, packet: &[u8], peer: SocketAddr) -> Vec<u8> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(packet, peer)))
         .unwrap_or_else(|_| servfail_response(packet))
 }
 
@@ -262,6 +291,19 @@ pub fn servfail_response(query: &[u8]) -> Vec<u8> {
     response[6..12].fill(0);
     if let Some(question_end) = question_end(query) {
         response.extend_from_slice(&query[12..question_end]);
+        response[4..6].copy_from_slice(&1u16.to_be_bytes());
+    }
+    response
+}
+
+pub fn notimp_response(query: &[u8]) -> Vec<u8> {
+    if query.len() < 12 { return Vec::new(); }
+    let flags = u16::from_be_bytes([query[2], query[3]]);
+    let mut response = query[..12].to_vec();
+    response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8084).to_be_bytes());
+    response[6..12].fill(0);
+    if let Some(end) = question_end(query) {
+        response.extend_from_slice(&query[12..end]);
         response[4..6].copy_from_slice(&1u16.to_be_bytes());
     }
     response
