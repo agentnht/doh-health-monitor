@@ -119,7 +119,7 @@ pub fn question_info(packet: &[u8]) -> Option<(String, u16, u16, usize)> {
 /// Copy the first EDNS OPT record from the request's additional section.
 pub fn extract_edns_opt(packet: &[u8]) -> Option<Vec<u8>> {
     records_in_section(packet, 2)?.into_iter().find(|rr| rr.kind == 41)
-        .map(|rr| packet.get(rr.start..rr.end).map(ToOwned::to_owned)).flatten()
+        .and_then(|rr| packet.get(rr.start..rr.end).map(ToOwned::to_owned))
 }
 
 /// Canonical cache key: DNS name (case-insensitive), QType/QClass, opcode,
