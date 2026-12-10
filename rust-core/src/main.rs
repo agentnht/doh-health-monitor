@@ -21,6 +21,8 @@ mod dns_cache;
 #[allow(dead_code)]
 mod dns_cache_store;
 #[allow(dead_code)]
+mod local_hosts;
+#[allow(dead_code)]
 mod dns_server;
 #[allow(dead_code)]
 mod doh_client;
