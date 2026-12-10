@@ -255,6 +255,34 @@ mod tests {
     }
 
     #[test]
+    fn fresh_dns_cache_hit_restores_transaction_id_without_an_active_endpoint() {
+        let config = Config::default_config();
+        let urls = config.upstreams.iter().map(|upstream| {
+            (upstream.id.clone(), format!("https://{}.example/dns-query", upstream.id))
+        }).collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let mut query = vec![0xabu8, 0xcdu8, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        query.extend_from_slice(&[3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1]);
+        let key = cache_key(&query).unwrap();
+        let mut response = query.clone();
+        response[..2].copy_from_slice(&[0x12, 0x34]);
+        response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        response[6..8].copy_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        response.extend_from_slice(&30u32.to_be_bytes());
+        response.extend_from_slice(&4u16.to_be_bytes());
+        response.extend_from_slice(&[1, 1, 1, 1]);
+        assert!(service.resolver.cache.store_with_ttl(
+            &key, &response, Duration::from_secs(30), service.resolver.cache_limits,
+        ));
+        let handler = service.dns_handler();
+        let answer = handler(&query);
+        assert_eq!(&answer[..2], &[0xab, 0xcd]);
+        assert_eq!(answer[3] & 0x0f, 0);
+        assert_eq!(&answer[answer.len() - 4..], &[1, 1, 1, 1]);
+    }
+
+    #[test]
     fn rejects_a_snapshot_without_any_provider_endpoint() {
         let config = Config::default_config();
         assert!(ActiveDohService::from_snapshot(config, BTreeMap::new()).is_err());
