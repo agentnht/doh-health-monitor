@@ -2,7 +2,7 @@
 //!
 //! Loads the Go-compatible config/source snapshot, builds per-domain probe
 //! targets, and connects the recurring retry scheduler to complete selection
-//! cycles. The executable entrypoint does not start this service yet.
+//! cycles. The experimental `--run` entrypoint starts this service alongside DNS listeners.
 use crate::active_doh_candidates::UpstreamEndpoint;
 use crate::active_doh_cycle::{run_selection_cycle, SelectionCycle, SelectionCycleError};
 use crate::active_doh_probe::ProbePlan;
