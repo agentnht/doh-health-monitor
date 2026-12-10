@@ -197,7 +197,7 @@ pub fn send_pinned_https_get(
             }
         })
         .build();
-    let response = match agent.get(url).call() {
+    let response = match agent.get(url).set("User-Agent", "LucX-DoH-HealthMonitor/3.2.0").call() {
         Ok(response) => response,
         Err(ureq::Error::Status(_, response)) => response,
         Err(_) => return Err(DohError::Transport),
