@@ -1351,7 +1351,7 @@ mod tests {
         use crate::active_doh_selector::{Candidate, EndpointProbe};
         use crate::smart_hosts::{PairProbe, SmartHostsRuntime};
         use std::sync::atomic::AtomicBool;
-        use std::sync::Arc;
+        use std::sync::{Arc, Mutex};
 
         let now = SystemTime::now();
         let make_resolver = |id: &str, endpoint_ip: &str| Candidate {
