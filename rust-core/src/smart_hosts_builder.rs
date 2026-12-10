@@ -1024,6 +1024,106 @@ mod tests {
     }
 
     #[test]
+    fn admitted_resolver_pool_keeps_selected_and_only_required_healthy_fallbacks() {
+        use crate::active_doh_selector::{Candidate, EndpointProbe, ProbeResult};
+        let now = SystemTime::now();
+        let make = |id: &str, ip: &str| Candidate {
+            server_id: id.into(),
+            url: format!("https://{id}.example/dns-query"),
+            hostname: format!("{id}.example"),
+            ipv4: vec![ip.into()],
+            ipv6: Vec::new(),
+            endpoint_probes: vec![EndpointProbe {
+                ip: ip.into(), success: true, duration: Duration::from_millis(5),
+            }],
+            selected_endpoint_ip: Some(ip.into()),
+            resolved_at: now,
+            config_generation: 4,
+        };
+        let selected = make("selected", "1.1.1.1");
+        let healthy = make("healthy", "8.8.8.8");
+        let failed = make("failed", "9.9.9.9");
+        let no_required = make("no-required", "4.2.2.2");
+        let pool = ResolverPool {
+            selected: Some(selected),
+            candidates: vec![healthy.clone(), failed, no_required],
+            probe_results: vec![
+                ProbeResult {
+                    server_id: "healthy".into(), domain: "a.example".into(),
+                    success: true, required: true, checked_at: now,
+                    duration: Duration::from_millis(3), addresses: Vec::new(),
+                },
+                ProbeResult {
+                    server_id: "failed".into(), domain: "a.example".into(),
+                    success: false, required: true, checked_at: now,
+                    duration: Duration::from_millis(4), addresses: Vec::new(),
+                },
+                ProbeResult {
+                    server_id: "no-required".into(), domain: "a.example".into(),
+                    success: true, required: false, checked_at: now,
+                    duration: Duration::from_millis(2), addresses: Vec::new(),
+                },
+            ],
+            selection_generation: 11,
+        };
+        let ids = pool.admitted_resolvers().into_iter().map(|item| item.server_id).collect::<Vec<_>>();
+        assert_eq!(ids, vec!["selected", "healthy"]);
+        let mut changed = pool.clone();
+        changed.selection_generation = 12;
+        assert!(!pool.same_ready_pool(&changed));
+    }
+
+    #[test]
+    fn selected_pool_requires_a_successful_ipv4_probe_not_just_dns_resolution() {
+        use crate::active_doh_selector::{Candidate, EndpointProbe};
+        let mut candidate = Candidate {
+            server_id: "selected".into(),
+            url: "https://resolver.example/dns-query".into(),
+            hostname: "resolver.example".into(),
+            ipv4: vec!["1.1.1.1".into()],
+            ipv6: vec!["2606:4700:4700::1111".into()],
+            endpoint_probes: vec![
+                EndpointProbe { ip: "1.1.1.1".into(), success: false, duration: Duration::from_millis(10) },
+                EndpointProbe { ip: "2606:4700:4700::1111".into(), success: true, duration: Duration::from_millis(5) },
+            ],
+            selected_endpoint_ip: Some("2606:4700:4700::1111".into()),
+            resolved_at: SystemTime::now(),
+            config_generation: 1,
+        };
+        assert!(ResolverPool {
+            selected: Some(candidate.clone()), ..ResolverPool::default()
+        }.admitted_resolvers().is_empty());
+        candidate.endpoint_probes[0].success = true;
+        candidate.selected_endpoint_ip = Some("1.1.1.1".into());
+        let admitted = ResolverPool {
+            selected: Some(candidate), ..ResolverPool::default()
+        }.admitted_resolvers();
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(resolver_ipv4(&admitted[0]).as_deref(), Some("1.1.1.1"));
+    }
+
+    #[test]
+    fn raw_github_path_encoding_and_source_file_ids_are_restricted() {
+        assert_eq!(percent_encode("lists/domains with space.txt"), "lists%2Fdomains%20with%20space.txt");
+        let dir = Path::new("/tmp/builder-data");
+        assert!(source_snapshot_path(dir, "safe-source-1").is_ok());
+        assert!(source_snapshot_path(dir, "../escape").is_err());
+    }
+
+    #[test]
+    fn catalog_candidate_filter_never_serializes_private_or_duplicate_ipv4() {
+        let domains = vec!["alpha.example".to_owned(), "empty.example".to_owned()];
+        let candidates = BTreeMap::from([
+            ("alpha.example".into(), vec![
+                "1.1.1.1".into(), "10.0.0.1".into(), "1.1.1.1".into(), "8.8.8.8".into(),
+            ]),
+        ]);
+        let catalog = catalog_candidates(&domains, &candidates);
+        assert_eq!(catalog["alpha.example"], vec!["1.1.1.1", "8.8.8.8"]);
+        assert!(catalog["empty.example"].is_empty());
+    }
+
+    #[test]
     fn checkpoint_state_round_trips_go_json_fields() {
         let state = BuilderState {
             source_commits: BTreeMap::from([("source-a".into(), "abc123".into())]),
