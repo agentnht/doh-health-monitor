@@ -51,6 +51,9 @@ impl ActiveDohService {
             domain: check.domain.clone(),
             qtypes: check.qtypes.clone(),
             required: check.required,
+            http_url: check.http_url.clone(),
+            expected_status: check.expected_status.clone(),
+            verify_oidc: check.verify_oidc,
         }).collect();
         Ok(Self {
             bootstrap_resolvers: config.bootstrap_sockets(),
