@@ -1128,7 +1128,7 @@ mod tests {
         let original_generation = service.config_generation;
         let config_path = dir.join("config.json");
         let raw = fs::read_to_string(&config_path).unwrap();
-        let changed = raw.replace("\\"dns_max_concurrent\\": 256", "\\"dns_max_concurrent\\": 512");
+        let changed = raw.replace("\"dns_max_concurrent\": 256", "\"dns_max_concurrent\": 512");
         assert_ne!(raw, changed);
         fs::write(&config_path, &changed).unwrap();
 
@@ -1149,7 +1149,7 @@ mod tests {
         let raw = fs::read_to_string(&config_path).unwrap();
         let changed = raw
             .replace("127.0.0.1:5355", "127.0.0.1:5356")
-            .replace("\\"timeout_seconds\\": 5", "\\"timeout_seconds\\": 9");
+            .replace("\"timeout_seconds\": 5", "\"timeout_seconds\": 9");
         assert_ne!(raw, changed);
         fs::write(&config_path, &changed).unwrap();
 
