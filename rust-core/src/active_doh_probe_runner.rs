@@ -20,6 +20,9 @@ pub struct ProbeTarget {
     pub domain: String,
     pub qtypes: Vec<u16>,
     pub required: bool,
+    pub http_url: Option<String>,
+    pub expected_status: Vec<u16>,
+    pub verify_oidc: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,57 +145,149 @@ fn probe_candidate(
 
     for target in targets {
         let started = Instant::now();
-        let mut success = false;
-        let mut addresses = BTreeSet::new();
         let target_qtypes = qtypes_for_target(target, plan, configured_qtypes);
-        if !bootstrap_ips.is_empty() {
-            for qtype in &target_qtypes {
-                let Ok(query) = build_query(&target.domain, *qtype) else {
-                    break;
-                };
-                for bootstrap_ip in &bootstrap_ips {
-                    let Ok(response) = doh_client::send_dns_query(
-                        &candidate.url,
-                        *bootstrap_ip,
-                        &query,
-                        timeout,
-                    ) else {
-                        continue;
-                    };
-                    if response.get(3).is_none_or(|rcode| rcode & 0x0f != 0)
-                        || response.get(6..8).is_none_or(|count| count == [0, 0])
-                    {
+        let mut dns_success = false;
+        let mut website_ips = BTreeSet::new();
+        let mut last_error = String::new();
+
+        for qtype in &target_qtypes {
+            let Ok(query) = build_query(&target.domain, *qtype) else {
+                last_error = "invalid DNS probe target or QType".into();
+                continue;
+            };
+            for bootstrap_ip in &bootstrap_ips {
+                let response = match doh_client::send_dns_query(
+                    &candidate.url, *bootstrap_ip, &query, timeout,
+                ) {
+                    Ok(response) => response,
+                    Err(error) => {
+                        last_error = format!("DNS QType {qtype}: {error:?}");
                         continue;
                     }
+                };
+                if response.get(3).is_none_or(|rcode| rcode & 0x0f != 0)
+                    || response.get(6..8).is_none_or(|count| count == [0, 0])
+                {
+                    last_error = format!("DNS QType {qtype} returned no successful answer");
+                    continue;
+                }
+                dns_success = true;
+                if *qtype == 1 || (*qtype == 28 && !plan.skip_ipv6) {
+                    if let Ok(parsed) = crate::bootstrap_resolver::parse_response(
+                        &query, &response, *qtype,
+                    ) {
+                        website_ips.extend(parsed.into_iter().filter(is_public_ip));
+                    }
+                }
+                break;
+            }
+            if website_ips.len() >= 8 { break; }
+        }
 
-                    // A valid DNS answer is sufficient for the configured
-                    // check. A/AAAA answers are also retained for the pinned
-                    // HTTPS verification path; they are not SmartDNS output.
-                    success = true;
-                    if matches!(*qtype, 1 | 28)
-                        && let Ok(parsed) = crate::bootstrap_resolver::parse_response(
-                            &query,
-                            &response,
-                            *qtype,
-                        )
-                    {
-                        addresses.extend(parsed.into_iter().filter(is_public_ip).map(|ip| ip.to_string()));
+        // DNS health is based only on the configured QTypes. If those QTypes
+        // do not yield a public address, auxiliary A/AAAA lookups are used
+        // solely to pin the HTTPS verification connection.
+        if dns_success && website_ips.is_empty() {
+            for qtype in [1u16, 28u16] {
+                if qtype == 28 && plan.skip_ipv6 { continue; }
+                if target_qtypes.contains(&qtype) { continue; }
+                let Ok(query) = build_query(&target.domain, qtype) else { continue };
+                for bootstrap_ip in &bootstrap_ips {
+                    let Ok(response) = doh_client::send_dns_query(
+                        &candidate.url, *bootstrap_ip, &query, timeout,
+                    ) else { continue };
+                    if response.get(3).is_none_or(|rcode| rcode & 0x0f != 0)
+                        || response.get(6..8).is_none_or(|count| count == [0, 0])
+                    { continue; }
+                    if let Ok(parsed) = crate::bootstrap_resolver::parse_response(
+                        &query, &response, qtype,
+                    ) {
+                        website_ips.extend(parsed.into_iter().filter(is_public_ip));
                     }
                     break;
                 }
+                if !website_ips.is_empty() { break; }
             }
+        }
+
+        let mut verified_addresses = BTreeSet::new();
+        if dns_success && !website_ips.is_empty() {
+            let default_url = format!("https://{}/", target.domain);
+            let probe_url = target.http_url.as_deref().unwrap_or(&default_url);
+            if target.verify_oidc
+                && (!probe_url.ends_with("/.well-known/openid-configuration")
+                    || probe_url.contains('?') || probe_url.contains('#'))
+            {
+                last_error = "OIDC discovery URL must be exact and contain no query or fragment".into();
+            } else {
+                for ip in &website_ips {
+                    let (status, body) = match doh_client::send_pinned_https_get(
+                        probe_url, &target.domain, *ip, timeout,
+                    ) {
+                        Ok(response) => response,
+                        Err(error) => {
+                            last_error = format!("HTTPS probe {ip}: {error:?}");
+                            continue;
+                        }
+                    };
+                    let is_gemini = target.domain.eq_ignore_ascii_case("gemini.google.com");
+                    let mut accepted = if target.expected_status.is_empty() {
+                        (200..400).contains(&status)
+                    } else {
+                        target.expected_status.contains(&status)
+                    };
+                    if is_gemini {
+                        accepted = (200..400).contains(&status);
+                        let body_lower = String::from_utf8_lossy(&body).to_ascii_lowercase();
+                        if [
+                            "not available in your country",
+                            "not supported in your country",
+                            "not available in your region",
+                            "not supported in your region",
+                            "gemini isn't currently supported",
+                        ].iter().any(|needle| body_lower.contains(needle)) {
+                            accepted = false;
+                            last_error = "Gemini regional restriction detected".into();
+                        }
+                    }
+                    if !accepted {
+                        last_error = format!("unexpected HTTPS status {status}");
+                        continue;
+                    }
+                    if target.verify_oidc {
+                        let suffix = "/.well-known/openid-configuration";
+                        let expected_issuer = probe_url.strip_suffix(suffix).unwrap_or_default();
+                        let issuer = crate::config::json_string_field(&body, "issuer");
+                        if issuer.as_deref() != Some(expected_issuer) {
+                            last_error = "OIDC issuer does not match discovery URL".into();
+                            continue;
+                        }
+                    }
+                    verified_addresses.insert(ip.to_string());
+                    if plan.stop_at_first_success { break; }
+                }
+            }
+        } else if !dns_success {
+            if last_error.is_empty() {
+                last_error = "none of the configured DNS QTypes returned an answer".into();
+            }
+        } else if website_ips.is_empty() && last_error.is_empty() {
+            last_error = "DNS returned no globally routable address for pinned HTTPS verification".into();
         }
 
         output.push(ProbeResult {
             server_id: candidate.server_id.clone(),
             domain: target.domain.clone(),
-            success,
+            success: !verified_addresses.is_empty(),
             required: target.required,
             checked_at,
             duration: started.elapsed(),
-            addresses: addresses.into_iter().collect(),
+            addresses: verified_addresses.into_iter().collect(),
         });
-        if success && plan.stop_at_first_success {
+        if !output.last().is_some_and(|result| result.success) && !last_error.is_empty() {
+            // Error details are intentionally not part of selector scoring.
+        }
+        if output.last().is_some_and(|result| result.success) && plan.stop_at_first_success {
             break;
         }
     }
