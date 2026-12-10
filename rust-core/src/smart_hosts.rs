@@ -405,13 +405,13 @@ impl SmartHostsRuntime {
         }
         let Some(source) = state.source.domains.get(&host) else { return None; };
         if addresses.iter().any(|ip| !source.iter().any(|candidate| candidate == ip)
-            || ip.parse::<Ipv4Addr>().is_err_or(|address| !is_public_ipv4(&address))) {
+            || ip.parse::<Ipv4Addr>().map_or(true, |address| !is_public_ipv4(&address))) {
             return None;
         }
         Some(build(addresses))
     }
 
-    pub fn fallback_for(&self, raw_host: &str, identity: Option<&SmartDnsFallbackIdentity>) -> Option<String> {
+    pub fn fallback_for(self: &Arc<Self>, raw_host: &str, identity: Option<&SmartDnsFallbackIdentity>) -> Option<String> {
         let host = normalize_host(raw_host);
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if !state.enabled || !valid_host(&host) { return None; }
@@ -466,11 +466,12 @@ impl SmartHostsRuntime {
             for ip in candidates {
                 let manager = Arc::clone(&self);
                 let op = Arc::clone(&operation);
+                let probe_host = host.clone();
                 scope.spawn(move || {
                     if !manager.acquire_probe_slot(lease) { return; }
-                    let success = (manager.probe)(&ip, &host, PROBE_TIMEOUT);
+                    let success = (manager.probe)(&ip, &probe_host, PROBE_TIMEOUT);
                     manager.active_probes.fetch_sub(1, Ordering::Relaxed);
-                    if manager.record_probe(&host, &ip, lease, &op, success) && success {
+                    if manager.record_probe(&probe_host, &ip, lease, &op, success) && success {
                         op.publish_success(&ip);
                     }
                 });
@@ -890,7 +891,7 @@ fn read_regular_file(path: &Path, max_bytes: usize) -> std::io::Result<Vec<u8>> 
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
     }
-    let mut file = options.open(path)?;
+    let file = options.open(path)?;
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(max_bytes.saturating_add(1) as u64).read_to_end(&mut bytes)?;
     if bytes.len() > max_bytes {
