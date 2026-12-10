@@ -13,7 +13,7 @@ extern "C" fn shutdown_signal_handler(_signal: libc::c_int) {
 
 fn install_shutdown_handlers() -> Result<(), String> {
     SHUTDOWN_REQUESTED.store(false, Ordering::Release);
-    let handler = shutdown_signal_handler as libc::sighandler_t;
+    let handler = shutdown_signal_handler as *const () as libc::sighandler_t;
     // SAFETY: the handler has the POSIX signal ABI and only writes a lock-free atomic flag.
     unsafe {
         for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
