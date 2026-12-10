@@ -1291,4 +1291,131 @@ mod tests {
         assert!(manager.fallback_for("alpha.example",Some(&changed)).is_none());
         fs::remove_dir_all(dir).unwrap();
     }
+
+    fn wait_until_idle(manager: &SmartHostsRuntime) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let active = manager.state.lock().unwrap_or_else(|p| p.into_inner()).operations.len();
+            if active == 0 { return; }
+            assert!(std::time::Instant::now() < deadline, "Smart Hosts operation did not finish");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn auto_cache_partial_success_replaces_only_the_failed_pairs() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n8.8.8.8 alpha.example\n").unwrap();
+        let fail_first = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&fail_first);
+        let probe: Arc<PairProbe> = Arc::new(move |ip, _, _| {
+            !(flag.load(Ordering::Relaxed) && ip == "1.1.1.1")
+        });
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let (addresses, _, ready) = manager.resolve_a("alpha.example", true);
+        assert!(ready);
+        assert_eq!(addresses.len(), 2);
+        wait_until_idle(&manager);
+
+        fail_first.store(true, Ordering::Relaxed);
+        let generation = manager.state.lock().unwrap().generation;
+        manager.refresh_verified_cache(generation, std::time::Instant::now());
+
+        let state = manager.state.lock().unwrap();
+        assert_eq!(state.cache["alpha.example"], vec!["8.8.8.8"]);
+        assert_eq!(state.probe_failures, 1);
+        assert!(!state.probe_states[&PairKey { host: "alpha.example".into(), ip: "1.1.1.1".into() }].verified);
+        drop(state);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn auto_cache_all_failures_preserve_the_previous_cache_snapshot() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
+        let fail = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&fail);
+        let probe: Arc<PairProbe> = Arc::new(move |_, _, _| !flag.load(Ordering::Relaxed));
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let (addresses, _, ready) = manager.resolve_a("alpha.example", true);
+        assert!(ready);
+        assert_eq!(addresses, vec!["1.1.1.1"]);
+        wait_until_idle(&manager);
+        fail.store(true, Ordering::Relaxed);
+
+        let generation = manager.state.lock().unwrap().generation;
+        manager.refresh_verified_cache(generation, std::time::Instant::now());
+
+        let state = manager.state.lock().unwrap();
+        assert_eq!(state.cache["alpha.example"], vec!["1.1.1.1"]);
+        assert_eq!(state.probe_failures, 0);
+        drop(state);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn source_change_invalidates_generation_leases_and_base_cache() {
+        let dir = temporary_directory();
+        let source = dir.join(SOURCE_FILE);
+        fs::write(&source, "1.1.1.1 alpha.example\n").unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let (addresses, lease, ready) = manager.resolve_a("alpha.example", true);
+        assert!(ready);
+        assert_eq!(addresses, vec!["1.1.1.1"]);
+        wait_until_idle(&manager);
+
+        fs::write(&source, "8.8.8.8 alpha.example\n").unwrap();
+        assert!(manager.reload(&dir, true).unwrap());
+        assert!(!manager.lease_current(lease));
+        assert_eq!(manager.status().cache_ipv4, 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_same_domain_requests_share_one_probe_operation() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let probe: Arc<PairProbe> = Arc::new(move |_, _, _| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(80));
+            true
+        });
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let mut requests = Vec::new();
+        for _ in 0..12 {
+            let manager = Arc::clone(&manager);
+            requests.push(thread::spawn(move || manager.resolve_a("alpha.example", true)));
+        }
+        for request in requests {
+            let (addresses, lease, ready) = request.join().unwrap();
+            assert!(ready);
+            assert_eq!(addresses, vec!["1.1.1.1"]);
+            assert!(manager.lease_current(lease));
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_panicking_pair_probe_releases_its_slot_and_finishes_singleflight() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| panic!("probe panic"));
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let (addresses, _, ready) = manager.resolve_a("alpha.example", true);
+        assert!(!ready);
+        assert!(addresses.is_empty());
+        wait_until_idle(&manager);
+        assert_eq!(manager.active_probes.load(Ordering::Relaxed), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
 }
