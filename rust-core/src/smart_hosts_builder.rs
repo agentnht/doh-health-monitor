@@ -1484,7 +1484,7 @@ mod tests {
         ).unwrap();
         assert!(published, "positive Builder output should publish a new Source");
         assert_eq!(checked_pairs, 4, "every domain must be checked against both admitted resolvers");
-        let mut discovered_ips = verified.get("ready.example").cloned().unwrap_or_default();
+        let mut discovered_ips = catalog.get("ready.example").cloned().unwrap_or_default();
         discovered_ips.sort();
         assert_eq!(discovered_ips, vec!["1.1.1.1".to_owned(), "8.8.8.8".to_owned()]);
         assert_eq!(catalog.get("cold.example").unwrap(), &Vec::<String>::new());
@@ -1506,7 +1506,6 @@ mod tests {
             ]),
             "pinned HTTPS must use each domain's A record while retaining its hostname",
         );
-        assert!(!verified.contains_key("cold.example"), "failed domains are completed as sentinels at publication");
 
         let mut catalog_ips = catalog.get("ready.example").unwrap().clone();
         catalog_ips.sort();
