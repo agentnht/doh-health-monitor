@@ -255,7 +255,7 @@ fn publish_catalog(
 ) -> Result<(bool, BTreeMap<String, Vec<String>>), String> {
     let catalog = catalog_candidates(domains, verified);
     let raw_source = serialize_source(&catalog);
-    if raw_source.is_empty() || raw_source.len() > crate::smart_hosts::MAX_SOURCE_BYTES {
+    if raw_source.is_empty() || raw_source.len() > MAX_SOURCE_FILE_BYTES {
         return Err(format!("generated Source size invalid: {} bytes", raw_source.len()));
     }
     let source_changed = manager.publish_source(data_dir, &raw_source)?;
@@ -1291,6 +1291,7 @@ mod tests {
         use crate::active_doh_selector::{Candidate, EndpointProbe};
         use crate::smart_hosts::{PairProbe, SmartHostsRuntime};
         use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
 
         let now = SystemTime::now();
         let make_resolver = |id: &str, endpoint_ip: &str| Candidate {
@@ -1365,7 +1366,7 @@ mod tests {
         assert_eq!(manager.status().source_domains, 2);
         assert_eq!(manager.status().source_ipv4_candidates, 2);
         assert_eq!(manager.status().cache_ipv4, 0, "Builder publication must not eagerly populate AUTO-CACHE");
-        assert_eq!(manager.domains_without_candidates(), 1);
+        assert_eq!(manager.domains_without_candidates(), 2, "unverified Runtime Cache is empty immediately after publication");
 
         let source = fs::read(data_dir.join("smart-hosts-source.txt")).unwrap();
         let source = String::from_utf8(source).unwrap();
