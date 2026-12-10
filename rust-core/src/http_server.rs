@@ -327,6 +327,39 @@ fn read_webui_sources(data_dir: &Path) -> Result<String, String> {
     ))
 }
 
+
+fn read_webui_smart_hosts_cache(data_dir: &Path) -> Result<String, String> {
+    use crate::config::json_quote;
+    use std::io::ErrorKind;
+
+    let metadata = std::fs::symlink_metadata(data_dir)
+        .map_err(|_| "configuration directory is unavailable".to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("configuration directory must be a real directory".into());
+    }
+    let path = data_dir.join("smart-hosts-cache.txt");
+    let content = match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        Err(_) => return Err("cache file is unavailable".into()),
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 16 * 1024 * 1024 {
+                return Err("cache file is not a regular file within the size limit".into());
+            }
+            crate::config_sources::read_regular_text(&path, 16 * 1024 * 1024)?
+        }
+    };
+    let available = path.exists();
+    let entries = content.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .count();
+    Ok(format!(
+        "{{\"available\":{available},\"content\":{},\"bytes\":{},\"entries\":{entries}}}",
+        json_quote(&content),
+        content.len(),
+    ))
+}
+
 fn method_not_allowed(allow: &'static str) -> HttpResponse {
     HttpResponse::new(405, "Method Not Allowed", "text/plain; charset=utf-8", "method not allowed")
         .header("Allow", allow)
@@ -498,6 +531,21 @@ fn response_for(
             match read_webui_sources(data_dir) {
                 Ok(sources) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", sources),
                 Err(_) => HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"sources unavailable\"}"),
+            }
+        }
+        "/api/v1/smart-hosts-cache" => {
+            if method != "GET" {
+                return method_not_allowed("GET");
+            }
+            if !authenticated {
+                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+            }
+            let Some(data_dir) = session.data_dir.as_deref() else {
+                return HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"cache unavailable\"}");
+            };
+            match read_webui_smart_hosts_cache(data_dir) {
+                Ok(cache) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", cache),
+                Err(_) => HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"cache unavailable\"}"),
             }
         }
         "/api/v1/logout" => {
@@ -983,6 +1031,116 @@ mod tests {
         );
         assert_eq!(response.status, 503);
         std::fs::remove_file(data_dir.join("doh-servers.txt")).unwrap();
+        std::fs::remove_dir_all(data_dir).unwrap();
+        std::fs::remove_file(outside).unwrap();
+    }
+
+    #[test]
+    fn smart_hosts_cache_api_returns_bounded_content_and_entry_count() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("rust-webui-cache-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(data_dir.join("smart-hosts-cache.txt"), "# generated snapshot\nexample.com;192.0.2.1\n\nother.example;192.0.2.2\n").unwrap();
+
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+        let response = response_for(
+            &request("GET", "/api/v1/smart-hosts-cache", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 200);
+        let body = String::from_utf8(response.body).unwrap();
+        assert!(body.contains("\"available\":true"));
+        assert!(body.contains("\"bytes\":"));
+        assert!(body.contains("\"entries\":2"));
+        assert!(body.contains("example.com;192.0.2.1"));
+        assert!(body.contains("other.example;192.0.2.2"));
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn smart_hosts_cache_api_reports_missing_cache_without_creating_it() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("rust-webui-cache-empty-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+        let response = response_for(
+            &request("GET", "/api/v1/smart-hosts-cache", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 200);
+        let body = String::from_utf8(response.body).unwrap();
+        assert!(body.contains("\"available\":false"));
+        assert!(body.contains("\"content\":\"\""));
+        assert!(body.contains("\"bytes\":0"));
+        assert!(body.contains("\"entries\":0"));
+        assert!(!data_dir.join("smart-hosts-cache.txt").exists());
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn smart_hosts_cache_api_requires_session_and_rejects_symlinks() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("rust-webui-cache-link-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let outside = data_dir.with_extension("outside");
+        std::fs::write(&outside, "example.com;192.0.2.1\n").unwrap();
+        std::os::unix::fs::symlink(&outside, data_dir.join("smart-hosts-cache.txt")).unwrap();
+
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
+        let unauthorized = response_for(
+            &request("GET", "/api/v1/smart-hosts-cache", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(unauthorized.status, 401);
+
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+        let response = response_for(
+            &request("GET", "/api/v1/smart-hosts-cache", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 503);
+        let write = response_for(
+            &request("POST", "/api/v1/smart-hosts-cache", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(write.status, 405);
+        std::fs::remove_file(data_dir.join("smart-hosts-cache.txt")).unwrap();
         std::fs::remove_dir_all(data_dir).unwrap();
         std::fs::remove_file(outside).unwrap();
     }
