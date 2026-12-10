@@ -6,7 +6,7 @@
 //! the first cycle immediately and can be stopped or woken through a channel.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_PROBE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 pub const DEFAULT_RETRY_BASE: Duration = Duration::from_secs(15);
@@ -47,6 +47,52 @@ impl ProbeSchedule {
     }
 
     pub fn consecutive_failures(&self) -> u32 { self.consecutive_failures }
+    /// Run probes on the health cadence while independently checking for
+    /// configuration/source changes. A changed valid snapshot triggers an
+    /// immediate selection cycle; a rejected reload leaves the last-good
+    /// state intact. Channel messages still wake a probe cycle.
+    pub fn run_with_reload<F, R>(
+        mut self,
+        stop_or_wake: Receiver<()>,
+        reload_interval: Duration,
+        mut reload: F,
+        mut cycle: R,
+    )
+    where
+        F: FnMut() -> bool,
+        R: FnMut() -> bool,
+    {
+        let reload_interval = if reload_interval.is_zero() {
+            Duration::from_secs(5)
+        } else {
+            reload_interval
+        };
+        let mut next_probe = Instant::now();
+        let mut next_reload = Instant::now() + reload_interval;
+        loop {
+            let now = Instant::now();
+            if now >= next_reload {
+                if reload() {
+                    next_probe = Instant::now();
+                }
+                next_reload = Instant::now() + reload_interval;
+            }
+            let now = Instant::now();
+            if now >= next_probe {
+                let delay = self.record_cycle(cycle());
+                next_probe = Instant::now() + delay;
+            }
+            let now = Instant::now();
+            let wait = next_probe.saturating_duration_since(now)
+                .min(next_reload.saturating_duration_since(now));
+            match stop_or_wake.recv_timeout(wait) {
+                Ok(()) => next_probe = Instant::now(),
+                Err(RecvTimeoutError::Timeout) => {},
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
 
     /// Run cycles immediately, then wait according to the retry policy.
     /// Sending a message wakes the runner; dropping the sender stops it.
@@ -104,6 +150,35 @@ mod tests {
             true
         });
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn config_reload_timer_runs_independently_of_probe_cadence() {
+        let (sender, receiver) = mpsc::channel();
+        let reloads = Arc::new(AtomicUsize::new(0));
+        let cycles = Arc::new(AtomicUsize::new(0));
+        let stop = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(35));
+            drop(sender);
+        });
+        let observed_reloads = Arc::clone(&reloads);
+        let observed_cycles = Arc::clone(&cycles);
+        ProbeSchedule::new(Duration::from_secs(60), Duration::from_secs(1))
+            .run_with_reload(
+                receiver,
+                Duration::from_millis(5),
+                move || {
+                    observed_reloads.fetch_add(1, Ordering::SeqCst);
+                    false
+                },
+                move || {
+                    observed_cycles.fetch_add(1, Ordering::SeqCst);
+                    true
+                },
+            );
+        stop.join().unwrap();
+        assert_eq!(cycles.load(Ordering::SeqCst), 1);
+        assert!(reloads.load(Ordering::SeqCst) >= 3);
     }
 
     #[test]
