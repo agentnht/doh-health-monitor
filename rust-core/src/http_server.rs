@@ -1394,8 +1394,10 @@ mod tests {
 
     #[test]
     fn config_api_requires_a_session_and_rejects_empty_writes() {
-        let data_dir = std::env::temp_dir();
-        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir);
+        let data_dir = fresh_config_data_dir();
+        let config_path = data_dir.join("config.json");
+        let original = std::fs::read(&config_path).unwrap();
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
         let unauthenticated = response_for(
             &request("GET", "/api/v1/config", &[]),
             "status-secret",
@@ -1419,6 +1421,9 @@ mod tests {
         );
         assert_eq!(write.status, 400);
         assert!(String::from_utf8_lossy(&write.body).contains("request body is empty"));
+        assert_eq!(std::fs::read(&config_path).unwrap(), original);
+        assert!(!data_dir.join("config.json.bak").exists());
+        std::fs::remove_dir_all(data_dir).unwrap();
     }
 
     #[test]
