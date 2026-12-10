@@ -161,6 +161,23 @@ mod tests {
     }
 
     #[test]
+    fn status_token_is_256_bit_hex_and_written_private() {
+        let dir = std::env::temp_dir().join(format!("rust-status-token-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let token = write_status_token(&dir).unwrap();
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+        let path = dir.join("status-api.token");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{token}\n"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn healthz_is_minimal_and_does_not_require_authentication() {
         let response = response_for(&request("/healthz", None), "secret", &|| "{}".into());
         assert_eq!(response.status, 200);
