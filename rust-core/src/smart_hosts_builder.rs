@@ -15,6 +15,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::thread;
 
 pub const MODE_MULTI_SOURCE: &str = "multi-source";
 pub const MODE_RUSSIA_FANCY_LISTS: &str = "russiafancylists";
@@ -504,6 +505,30 @@ fn github_get(
     Err(format!("pinned HTTPS request to {hostname} failed: {last_error}"))
 }
 
+
+fn github_get_limited(
+    hostname: &str,
+    path_and_query: &str,
+    bootstrap_resolvers: &[std::net::SocketAddr],
+    timeout: Duration,
+    max_response_bytes: usize,
+) -> Result<(u16, Vec<u8>), String> {
+    let resolver = BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
+        .map_err(|error| format!("bootstrap resolver: {error:?}"))?;
+    let ips = public_bootstrap_ips(resolver.resolve(hostname)
+        .map_err(|error| format!("resolve {hostname}: {error:?}"))?);
+    if ips.is_empty() { return Err(format!("no public bootstrap IP for {hostname}")); }
+    let url = format!("https://{hostname}{path_and_query}");
+    let mut last_error = String::new();
+    for ip in ips {
+        match doh_client::send_pinned_https_get_with_limit(&url, hostname, ip, timeout, max_response_bytes) {
+            Ok(response) => return Ok(response),
+            Err(error) => last_error = format!("{error:?}"),
+        }
+    }
+    Err(format!("pinned HTTPS request to {hostname} failed: {last_error}"))
+}
+
 pub fn refresh_source(
     data_dir: &Path,
     spec: &SourceSpec,
@@ -541,7 +566,7 @@ pub fn refresh_source(
     }
 
     let raw_path = format!("/{}/{}/{}", spec.repository, commit, spec.path);
-    let (raw_status, content) = github_get("raw.githubusercontent.com", &raw_path, bootstrap_resolvers, timeout.min(HTTP_TIMEOUT))?;
+    let (raw_status, content) = github_get_limited("raw.githubusercontent.com", &raw_path, bootstrap_resolvers, timeout.min(HTTP_TIMEOUT), MAX_SOURCE_FILE_BYTES)?;
     if raw_status != 200 { return Err(format!("GitHub source download returned HTTP {raw_status}")); }
     if content.is_empty() || content.len() > MAX_SOURCE_FILE_BYTES {
         return Err(format!("source size must be 1..{MAX_SOURCE_FILE_BYTES} bytes"));
@@ -869,12 +894,12 @@ fn lookup_domain_via_resolver(
             return None;
         }
         let url = format!("https://{domain}/");
-        let (status, body) = doh_client::send_pinned_https_get(
+        let Ok((status, body)) = doh_client::send_pinned_https_get(
             &url,
             domain,
             IpAddr::V4(target_ip),
             LOOKUP_TIMEOUT,
-        ).ok()?;
+        ) else { continue; };
         if !(200..400).contains(&status) { continue; }
         if domain.eq_ignore_ascii_case("gemini.google.com") {
             if !(200..300).contains(&status) { continue; }

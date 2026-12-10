@@ -189,7 +189,19 @@ pub fn send_pinned_https_get(
     bootstrap_ip: IpAddr,
     timeout: Duration,
 ) -> Result<(u16, Vec<u8>), DohError> {
-    if timeout.is_zero() {
+    send_pinned_https_get_with_limit(url, expected_host, bootstrap_ip, timeout, MAX_HTTPS_RESPONSE)
+}
+
+/// Bounded pinned HTTPS GET for catalogue downloads and other callers with
+/// an explicit response-size contract.
+pub fn send_pinned_https_get_with_limit(
+    url: &str,
+    expected_host: &str,
+    bootstrap_ip: IpAddr,
+    timeout: Duration,
+    max_response_bytes: usize,
+) -> Result<(u16, Vec<u8>), DohError> {
+    if timeout.is_zero() || max_response_bytes == 0 {
         return Err(DohError::InvalidEndpoint);
     }
     let endpoint = parse_https_endpoint(url)?;
@@ -222,12 +234,9 @@ pub fn send_pinned_https_get(
     };
     let status = response.status();
     let mut body = Vec::new();
-    response
-        .into_reader()
-        .take((MAX_HTTPS_RESPONSE + 1) as u64)
-        .read_to_end(&mut body)
-        .map_err(|_| DohError::Transport)?;
-    if body.len() > MAX_HTTPS_RESPONSE {
+    response.into_reader().take(max_response_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut body).map_err(|_| DohError::Transport)?;
+    if body.len() > max_response_bytes {
         return Err(DohError::ResponseTooLarge);
     }
     Ok((status, body))
