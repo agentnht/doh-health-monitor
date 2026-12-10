@@ -147,6 +147,7 @@ impl DomainOperation {
     }
 }
 
+#[derive(Default)]
 struct RuntimeState {
     enabled: bool,
     generation: u64,
