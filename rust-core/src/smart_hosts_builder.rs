@@ -646,10 +646,16 @@ impl ResolverPool {
     }
 
     pub fn same_ready_pool(&self, other: &Self) -> bool {
+        let signature = |pool: &Self| {
+            pool.admitted_resolvers().into_iter().map(|candidate| {
+                (candidate.server_id, candidate.config_generation, candidate.url,
+                    resolver_ipv4(&candidate).unwrap_or_default())
+            }).collect::<Vec<_>>()
+        };
         self.selection_generation == other.selection_generation
-            && self.selected.as_ref().map(|candidate| &candidate.server_id)
-                == other.selected.as_ref().map(|candidate| &candidate.server_id)
-            && self.resolver_ips() == other.resolver_ips()
+            && self.selected.as_ref().map(|candidate| (&candidate.server_id, candidate.config_generation))
+                == other.selected.as_ref().map(|candidate| (&candidate.server_id, candidate.config_generation))
+            && signature(self) == signature(other)
     }
 }
 
