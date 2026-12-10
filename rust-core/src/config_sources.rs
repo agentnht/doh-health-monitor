@@ -87,6 +87,38 @@ fn ensure_existing_regular_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub fn atomic_replace_regular_file(path: &Path, contents: &[u8]) -> Result<(), String> {
+    ensure_existing_regular_file(path)?;
+    if contents.len() > MAX_SOURCE_FILE_BYTES {
+        return Err(format!("{} exceeds the size limit", path.display()));
+    }
+    let parent = path.parent().ok_or("configuration path has no parent directory")?;
+    let name = path.file_name().and_then(|value| value.to_str()).ok_or("invalid configuration file name")?;
+    let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sequence));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp).map_err(|error| format!("create temporary {}: {error}", temp.display()))?;
+    let result = file.write_all(contents).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("write temporary {}: {error}", temp.display()));
+    }
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("replace {}: {error}", path.display()));
+    }
+    fs::File::open(parent).and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("sync config directory {}: {error}", parent.display()))?;
+    Ok(())
+}
+
 pub fn read_regular_text(path: &Path, limit: usize) -> Result<String, String> {
     let meta = fs::symlink_metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
