@@ -4,7 +4,7 @@
 //! targets, and connects the recurring retry scheduler to complete selection
 //! cycles. The experimental `--run` entrypoint starts this service alongside DNS listeners.
 use crate::active_doh_candidates::UpstreamEndpoint;
-use crate::active_doh_cycle::{run_selection_cycle, SelectionCycle, SelectionCycleError};
+use crate::active_doh_cycle::{SelectionCycle, SelectionCycleError};
 use crate::active_doh_probe::ProbePlan;
 use crate::active_doh_probe_runner::ProbeTarget;
 use crate::active_doh_runtime::ProbeSchedule;
@@ -17,7 +17,7 @@ use crate::dns_server::{self, DnsHandler, PeerDnsHandler};
 use crate::config::Config;
 use crate::local_hosts;
 use crate::http_server::StatusHandler;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -64,6 +64,8 @@ struct UpstreamHealthStatus {
     last_check_ms: u128,
     check_duration_ms: u64,
     last_error: String,
+    last_http_status: Option<u16>,
+    checks_json: String,
     gemini_api_state: String,
 }
 
@@ -244,8 +246,12 @@ fn groups_status_json(snapshot: &ResolverSnapshot, settings: &ResolverSettings) 
         } else {
             state.last_check_ms.to_string()
         };
+        let last_http_status = state.last_http_status
+            .map(|status| format!(",\"last_http_status\":{status}"))
+            .unwrap_or_default();
+        let checks = if state.checks_json.is_empty() { "[]" } else { &state.checks_json };
         format!(
-            "{}:{{\"state\":{},\"success_streak\":{},\"failure_streak\":{},\"last_check\":{},\"check_duration_ms\":{},\"last_error\":{},\"gemini_api_state\":{},\"checks\":[]}}",
+            "{}:{{\"state\":{},\"success_streak\":{},\"failure_streak\":{},\"last_check\":{},\"check_duration_ms\":{},\"last_error\":{}{},\"gemini_api_state\":{},\"checks\":{}}}",
             json_quote(id),
             json_quote(if state.state.is_empty() { "unknown" } else { &state.state }),
             state.success_streak,
@@ -253,7 +259,9 @@ fn groups_status_json(snapshot: &ResolverSnapshot, settings: &ResolverSettings) 
             last_check,
             state.check_duration_ms,
             json_quote(&state.last_error),
+            last_http_status,
             json_quote(if state.gemini_api_state.is_empty() { "not_checked" } else { &state.gemini_api_state }),
+            checks,
         )
     }).collect::<Vec<_>>().join(",");
     format!(
@@ -485,50 +493,65 @@ impl ActiveDohService {
             .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         let mut gemini_states = BTreeMap::new();
         let mut gemini_errors = BTreeMap::new();
+        let mut gemini_required_failures = BTreeSet::new();
+        let mut gemini_durations = BTreeMap::new();
         let gemini_config = self.config.gemini_api.clone();
-        let gemini_enabled_for_group = gemini_config.enabled
-            && self.config.groups.iter().any(|group| group.id == gemini_config.group_id);
+        let group = &self.config.groups[0];
+        let gemini_enabled_for_group = gemini_config.enabled && group.id == gemini_config.group_id;
 
         if gemini_enabled_for_group {
             if let Some(data_dir) = self.data_dir.as_deref() {
+                let mut due_candidates = Vec::new();
                 for candidate in &cycle.candidates {
                     let due = self.last_gemini.get(&candidate.server_id)
                         .is_none_or(|last| now.duration_since(*last).unwrap_or_default()
                             >= Duration::from_secs(gemini_config.interval_seconds));
-                    if !due {
+                    if due {
+                        self.last_gemini.insert(candidate.server_id.clone(), now);
+                        due_candidates.push(candidate.clone());
+                    } else {
                         gemini_states.insert(candidate.server_id.clone(), "not_due".to_owned());
-                        continue;
                     }
-                    self.last_gemini.insert(candidate.server_id.clone(), now);
-                    let started = std::time::Instant::now();
-                    match crate::gemini::probe(
-                        data_dir,
-                        &gemini_config,
-                        candidate,
-                        self.config.doh_timeout(),
-                    ) {
+                }
+
+                // Run per-upstream Gemini checks independently like the Go
+                // health worker. Their outcomes update group health only; the
+                // ActiveDoH selector continues to consume DNS/HTTPS results.
+                let gemini_results = Mutex::new(Vec::with_capacity(due_candidates.len()));
+                let probe_timeout = self.config.doh_timeout().saturating_add(Duration::from_secs(5));
+                thread::scope(|scope| {
+                    for candidate in due_candidates {
+                        let gemini_results = &gemini_results;
+                        let config = &gemini_config;
+                        scope.spawn(move || {
+                            let started = std::time::Instant::now();
+                            let result = crate::gemini::probe(data_dir, config, &candidate, probe_timeout);
+                            gemini_results.lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .push((candidate.server_id, result, started.elapsed()));
+                        });
+                    }
+                });
+                for (server_id, result, elapsed) in gemini_results
+                    .into_inner().unwrap_or_else(|poisoned| poisoned.into_inner())
+                {
+                    gemini_durations.insert(
+                        server_id.clone(),
+                        elapsed.as_millis().min(u64::MAX as u128) as u64,
+                    );
+                    match result {
                         Ok(_text) => {
-                            gemini_states.insert(candidate.server_id.clone(), "ok".to_owned());
+                            gemini_states.insert(server_id, "ok".to_owned());
                         }
                         Err(error) => {
-                            gemini_states.insert(candidate.server_id.clone(), "failed".to_owned());
-                            gemini_errors.insert(candidate.server_id.clone(), error.message.clone());
+                            gemini_states.insert(server_id.clone(), "failed".to_owned());
                             if gemini_config.required_for_group && !error.auth_or_quota {
-                                cycle.results.push(ProbeResult {
-                                    server_id: candidate.server_id.clone(),
-                                    domain: "__gemini_api__".into(),
-                                    success: false,
-                                    required: true,
-                                    checked_at: now,
-                                    duration: started.elapsed(),
-                                    addresses: Vec::new(),
-                                });
+                                gemini_required_failures.insert(server_id.clone());
                             }
+                            gemini_errors.insert(server_id.clone(), error.message.clone());
                             eprintln!(
                                 "Gemini API probe failed group={} upstream={} error={}",
-                                gemini_config.group_id,
-                                candidate.server_id,
-                                error.message,
+                                gemini_config.group_id, server_id, error.message,
                             );
                         }
                     }
@@ -539,20 +562,30 @@ impl ActiveDohService {
                 }
             }
         } else {
-            for upstream_id in &self.config.groups[0].upstreams {
+            for upstream_id in &group.upstreams {
                 gemini_states.insert(upstream_id.clone(), "disabled".into());
             }
         }
+        for upstream_id in &group.upstreams {
+            gemini_states.entry(upstream_id.clone())
+                .or_insert_with(|| if gemini_enabled_for_group { "not_checked" } else { "disabled" }.into());
+        }
 
+        // Gemini affects the group's health state according to RequiredForGroup,
+        // but must not become a DNS ProbeResult or alter ActiveDoH scoring.
         cycle.selection = self.selector.select(&cycle.candidates, &cycle.results, now);
 
         let mut upstream_health = BTreeMap::new();
-        for upstream_id in &self.config.groups[0].upstreams {
-            let has_candidate = cycle.candidates.iter().any(|candidate| candidate.server_id == *upstream_id);
-            let required_failed = cycle.results.iter().any(|result| {
-                result.server_id == *upstream_id && result.required && !result.success
+        for upstream_id in &group.upstreams {
+            let results = cycle.results.iter()
+                .filter(|result| result.server_id == *upstream_id)
+                .collect::<Vec<_>>();
+            let required_failed = self.targets.iter().filter(|target| target.required).any(|target| {
+                results.iter().find(|result| result.domain == target.domain)
+                    .is_none_or(|result| !result.success)
             });
-            let ok = has_candidate && !required_failed;
+            let gemini_required_failed = gemini_required_failures.contains(upstream_id);
+            let ok = !required_failed && !gemini_required_failed;
             let previous_health = previous_snapshot.upstream_health.get(upstream_id).cloned().unwrap_or_default();
             let (state, success_streak, failure_streak) = if ok {
                 let success = previous_health.success_streak.saturating_add(1);
@@ -577,17 +610,42 @@ impl ActiveDohService {
                 };
                 (state.to_owned(), 0, failure)
             };
-            let duration_ms = cycle.results.iter()
-                .filter(|result| result.server_id == *upstream_id)
-                .fold(0u64, |total, result| total.saturating_add(
-                    result.duration.as_millis().min(u64::MAX as u128) as u64
-                ));
-            let last_error = if required_failed {
-                gemini_errors.get(upstream_id).cloned()
-                    .unwrap_or_else(|| "required DNS/HTTPS or Gemini API check failed".into())
+            let duration_ms = results.iter().fold(0u64, |total, result| total.saturating_add(
+                result.duration.as_millis().min(u64::MAX as u128) as u64
+            )).saturating_add(gemini_durations.get(upstream_id).copied().unwrap_or_default());
+            let failed_dns_check = results.iter().find(|result| result.required && !result.success);
+            let last_error = if gemini_required_failed {
+                gemini_errors.get(upstream_id).cloned().unwrap_or_else(|| "required Gemini API check failed".into())
+            } else if let Some(result) = failed_dns_check {
+                if result.error.is_empty() {
+                    format!("{}: required DNS/HTTPS check failed", result.domain)
+                } else {
+                    format!("{}: {}", result.domain, result.error)
+                }
+            } else if required_failed {
+                self.targets.iter().find(|target| target.required && !results.iter().any(|result| result.domain == target.domain))
+                    .map(|target| format!("{}: CheckExecutor did not produce an observation", target.domain))
+                    .unwrap_or_default()
             } else {
                 String::new()
             };
+            let checks_json = format!("[{}]", results.iter().map(|result| {
+                let mut fields = vec![
+                    format!("\"domain\":{}", json_quote(&result.domain)),
+                    format!("\"required\":{}", result.required),
+                    format!("\"dns_ok\":{}", result.dns_ok),
+                    format!("\"http_checked\":{}", result.http_checked),
+                    format!("\"http_ok\":{}", result.http_ok),
+                ];
+                if let Some(status) = result.http_status {
+                    fields.push(format!("\"http_status\":{status}"));
+                }
+                if !result.error.is_empty() {
+                    fields.push(format!("\"error\":{}", json_quote(&result.error)));
+                }
+                format!("{{{}}}", fields.join(","))
+            }).collect::<Vec<_>>().join(","));
+            let last_http_status = results.iter().rev().find_map(|result| result.http_status);
             upstream_health.insert(upstream_id.clone(), UpstreamHealthStatus {
                 state,
                 success_streak,
@@ -595,6 +653,8 @@ impl ActiveDohService {
                 last_check_ms: now.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
                 check_duration_ms: duration_ms,
                 last_error,
+                last_http_status,
+                checks_json,
                 gemini_api_state: gemini_states.get(upstream_id).cloned()
                     .unwrap_or_else(|| if gemini_config.enabled { "not_checked" } else { "disabled" }.into()),
             });
@@ -1440,6 +1500,8 @@ mod tests {
                 last_check_ms: 1_765_000_000_000,
                 check_duration_ms: 125,
                 last_error: String::new(),
+                last_http_status: Some(204),
+                checks_json: "[{\"domain\":\"google.com\",\"required\":true,\"dns_ok\":true,\"http_checked\":true,\"http_ok\":true,\"http_status\":204}]".into(),
                 gemini_api_state: "ok".into(),
             },
         );
@@ -1453,7 +1515,9 @@ mod tests {
         assert!(groups.contains("\"state\":\"up\""));
         assert!(groups.contains("\"success_streak\":3"));
         assert!(groups.contains("\"gemini_api_state\":\"ok\""));
-        assert!(groups.contains("\"checks\":[]"));
+        assert!(groups.contains("\"last_http_status\":204"));
+        assert!(groups.contains("\"domain\":\"google.com\""));
+        assert!(groups.contains("\"http_status\":204"));
     }
 
     #[test]
