@@ -418,12 +418,12 @@ fn smart_hosts_nodata_response(query: &[u8]) -> Vec<u8> {
     response[4..6].copy_from_slice(&1u16.to_be_bytes());
     response[6..12].fill(0);
     response.extend_from_slice(&query[12..question_end]);
-    if let Some(opt) = crate::dns_cache::extract_edns_opt(query) {
-        if opt.len() >= 11 {
-            response.extend_from_slice(&[0,0,41,opt[3],opt[4],0,opt[6],0,opt[8]&0x80,0,0]);
-            let count = u16::from_be_bytes([response[10],response[11]]).saturating_add(1);
-            response[10..12].copy_from_slice(&count.to_be_bytes());
-        }
+    if let Some(opt) = crate::dns_cache::extract_edns_opt(query)
+        && opt.len() >= 11
+    {
+        response.extend_from_slice(&[0,0,41,opt[3],opt[4],0,opt[6],0,opt[8]&0x80,0,0]);
+        let count = u16::from_be_bytes([response[10],response[11]]).saturating_add(1);
+        response[10..12].copy_from_slice(&count.to_be_bytes());
     }
     response
 }
