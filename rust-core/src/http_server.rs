@@ -962,6 +962,445 @@ fn read_webui_smart_hosts_cache(data_dir: &Path) -> Result<String, String> {
 }
 
 
+#[derive(Clone, Debug)]
+struct AdminTestResult {
+    name: String,
+    status: String,
+    reason: String,
+    domain: String,
+    qtype: String,
+    answer: String,
+    duration_ms: u64,
+    transport: String,
+}
+
+fn admin_test(
+    name: impl Into<String>,
+    status: impl Into<String>,
+    reason: impl Into<String>,
+) -> AdminTestResult {
+    AdminTestResult {
+        name: name.into(),
+        status: status.into(),
+        reason: reason.into(),
+        domain: String::new(),
+        qtype: String::new(),
+        answer: String::new(),
+        duration_ms: 0,
+        transport: String::new(),
+    }
+}
+
+fn admin_dns_test_result(
+    domain: &str,
+    qtype: u16,
+    transport: &str,
+    status: &str,
+    reason: &str,
+    answer: &str,
+    duration_ms: u64,
+) -> AdminTestResult {
+    AdminTestResult {
+        name: format!("dig {domain} {}", dns_qtype_name(qtype)),
+        status: status.into(),
+        reason: reason.into(),
+        domain: domain.into(),
+        qtype: dns_qtype_name(qtype),
+        answer: answer.into(),
+        duration_ms,
+        transport: transport.into(),
+    }
+}
+
+fn dns_qtype_name(value: u16) -> String {
+    let name = match value {
+        1 => "A", 2 => "NS", 5 => "CNAME", 6 => "SOA", 12 => "PTR",
+        15 => "MX", 16 => "TXT", 28 => "AAAA", 33 => "SRV",
+        64 => "SVCB", 65 => "HTTPS", 257 => "CAA",
+        _ => return format!("TYPE{value}"),
+    };
+    name.into()
+}
+
+fn build_admin_dns_query(domain: &str, qtype: u16) -> Result<Vec<u8>, String> {
+    let mut packet = vec![
+        0x6a, 0x31, 0x01, 0x00,
+        0x00, 0x01,
+        0x00, 0x00,
+        0x00, 0x00,
+        0x00, 0x01,
+    ];
+    for label in domain.trim_end_matches('.').split('.') {
+        let bytes = label.as_bytes();
+        if bytes.is_empty() || bytes.len() > 63 {
+            return Err("invalid DNS query label".into());
+        }
+        packet.push(bytes.len() as u8);
+        packet.extend_from_slice(bytes);
+    }
+    packet.push(0);
+    packet.extend_from_slice(&qtype.to_be_bytes());
+    packet.extend_from_slice(&1u16.to_be_bytes());
+    // OPT record with the loopback-only LUCX diagnostic marker.
+    packet.extend_from_slice(&[
+        0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 12,
+        0xfd, 0xe9, 0, 8, b'L', b'U', b'C', b'X', b'D', b'N', b'S', b'1',
+    ]);
+    Ok(packet)
+}
+
+fn admin_dns_response_status(packet: &[u8], expected_id: u16) -> Result<(String, String), String> {
+    if packet.len() < 12 {
+        return Err("DNS response is shorter than the header".into());
+    }
+    let id = u16::from_be_bytes([packet[0], packet[1]]);
+    let flags = u16::from_be_bytes([packet[2], packet[3]]);
+    if id != expected_id || flags & 0x8000 == 0 || flags & 0x7800 != 0 {
+        return Err("DNS response ID, QR bit or opcode is invalid".into());
+    }
+    let rcode = flags & 0x000f;
+    let answers = u16::from_be_bytes([packet[6], packet[7]]);
+    let answer = format!("rcode={} answers={answers}", match rcode {
+        0 => "NOERROR", 1 => "FORMERR", 2 => "SERVFAIL", 3 => "NXDOMAIN",
+        4 => "NOTIMP", 5 => "REFUSED", _ => "OTHER",
+    });
+    let status = match rcode {
+        0 if answers == 0 => "NODATA",
+        0 => "OK",
+        2 => "SERVFAIL",
+        3 => "NXDOMAIN",
+        5 => "REFUSED",
+        _ => "OTHER_RCODE",
+    };
+    let reason = match status {
+        "NODATA" => "NOERROR response received; the Answer section is empty",
+        "SERVFAIL" => "DNS server returned SERVFAIL",
+        "NXDOMAIN" => "DNS server returned NXDOMAIN",
+        "REFUSED" => "DNS server returned REFUSED",
+        "OTHER_RCODE" => "DNS server returned another RCODE",
+        _ => "",
+    };
+    Ok((status.into(), format!("{reason}|{answer}")))
+}
+
+fn run_admin_dns_query(
+    address: std::net::SocketAddr,
+    domain: &str,
+    qtype: u16,
+    transport: &str,
+) -> AdminTestResult {
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, UdpSocket};
+    use std::time::Instant;
+
+    let start = Instant::now();
+    let packet = match build_admin_dns_query(domain, qtype) {
+        Ok(packet) => packet,
+        Err(error) => {
+            return admin_dns_test_result(domain, qtype, transport, "INVALID_QUERY", &error, "", 0);
+        }
+    };
+    let timeout = Duration::from_millis(700);
+    let response = if transport == "udp" {
+        let bind: std::net::SocketAddr = if address.is_ipv4() {
+            "127.0.0.1:0".parse().unwrap()
+        } else {
+            "[::1]:0".parse().unwrap()
+        };
+        match UdpSocket::bind(bind)
+            .and_then(|socket| {
+                socket.set_read_timeout(Some(timeout))?;
+                socket.connect(address)?;
+                socket.send(&packet)?;
+                let mut buffer = [0u8; 4096];
+                let size = socket.recv(&mut buffer)?;
+                Ok(buffer[..size].to_vec())
+            })
+        {
+            Ok(response) => Ok(response),
+            Err(error) => Err(error.to_string()),
+        }
+    } else {
+        match TcpStream::connect_timeout(&address, timeout) {
+            Ok(mut stream) => {
+                let _ = stream.set_read_timeout(Some(timeout));
+                let _ = stream.set_write_timeout(Some(timeout));
+                let size = packet.len() as u16;
+                let mut result = stream.write_all(&size.to_be_bytes())
+                    .and_then(|_| stream.write_all(&packet))
+                    .and_then(|_| {
+                        let mut prefix = [0u8; 2];
+                        stream.read_exact(&mut prefix)?;
+                        let length = u16::from_be_bytes(prefix) as usize;
+                        if !(12..=4096).contains(&length) {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "DNS TCP response length is invalid",
+                            ));
+                        }
+                        let mut response = vec![0u8; length];
+                        stream.read_exact(&mut response)?;
+                        Ok(response)
+                    });
+                match result {
+                    Ok(response) => Ok(response),
+                    Err(error) => Err(error.to_string()),
+                }
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    };
+    let duration = start.elapsed().as_millis() as u64;
+    match response {
+        Ok(response) => match admin_dns_response_status(&response, 0x6a31) {
+            Ok((status, detail)) => {
+                let (reason, answer) = detail.split_once('|').unwrap_or(("", detail.as_str()));
+                admin_dns_test_result(domain, qtype, transport, &status, reason, answer, duration)
+            }
+            Err(error) => admin_dns_test_result(domain, qtype, transport, "INVALID_RESPONSE", &error, "", duration),
+        },
+        Err(error) => admin_dns_test_result(
+            domain,
+            qtype,
+            transport,
+            "TRANSPORT_ERROR",
+            &format!("DNS {transport} request failed: {error}"),
+            "",
+            duration,
+        ),
+    }
+}
+
+fn run_admin_dns_checks(
+    address: std::net::SocketAddr,
+    checks: &[crate::config_sources::HealthCheck],
+    transport: &str,
+) -> Vec<AdminTestResult> {
+    let queries = checks.iter()
+        .flat_map(|check| check.qtypes.iter().map(move |qtype| (check.domain.clone(), *qtype)))
+        .collect::<Vec<_>>();
+    if queries.is_empty() {
+        return vec![admin_test(
+            format!("dig {}", transport.to_ascii_uppercase()),
+            "NotOK",
+            "No active DNS checks are configured",
+        )];
+    }
+
+    let mut results = Vec::new();
+    for batch in queries.chunks(5) {
+        let batch_results = std::thread::scope(|scope| {
+            let handles = batch.iter().map(|(domain, qtype)| {
+                scope.spawn(move || run_admin_dns_query(address, domain, *qtype, transport))
+            }).collect::<Vec<_>>();
+            handles.into_iter().map(|handle| {
+                handle.join().unwrap_or_else(|_| admin_test(
+                    format!("dig {}", transport.to_ascii_uppercase()),
+                    "TRANSPORT_ERROR",
+                    "DNS diagnostic worker panicked",
+                ))
+            }).collect::<Vec<_>>()
+        });
+        results.extend(batch_results);
+    }
+    results
+}
+
+fn admin_dns_listener_summary(transport: &str, address: std::net::SocketAddr, results: &[AdminTestResult]) -> AdminTestResult {
+    let received = results.iter().filter(|result| {
+        result.transport == transport && matches!(
+            result.status.as_str(),
+            "OK" | "NODATA" | "NXDOMAIN" | "SERVFAIL" | "REFUSED" | "OTHER_RCODE"
+        )
+    }).count();
+    if received > 0 {
+        admin_test(
+            format!("DNS {} listener", transport.to_ascii_uppercase()),
+            "OK",
+            format!("{address} returned {received} DNS response(s)"),
+        )
+    } else {
+        admin_test(
+            format!("DNS {} listener", transport.to_ascii_uppercase()),
+            "NotOK",
+            format!("{address} did not return a valid DNS response"),
+        )
+    }
+}
+
+fn admin_http_listener_test(address: std::net::SocketAddr) -> AdminTestResult {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Instant;
+
+    let start = Instant::now();
+    let mut stream = match TcpStream::connect_timeout(&address, Duration::from_millis(1500)) {
+        Ok(stream) => stream,
+        Err(error) => {
+            return admin_test("HTTP listener", "NotOK", format!("HTTP listener connect failed: {error}"));
+        }
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
+    let host = address.to_string();
+    let request = format!("GET /healthz HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    if let Err(error) = stream.write_all(request.as_bytes()) {
+        return admin_test("HTTP listener", "NotOK", format!("HTTP health request failed: {error}"));
+    }
+    let mut response = [0u8; 256];
+    let size = match stream.read(&mut response) {
+        Ok(size) => size,
+        Err(error) => return admin_test("HTTP listener", "NotOK", format!("HTTP health response failed: {error}")),
+    };
+    let first_line = String::from_utf8_lossy(&response[..size]);
+    let elapsed = start.elapsed().as_millis();
+    if first_line.starts_with("HTTP/1.1 200 ") || first_line.starts_with("HTTP/1.0 200 ") {
+        admin_test("HTTP listener", "OK", format!("{address} responds to /healthz ({elapsed} ms)"))
+    } else {
+        admin_test("HTTP listener", "NotOK", format!("{address} did not return HTTP 200 from /healthz"))
+    }
+}
+
+fn admin_test_json(result: &AdminTestResult) -> String {
+    use crate::config::json_quote;
+    let mut fields = vec![
+        format!("\"name\":{}", json_quote(&result.name)),
+        format!("\"status\":{}", json_quote(&result.status)),
+    ];
+    if !result.reason.is_empty() { fields.push(format!("\"reason\":{}", json_quote(&result.reason))); }
+    if !result.domain.is_empty() { fields.push(format!("\"domain\":{}", json_quote(&result.domain))); }
+    if !result.qtype.is_empty() { fields.push(format!("\"qtype\":{}", json_quote(&result.qtype))); }
+    if !result.answer.is_empty() { fields.push(format!("\"answer\":{}", json_quote(&result.answer))); }
+    if result.duration_ms > 0 { fields.push(format!("\"duration_ms\":{}", result.duration_ms)); }
+    if !result.transport.is_empty() { fields.push(format!("\"transport\":{}", json_quote(&result.transport))); }
+    format!("{{{}}}", fields.join(","))
+}
+
+fn finalize_admin_tests(results: &[AdminTestResult]) -> String {
+    use crate::config::json_quote;
+
+    let passed = results.iter().filter(|result| result.status == "OK").count();
+    let warnings = results.iter().filter(|result| matches!(result.status.as_str(), "NODATA" | "NXDOMAIN")).count();
+    let failed = results.len().saturating_sub(passed + warnings);
+    let status = if failed > 0 { "NotOK" } else if warnings > 0 { "Warning" } else { "OK" };
+    let run_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_millis();
+    let tests = results.iter().map(admin_test_json).collect::<Vec<_>>().join(",");
+    format!(
+        "{{\"status\":{},\"run_at\":{},\"tests\":[{}],\"passed\":{},\"failed\":{},\"warnings\":{}}}",
+        json_quote(status), run_at_ms, tests, passed, failed, warnings,
+    )
+}
+
+fn run_webui_admin_tests(data_dir: &Path) -> String {
+    use crate::config::Config;
+    use crate::config_sources::read_sources;
+
+    let mut results = Vec::new();
+    let root = match safe_config_data_root(data_dir) {
+        Ok(root) => root,
+        Err(error) => return finalize_admin_tests(&[admin_test("Configuration directory", "NotOK", error)]),
+    };
+
+    match read_source_nofollow(&root.join("daemon.lock")) {
+        Ok(bytes) => {
+            let pid = std::str::from_utf8(&bytes).ok().and_then(|value| value.trim().parse::<u32>().ok());
+            if pid == Some(std::process::id()) {
+                results.push(admin_test(
+                    "Rust daemon process lock",
+                    "OK",
+                    format!("data-directory lock belongs to this daemon (PID {})", std::process::id()),
+                ));
+            } else {
+                results.push(admin_test(
+                    "Rust daemon process lock",
+                    "NotOK",
+                    "daemon.lock is absent or does not contain this process PID",
+                ));
+            }
+        }
+        Err(error) => results.push(admin_test("Rust daemon process lock", "NotOK", error)),
+    }
+
+    let config_bytes = match read_config_nofollow(&root.join("config.json")) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            results.push(admin_test("Read config.json", "NotOK", error));
+            return finalize_admin_tests(&results);
+        }
+    };
+    let config_text = match std::str::from_utf8(&config_bytes) {
+        Ok(value) => value,
+        Err(_) => {
+            results.push(admin_test("Validate config.json", "NotOK", "config.json must be UTF-8"));
+            return finalize_admin_tests(&results);
+        }
+    };
+    let config = match Config::from_json(config_text) {
+        Ok(config) => {
+            results.push(admin_test("Validate config.json", "OK", "JSON structure and settings are valid"));
+            config
+        }
+        Err(error) => {
+            results.push(admin_test("Validate config.json", "NotOK", error));
+            return finalize_admin_tests(&results);
+        }
+    };
+
+    let sources = match read_sources(&root) {
+        Ok(sources) => sources,
+        Err(error) => {
+            results.push(admin_test("Validate source files", "NotOK", error));
+            return finalize_admin_tests(&results);
+        }
+    };
+    let (config, _) = match config.apply_sources(&sources.providers, sources.checks, sources.local_hosts) {
+        Ok(config) => config,
+        Err(error) => {
+            results.push(admin_test("Validate source files", "NotOK", error));
+            return finalize_admin_tests(&results);
+        }
+    };
+    results.push(admin_test(
+        "Validate source files",
+        "OK",
+        format!("DoH providers: {}, DNS checks: {}", config.upstreams.len(), config.groups.first().map_or(0, |group| group.checks.len())),
+    ));
+
+    let udp_results = run_admin_dns_checks(config.dns_listen_udp, &config.groups[0].checks, "udp");
+    results.extend(udp_results.iter().cloned());
+    results.push(admin_dns_listener_summary("udp", config.dns_listen_udp, &udp_results));
+
+    let tcp_results = run_admin_dns_checks(config.dns_listen_tcp, &config.groups[0].checks, "tcp");
+    results.extend(tcp_results.iter().cloned());
+    results.push(admin_dns_listener_summary("tcp", config.dns_listen_tcp, &tcp_results));
+
+    results.push(admin_http_listener_test(config.http_listen));
+    finalize_admin_tests(&results)
+}
+
+fn parse_integration_action(body: &[u8]) -> Result<String, String> {
+    use crate::config::{parse_json_value, Json};
+
+    let text = std::str::from_utf8(body).map_err(|_| "request body must be UTF-8 JSON".to_string())?;
+    let Json::Object(mut fields) = parse_json_value(text)? else {
+        return Err("integration request must be a JSON object".into());
+    };
+    let action = match fields.remove("action") {
+        Some(Json::String(value)) => value.trim().to_ascii_lowercase(),
+        _ => return Err("action must be a string".into()),
+    };
+    match fields.remove("confirmed") {
+        None | Some(Json::Bool(_)) => {},
+        _ => return Err("confirmed must be a boolean".into()),
+    }
+    if !fields.is_empty() {
+        return Err(format!("unknown integration request field {:?}", fields.keys().next().unwrap()));
+    }
+    Ok(action)
+}
+
 fn tail_log_lines(value: &str, count: usize) -> Vec<String> {
     let trimmed = value.trim_end_matches(['\r', '\n']);
     let lines = trimmed.split('\n').collect::<Vec<_>>();
@@ -1415,6 +1854,58 @@ fn response_for(
                 Ok(logs) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", logs),
                 Err(_) => HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"logs unavailable\"}"),
             }
+        }
+        "/api/v1/tests/run" => {
+            if !authenticated {
+                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+            }
+            if method != "POST" {
+                return method_not_allowed("POST");
+            }
+            let Some(data_dir) = session.data_dir.as_deref() else {
+                return management_error(503, "Service Unavailable", "configuration unavailable");
+            };
+            let Some(body) = request_body(request) else { return bad() };
+            match crate::config::parse_json_value(
+                std::str::from_utf8(body).unwrap_or(""),
+            ) {
+                Ok(crate::config::Json::Object(fields)) if fields.is_empty() => {
+                    HttpResponse::new(200, "OK", "application/json; charset=utf-8", run_webui_admin_tests(data_dir))
+                }
+                _ => management_error(400, "Bad Request", "test request body must be an empty JSON object"),
+            }
+        }
+        "/api/v1/integration" => {
+            if !authenticated {
+                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+            }
+            if method != "POST" {
+                return method_not_allowed("POST");
+            }
+            let Some(body) = request_body(request) else { return bad() };
+            let action = match parse_integration_action(body) {
+                Ok(action) => action,
+                Err(error) => return management_error(400, "Bad Request", &error),
+            };
+            if action != "check" {
+                return management_error(
+                    410,
+                    "Gone",
+                    "panel-changing Integrate/Remove are disabled; configure Xray manually using the approved Geosite DNS design",
+                );
+            }
+            let Some(data_dir) = session.data_dir.as_deref() else {
+                return management_error(503, "Service Unavailable", "configuration unavailable");
+            };
+            let output = run_webui_admin_tests(data_dir);
+            let ok = output.contains("\"status\":\"OK\"") || output.contains("\"status\":\"Warning\"");
+            let message = crate::config::json_quote(&output);
+            HttpResponse::new(
+                200,
+                "OK",
+                "application/json; charset=utf-8",
+                format!("{{\"ok\":{ok},\"action\":\"check\",\"output\":{message}}}"),
+            )
         }
         "/api/v1/logout" => {
             if method != "POST" {
