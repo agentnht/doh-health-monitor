@@ -1732,9 +1732,9 @@ mod tests {
     }
 
     #[test]
-    fn sources_api_requires_session_and_remains_read_only() {
-        let data_dir = std::env::temp_dir();
-        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir);
+    fn sources_api_requires_session_and_rejects_empty_writes() {
+        let data_dir = fresh_config_data_dir();
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
         let unauthenticated = response_for(
             &request("GET", "/api/v1/sources", &[]),
             "status-secret",
@@ -1756,8 +1756,116 @@ mod tests {
             &mut session,
             &|| "{}".into(),
         );
-        assert_eq!(write.status, 405);
-        assert!(write.headers.iter().any(|(name, value)| name == "Allow" && value == "GET"));
+        assert_eq!(write.status, 400);
+        assert!(String::from_utf8_lossy(&write.body).contains("request body is empty"));
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn sources_api_saves_normalized_local_hosts_with_private_backup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let data_dir = fresh_config_data_dir();
+        let path = data_dir.join("local-hosts.txt");
+        let original = std::fs::read(&path).unwrap();
+        let (mut session, cookie) = exchanged_session(&data_dir);
+        let body = br#"{
+            "kind":"hosts",
+            "rows":[
+                {"active":false,"editable":false,"raw":"# hostname;ipv4;ipv6"},
+                {"active":true,"editable":true,"fields":["HOME.example.","192.0.2.40, 192.0.2.41","2001:db8::40"]},
+                {"active":false,"editable":true,"fields":["disabled.example","192.0.2.42",""]}
+            ]
+        }"#;
+        let response = response_for(
+            &request_with_body("POST", "/api/v1/sources", &[("Cookie", &cookie)], body),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("# hostname;ipv4;ipv6"));
+        assert!(saved.contains("home.example;192.0.2.40,192.0.2.41;2001:db8::40"));
+        assert!(saved.contains("# disabled.example;192.0.2.42;"));
+        let backup = std::fs::read(path.with_file_name("local-hosts.txt.bak")).unwrap();
+        assert_eq!(backup, original);
+        assert_eq!(
+            std::fs::metadata(path.with_file_name("local-hosts.txt.bak")).unwrap().permissions().mode() & 0o777,
+            0o600,
+        );
+
+        let before_invalid = std::fs::read(&path).unwrap();
+        let invalid = br#"{"kind":"hosts","rows":[{"active":true,"editable":true,"fields":["bad..example","192.0.2.99",""]}]}"#;
+        let response = response_for(
+            &request_with_body("POST", "/api/v1/sources", &[("Cookie", &cookie)], invalid),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 400);
+        assert_eq!(std::fs::read(&path).unwrap(), before_invalid);
+        assert_eq!(std::fs::read(path.with_file_name("local-hosts.txt.bak")).unwrap(), original);
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn sources_api_rejects_disabling_all_doh_providers_and_required_smartdns_checks() {
+        let data_dir = fresh_config_data_dir();
+        let doh_path = data_dir.join("doh-servers.txt");
+        let doh_original = std::fs::read(&doh_path).unwrap();
+        let (mut session, cookie) = exchanged_session(&data_dir);
+
+        let disable_all = br#"{"kind":"doh","rows":[{"active":false,"editable":true,"fields":["provider","https://dns.example/dns-query"]}]}"#;
+        let response = response_for(
+            &request_with_body("POST", "/api/v1/sources", &[("Cookie", &cookie)], disable_all),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 400);
+        assert_eq!(std::fs::read(&doh_path).unwrap(), doh_original);
+
+        let mut config = crate::config::Config::load_directory_unpersisted(&data_dir).unwrap().0;
+        config.smartdns_enabled = true;
+        crate::config::Config::persist_snapshot(&data_dir, &config).unwrap();
+        let checks_path = data_dir.join("tst-domen.txt");
+        let checks_original = std::fs::read(&checks_path).unwrap();
+        let no_required = br#"{"kind":"checks","rows":[{"active":true,"editable":true,"fields":["example.com","A,AAAA","0","","","0"]}]}"#;
+        let response = response_for(
+            &request_with_body("POST", "/api/v1/sources", &[("Cookie", &cookie)], no_required),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 400);
+        assert!(String::from_utf8_lossy(&response.body).contains("required health check"));
+        assert_eq!(std::fs::read(&checks_path).unwrap(), checks_original);
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn sources_api_refuses_symlinked_local_hosts_backup() {
+        let data_dir = fresh_config_data_dir();
+        let path = data_dir.join("local-hosts.txt");
+        let backup = data_dir.join("local-hosts.txt.bak");
+        let target = data_dir.join("outside");
+        std::fs::write(&target, b"unchanged").unwrap();
+        std::os::unix::fs::symlink(&target, &backup).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let (mut session, cookie) = exchanged_session(&data_dir);
+        let body = br#"{"kind":"hosts","rows":[{"active":true,"editable":true,"fields":["example.test","192.0.2.1",""]}]}"#;
+        let response = response_for(
+            &request_with_body("POST", "/api/v1/sources", &[("Cookie", &cookie)], body),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 400);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(std::fs::read(&target).unwrap(), b"unchanged");
+        std::fs::remove_file(&backup).unwrap();
+        std::fs::remove_dir_all(data_dir).unwrap();
     }
 
     #[test]
