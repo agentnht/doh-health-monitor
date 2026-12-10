@@ -31,7 +31,7 @@ The Rust executable currently contains **75 unit tests**. Probe execution, sourc
 
 1. DNS wire parser, cache policy, cache concurrency/eviction and packet regression tests. **Core cache behavior implemented; broader Go parity still needs integration tests.**
 2. UDP/TCP DNS transport with bounded workers/connections, framing, timeouts, overload handling and shutdown. **Transport foundation implemented; resolver callback not yet wired to production request routing.**
-3. DoH HTTPS transport, bootstrap DNS and ActiveDoH. **Transport, bootstrap resolver, selector policy, probe planning, bounded probe execution, candidate refresh, selection-cycle orchestration and line-oriented source parsers implemented.** Still pending: generated config persistence and atomic config/source reload, starting the ActiveDoH service from the executable entrypoint, selector-to-DoH request failover and DNS listener integration.
+3. DoH HTTPS transport, bootstrap DNS and ActiveDoH. **Transport, bootstrap resolver, selector policy, probe planning, bounded probe execution, candidate refresh, selection-cycle orchestration and line-oriented source parsers implemented.** Still pending: generated config persistence and atomic config/source reload, wiring the DNS response cache and local-host overrides into the request path, serving the embedded UI/status API, process locking and graceful shutdown. The Go runtime remains production until these pieces and parity tests are complete.
 4. Configuration compatibility, status/events JSON, HTTP API, sessions and health endpoint.
 5. SmartDNS and Smart Hosts/Builder background tasks and persistence.
 6. Serve the existing Web UI from the executable and verify API/UI parity.
