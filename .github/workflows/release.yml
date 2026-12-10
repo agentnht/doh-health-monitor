@@ -23,58 +23,85 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      - name: Install stable Rust and Linux x86_64 musl target
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup component add rustfmt clippy
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
       - name: Verify versions match tag
         run: |
+          set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           manifest=$(jq -r .version manifest.json)
-          source=$(sed -n 's/.*pluginVersion *= *"\([^"]*\)".*/\1/p' main.go)
-          probe_agent=$(sed -n 's/.*activeDoHUserAgent *= *"LucX-DoH-HealthMonitor\/\([^"]*\)".*/\1/p' active_doh.go)
-          readme=$(sed -n 's/^\*\*Версия:\*\* \([0-9.]*\).*/\1/p' README.md)
-          menu=$(sed -n 's/.*DoH Health Monitor \([0-9.]*\) — управление.*/\1/p' scripts/plugin-management.sh)
-          [ "$manifest" = "$version" ] || { echo "manifest.json=$manifest, tag=$version"; exit 1; }
-          [ "$source" = "$version" ] || { echo "main.go=$source, tag=$version"; exit 1; }
-          [ "$probe_agent" = "$version" ] || { echo "active_doh.go User-Agent=$probe_agent, tag=$version"; exit 1; }
-          [ "$readme" = "$version" ] || { echo "README version=$readme, tag=$version"; exit 1; }
-          [ "$menu" = "$version" ] || { echo "plugin-management.sh version=$menu, tag=$version"; exit 1; }
+          cargo_version=$(cargo metadata --manifest-path rust-core/Cargo.toml --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "doh-health-monitor") | .version')
+          source=$(sed -n 's/.*pluginVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' main.go | head -n1)
+          probe_agent=$(sed -n 's/.*activeDoHUserAgent[[:space:]]*=[[:space:]]*"LucX-DoH-HealthMonitor\/\([^"]*\)".*/\1/p' active_doh.go | head -n1)
+          readme=$(sed -n 's/^\*\*Версия:\*\* \([0-9.]*\).*/\1/p' README.md | head -n1)
+          menu=$(sed -n 's/.*DoH Health Monitor \([0-9.]*\) — управление.*/\1/p' scripts/plugin-management.sh | head -n1)
+          for entry in "manifest.json:$manifest" "Cargo.toml:$cargo_version" "main.go:$source" "active_doh.go:$probe_agent" "README.md:$readme" "plugin-management.sh:$menu"; do
+            name="${entry%%:*}"
+            value="${entry#*:}"
+            [ "$value" = "$version" ] || { echo "$name=$value, tag=$version"; exit 1; }
+          done
           grep -q "^## \[$version\]" CHANGELOG.md || { echo "CHANGELOG.md has no [$version]"; exit 1; }
 
-      - run: go vet ./...
-      - name: Run tests and enforce critical-path coverage
+      - name: Verify legacy Go compatibility suite
         run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+          files="$(git ls-files '*.go')"
+          unformatted="$(gofmt -l $files)"
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "Go files must be formatted with gofmt:" "$unformatted"
+            exit 1
+          fi
+          go vet ./...
           go test -coverprofile=coverage.out ./...
           go tool cover -func=coverage.out | tail -n 1
           bash scripts/check-critical-coverage.sh coverage.out
 
-      - name: Build package
-        id: package
-        env:
-          CGO_ENABLED: "0"
-          GOOS: linux
-          GOARCH: amd64
+      - name: Verify shell, JavaScript and DNS integration helpers
         run: |
-          id=$(jq -r .id manifest.json)
+          bash -n scripts/plugin-management.sh
+          bash -n scripts/check-dns-integration.sh
+          bash -n scripts/test-check-dns-integration.sh
+          bash scripts/test-check-dns-integration.sh
+          node --check webui/app.js
+          node --check webui-reload-hint-render-check.js
+          npm install --no-save --no-package-lock jsdom@26.1.0
+          node webui-reload-hint-render-check.js "$PWD"
+
+      - name: Build and validate Rust Linux x86_64 sidecar
+        id: package
+        run: |
+          bash scripts/build-rust-core-release.sh
           version="${GITHUB_REF_NAME#v}"
-          mkdir -p stage/bin stage/scripts
-          go build -trimpath -ldflags "-s -w" -o "stage/bin/$id" .
-          cp manifest.json stage/
-          install -m 0755 scripts/plugin-management.sh scripts/check-dns-integration.sh stage/scripts/
-          (cd stage && zip -r "../$id-v$version.zip" .)
-          unzip -Z1 "$id-v$version.zip" | grep -Fx "scripts/plugin-management.sh"
-          unzip -Z1 "$id-v$version.zip" | grep -Fx "scripts/check-dns-integration.sh"
-          sha256sum "$id-v$version.zip" > "$id-v$version.zip.sha256"
-          echo "zip_path=$id-v$version.zip" >> "$GITHUB_OUTPUT"
+          package="dist/doh-health-monitor-v$version.zip"
+          test -s "$package"
+          test -s "$package.sha256"
+          echo "package_path=$package" >> "$GITHUB_OUTPUT"
 
       - name: Attest release package provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ steps.package.outputs.zip_path }}
+          subject-path: ${{ steps.package.outputs.package_path }}
 
       - name: Extract release notes
         run: |
           version="${GITHUB_REF_NAME#v}"
-          awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md > notes.md
+          awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \\[/ {f=0} f' CHANGELOG.md > notes.md
+          test -s notes.md
 
-      - name: Publish immutable release
+      - name: Publish immutable Rust release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -82,7 +109,8 @@ jobs:
             echo "Release $GITHUB_REF_NAME already exists; refusing to overwrite published assets."
             exit 1
           fi
+          package="${{ steps.package.outputs.package_path }}"
           gh release create "$GITHUB_REF_NAME" \
             --title "$GITHUB_REF_NAME" \
             --notes-file notes.md \
-            *.zip *.zip.sha256
+            "$package" "$package.sha256"
