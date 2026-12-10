@@ -54,6 +54,13 @@ fn ensure_empty(o:BTreeMap<String,Json>,context:&str)->Result<(),String>{if let 
 fn ip_list(v:Option<Json>,default:&[&str])->Result<Vec<IpAddr>,String>{let raw=match v{None=>default.iter().map(|s|s.to_string()).collect(),Some(v)=>strings(Some(v))?};raw.into_iter().map(|s|s.parse().map_err(|_|format!("invalid IP address {s:?}"))).collect()}
 fn parse_health(raw:&str)->Result<Vec<HealthCheck>,String>{parse_health_checks(raw).map_err(|e|e.to_string())}
 impl Config {
+ pub fn load_directory(data_dir:&Path)->Result<(Self,BTreeMap<String,String>),String>{
+  crate::config_sources::initialize_files(data_dir)?;
+  let raw=crate::config_sources::read_regular_text(&data_dir.join("config.json"),MAX_CONFIG_BYTES)?;
+  let base=Self::from_json(&raw)?;
+  let sources=crate::config_sources::read_sources(data_dir)?;
+  base.apply_sources(&sources.providers,sources.checks,sources.local_hosts)
+ }
  pub fn from_json(data:&str)->Result<Self,String>{
   if data.len()>MAX_CONFIG_BYTES{return Err("config.json exceeds 2 MiB".into())}
   let mut root=obj(JsonParser::new(data).parse()?)?;
@@ -122,6 +129,9 @@ mod tests{
  use super::*;
  const BASE:&str=r#"{"dns_listen_udp":"127.0.0.1:5355","dns_listen_tcp":"127.0.0.1:5355","http_listen":"127.0.0.1:18765","reload_interval_seconds":5,"dns_query_timeout_seconds":15,"doh_timeout_seconds":10,"dns_max_concurrent":256,"health":{"interval_seconds":1500,"timeout_seconds":5,"failure_threshold":1,"success_threshold":1},"cache":{"enabled":false,"min_ttl_seconds":0,"max_ttl_seconds":1,"negative_ttl_seconds":0,"stale_ttl_seconds":0,"max_entries":0,"max_bytes":0},"upstreams":[{"id":"one","name":"One"}],"groups":[{"id":"google","upstreams":["one"]}]}"#;
  fn config(extra:&str)->String{let mut s=BASE.trim_end_matches('}').to_owned();if !extra.is_empty(){s.push(',');s.push_str(extra);}s.push('}');s}
+ static TEMP_SEQUENCE:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+ #[test]fn loads_embedded_defaults_and_applies_source_files(){let dir=std::env::temp_dir().join(format!("doh-rust-config-{}-{}",std::process::id(),TEMP_SEQUENCE.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));let (cfg,urls)=Config::load_directory(&dir).unwrap();assert_eq!(cfg.upstreams.len(),6);assert_eq!(cfg.groups[0].checks.len(),9);assert_eq!(urls.len(),6);std::fs::write(dir.join("local-hosts.txt"),"# hosts\nlocal.example;192.0.2.5;\n").unwrap();let (reloaded,_)=Config::load_directory(&dir).unwrap();assert_eq!(reloaded.local_hosts["local.example"].ipv4,vec!["192.0.2.5"]);std::fs::remove_dir_all(dir).unwrap();}
+ #[test]fn existing_empty_config_is_rejected_not_replaced_by_defaults(){let dir=std::env::temp_dir().join(format!("doh-rust-empty-config-{}-{}",std::process::id(),TEMP_SEQUENCE.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));std::fs::create_dir_all(&dir).unwrap();std::fs::write(dir.join("config.json"),"{}").unwrap();assert!(Config::load_directory(&dir).is_err());std::fs::remove_dir_all(dir).unwrap();}
  #[test]fn parses_go_default_config_contract(){let c=Config::default_config();assert_eq!(c.dns_listen_udp.to_string(),"127.0.0.1:5355");assert_eq!(c.upstreams.len(),6);assert_eq!(c.groups[0].id,"google");assert_eq!(c.groups[0].checks.len(),9);assert_eq!(c.bootstrap_sockets().len(),2);assert!(Config::from_json("{}").is_err());}
  #[test]fn rejects_unknown_fields_and_duplicate_json_keys(){assert!(Config::from_json(&config(r#""unexpected":true"#)).unwrap_err().contains("unknown field"));assert!(Config::from_json(r#"{"smartdns_enabled":true,"smartdns_enabled":false}"#).unwrap_err().contains("duplicate JSON key"));}
  #[test]fn validates_loopback_listeners_and_numeric_ranges(){assert!(Config::from_json(&config(r#""dns_listen_udp":"0.0.0.0:53""#)).is_err());assert!(Config::from_json(&config(r#""reload_interval_seconds":0"#)).is_err());assert!(Config::from_json(&config(r#""bootstrap_resolvers":["resolver.example"]"#)).is_err());}
