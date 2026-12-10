@@ -20,6 +20,30 @@ pub struct Group { pub id:String, pub upstreams:Vec<String>, pub checks:Vec<Heal
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeminiApi { pub enabled:bool, pub required_for_group:bool, pub group_id:String, pub model:String, pub interval_seconds:u64, pub key_file:String, pub prompt:String, pub max_output_tokens:u64 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+fn json_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+fn json_string_array(values: &[String]) -> String {
+    format!("[{}]", values.iter().map(|value| json_quote(value)).collect::<Vec<_>>().join(", "))
+}
+fn json_number_array(values: &[u16]) -> String {
+    format!("[{}]", values.iter().map(u16::to_string).collect::<Vec<_>>().join(", "))
+}
+
 pub struct Config {
     pub local_hosts:BTreeMap<String,LocalHost>,
     pub smartdns_enabled:bool, pub smart_hosts_enabled:bool,
@@ -98,6 +122,50 @@ impl Config {
   let upstreams=["geohide-eu","dagami","comss-one","bezmezhau","zapret","pereval"].into_iter().map(|id|Upstream{id:id.into(),name:match id{"geohide-eu"=>"GeoHide EU","dagami"=>"Dagami","comss-one"=>"Comss.one","bezmezhau"=>"Bezmezhau","zapret"=>"Zapret","pereval"=>"Pereval",_=>id}.into(),kind:String::new(),bootstrap_ips:Vec::new()}).collect::<Vec<_>>();
   let checks=parse_health(include_str!("../../defaults/tst-domen.txt")).expect("embedded health checks are valid");
   Self{local_hosts:BTreeMap::new(),smartdns_enabled:false,smart_hosts_enabled:false,smart_hosts_source_url:"https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts".into(),smart_hosts_source_mode:"multi-source".into(),smart_hosts_source_poll_interval_minutes:60,ipv6_enabled:false,dns_listen_udp:"127.0.0.1:5355".parse().unwrap(),dns_listen_tcp:"127.0.0.1:5355".parse().unwrap(),http_listen:"127.0.0.1:18765".parse().unwrap(),reload_interval_seconds:5,dns_query_timeout_seconds:15,doh_timeout_seconds:10,dns_max_concurrent:256,health:HealthConfig{interval_seconds:1500,timeout_seconds:5,failure_threshold:1,success_threshold:1},cache:CacheConfig{enabled:true,min_ttl_seconds:5,max_ttl_seconds:300,negative_ttl_seconds:15,stale_ttl_seconds:1800,max_entries:8192,max_bytes:8<<20},upstreams:upstreams.clone(),bootstrap_resolvers:vec!["1.1.1.1".parse().unwrap(),"8.8.8.8".parse().unwrap()],groups:vec![Group{id:"google".into(),upstreams:upstreams.iter().map(|u|u.id.clone()).collect(),checks}],gemini_api:GeminiApi{enabled:false,required_for_group:false,group_id:"google".into(),model:"gemini-3.8-flash".into(),interval_seconds:1800,key_file:"gemini_api_key".into(),prompt:"Reply with exactly OK.".into(),max_output_tokens:8}}
+ }
+ pub fn to_json_pretty(&self) -> String {
+  let local_hosts=self.local_hosts.iter().map(|(host,entry)|format!(
+   "{}: {{\"ipv4\":{},\"ipv6\":{}}}",json_quote(host),json_string_array(&entry.ipv4),json_string_array(&entry.ipv6)
+  )).collect::<Vec<_>>().join(",\n");
+  let upstreams=self.upstreams.iter().map(|u|format!(
+   "{{\"id\":{},\"name\":{},\"type\":{},\"bootstrap_ips\":{}}}",
+   json_quote(&u.id),json_quote(&u.name),json_quote(&u.kind),
+   json_string_array(&u.bootstrap_ips.iter().map(ToString::to_string).collect::<Vec<_>>())
+  )).collect::<Vec<_>>().join(",\n");
+  let groups=self.groups.iter().map(|g|{
+   let checks=g.checks.iter().map(|c|format!(
+    "{{\"domain\":{},\"qtypes\":{},\"required\":{},\"http_url\":{},\"expected_status\":{},\"verify_oidc\":{}}}",
+    json_quote(&c.domain),json_number_array(&c.qtypes),c.required,
+    c.http_url.as_ref().map(|v|json_quote(v)).unwrap_or_else(||"null".into()),
+    json_number_array(&c.expected_status),c.verify_oidc
+   )).collect::<Vec<_>>().join(",\n");
+   format!("{{\"id\":{},\"upstreams\":{},\"checks\":[{}]}}",json_quote(&g.id),json_string_array(&g.upstreams),checks)
+  }).collect::<Vec<_>>().join(",\n");
+  let health=format!("{{\"interval_seconds\":{},\"timeout_seconds\":{},\"failure_threshold\":{},\"success_threshold\":{}}}",self.health.interval_seconds,self.health.timeout_seconds,self.health.failure_threshold,self.health.success_threshold);
+  let cache=format!("{{\"enabled\":{},\"min_ttl_seconds\":{},\"max_ttl_seconds\":{},\"negative_ttl_seconds\":{},\"stale_ttl_seconds\":{},\"max_entries\":{},\"max_bytes\":{}}}",self.cache.enabled,self.cache.min_ttl_seconds,self.cache.max_ttl_seconds,self.cache.negative_ttl_seconds,self.cache.stale_ttl_seconds,self.cache.max_entries,self.cache.max_bytes);
+  let gemini=format!("{{\"enabled\":{},\"required_for_group\":{},\"group_id\":{},\"model\":{},\"interval_seconds\":{},\"key_file\":{},\"prompt\":{},\"max_output_tokens\":{}}}",self.gemini_api.enabled,self.gemini_api.required_for_group,json_quote(&self.gemini_api.group_id),json_quote(&self.gemini_api.model),self.gemini_api.interval_seconds,json_quote(&self.gemini_api.key_file),json_quote(&self.gemini_api.prompt),self.gemini_api.max_output_tokens);
+  let fields=vec![
+   ("local_hosts",format!("{{{local_hosts}}}")),
+   ("smartdns_enabled",self.smartdns_enabled.to_string()),
+   ("smart_hosts_enabled",self.smart_hosts_enabled.to_string()),
+   ("smart_hosts_source_url",json_quote(&self.smart_hosts_source_url)),
+   ("smart_hosts_source_mode",json_quote(&self.smart_hosts_source_mode)),
+   ("smart_hosts_source_poll_interval_minutes",self.smart_hosts_source_poll_interval_minutes.to_string()),
+   ("ipv6_enabled",self.ipv6_enabled.to_string()),
+   ("dns_listen_udp",json_quote(&self.dns_listen_udp.to_string())),
+   ("dns_listen_tcp",json_quote(&self.dns_listen_tcp.to_string())),
+   ("http_listen",json_quote(&self.http_listen.to_string())),
+   ("reload_interval_seconds",self.reload_interval_seconds.to_string()),
+   ("dns_query_timeout_seconds",self.dns_query_timeout_seconds.to_string()),
+   ("doh_timeout_seconds",self.doh_timeout_seconds.to_string()),
+   ("dns_max_concurrent",self.dns_max_concurrent.to_string()),
+   ("health",health),("cache",cache),
+   ("upstreams",format!("[{}]",upstreams)),
+   ("bootstrap_resolvers",json_string_array(&self.bootstrap_resolvers.iter().map(ToString::to_string).collect::<Vec<_>>())),
+   ("groups",format!("[{}]",groups)),
+   ("gemini_api",gemini),
+  ];
+  format!("{{\n{}\n}}\n",fields.iter().map(|(key,value)|format!("  {}: {}",json_quote(key),value)).collect::<Vec<_>>().join(",\n"))
  }
  pub fn validate(&self)->Result<(),String>{
   let range=|v:u64,min:u64,max:u64|v>=min&&v<=max;
