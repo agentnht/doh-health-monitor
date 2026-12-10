@@ -140,6 +140,13 @@ fn stale_response(resolver: &SharedResolver, settings: &ResolverSettings, key: O
     resolver.cache.get_stale(key?, request_id, settings.cache_stale_window)
 }
 
+fn requires_process_restart(current: &Config, requested: &Config) -> bool {
+    requested.dns_listen_udp != current.dns_listen_udp
+        || requested.dns_listen_tcp != current.dns_listen_tcp
+        || requested.http_listen != current.http_listen
+        || requested.dns_max_concurrent != current.dns_max_concurrent
+}
+
 pub struct ActiveDohService {
     config: Config,
     endpoints: Vec<UpstreamEndpoint>,
@@ -214,11 +221,12 @@ impl ActiveDohService {
     pub fn reload_from_disk(&mut self) -> Result<bool, String> {
         let Some(data_dir) = self.data_dir.clone() else { return Ok(false); };
         let (config, doh_urls) = Config::load_directory_unpersisted(&data_dir)?;
-        if config.dns_listen_udp != self.config.dns_listen_udp
-            || config.dns_listen_tcp != self.config.dns_listen_tcp
-            || config.http_listen != self.config.http_listen
-        {
-            return Err("listener address changes require a process restart".into());
+        // The Web UI marks listener and DNS concurrency changes as
+        // restart-required. Keep the complete last-known-good runtime snapshot
+        // until the process restarts; do not partially apply unrelated fields
+        // from the same pending config file on the old listener set.
+        if requires_process_restart(&self.config, &config) {
+            return Ok(false);
         }
         let smart_hosts_changed = match self.resolver.smart_hosts.reload(&data_dir, config.smart_hosts_enabled) {
             Ok(changed) => changed,
@@ -1105,10 +1113,50 @@ mod tests {
         let changed = raw.replace("127.0.0.1:5355", "127.0.0.1:5356");
         assert_ne!(raw, changed);
         fs::write(&config_path, &changed).unwrap();
-        assert!(service.reload_from_disk().is_err());
+        assert!(!service.reload_from_disk().unwrap());
         assert_eq!(service.config.dns_listen_udp.to_string(), "127.0.0.1:5355");
         assert_eq!(service.config_generation, original_generation);
         assert_eq!(fs::read_to_string(&config_path).unwrap(), changed);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dns_concurrency_changes_require_restart_and_do_not_partially_hot_reload_config() {
+        let dir = temp_dir();
+        Config::load_directory(&dir).unwrap();
+        let mut service = ActiveDohService::load(&dir).unwrap();
+        let original_generation = service.config_generation;
+        let config_path = dir.join("config.json");
+        let raw = fs::read_to_string(&config_path).unwrap();
+        let changed = raw.replace("\\"dns_max_concurrent\\": 256", "\\"dns_max_concurrent\\": 512");
+        assert_ne!(raw, changed);
+        fs::write(&config_path, &changed).unwrap();
+
+        assert!(!service.reload_from_disk().unwrap());
+        assert_eq!(service.config.dns_max_concurrent, 256);
+        assert_eq!(service.config_generation, original_generation);
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), changed);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restart_required_change_blocks_hot_reload_of_other_fields_in_same_config() {
+        let dir = temp_dir();
+        Config::load_directory(&dir).unwrap();
+        let mut service = ActiveDohService::load(&dir).unwrap();
+        let original_generation = service.config_generation;
+        let config_path = dir.join("config.json");
+        let raw = fs::read_to_string(&config_path).unwrap();
+        let changed = raw
+            .replace("127.0.0.1:5355", "127.0.0.1:5356")
+            .replace("\\"timeout_seconds\\": 5", "\\"timeout_seconds\\": 9");
+        assert_ne!(raw, changed);
+        fs::write(&config_path, &changed).unwrap();
+
+        assert!(!service.reload_from_disk().unwrap());
+        assert_eq!(service.config.dns_listen_udp.to_string(), "127.0.0.1:5355");
+        assert_eq!(service.config.health.timeout_seconds, 5);
+        assert_eq!(service.config_generation, original_generation);
         fs::remove_dir_all(dir).unwrap();
     }
 
