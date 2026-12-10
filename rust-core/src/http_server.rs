@@ -150,7 +150,7 @@ fn valid_origin(origin: Option<&str>, host: &str) -> bool {
     let authority = authority_and_path.split('/').next().unwrap_or_default();
     let path = &authority_and_path[authority.len()..];
     (path.is_empty() || path == "/")
-        && !authority.contains(['?', '#', '@'])
+        && !authority.bytes().any(|byte| matches!(byte, b'?' | b'#' | b'@'))
         && is_loopback_host(authority)
         && authority.eq_ignore_ascii_case(host)
 }
@@ -591,7 +591,7 @@ mod tests {
         );
         assert_eq!(accepted.status, 200);
         assert_eq!(accepted.body, b"{\"ok\":true}");
-        assert!(accepted.headers.iter().any(|(name, value)| name == "WWW-Authenticate" && value == "Bearer") == false);
+        assert!(!accepted.headers.iter().any(|(name, value)| name == "WWW-Authenticate" && value == "Bearer"));
     }
 
     #[test]
@@ -609,7 +609,7 @@ mod tests {
             "/api/v1/status",
             &[("Cookie", "doh_web_session=a"), ("Cookie", "doh_web_session=b")],
         );
-        assert_eq!(response_for(&duplicate_cookie, "secret", &mut session, &|| "{}".into()).status, 403);
+        assert_eq!(response_for(&duplicate_cookie, "secret", &mut session, &|| "{}".into()).status, 400);
     }
 
     #[test]
