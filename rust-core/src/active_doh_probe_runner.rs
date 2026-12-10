@@ -56,7 +56,6 @@ pub fn run_probe_cycle(
         return Err(ProbeRunnerError::InvalidTimeout);
     }
 
-    let qtypes = plan.qtypes(configured_qtypes);
     let worker_count = max_parallel.min(candidates.len());
     if worker_count == 0 {
         return Ok(Vec::new());
@@ -75,8 +74,8 @@ pub fn run_probe_cycle(
                 let candidate_results = probe_candidate(
                     candidate,
                     targets,
-                    &qtypes,
-                    plan.stop_at_first_success,
+                    configured_qtypes,
+                    plan,
                     timeout,
                     checked_at,
                 );
@@ -128,8 +127,8 @@ fn qtypes_for_target(target: &ProbeTarget, plan: ProbePlan, configured_qtypes: &
 fn probe_candidate(
     candidate: &Candidate,
     targets: &[ProbeTarget],
-    qtypes: &[u16],
-    stop_at_first_success: bool,
+    configured_qtypes: &[u16],
+    plan: ProbePlan,
     timeout: Duration,
     checked_at: SystemTime,
 ) -> Vec<ProbeResult> {
@@ -145,7 +144,7 @@ fn probe_candidate(
         let started = Instant::now();
         let mut success = false;
         let mut addresses = BTreeSet::new();
-        let target_qtypes = qtypes_for_target(target, ProbePlan { stop_at_first_success, skip_ipv6: false }, qtypes);
+        let target_qtypes = qtypes_for_target(target, plan, configured_qtypes);
         if !bootstrap_ips.is_empty() {
             for qtype in &target_qtypes {
                 let Ok(query) = build_query(&target.domain, *qtype) else {
@@ -193,7 +192,7 @@ fn probe_candidate(
             duration: started.elapsed(),
             addresses: addresses.into_iter().collect(),
         });
-        if success && stop_at_first_success {
+        if success && plan.stop_at_first_success {
             break;
         }
     }
