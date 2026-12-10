@@ -52,21 +52,45 @@ impl ProbeSchedule {
     /// immediate selection cycle; a rejected reload leaves the last-good
     /// state intact. Channel messages still wake a probe cycle.
     pub fn run_with_reload<F, R>(
-        mut self,
+        self,
         stop_or_wake: Receiver<()>,
         reload_interval: Duration,
-        mut reload: F,
-        mut cycle: R,
+        reload: F,
+        cycle: R,
     )
     where
         F: FnMut() -> bool,
         R: FnMut() -> bool,
     {
-        let reload_interval = if reload_interval.is_zero() {
-            Duration::from_secs(5)
-        } else {
-            reload_interval
+        self.run_with_dynamic_reload(
+            stop_or_wake,
+            reload_interval,
+            reload,
+            move || reload_interval,
+            cycle,
+        );
+    }
+
+    /// Like run_with_reload, but re-reads the configured reload interval after
+    /// every reload attempt. This lets a hot-reloaded config change its own
+    /// polling cadence without restarting the scheduler.
+    pub fn run_with_dynamic_reload<F, I, R>(
+        mut self,
+        stop_or_wake: Receiver<()>,
+        initial_reload_interval: Duration,
+        mut reload: F,
+        mut current_reload_interval: I,
+        mut cycle: R,
+    )
+    where
+        F: FnMut() -> bool,
+        I: FnMut() -> Duration,
+        R: FnMut() -> bool,
+    {
+        let normalize_interval = |interval: Duration| {
+            if interval.is_zero() { Duration::from_secs(5) } else { interval }
         };
+        let mut reload_interval = normalize_interval(initial_reload_interval);
         let mut next_probe = Instant::now();
         let mut next_reload = Instant::now() + reload_interval;
         loop {
@@ -75,6 +99,7 @@ impl ProbeSchedule {
                 if reload() {
                     next_probe = Instant::now();
                 }
+                reload_interval = normalize_interval(current_reload_interval());
                 next_reload = Instant::now() + reload_interval;
             }
             let now = Instant::now();
@@ -178,6 +203,44 @@ mod tests {
         stop.join().unwrap();
         assert!(cycles.load(Ordering::SeqCst) >= 2);
         assert!(reloads.load(Ordering::SeqCst) >= 3);
+    }
+
+    #[test]
+    fn dynamic_reload_timer_uses_the_updated_interval_after_hot_reload() {
+        let (sender, receiver) = mpsc::channel();
+        let interval_ms = Arc::new(AtomicUsize::new(30));
+        let reloads = Arc::new(AtomicUsize::new(0));
+        let cycles = Arc::new(AtomicUsize::new(0));
+        let stop = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(125));
+            drop(sender);
+        });
+        let reload_interval_for_reload = Arc::clone(&interval_ms);
+        let reload_counter = Arc::clone(&reloads);
+        let interval_for_scheduler = Arc::clone(&interval_ms);
+        let cycle_counter = Arc::clone(&cycles);
+        ProbeSchedule::new(Duration::from_secs(60), Duration::from_secs(1))
+            .run_with_dynamic_reload(
+                receiver,
+                Duration::from_millis(30),
+                move || {
+                    let call = reload_counter.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        reload_interval_for_reload.store(8, Ordering::SeqCst);
+                        true
+                    } else {
+                        false
+                    }
+                },
+                move || Duration::from_millis(interval_for_scheduler.load(Ordering::SeqCst) as u64),
+                move || {
+                    cycle_counter.fetch_add(1, Ordering::SeqCst);
+                    true
+                },
+            );
+        stop.join().unwrap();
+        assert!(reloads.load(Ordering::SeqCst) >= 7);
+        assert!(cycles.load(Ordering::SeqCst) >= 2);
     }
 
     #[test]
