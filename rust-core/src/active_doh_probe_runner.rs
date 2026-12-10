@@ -18,6 +18,7 @@ static NEXT_QUERY_ID: AtomicU32 = AtomicU32::new(1);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeTarget {
     pub domain: String,
+    pub qtypes: Vec<u16>,
     pub required: bool,
 }
 
@@ -136,8 +137,9 @@ fn probe_candidate(
         let started = Instant::now();
         let mut success = false;
         let mut addresses = BTreeSet::new();
+        let target_qtypes = if target.qtypes.is_empty() { qtypes.to_vec() } else { crate::active_doh_probe::normalize_qtypes(&target.qtypes) };
         if !bootstrap_ips.is_empty() {
-            for qtype in qtypes {
+            for qtype in &target_qtypes {
                 let Ok(query) = build_query(&target.domain, *qtype) else {
                     break;
                 };
@@ -303,7 +305,7 @@ mod tests {
 
     #[test]
     fn validates_cycle_limits_before_starting_workers() {
-        let target = ProbeTarget { domain: "health.example".into(), required: true };
+        let target = ProbeTarget { domain: "health.example".into(), qtypes: Vec::new(), required: true };
         let plan = ProbePlan::new(true, true);
         assert_eq!(
             run_probe_cycle(&[candidate("one")], &[], plan, &[], Duration::from_secs(1), 1, SystemTime::now()).unwrap_err(),
@@ -338,8 +340,8 @@ mod tests {
     #[test]
     fn results_are_deterministically_sorted_by_candidate_and_domain() {
         let targets = vec![
-            ProbeTarget { domain: "z.example".into(), required: false },
-            ProbeTarget { domain: "a.example".into(), required: true },
+            ProbeTarget { domain: "z.example".into(), qtypes: Vec::new(), required: false },
+            ProbeTarget { domain: "a.example".into(), qtypes: Vec::new(), required: true },
         ];
         // Invalid network destinations fail quickly, but still produce a
         // complete result matrix without leaking worker threads.
