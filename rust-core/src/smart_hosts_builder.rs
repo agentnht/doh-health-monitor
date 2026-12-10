@@ -1276,7 +1276,9 @@ mod tests {
         let state = parse_state(bytes).unwrap();
         assert_eq!(state.last_build_fingerprint, "old-fingerprint");
         assert_eq!(state.last_build_mode, "");
-        assert!(!needs_build(
+        // Legacy Go checkpoints do not record the source mode, so rebuild
+        // once rather than assuming the old catalogue matches the active mode.
+        assert!(needs_build(
             &state, MODE_MULTI_SOURCE, false, false, "old-fingerprint"
         ));
     }
