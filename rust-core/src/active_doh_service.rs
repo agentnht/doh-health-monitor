@@ -536,6 +536,20 @@ mod tests {
     }
 
     #[test]
+    fn status_handler_omits_active_endpoint_until_selection_and_never_exposes_url() {
+        let config = Config::default_config();
+        let urls = config.upstreams.iter().map(|upstream| {
+            (upstream.id.clone(), format!("https://{}.example/private/dns-query?secret=x", upstream.id))
+        }).collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let status = (service.status_handler())();
+        assert!(status.contains("\"dns_mode\":\"unavailable\""));
+        assert!(!status.contains("\"active_doh\""));
+        assert!(!status.contains("private"));
+        assert!(!status.contains("secret"));
+    }
+
+    #[test]
     fn rejects_a_snapshot_without_any_provider_endpoint() {
         let config = Config::default_config();
         assert!(ActiveDohService::from_snapshot(config, BTreeMap::new()).is_err());
