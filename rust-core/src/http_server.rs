@@ -269,7 +269,7 @@ fn safe_config_data_root(data_dir: &Path) -> Result<PathBuf, String> {
 }
 
 fn read_config_nofollow(path: &Path) -> Result<Vec<u8>, String> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
 
     let mut options = OpenOptions::new();
     options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
