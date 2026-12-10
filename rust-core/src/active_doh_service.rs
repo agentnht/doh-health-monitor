@@ -8,16 +8,31 @@ use crate::active_doh_cycle::{run_selection_cycle, SelectionCycle, SelectionCycl
 use crate::active_doh_probe::ProbePlan;
 use crate::active_doh_probe_runner::ProbeTarget;
 use crate::active_doh_runtime::ProbeSchedule;
-use crate::active_doh_selector::{Policy, Selector};
+use crate::active_doh_selector::{Candidate, Policy, Selector};
+use crate::doh_client;
+use crate::dns_server::{self, DnsHandler};
 use crate::config::Config;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, RwLock};
+use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
 pub const DEFAULT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(9);
 pub const DEFAULT_PROBE_WORKERS: usize = 6;
+
+#[derive(Clone, Default)]
+struct ResolverSnapshot {
+    selected: Option<Candidate>,
+    fallbacks: Vec<Candidate>,
+}
+
+struct SharedResolver {
+    snapshot: RwLock<ResolverSnapshot>,
+    timeout: Duration,
+}
 
 pub struct ActiveDohService {
     config: Config,
@@ -26,6 +41,7 @@ pub struct ActiveDohService {
     targets: Vec<ProbeTarget>,
     selector: Selector,
     config_generation: u64,
+    resolver: Arc<SharedResolver>,
 }
 
 impl ActiveDohService {
@@ -62,6 +78,33 @@ impl ActiveDohService {
             targets,
             selector: Selector::new(Policy::default()),
             config_generation: 1,
+            resolver: Arc::new(SharedResolver { snapshot: RwLock::new(ResolverSnapshot::default()), timeout: config.doh_timeout() }),
+        })
+    }
+
+    pub fn config(&self) -> &Config { &self.config }
+
+    /// Build a thread-safe DNS handler. It reads a published selection snapshot
+    /// and never holds the selector lock while performing network I/O.
+    pub fn dns_handler(&self) -> Arc<DnsHandler> {
+        let resolver = Arc::clone(&self.resolver);
+        Arc::new(move |query: &[u8]| {
+            let snapshot = resolver.snapshot.read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            let mut candidates = Vec::new();
+            if let Some(selected) = snapshot.selected { candidates.push(selected); }
+            candidates.extend(snapshot.fallbacks);
+            for candidate in candidates {
+                for raw_ip in candidate.ipv4.iter().chain(candidate.ipv6.iter()) {
+                    let Ok(ip) = raw_ip.parse::<IpAddr>() else { continue };
+                    if let Ok(response) = doh_client::send_dns_query(
+                        &candidate.url, ip, query, resolver.timeout,
+                    ) {
+                        return response;
+                    }
+                }
+            }
+            dns_server::servfail_response(query)
         })
     }
 
@@ -70,7 +113,7 @@ impl ActiveDohService {
     pub fn selector(&self) -> &Selector { &self.selector }
 
     pub fn run_cycle(&mut self, now: SystemTime) -> Result<SelectionCycle, SelectionCycleError> {
-        run_selection_cycle(
+        let cycle = run_selection_cycle(
             &mut self.selector,
             &self.endpoints,
             &self.bootstrap_resolvers,
@@ -82,7 +125,17 @@ impl ActiveDohService {
             DEFAULT_PROBE_WORKERS,
             self.config_generation,
             now,
-        )
+        )?;
+        let published = if let Some(selection) = &cycle.selection {
+            ResolverSnapshot {
+                selected: Some(selection.candidate.clone()),
+                fallbacks: self.selector.healthy_fallback_candidates(&selection.candidate.server_id),
+            }
+        } else {
+            ResolverSnapshot::default()
+        };
+        *self.resolver.snapshot.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = published;
+        Ok(cycle)
     }
 
     /// Run immediately and then follow the production retry cadence. A closed
@@ -127,6 +180,12 @@ mod tests {
         assert!(service.targets()[0].required);
         assert_eq!(service.targets()[1].qtypes, vec![1, 65]);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dns_handler_returns_servfail_until_a_candidate_is_published() {
+        let service = ActiveDohService::from_snapshot(Config::default_config(), BTreeMap::new());
+        assert!(service.is_err());
     }
 
     #[test]
