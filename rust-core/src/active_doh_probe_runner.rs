@@ -230,38 +230,9 @@ fn probe_candidate(
                             continue;
                         }
                     };
-                    let is_gemini = target.domain.eq_ignore_ascii_case("gemini.google.com");
-                    let mut accepted = if target.expected_status.is_empty() {
-                        (200..400).contains(&status)
-                    } else {
-                        target.expected_status.contains(&status)
-                    };
-                    if is_gemini {
-                        accepted = (200..400).contains(&status);
-                        let body_lower = String::from_utf8_lossy(&body).to_ascii_lowercase();
-                        if [
-                            "not available in your country",
-                            "not supported in your country",
-                            "not available in your region",
-                            "not supported in your region",
-                            "gemini isn't currently supported",
-                        ].iter().any(|needle| body_lower.contains(needle)) {
-                            accepted = false;
-                            last_error = "Gemini regional restriction detected".into();
-                        }
-                    }
-                    if !accepted {
-                        last_error = format!("unexpected HTTPS status {status}");
+                    if let Err(error) = validate_http_response(target, &target.domain, probe_url, status, &body) {
+                        last_error = error;
                         continue;
-                    }
-                    if target.verify_oidc {
-                        let suffix = "/.well-known/openid-configuration";
-                        let expected_issuer = probe_url.strip_suffix(suffix).unwrap_or_default();
-                        let issuer = crate::config::json_string_field(&body, "issuer");
-                        if issuer.as_deref() != Some(expected_issuer) {
-                            last_error = "OIDC issuer does not match discovery URL".into();
-                            continue;
-                        }
                     }
                     verified_addresses.insert(ip.to_string());
                     if plan.stop_at_first_success { break; }
@@ -290,6 +261,49 @@ fn probe_candidate(
         }
     }
     output
+}
+
+fn validate_http_response(
+    target: &ProbeTarget,
+    domain: &str,
+    probe_url: &str,
+    status: u16,
+    body: &[u8],
+) -> Result<(), String> {
+    let is_gemini = domain.eq_ignore_ascii_case("gemini.google.com");
+    let accepted = if target.expected_status.is_empty() {
+        (200..400).contains(&status)
+    } else {
+        target.expected_status.contains(&status)
+    };
+    if is_gemini {
+        if !(200..400).contains(&status) {
+            return Err(format!("unexpected Gemini HTTP status {status}"));
+        }
+        let body_lower = String::from_utf8_lossy(body).to_ascii_lowercase();
+        if [
+            "not available in your country",
+            "not supported in your country",
+            "not available in your region",
+            "not supported in your region",
+            "gemini isn't currently supported",
+        ].iter().any(|needle| body_lower.contains(needle)) {
+            return Err("Gemini regional restriction detected".into());
+        }
+    } else if !accepted {
+        return Err(format!("unexpected HTTPS status {status}"));
+    }
+    if target.verify_oidc {
+        let suffix = "/.well-known/openid-configuration";
+        let expected_issuer = probe_url.strip_suffix(suffix)
+            .filter(|_| !probe_url.contains('?') && !probe_url.contains('#'))
+            .ok_or_else(|| "OIDC discovery URL must be exact and contain no query or fragment".to_string())?;
+        let issuer = crate::config::json_string_field(body, "issuer");
+        if issuer.as_deref() != Some(expected_issuer) {
+            return Err("OIDC issuer does not match discovery URL".into());
+        }
+    }
+    Ok(())
 }
 
 /// Match the public-address filter used by the Go ActiveDoH probe path.
@@ -374,6 +388,20 @@ mod tests {
         let implicit = ProbeTarget { domain: "v4.example".into(), qtypes: Vec::new(), required: true, http_url: None, expected_status: Vec::new(), verify_oidc: false };
         assert_eq!(qtypes_for_target(&explicit, plan, &[]), vec![28]);
         assert_eq!(qtypes_for_target(&implicit, plan, &[]), vec![1]);
+    }
+
+    #[test]
+    fn validates_http_status_oidc_issuer_and_gemini_region_policy() {
+        let basic = ProbeTarget { domain: "example.com".into(), qtypes: vec![1], required: true, http_url: None, expected_status: Vec::new(), verify_oidc: false };
+        assert!(validate_http_response(&basic, "example.com", "https://example.com/", 200, b"ok").is_ok());
+        let exact = ProbeTarget { expected_status: vec![204], ..basic.clone() };
+        assert!(validate_http_response(&exact, "example.com", "https://example.com/", 200, b"ok").is_err());
+        let oidc = ProbeTarget { domain: "accounts.example".into(), verify_oidc: true, ..basic.clone() };
+        let discovery = "https://accounts.example/.well-known/openid-configuration";
+        assert!(validate_http_response(&oidc, "accounts.example", discovery, 200, br#"{"issuer":"https://accounts.example"}"#).is_ok());
+        assert!(validate_http_response(&oidc, "accounts.example", discovery, 200, br#"{"issuer":"https://wrong.example"}"#).is_err());
+        let gemini = ProbeTarget { domain: "gemini.google.com".into(), expected_status: vec![503], ..basic };
+        assert!(validate_http_response(&gemini, "gemini.google.com", "https://gemini.google.com/", 200, b"Gemini is not available in your country").is_err());
     }
 
     #[test]
