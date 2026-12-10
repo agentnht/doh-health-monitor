@@ -376,6 +376,8 @@ mod tests {
             hostname: format!("{id}.example"),
             ipv4: vec!["192.0.2.1".into()],
             ipv6: vec![],
+            endpoint_probes: Vec::new(),
+            selected_endpoint_ip: None,
             resolved_at: SystemTime::now(),
             config_generation: 1,
         }

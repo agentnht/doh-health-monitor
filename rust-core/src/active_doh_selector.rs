@@ -13,12 +13,23 @@ pub const DEFAULT_SWITCH_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 pub const REQUIRED_FAILURE_CONFIRM_CYCLES: u8 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndpointProbe {
+    pub ip: String,
+    pub success: bool,
+    pub duration: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub server_id: String,
     pub url: String,
     pub hostname: String,
     pub ipv4: Vec<String>,
     pub ipv6: Vec<String>,
+    /// Per-IP DoH checks for this endpoint, never website answer IPs.
+    pub endpoint_probes: Vec<EndpointProbe>,
+    /// Fastest successful endpoint IP across both address families.
+    pub selected_endpoint_ip: Option<String>,
     pub resolved_at: SystemTime,
     pub config_generation: u64,
 }
@@ -418,6 +429,8 @@ mod tests {
             hostname: format!("{id}.example"),
             ipv4: vec!["192.0.2.1".into()],
             ipv6: vec![],
+            endpoint_probes: Vec::new(),
+            selected_endpoint_ip: None,
             resolved_at: now,
             config_generation: 1,
         }

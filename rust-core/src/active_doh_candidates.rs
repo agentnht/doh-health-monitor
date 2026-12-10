@@ -97,6 +97,8 @@ pub fn refresh_candidates(
                     hostname,
                     ipv4: ipv4.into_iter().collect(),
                     ipv6: ipv6.into_iter().collect(),
+                    endpoint_probes: Vec::new(),
+                    selected_endpoint_ip: None,
                     resolved_at,
                     config_generation,
                 };
@@ -226,6 +228,8 @@ mod tests {
             hostname: "active.example".into(),
             ipv4: vec!["1.1.1.1".into()],
             ipv6: vec![],
+            endpoint_probes: Vec::new(),
+            selected_endpoint_ip: None,
             resolved_at: now,
             config_generation: 1,
         };

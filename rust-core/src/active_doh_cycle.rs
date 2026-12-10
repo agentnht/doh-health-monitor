@@ -89,6 +89,8 @@ mod tests {
             hostname: "1.1.1.1".into(),
             ipv4: vec!["1.1.1.1".into()],
             ipv6: vec![],
+            endpoint_probes: Vec::new(),
+            selected_endpoint_ip: None,
             resolved_at: now,
             config_generation: 1,
         };
