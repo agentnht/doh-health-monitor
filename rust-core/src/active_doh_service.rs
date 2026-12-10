@@ -15,6 +15,7 @@ use crate::dns_cache_store::{CacheLimits, DnsCache};
 use crate::dns_server::{self, DnsHandler};
 use crate::config::Config;
 use crate::local_hosts;
+use crate::http_server::StatusHandler;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -30,6 +31,8 @@ pub const DEFAULT_PROBE_WORKERS: usize = 6;
 struct ResolverSnapshot {
     selected: Option<Candidate>,
     fallbacks: Vec<Candidate>,
+    score: usize,
+    check_count: usize,
 }
 
 #[derive(Clone)]
@@ -41,6 +44,9 @@ struct ResolverSettings {
     cache_max_ttl: u32,
     cache_negative_ttl: u32,
     local_hosts: BTreeMap<String, crate::config_sources::LocalHost>,
+    smartdns_enabled: bool,
+    smart_hosts_enabled: bool,
+    ipv6_enabled: bool,
 }
 
 impl ResolverSettings {
@@ -57,6 +63,9 @@ impl ResolverSettings {
             cache_max_ttl: config.cache.max_ttl_seconds.min(u32::MAX as u64) as u32,
             cache_negative_ttl: config.cache.negative_ttl_seconds.min(u32::MAX as u64) as u32,
             local_hosts: config.local_hosts.clone(),
+            smartdns_enabled: config.smartdns_enabled,
+            smart_hosts_enabled: config.smart_hosts_enabled,
+            ipv6_enabled: config.ipv6_enabled,
         }
     }
 }
@@ -206,6 +215,42 @@ impl ActiveDohService {
         Ok(true)
     }
 
+    pub fn status_handler(&self) -> StatusHandler {
+        let resolver = Arc::clone(&self.resolver);
+        Arc::new(move || {
+            let snapshot = resolver.snapshot.read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            let settings = resolver.settings.read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            let (server_id, hostname, ipv4, ipv6, score, check_count, dns_mode) =
+                if let Some(candidate) = snapshot.selected {
+                    (
+                        candidate.server_id,
+                        endpoint_hostname(&candidate.url),
+                        json_string_array(&candidate.ipv4),
+                        json_string_array(&candidate.ipv6),
+                        snapshot.score,
+                        snapshot.check_count,
+                        "endpoint_ip",
+                    )
+                } else {
+                    ("".into(), "".into(), "[]".into(), "[]".into(), 0, 0, "unavailable")
+                };
+            format!(
+                concat!(
+                    "{{\"dns_mode\":{},",
+                    "\"active_doh\":{{\"server_id\":{},\"hostname\":{},\"ipv4\":{},\"ipv6\":{},\"score\":{},\"check_count\":{}}},",
+                    "\"smartdns\":{{\"enabled\":{},\"ipv6_enabled\":{},\"active\":false,\"ipv4\":\"\",\"ipv6\":\"\",\"last_known_good\":false}},",
+                    "\"smart_hosts\":{{\"enabled\":{},\"source_domains\":0,\"source_ipv4_candidates\":0,\"cache_domains\":0,\"cache_ipv4\":0,\"probe_successes\":0,\"probe_failures\":0,\"active_operations\":0,\"active_probes\":0,\"last_success\":null,\"last_error\":\"\"}},",
+                    "\"last_probe\":[]}}"
+                ),
+                json_quote(dns_mode), json_quote(&server_id), json_quote(&hostname),
+                ipv4, ipv6, score, check_count, settings.smartdns_enabled,
+                settings.ipv6_enabled, settings.smart_hosts_enabled,
+            )
+        })
+    }
+
     pub fn targets(&self) -> &[ProbeTarget] { &self.targets }
     pub fn endpoints(&self) -> &[UpstreamEndpoint] { &self.endpoints }
     pub fn selector(&self) -> &Selector { &self.selector }
@@ -228,6 +273,8 @@ impl ActiveDohService {
             ResolverSnapshot {
                 selected: Some(selection.candidate.clone()),
                 fallbacks: self.selector.healthy_fallback_candidates(&selection.candidate.server_id),
+                score: selection.score,
+                check_count: selection.check_count,
             }
         } else {
             ResolverSnapshot::default()
@@ -255,6 +302,37 @@ impl ActiveDohService {
                 .is_ok_and(|cycle| cycle.selection.is_some()),
         );
     }
+}
+
+fn endpoint_hostname(url: &str) -> String {
+    let authority = url.strip_prefix("https://").unwrap_or(url).split('/').next().unwrap_or("");
+    if authority.starts_with('[') {
+        authority.split(']').next().unwrap_or("").trim_start_matches('[').to_string()
+    } else {
+        authority.split(':').next().unwrap_or("").to_string()
+    }
+}
+
+fn json_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn json_string_array(values: &[String]) -> String {
+    format!("[{}]", values.iter().map(|value| json_quote(value)).collect::<Vec<_>>().join(","))
 }
 
 fn build_runtime_inputs(
