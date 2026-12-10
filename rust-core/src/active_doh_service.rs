@@ -279,6 +279,7 @@ fn build_runtime_inputs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config_sources::LocalHost;
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -346,7 +347,7 @@ mod tests {
         response.extend_from_slice(&4u16.to_be_bytes());
         response.extend_from_slice(&[1, 1, 1, 1]);
         assert!(service.resolver.cache.store_with_ttl(
-            &key, &response, Duration::from_secs(30), service.resolver.cache_limits,
+            &key, &response, Duration::from_secs(30), service.resolver.settings.read().unwrap().cache_limits,
         ));
         let handler = service.dns_handler();
         let answer = handler(&query);
