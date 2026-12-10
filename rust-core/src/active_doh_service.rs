@@ -586,17 +586,16 @@ fn probe_smart_hosts_pair(
             if !(200..400).contains(&status) {
                 continue;
             }
-            if domain.eq_ignore_ascii_case("gemini.google.com") {
-                let lower = String::from_utf8_lossy(&body).to_ascii_lowercase();
-                if [
+            if domain.eq_ignore_ascii_case("gemini.google.com")
+                && [
                     "not available in your country",
                     "not supported in your country",
                     "not available in your region",
                     "not supported in your region",
                     "gemini isn't currently supported",
-                ].iter().any(|needle| lower.contains(needle)) {
-                    continue;
-                }
+                ].iter().any(|needle| String::from_utf8_lossy(&body).to_ascii_lowercase().contains(needle))
+            {
+                continue;
             }
             return true;
         }
