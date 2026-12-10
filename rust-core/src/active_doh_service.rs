@@ -282,6 +282,14 @@ mod tests {
         assert_eq!(&answer[..2], &[0xab, 0xcd]);
         assert_eq!(answer[3] & 0x0f, 0);
         assert_eq!(&answer[answer.len() - 4..], &[1, 1, 1, 1]);
+
+        assert!(service.resolver.cache.store_with_ttl(
+            &key, &response, Duration::from_millis(10), service.resolver.cache_limits,
+        ));
+        std::thread::sleep(Duration::from_millis(20));
+        let stale = handler(&query);
+        assert_eq!(&stale[..2], &[0xab, 0xcd]);
+        assert_eq!(u32::from_be_bytes(stale[25..29].try_into().unwrap()), 1);
     }
 
     #[test]
