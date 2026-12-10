@@ -1,0 +1,112 @@
+//! Strict, dependency-free JSON configuration decoding and validation.
+//! The schema intentionally mirrors the production Go Config contract.
+use crate::config_sources::{parse_local_hosts, parse_health_checks, LocalHost, HealthCheck};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::Path;
+use std::time::Duration;
+
+const MAX_CONFIG_BYTES: usize = 2 *  1024 * 1024;
+const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HealthConfig { pub interval_seconds:u64, pub timeout_seconds:u64, pub failure_threshold:u64, pub success_threshold:u64 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CacheConfig { pub enabled:bool, pub min_ttl_seconds:u64, pub max_ttl_seconds:u64, pub negative_ttl_seconds:u64, pub stale_ttl_seconds:u64, pub max_entries:usize, pub max_bytes:usize }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upstream { pub id:String, pub name:String, pub kind:String, pub bootstrap_ips:Vec<IpAddr> }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group { pub id:String, pub upstreams:Vec<String>, pub checks:Vec<HealthCheck> }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeminiApi { pub enabled:bool, pub required_for_group:bool, pub group_id:String, pub model:String, pub interval_seconds:u64, pub key_file:String, pub prompt:String, pub max_output_tokens:u64 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub local_hosts:BTreeMap<String,LocalHost>,
+    pub smartdns_enabled:bool, pub smart_hosts_enabled:bool,
+    pub smart_hosts_source_url:String, pub smart_hosts_source_mode:String, pub smart_hosts_source_poll_interval_minutes:u64,
+    pub ipv6_enabled:bool, pub dns_listen_udp:SocketAddr, pub dns_listen_tcp:SocketAddr, pub http_listen:SocketAddr,
+    pub reload_interval_seconds:u64, pub dns_query_timeout_seconds:u64, pub doh_timeout_seconds:u64, pub dns_max_concurrent:usize,
+    pub health:HealthConfig, pub cache:CacheConfig, pub upstreams:Vec<Upstream>, pub bootstrap_resolvers:Vec<IpAddr>,
+    pub groups:Vec<Group>, pub gemini_api:GeminiApi,
+}
+#[derive(Clone,Debug,PartialEq)]
+enum Json { Null, Bool(bool), Number(i64), String(String), Array(Vec<Json>), Object(BTreeMap<String,Json>) }
+struct JsonParser<'a>{ b:&'a [u8], p:usize }
+impl<'a> JsonParser<'a>{
+ fn new(s:&'a str)->Self{Self{b:s.as_bytes(),p:0}}
+ fn ws(&mut self){while self.p<self.b.len()&&self.b[self.p].is_ascii_whitespace(){self.p+=1;}}
+ fn parse(mut self)->Result<Json,String>{let v=self.value()?;self.ws();if self.p!=self.b.len(){return Err("trailing data after JSON value".into())}Ok(v)}
+ fn value(&mut self)->Result<Json,String>{self.ws();match self.b.get(self.p).copied(){Some(b'n')=>{self.word(b"null")?;Ok(Json::Null)},Some(b't')=>{self.word(b"true")?;Ok(Json::Bool(true))},Some(b'f')=>{self.word(b"false")?;Ok(Json::Bool(false))},Some(b'"')=>Ok(Json::String(self.string()?)),Some(b'{')=>self.object(),Some(b'[')=>self.array(),Some(b'-'|b'0'..=b'9')=>self.number(),_=>Err(format!("invalid JSON value at byte {}",self.p))}}
+ fn word(&mut self,w:&[u8])->Result<(),String>{if self.b.get(self.p..self.p+w.len())==Some(w){self.p+=w.len();Ok(())}else{Err(format!("invalid token at byte {}",self.p))}}
+ fn string(&mut self)->Result<String,String>{self.p+=1;let mut out=String::new();while self.p<self.b.len(){let c=self.b[self.p];self.p+=1;match c{b'"'=>return Ok(out),b'\\'=>{let e=*self.b.get(self.p).ok_or("unfinished JSON escape")?;self.p+=1;match e{b'"'=>out.push('"'),b'\\'=>out.push('\\'),b'/'=>out.push('/'),b'b'=>out.push('\u{8}'),b'f'=>out.push('\u{c}'),b'n'=>out.push('\n'),b'r'=>out.push('\r'),b't'=>out.push('\t'),b'u'=>{let u=self.hex4()?;let scalar=if (0xd800..=0xdbff).contains(&u){if self.b.get(self.p..self.p+2)!=Some(b"\\u"){return Err("unpaired high surrogate".into())}self.p+=2;let lo=self.hex4()?;if !(0xdc00..=0xdfff).contains(&lo){return Err("invalid low surrogate".into())}0x10000+(((u-0xd800)as u32)<<10)+(lo-0xdc00)as u32}else if (0xdc00..=0xdfff).contains(&u){return Err("unpaired low surrogate".into())}else{u as u32};out.push(char::from_u32(scalar).ok_or("invalid Unicode scalar")?);},_=>return Err("invalid JSON escape".into())}},0..=0x1f=>return Err("control byte in JSON string".into()),_=>{let start=self.p-1;let tail=std::str::from_utf8(&self.b[start..]).map_err(|_|"invalid UTF-8 in JSON string")?;let ch=tail.chars().next().ok_or("invalid UTF-8")?;out.push(ch);self.p=start+ch.len_utf8();}}}Err("unterminated JSON string".into())}
+ fn hex4(&mut self)->Result<u16,String>{let s=self.b.get(self.p..self.p+4).ok_or("short Unicode escape")?;let mut n=0u16;for c in s{n=n.checked_mul(16).ok_or("bad Unicode escape")?+match c{b'0'..=b'9'=>(c-b'0')as u16,b'a'..=b'f'=>(c-b'a'+10)as u16,b'A'..=b'F'=>(c-b'A'+10)as u16,_=>return Err("bad Unicode escape".into())};}self.p+=4;Ok(n)}
+ fn number(&mut self)->Result<Json,String>{let start=self.p;if self.b[self.p]==b'-'{self.p+=1;}if self.b.get(self.p)==Some(&b'0'){self.p+=1;}else{let before=self.p;while self.b.get(self.p).is_some_and(u8::is_ascii_digit){self.p+=1;}if before==self.p{return Err("invalid JSON number".into())}}if matches!(self.b.get(self.p),Some(b'.'|b'e'|b'E')){return Err("configuration numbers must be integers".into())}let n=std::str::from_utf8(&self.b[start..self.p]).unwrap().parse::<i64>().map_err(|_|"integer out of range")?;Ok(Json::Number(n))}
+ fn array(&mut self)->Result<Json,String>{self.p+=1;let mut a=Vec::new();self.ws();if self.b.get(self.p)==Some(&b']'){self.p+=1;return Ok(Json::Array(a))}loop{a.push(self.value()?);self.ws();match self.b.get(self.p){Some(b',')=>self.p+=1,Some(b']')=>{self.p+=1;break},_=>return Err(format!("expected ',' or ']' at byte {}",self.p))}}Ok(Json::Array(a))}
+ fn object(&mut self)->Result<Json,String>{self.p+=1;let mut o=BTreeMap::new();self.ws();if self.b.get(self.p)==Some(&b'}'){self.p+=1;return Ok(Json::Object(o))}loop{self.ws();if self.b.get(self.p)!=Some(&b'"'){return Err("object key must be a string".into())}let k=self.string()?;self.ws();if self.b.get(self.p)!=Some(&b':'){return Err("expected ':' after object key".into())}self.p+=1;let v=self.value()?;if o.insert(k.clone(),v).is_some(){return Err(format!("duplicate JSON key {k:?}"))}self.ws();match self.b.get(self.p){Some(b',')=>self.p+=1,Some(b'}')=>{self.p+=1;break},_=>return Err(format!("expected ',' or '}}' at byte {}",self.p))}}Ok(Json::Object(o))}
+}
+fn obj(v:Json)->Result<BTreeMap<String,Json>,String>{if let Json::Object(x)=v{Ok(x)}else{Err("expected JSON object".into())}}
+fn take(o:&mut BTreeMap<String,Json>,k:&str)->Option<Json>{o.remove(k)}
+fn string(v:Option<Json>,d:&str)->Result<String,String>{match v{None=>Ok(d.into()),Some(Json::String(s))=>Ok(s),_=>Err("expected string".into())}}
+fn boolean(v:Option<Json>,d:bool)->Result<bool,String>{match v{None=>Ok(d),Some(Json::Bool(b))=>Ok(b),_=>Err("expected boolean".into())}}
+fn integer(v:Option<Json>,d:i64)->Result<i64,String>{match v{None=>Ok(d),Some(Json::Number(n))=>Ok(n),_=>Err("expected integer".into())}}
+fn strings(v:Option<Json>)->Result<Vec<String>,String>{match v{None=>Ok(Vec::new()),Some(Json::Array(a))=>a.into_iter().map(|x|if let Json::String(s)=x{Ok(s)}else{Err("expected string array".into())}).collect(),_=>Err("expected array".into())}}
+fn ensure_empty(o:BTreeMap<String,Json>,context:&str)->Result<(),String>{if let Some(k)=o.keys().next(){Err(format!("unknown field {k:?} in {context}"))}else{Ok(())}}
+fn ip_list(v:Option<Json>,default:&[&str])->Result<Vec<IpAddr>,String>{let raw=match v{None=>default.iter().map(|s|s.to_string()).collect(),Some(v)=>strings(Some(v))?};raw.into_iter().map(|s|s.parse().map_err(|_|format!("invalid IP address {s:?}"))).collect()}
+fn parse_health(raw:&str)->Result<Vec<HealthCheck>,String>{parse_health_checks(raw).map_err(|e|e.to_string())}
+impl Config {
+ pub fn from_json(data:&str)->Result<Self,String>{
+  if data.len()>MAX_CONFIG_BYTES{return Err("config.json exceeds 2 MiB".into())}
+  let mut root=obj(JsonParser::new(data).parse()?)?;
+  let local_hosts=match take(&mut root,"local_hosts"){None=>BTreeMap::new(),Some(v)=>{let o=obj(v)?;let mut raw=String::new();for (h,v) in o{let mut x=obj(v)?;let v4=strings(take(&mut x,"ipv4"))?;let v6=strings(take(&mut x,"ipv6"))?;ensure_empty(x,"local_hosts entry")?;let entry=LocalHost{ipv4:v4,ipv6:v6};raw.push_str(&format!("{h};{};{}\n",entry.ipv4.join(","),entry.ipv6.join(",")));}parse_local_hosts(&raw).map_err(|e|e.to_string())?}};
+  let smartdns_enabled=boolean(take(&mut root,"smartdns_enabled"),false)?;
+  let smart_hosts_enabled=boolean(take(&mut root,"smart_hosts_enabled"),false)?;
+  let smart_hosts_source_url=string(take(&mut root,"smart_hosts_source_url"),"https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Russia/inside-raw.lst")?;
+  let smart_hosts_source_mode=string(take(&mut root,"smart_hosts_source_mode"),"multi-source")?;
+  let smart_hosts_source_poll_interval_minutes=integer(take(&mut root,"smart_hosts_source_poll_interval_minutes"),30)? as u64;
+  let ipv6_enabled=boolean(take(&mut root,"ipv6_enabled"),false)?;
+  let listen=|v:Option<Json>,d:&str|->Result<SocketAddr,String>{let s=string(v,d)?;let a:SocketAddr=s.parse().map_err(|_|format!("listen address must be an IP:port socket address: {s}"))?;if !a.ip().is_loopback()||a.port()==0{return Err("listen address must use a loopback IP and port 1..65535".into())}Ok(a)};
+  let dns_listen_udp=listen(take(&mut root,"dns_listen_udp"),"127.0.0.1:5355")?;
+  let dns_listen_tcp=listen(take(&mut root,"dns_listen_tcp"),"127.0.0.1:5355")?;
+  let http_listen=listen(take(&mut root,"http_listen"),"127.0.0.1:18765")?;
+  let reload_interval_seconds=integer(take(&mut root,"reload_interval_seconds"),5)? as u64;
+  let dns_query_timeout_seconds=integer(take(&mut root,"dns_query_timeout_seconds"),15)? as u64;
+  let doh_timeout_seconds=integer(take(&mut root,"doh_timeout_seconds"),10)? as u64;
+  let dns_max_concurrent=integer(take(&mut root,"dns_max_concurrent"),256)? as usize;
+  let health=match take(&mut root,"health"){None=>HealthConfig{interval_seconds:1500,timeout_seconds:5,failure_threshold:1,success_threshold:1},Some(v)=>{let mut o=obj(v)?;let c=HealthConfig{interval_seconds:integer(take(&mut o,"interval_seconds"),1500)? as u64,timeout_seconds:integer(take(&mut o,"timeout_seconds"),5)? as u64,failure_threshold:integer(take(&mut o,"failure_threshold"),1)? as u64,success_threshold:integer(take(&mut o,"success_threshold"),1)? as u64};ensure_empty(o,"health")?;c}}; 
+  let cache=match take(&mut root,"cache"){None=>CacheConfig{enabled:true,min_ttl_seconds:5,max_ttl_seconds:300,negative_ttl_seconds:15,stale_ttl_seconds:1800,max_entries:8192,max_bytes:8<<20},Some(v)=>{let mut o=obj(v)?;let c=CacheConfig{enabled:boolean(take(&mut o,"enabled"),true)?,min_ttl_seconds:integer(take(&mut o,"min_ttl_seconds"),5)? as u64,max_ttl_seconds:integer(take(&mut o,"max_ttl_seconds"),300)? as u64,negative_ttl_seconds:integer(take(&mut o,"negative_ttl_seconds"),15)? as u64,stale_ttl_seconds:integer(take(&mut o,"stale_ttl_seconds"),1800)? as u64,max_entries:integer(take(&mut o,"max_entries"),8192)? as usize,max_bytes:integer(take(&mut o,"max_bytes"),8<<20)? as usize};ensure_empty(o,"cache")?;c}};
+  let bootstrap_resolvers=ip_list(take(&mut root,"bootstrap_resolvers"),&["1.1.1.1","8.8.8.8"])?;
+  let upstreams=match take(&mut root,"upstreams"){None=>vec!["geohide-eu","dagami","comss-one","bezmezhau","zapret","pereval"].into_iter().map(|id|Upstream{id:id.into(),name:id.into(),kind:"".into(),bootstrap_ips:vec![]}).collect(),Some(v)=>{let Json::Array(a)=v else{return Err("upstreams must be an array".into())};let mut out=Vec::new();for v in a{let mut o=obj(v)?;let id=string(take(&mut o,"id"),"")?;let name=string(take(&mut o,"name"),"")?;let kind=string(take(&mut o,"type"),"")?;let bootstrap_ips=ip_list(take(&mut o,"bootstrap_ips"),&[])?;ensure_empty(o,"upstream")?;out.push(Upstream{id,name,kind,bootstrap_ips});}out}};
+  let groups=match take(&mut root,"groups"){None=>vec![Group{id:"google".into(),upstreams:upstreams.iter().map(|u|u.id.clone()).collect(),checks:parse_health(include_str!("../../defaults/tst-domen.txt"))?}],Some(v)=>{let Json::Array(a)=v else{return Err("groups must be an array".into())};let mut out=Vec::new();for v in a{let mut o=obj(v)?;let id=string(take(&mut o,"id"),"")?;let upstreams=strings(take(&mut o,"upstreams"))?;let checks=match take(&mut o,"checks"){None=>Vec::new(),Some(Json::Array(items))=>{let mut c=Vec::new();for item in items{let mut q=obj(item)?;let domain=string(take(&mut q,"domain"),"")?;let qtypes=match take(&mut q,"qtypes"){None=>Vec::new(),Some(Json::Array(v))=>v.into_iter().map(|x|if let Json::Number(n)=x{u16::try_from(n).map_err(|_|"qtype out of range".to_string())}else{Err("qtype must be integer".into())}).collect::<Result<Vec<_>,_>>()?,_=>return Err("qtypes must be array".into())};let required=boolean(take(&mut q,"required"),false)?;let http_url=string(take(&mut q,"http_url"),"")?;let expected_status=match take(&mut q,"expected_status"){None=>Vec::new(),Some(Json::Array(v))=>v.into_iter().map(|x|if let Json::Number(n)=x{u16::try_from(n).map_err(|_|"HTTP status out of range".to_string())}else{Err("HTTP status must be integer".into())}).collect::<Result<Vec<_>,_>>()?,_=>return Err("expected_status must be array".into())};let verify_oidc=boolean(take(&mut q,"verify_oidc"),false)?;ensure_empty(q,"health check")?;c.push(HealthCheck{domain,qtypes,required,http_url:(!http_url.is_empty()).then_some(http_url),expected_status,verify_oidc});}c},_=>return Err("checks must be array".into())};ensure_empty(o,"group")?;out.push(Group{id,upstreams,checks});}out}};
+  let gemini_api=match take(&mut root,"gemini_api"){None=>GeminiApi{enabled:false,required_for_group:false,group_id:"google".into(),model:"gemini-3.8-flash".into(),interval_seconds:1800,key_file:"gemini_api_key".into(),prompt:"Reply with exactly OK.".into(),max_output_tokens:8},Some(v)=>{let mut o=obj(v)?;let c=GeminiApi{enabled:boolean(take(&mut o,"enabled"),false)?,required_for_group:boolean(take(&mut o,"required_for_group"),false)?,group_id:string(take(&mut o,"group_id"),"google")?,model:string(take(&mut o,"model"),"gemini-3.8-flash")?,interval_seconds:integer(take(&mut o,"interval_seconds"),1800)? as u64,key_file:string(take(&mut o,"key_file"),"gemini_api_key")?,prompt:string(take(&mut o,"prompt"),"Reply with exactly OK.")?,max_output_tokens:integer(take(&mut o,"max_output_tokens"),8)? as u64};ensure_empty(o,"gemini_api")?;c}};
+  ensure_empty(root,"config")?;
+  let c=Self{local_hosts,smartdns_enabled,smart_hosts_enabled,smart_hosts_source_url,smart_hosts_source_mode,smart_hosts_source_poll_interval_minutes,ipv6_enabled,dns_listen_udp,dns_listen_tcp,http_listen,reload_interval_seconds,dns_query_timeout_seconds,doh_timeout_seconds,dns_max_concurrent,health,cache,upstreams,bootstrap_resolvers,groups,gemini_api};
+  c.validate()?;Ok(c)
+ }
+ pub fn validate(&self)->Result<(),String>{
+  let range=|v:u64,min:u64,max:u64|v>=min&&v<=max;
+  if !range(self.reload_interval_seconds,1,300){return Err("reload_interval_seconds must be 1..300".into())}
+  if !range(self.dns_query_timeout_seconds,1,120)||!range(self.doh_timeout_seconds,1,60)||!range(self.dns_max_concurrent as u64,1,4096){return Err("DNS timeout or concurrency setting out of range".into())}
+  if !range(self.health.interval_seconds,5,3600)||!range(self.health.timeout_seconds,1,60)||!range(self.health.failure_threshold,1,20)||!range(self.health.success_threshold,1,50){return Err("invalid health settings".into())}
+  if self.cache.max_ttl_seconds<1||self.cache.max_ttl_seconds<self.cache.min_ttl_seconds||self.cache.stale_ttl_seconds>3600||self.cache.enabled&&(!range(self.cache.max_entries as u64,1,100000)||!range(self.cache.max_bytes as u64,1024,MAX_CACHE_BYTES as u64)){return Err("invalid cache settings".into())}
+  if self.upstreams.is_empty(){return Err("at least one upstream is required".into())}
+  let mut ids=BTreeSet::new();for u in &self.upstreams{if u.id.is_empty()||!ids.insert(u.id.clone())||u.id.contains(['/',':','@',' ','\t']){return Err(format!("invalid or duplicate upstream id {:?}",u.id))}if !matches!(u.kind.as_str(),""|"doh"){return Err(format!("unsupported upstream type {:?}",u.kind))}}
+  let mut groups=BTreeSet::new();for g in &self.groups{if g.id.is_empty()||!groups.insert(g.id.clone())||g.upstreams.is_empty(){return Err(format!("invalid group {:?}",g.id))}for u in &g.upstreams{if !ids.contains(u){return Err(format!("group {} references unknown upstream {}",g.id,u))}}for check in &g.checks{if check.domain.trim().is_empty()||check.qtypes.contains(&0){return Err(format!("invalid check in group {}",g.id))}}}
+  if self.groups.len()!=1||!groups.contains("google"){return Err("exactly one group with id 'google' is required".into())}
+  if self.bootstrap_resolvers.is_empty(){return Err("bootstrap_resolvers cannot be empty".into())}
+  if self.gemini_api.enabled{if Path::new(&self.gemini_api.key_file).is_absolute()||self.gemini_api.key_file.starts_with("..")||self.gemini_api.model.is_empty()||self.gemini_api.key_file.is_empty()||self.gemini_api.interval_seconds<60{return Err("invalid gemini_api settings".into())}}
+  Ok(())
+ }
+ pub fn bootstrap_sockets(&self)->Vec<SocketAddr>{self.bootstrap_resolvers.iter().map(|ip|SocketAddr::new(*ip,53)).collect()}
+ pub fn doh_timeout(&self)->Duration{Duration::from_secs(self.doh_timeout_seconds)}
+}
+
+#[cfg(test)]
+mod tests{
+ use super::*;
+ #[test]fn parses_go_default_config_contract(){let c=Config::from_json("{}").unwrap();assert_eq!(c.dns_listen_udp.to_string(),"127.0.0.1:5355");assert_eq!(c.upstreams.len(),6);assert_eq!(c.groups[0].id,"google");assert_eq!(c.groups[0].checks.len(),9);assert_eq!(c.bootstrap_resolvers,vec!["1.1.1.1".parse::<IpAddr>().unwrap(),"8.8.8.8".parse().unwrap()]);}
+ #[test]fn rejects_unknown_fields_and_duplicate_json_keys(){assert!(Config::from_json(r#"{"unexpected":true}"#).unwrap_err().contains("unknown field"));assert!(Config::from_json(r#"{"smartdns_enabled":true,"smartdns_enabled":false}"#).unwrap_err().contains("duplicate JSON key"));}
+ #[test]fn validates_loopback_listeners_and_numeric_ranges(){assert!(Config::from_json(r#"{"dns_listen_udp":"0.0.0.0:53"}"#).is_err());assert!(Config::from_json(r#"{"reload_interval_seconds":0}"#).is_err());assert!(Config::from_json(r#"{"bootstrap_resolvers":["resolver.example"]}"#).is_err());}
+ #[test]fn decodes_groups_and_check_policy(){let c=Config::from_json(r#"{"upstreams":[{"id":"one","name":"One"}],"groups":[{"id":"google","upstreams":["one"],"checks":[{"domain":"example.com","qtypes":[1,28],"required":true}]}]}"#).unwrap();assert_eq!(c.groups[0].checks[0].qtypes,vec![1,28]);assert!(c.groups[0].checks[0].required);}
+ #[test]fn rejects_invalid_group_references_and_cache_bounds(){assert!(Config::from_json(r#"{"upstreams":[{"id":"one"}],"groups":[{"id":"google","upstreams":["missing"]}]}"#).is_err());assert!(Config::from_json(r#"{"cache":{"enabled":true,"max_entries":0}}"#).is_err());}
+ #[test]fn parses_unicode_escapes_and_rejects_bad_surrogates(){let c=Config::from_json(r#"{"gemini_api":{"prompt":"hello \uD83D\uDE00"}}"#).unwrap();assert!(c.gemini_api.prompt.contains('😀'));assert!(Config::from_json(r#"{"gemini_api":{"prompt":"\uD800"}}"#).is_err());}
+}
