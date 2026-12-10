@@ -168,8 +168,7 @@ mod tests {
                 receiver,
                 Duration::from_millis(5),
                 move || {
-                    observed_reloads.fetch_add(1, Ordering::SeqCst);
-                    false
+                    observed_reloads.fetch_add(1, Ordering::SeqCst) == 0
                 },
                 move || {
                     observed_cycles.fetch_add(1, Ordering::SeqCst);
@@ -177,7 +176,7 @@ mod tests {
                 },
             );
         stop.join().unwrap();
-        assert_eq!(cycles.load(Ordering::SeqCst), 1);
+        assert!(cycles.load(Ordering::SeqCst) >= 2);
         assert!(reloads.load(Ordering::SeqCst) >= 3);
     }
 
