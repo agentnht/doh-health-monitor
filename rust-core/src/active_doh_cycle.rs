@@ -128,7 +128,7 @@ mod tests {
             &mut selector,
             &[],
             &[],
-            &[ProbeTarget { domain: "health.example".into(), qtypes: Vec::new(), required: true }],
+            &[ProbeTarget { domain: "health.example".into(), qtypes: Vec::new(), required: true, http_url: None, expected_status: Vec::new(), verify_oidc: false }],
             ProbePlan::new(true, true),
             &[],
             Duration::from_secs(1),
