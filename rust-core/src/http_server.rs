@@ -844,7 +844,11 @@ fn save_webui_gemini_key(data_dir: &Path, body: &[u8]) -> Result<(), String> {
         match component {
             std::path::Component::Normal(value) => components.push(value.to_os_string()),
             std::path::Component::CurDir => {},
-            _ => return Err("gemini_api.key_file must stay inside the plugin data directory".into()),
+            _ => {
+                return Err(
+                    "gemini_api.key_file must stay inside the plugin data directory".into(),
+                );
+            }
         }
     }
     if components.is_empty() {
