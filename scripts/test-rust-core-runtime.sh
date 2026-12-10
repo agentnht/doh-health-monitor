@@ -138,7 +138,7 @@ import sys
 port = int(sys.argv[1])
 question = b"\x07smoke\x04test\x00" + struct.pack("!HH", 1, 1)
 query = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + question
-expected = b"\xc0\x02\x00\x7b"
+expected = b"\xc0\x00\x02\x7b"
 
 udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 udp.settimeout(3)
