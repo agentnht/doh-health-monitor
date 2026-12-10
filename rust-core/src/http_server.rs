@@ -9,6 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
+const MAX_HTTP_BODY_BYTES: usize = 1 << 20;
+const MAX_CONFIG_FILE_BYTES: usize = 2 << 20;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const WEB_UI_SESSION_COOKIE: &str = "doh_web_session";
 const WEB_UI_SESSION_LIFETIME: Duration = Duration::from_secs(8 * 60 * 60);
@@ -257,17 +259,252 @@ fn editable_config_json(config: &crate::config::Config) -> String {
     )
 }
 
-fn read_webui_config(data_dir: &Path) -> Result<String, String> {
+fn safe_config_data_root(data_dir: &Path) -> Result<PathBuf, String> {
     let metadata = std::fs::symlink_metadata(data_dir)
         .map_err(|_| "configuration directory is unavailable".to_string())?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err("configuration directory must be a real directory".into());
     }
-    let path = data_dir.join("config.json");
-    let raw = crate::config_sources::read_regular_text(&path, 2 * 1024 * 1024)?;
-    let config = crate::config::Config::from_json(&raw)?;
+    std::fs::canonicalize(data_dir).map_err(|_| "configuration directory is unavailable".to_string())
+}
+
+fn read_config_nofollow(path: &Path) -> Result<Vec<u8>, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut options = OpenOptions::new();
+    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let file = options.open(path).map_err(|_| "config.json is unavailable or is a symlink".to_string())?;
+    let metadata = file.metadata().map_err(|_| "config.json metadata is unavailable".to_string())?;
+    if !metadata.is_file() || metadata.len() > MAX_CONFIG_FILE_BYTES as u64 {
+        return Err("config.json must be a regular file within the size limit".into());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take((MAX_CONFIG_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "config.json could not be read".to_string())?;
+    if bytes.len() > MAX_CONFIG_FILE_BYTES {
+        return Err("config.json exceeds the size limit".into());
+    }
+    Ok(bytes)
+}
+
+fn acquire_config_file_lock(root: &Path) -> Result<File, String> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let lock_path = root.join("config.json.lock");
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let file = options.open(&lock_path).map_err(|_| "could not open config lock file".to_string())?;
+    let metadata = file.metadata().map_err(|_| "config lock metadata is unavailable".to_string())?;
+    if !metadata.is_file() {
+        return Err("config lock path must be a regular file".into());
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|_| "could not secure config lock file".to_string())?;
+    // SAFETY: flock only operates on this live file descriptor; ownership stays in
+    // the returned File for the complete critical section.
+    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+    if result != 0 {
+        return Err(format!("could not lock config file: {}", std::io::Error::last_os_error()));
+    }
+    Ok(file)
+}
+
+fn serialize_config_json(value: &crate::config::Json) -> String {
+    use crate::config::{json_quote, Json};
+    match value {
+        Json::Null => "null".into(),
+        Json::Bool(value) => value.to_string(),
+        Json::Number(value) => value.to_string(),
+        Json::String(value) => json_quote(value),
+        Json::Array(values) => format!(
+            "[{}]",
+            values.iter().map(serialize_config_json).collect::<Vec<_>>().join(",")
+        ),
+        Json::Object(values) => format!(
+            "{{{}}}",
+            values.iter().map(|(key, value)| {
+                format!("{}:{}", json_quote(key), serialize_config_json(value))
+            }).collect::<Vec<_>>().join(",")
+        ),
+    }
+}
+
+fn merge_editable_config(current: &str, request_body: &[u8]) -> Result<crate::config::Config, String> {
+    use crate::config::{parse_json_value, Config, Json};
+    use std::collections::BTreeSet;
+
+    if request_body.is_empty() || request_body.len() > MAX_HTTP_BODY_BYTES {
+        return Err("request body is empty or exceeds 1 MiB".into());
+    }
+    let mut existing = parse_json_value(current)?;
+    let update = parse_json_value(std::str::from_utf8(request_body)
+        .map_err(|_| "request body must be UTF-8 JSON".to_string())?)?;
+    let Json::Object(existing_fields) = &mut existing else {
+        return Err("existing config.json must be a JSON object".into());
+    };
+    let Json::Object(update_fields) = update else {
+        return Err("request body must be a JSON object".into());
+    };
+    let allowed = BTreeSet::from([
+        "dns_listen_udp", "dns_listen_tcp", "http_listen",
+        "reload_interval_seconds", "dns_query_timeout_seconds", "doh_timeout_seconds",
+        "dns_max_concurrent", "health", "cache", "bootstrap_resolvers", "gemini_api",
+        "smartdns_enabled", "smart_hosts_enabled", "smart_hosts_source_mode",
+        "smart_hosts_source_poll_interval_minutes", "ipv6_enabled",
+    ]);
+    for (key, value) in update_fields {
+        if !allowed.contains(key.as_str()) {
+            return Err(format!("unknown editable configuration field {key:?}"));
+        }
+        // Go uses *bool for these fields so an omitted or null value must not
+        // silently disable an existing feature.
+        if matches!(key.as_str(), "smartdns_enabled" | "smart_hosts_enabled" | "ipv6_enabled")
+            && matches!(value, Json::Null)
+        {
+            continue;
+        }
+        existing_fields.insert(key, value);
+    }
+    Config::from_json(&serialize_config_json(&existing))
+}
+
+fn validate_changed_listener_binds(
+    requested: &crate::config::Config,
+    current: &crate::config::Config,
+) -> Result<(), String> {
+    use std::collections::BTreeSet;
+    use std::net::{TcpListener, UdpSocket};
+
+    if requested.dns_listen_tcp == requested.http_listen {
+        return Err("dns_listen_tcp and http_listen cannot use the same address and port".into());
+    }
+    let old_udp = BTreeSet::from([current.dns_listen_udp]);
+    if requested.dns_listen_udp != current.dns_listen_udp
+        && !old_udp.contains(&requested.dns_listen_udp)
+    {
+        UdpSocket::bind(requested.dns_listen_udp)
+            .map_err(|error| format!("DNS UDP listener address {} cannot be bound: {error}", requested.dns_listen_udp))?;
+    }
+    let old_tcp = BTreeSet::from([current.dns_listen_tcp, current.http_listen]);
+    for (name, address, previous) in [
+        ("DNS TCP", requested.dns_listen_tcp, current.dns_listen_tcp),
+        ("HTTP", requested.http_listen, current.http_listen),
+    ] {
+        if address == previous || old_tcp.contains(&address) {
+            continue;
+        }
+        TcpListener::bind(address)
+            .map_err(|error| format!("{name} listener address {address} cannot be bound: {error}"))?;
+    }
+    Ok(())
+}
+
+fn apply_source_files(
+    config: crate::config::Config,
+    data_dir: &Path,
+) -> Result<crate::config::Config, String> {
+    let sources = crate::config_sources::read_sources(data_dir)
+        .map_err(|error| format!("configuration sources are invalid: {error}"))?;
+    let (config, _) = config.apply_sources(&sources.providers, sources.checks, sources.local_hosts)?;
+    config.validate()?;
+    Ok(config)
+}
+
+fn write_config_backup_and_replace(
+    root: &Path,
+    original: &[u8],
+    updated: &crate::config::Config,
+) -> Result<(), String> {
+    let config_path = root.join("config.json");
+    let backup_path = root.join("config.json.bak");
+    if let Ok(metadata) = std::fs::symlink_metadata(&backup_path) {
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err("refusing to replace a symlink or non-regular config.json.bak".into());
+        }
+    }
+    crate::config_sources::atomic_write_regular_file(&backup_path, original)
+        .map_err(|error| format!("create config.json.bak: {error}"))?;
+    crate::config_sources::atomic_replace_regular_file(
+        &config_path,
+        updated.to_json_pretty().as_bytes(),
+    ).map_err(|error| format!("atomic config.json replacement failed (backup retained): {error}"))?;
+    Ok(())
+}
+
+fn read_webui_config(data_dir: &Path) -> Result<String, String> {
+    let root = safe_config_data_root(data_dir)?;
+    let raw = read_config_nofollow(&root.join("config.json"))?;
+    let raw = std::str::from_utf8(&raw).map_err(|_| "config.json must be UTF-8".to_string())?;
+    let config = crate::config::Config::from_json(raw)?;
     Ok(editable_config_json(&config))
 }
+
+fn save_webui_config(data_dir: &Path, request_body: &[u8]) -> Result<String, String> {
+    let root = safe_config_data_root(data_dir)?;
+    let _lock = acquire_config_file_lock(&root)?;
+    let config_path = root.join("config.json");
+    let original = read_config_nofollow(&config_path)?;
+    let original_text = std::str::from_utf8(&original)
+        .map_err(|_| "config.json must be UTF-8".to_string())?;
+    let current = crate::config::Config::from_json(original_text)
+        .map_err(|error| format!("existing config.json is invalid: {error}"))?;
+    let requested = merge_editable_config(original_text, request_body)?;
+    let restart_required = requested.dns_listen_udp != current.dns_listen_udp
+        || requested.dns_listen_tcp != current.dns_listen_tcp
+        || requested.http_listen != current.http_listen
+        || requested.dns_max_concurrent != current.dns_max_concurrent;
+    validate_changed_listener_binds(&requested, &current)?;
+    let prepared = apply_source_files(requested, &root)?;
+    write_config_backup_and_replace(&root, &original, &prepared)?;
+    let view = editable_config_json(&prepared);
+    Ok(format!(
+        "{{\"ok\":true,\"restart_required\":{restart_required},\"config\":{view},\"reload_interval_seconds\":{}}}",
+        prepared.reload_interval_seconds,
+    ))
+}
+
+fn reset_webui_config_section(data_dir: &Path, request_body: &[u8]) -> Result<String, String> {
+    use crate::config::{parse_json_value, Config, Json};
+
+    let body = std::str::from_utf8(request_body)
+        .map_err(|_| "request body must be UTF-8 JSON".to_string())?;
+    let Json::Object(mut fields) = parse_json_value(body)? else {
+        return Err("request body must be a JSON object".into());
+    };
+    let Some(Json::String(section)) = fields.remove("section") else {
+        return Err("section must be a string".into());
+    };
+    if !fields.is_empty() {
+        return Err("unknown fields in config defaults request".into());
+    }
+
+    let root = safe_config_data_root(data_dir)?;
+    let _lock = acquire_config_file_lock(&root)?;
+    let config_path = root.join("config.json");
+    let original = read_config_nofollow(&config_path)?;
+    let original_text = std::str::from_utf8(&original)
+        .map_err(|_| "config.json must be UTF-8".to_string())?;
+    let mut config = Config::from_json(original_text)?;
+    let defaults = Config::default_config();
+    match section.as_str() {
+        "health" => config.health = defaults.health,
+        "cache" => config.cache = defaults.cache,
+        "bootstrap_resolvers" => config.bootstrap_resolvers = defaults.bootstrap_resolvers,
+        _ => return Err("default section must be health, cache or bootstrap_resolvers".into()),
+    }
+    let prepared = apply_source_files(config, &root)?;
+    write_config_backup_and_replace(&root, &original, &prepared)?;
+    let view = editable_config_json(&prepared);
+    Ok(format!(
+        "{{\"ok\":true,\"restart_required\":false,\"config\":{view},\"reload_interval_seconds\":{}}}",
+        prepared.reload_interval_seconds,
+    ))
+}
+
 
 
 fn source_rows_json(data: &str, field_count: usize, header: &str) -> String {
