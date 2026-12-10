@@ -1307,7 +1307,7 @@ fn read_trusted_xray_policy_script(root: &Path) -> Result<Vec<u8>, String> {
     let script_path = scripts_dir.join("check-dns-integration.sh");
     let mut options = OpenOptions::new();
     options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let mut file = options.open(&script_path)
+    let file = options.open(&script_path)
         .map_err(|error| format!("could not safely open trusted scripts/check-dns-integration.sh: {error}"))?;
     let metadata = file.metadata()
         .map_err(|_| "trusted Xray policy script metadata is unavailable".to_string())?;
