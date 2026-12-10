@@ -246,10 +246,8 @@ fn response_for(
             if authorization.replace(value).is_some() {
                 duplicate_authorization = true;
             }
-        } else if name.eq_ignore_ascii_case("cookie") {
-            if cookie_header.replace(value).is_some() {
-                duplicate_host_or_cookie = true;
-            }
+        } else if name.eq_ignore_ascii_case("cookie") && cookie_header.replace(value).is_some() {
+            duplicate_host_or_cookie = true;
         }
     }
     let Some(host) = host else {
