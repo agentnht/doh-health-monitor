@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn empty_candidate_list_returns_empty_cycle() {
-        let target = ProbeTarget { domain: "health.example".into(), required: true };
+        let target = ProbeTarget { domain: "health.example".into(), qtypes: Vec::new(), required: true };
         assert!(run_probe_cycle(
             &[],
             &[target],
