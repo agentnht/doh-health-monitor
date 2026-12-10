@@ -744,7 +744,8 @@ fn validate_source_set(
         .map_err(|error| format!("tst-domen.txt validation failed: {error}"))?;
     let hosts = parse_local_hosts(&hosts_text)
         .map_err(|error| format!("local-hosts.txt validation failed: {error}"))?;
-    let config_text = std::str::from_utf8(&read_config_nofollow(&root.join("config.json"))?)
+    let config_bytes = read_config_nofollow(&root.join("config.json"))?;
+    let config_text = std::str::from_utf8(&config_bytes)
         .map_err(|_| "config.json must be UTF-8".to_string())?;
     let config = Config::from_json(config_text)
         .map_err(|error| format!("existing config.json is invalid: {error}"))?;
