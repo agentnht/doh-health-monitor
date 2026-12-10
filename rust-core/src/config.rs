@@ -1,6 +1,6 @@
 //! Strict, dependency-free JSON configuration decoding and validation.
 //! The schema intentionally mirrors the production Go Config contract.
-use crate::config_sources::{parse_local_hosts, parse_health_checks, LocalHost, HealthCheck};
+use crate::config_sources::{parse_local_hosts, parse_health_checks, DoHProvider, LocalHost, HealthCheck};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
@@ -102,6 +102,17 @@ impl Config {
   if self.gemini_api.enabled&&(Path::new(&self.gemini_api.key_file).is_absolute()||self.gemini_api.key_file.starts_with("..")||self.gemini_api.model.is_empty()||self.gemini_api.key_file.is_empty()||self.gemini_api.interval_seconds<60){return Err("invalid gemini_api settings".into())}
   Ok(())
  }
+ pub fn apply_sources(mut self, providers:&[DoHProvider], checks:Vec<HealthCheck>, source_hosts:BTreeMap<String,LocalHost>)->Result<(Self,BTreeMap<String,String>),String>{
+  if self.groups.is_empty(){return Err("config.json has no Google group".into())}
+  let group=self.groups.iter().find(|g|g.id=="google").cloned().ok_or("config.json has no Google group")?;
+  let existing=self.upstreams.iter().map(|u|(u.id.clone(),u.clone())).collect::<BTreeMap<_,_>>();
+  let mut upstreams=Vec::with_capacity(providers.len());let mut ordered=Vec::with_capacity(providers.len());let mut urls=BTreeMap::new();
+  for provider in providers{let mut upstream=existing.get(&provider.id).cloned().unwrap_or(Upstream{id:provider.id.clone(),name:provider.id.clone(),kind:String::new(),bootstrap_ips:Vec::new()});upstream.id=provider.id.clone();upstream.kind.clear();if upstream.name.trim().is_empty(){upstream.name=provider.id.clone()}ordered.push(provider.id.clone());urls.insert(provider.id.clone(),provider.url.clone());upstreams.push(upstream);}
+  if ordered.is_empty(){return Err("at least one DoH upstream must be enabled".into())}
+  self.upstreams=upstreams;self.local_hosts=source_hosts;let mut group=group;group.upstreams=ordered;group.checks=checks;
+  if self.smartdns_enabled&&!group.checks.iter().any(|check|check.required){return Err("SmartDNS requires at least one required health check".into())}
+  self.groups=vec![group];self.validate()?;Ok((self,urls))
+ }
  pub fn bootstrap_sockets(&self)->Vec<SocketAddr>{let ips=if self.bootstrap_resolvers.is_empty(){vec!["1.1.1.1".parse::<IpAddr>().unwrap(),"8.8.8.8".parse().unwrap()]}else{self.bootstrap_resolvers.clone()};ips.into_iter().map(|ip|SocketAddr::new(ip,53)).collect()}
  pub fn doh_timeout(&self)->Duration{Duration::from_secs(self.doh_timeout_seconds)}
 }
@@ -116,5 +127,7 @@ mod tests{
  #[test]fn validates_loopback_listeners_and_numeric_ranges(){assert!(Config::from_json(&config(r#""dns_listen_udp":"0.0.0.0:53""#)).is_err());assert!(Config::from_json(&config(r#""reload_interval_seconds":0"#)).is_err());assert!(Config::from_json(&config(r#""bootstrap_resolvers":["resolver.example"]"#)).is_err());}
  #[test]fn decodes_groups_and_check_policy(){let raw=BASE.replace(r#""groups":[{"id":"google","upstreams":["one"]}]"#,r#""groups":[{"id":"google","upstreams":["one"],"checks":[{"domain":"example.com","qtypes":[1,28],"required":true}]}]"#);let c=Config::from_json(&raw).unwrap();assert_eq!(c.groups[0].checks[0].qtypes,vec![1,28]);assert!(c.groups[0].checks[0].required);}
  #[test]fn rejects_invalid_group_references_and_cache_bounds(){let raw=BASE.replace(r#""upstreams":[{"id":"one","name":"One"}]"#,r#""upstreams":[{"id":"one"}]"#).replace(r#""upstreams":["one"]"#,r#""upstreams":["missing"]"#);assert!(Config::from_json(&raw).is_err());let raw=BASE.replace(r#""enabled":false,"min_ttl_seconds":0,"max_ttl_seconds":1"#,r#""enabled":true,"min_ttl_seconds":0,"max_ttl_seconds":1"#).replace(r#""max_entries":0"#,r#""max_entries":0"#);assert!(Config::from_json(&raw).is_err());}
+ #[test]fn applies_provider_source_order_and_preserves_upstream_metadata(){let base=Config::from_json(BASE).unwrap();let providers=vec![DoHProvider{id:"new".into(),url:"https://new.example/dns-query".into()},DoHProvider{id:"one".into(),url:"https://one.example/dns-query".into()}];let mut base=base;base.upstreams[0].name="Preserved label".into();base.upstreams[0].bootstrap_ips=vec!["1.1.1.1".parse().unwrap()];let (applied,urls)=base.apply_sources(&providers,vec![],BTreeMap::new()).unwrap();assert_eq!(applied.groups[0].upstreams,vec!["new","one"]);assert_eq!(applied.upstreams[1].name,"Preserved label");assert_eq!(applied.upstreams[1].bootstrap_ips,vec!["1.1.1.1".parse::<IpAddr>().unwrap()]);assert_eq!(urls["new"],"https://new.example/dns-query");}
+ #[test]fn applies_source_checks_hosts_and_requires_smartdns_required_check(){let mut base=Config::from_json(BASE).unwrap();base.smartdns_enabled=true;let providers=vec![DoHProvider{id:"one".into(),url:"https://one.example/dns-query".into()}];let check=HealthCheck{domain:"example.com".into(),qtypes:vec![1,28],required:true,http_url:None,expected_status:vec![],verify_oidc:false};let mut hosts=BTreeMap::new();hosts.insert("local.example".into(),LocalHost{ipv4:vec!["192.0.2.1".into()],ipv6:vec![]});let (applied,_)=base.clone().apply_sources(&providers,vec![check],hosts).unwrap();assert!(applied.local_hosts.contains_key("local.example"));assert!(base.apply_sources(&providers,vec![],BTreeMap::new()).is_err());}
  #[test]fn parses_unicode_escapes_and_rejects_bad_surrogates(){let raw=config(r#""gemini_api":{"prompt":"hello \uD83D\uDE00"}"#);let c=Config::from_json(&raw).unwrap();assert!(c.gemini_api.prompt.contains('😀'));let raw=config(r#""gemini_api":{"prompt":"\uD800"}"#);assert!(Config::from_json(&raw).is_err());}
 }
