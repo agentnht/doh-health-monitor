@@ -85,7 +85,6 @@ struct ResolverSettings {
     gemini_enabled: bool,
     group_id: String,
     group_upstreams: Vec<String>,
-    health_config: crate::config::HealthConfig,
     smart_hosts_source_mode: String,
     smart_hosts_source_poll_interval_minutes: u64,
     bootstrap_resolvers: Vec<SocketAddr>,
@@ -114,7 +113,6 @@ impl ResolverSettings {
             gemini_enabled: config.gemini_api.enabled,
             group_id: config.groups.first().map(|group| group.id.clone()).unwrap_or_default(),
             group_upstreams: config.groups.first().map(|group| group.upstreams.clone()).unwrap_or_default(),
-            health_config: config.health.clone(),
             smart_hosts_source_mode: crate::smart_hosts_builder::normalize_mode(&config.smart_hosts_source_mode),
             smart_hosts_source_poll_interval_minutes: crate::smart_hosts_builder::normalize_poll_interval(config.smart_hosts_source_poll_interval_minutes),
             bootstrap_resolvers: config.bootstrap_sockets(),
@@ -1445,8 +1443,11 @@ mod tests {
                 gemini_api_state: "ok".into(),
             },
         );
-        let settings = ResolverSettings::from_config(&Config::default_config());
+        let mut config = Config::default_config();
+        config.groups[0].upstreams = vec!["provider-a".into()];
+        let settings = ResolverSettings::from_config(&config);
         let groups = groups_status_json(&snapshot, &settings);
+        assert!(crate::config::parse_json_value(&groups).is_ok());
         assert!(groups.contains("\"google\""));
         assert!(groups.contains("\"provider-a\""));
         assert!(groups.contains("\"state\":\"up\""));
@@ -1464,6 +1465,8 @@ mod tests {
         let service = ActiveDohService::from_snapshot(config, urls).unwrap();
         let status = (service.status_handler())();
         assert!(status.contains("\"dns_mode\":\"unavailable\""));
+        assert!(status.contains("\"groups\":{\"google\":"));
+        assert!(status.contains("\"upstreams\""));
         assert!(!status.contains("\"active_doh\""));
         assert!(!status.contains("private"));
         assert!(!status.contains("secret"));
