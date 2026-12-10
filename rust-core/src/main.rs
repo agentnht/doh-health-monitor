@@ -116,6 +116,7 @@ fn run_daemon() -> Result<(), String> {
     let udp_result = udp_thread.join().map_err(|_| "DNS/UDP listener panicked".to_string())?;
     stop.store(true, Ordering::Release);
     let tcp_result = tcp_thread.join().map_err(|_| "DNS/TCP listener panicked".to_string())?;
+    drop(_wake_tx);
     service_thread.join().map_err(|_| "ActiveDoH scheduler panicked".to_string())?;
 
     udp_result.map_err(|error| format!("DNS/UDP listener: {error}"))?;
