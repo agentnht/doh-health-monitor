@@ -100,7 +100,7 @@ mod tests {
     fn packet(code: u16, value: &[u8]) -> Vec<u8> {
         let mut p=vec![0x12,0x34,0x01,0x00,0,1,0,0,0,0,0,1,1,b'a',0,0,1,0,1];
         let size=value.len()+4;
-        p.extend_from_slice(&[0,0,41,4,208,0,0,0,(size>>8) as u8,size as u8]);
+        p.extend_from_slice(&[0,0,41,4,208,0,0,0,0,(size>>8) as u8,size as u8]);
         p.extend_from_slice(&code.to_be_bytes());
         p.extend_from_slice(&(value.len() as u16).to_be_bytes());
         p.extend_from_slice(value);

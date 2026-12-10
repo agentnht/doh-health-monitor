@@ -722,8 +722,8 @@ impl SmartHostsRuntime {
     fn persist_loop(self: Arc<Self>) {
         loop {
             thread::sleep(PERSIST_DEBOUNCE);
-            let directory = self.data_dir.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(directory) = directory.as_deref() else {
+            let directory_guard = self.data_dir.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(directory) = directory_guard.as_deref() else {
                 self.persist_pending.store(false, Ordering::Release);
                 return;
             };
@@ -735,7 +735,7 @@ impl SmartHostsRuntime {
                 state.last_error.clear();
             }
             drop(state);
-            drop(directory);
+            drop(directory_guard);
             if self.persist_revision.load(Ordering::Acquire) == revision {
                 self.persist_pending.store(false, Ordering::Release);
                 if self.persist_revision.load(Ordering::Acquire) == revision {
@@ -1224,7 +1224,7 @@ mod tests {
         assert!(source.domains.contains_key("empty.example"));
         assert!(source.domains["empty.example"].is_empty());
         assert_eq!(source.hash.len(), 64);
-        let mapped = parse_source(b"::ffff:8.8.8.8 mapped.example\\n").unwrap();
+        let mapped = parse_source(b"::ffff:8.8.8.8 mapped.example\n").unwrap();
         assert_eq!(mapped.domains["mapped.example"], vec!["8.8.8.8"]);
     }
 
