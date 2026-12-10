@@ -9,7 +9,7 @@ use std::net::IpAddr;
 use std::fs::{self, OpenOptions};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -138,14 +138,30 @@ pub fn atomic_replace_regular_file(path: &Path, contents: &[u8]) -> Result<(), S
 }
 
 pub fn read_regular_text(path: &Path, limit: usize) -> Result<String, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+
+    // Validate the opened descriptor, not a prior path lookup, so replacing the
+    // directory entry with a symlink between check and read cannot redirect data.
+    let file = options.open(path)
+        .map_err(|error| format!("open {} without following symlinks: {error}", path.display()))?;
+    let metadata = file.metadata().map_err(|error| format!("stat {}: {error}", path.display()))?;
+    if !metadata.is_file() {
         return Err(format!("{} must be a regular non-symlink file", path.display()));
     }
-    if meta.len() as usize > limit {
+    if metadata.len() > limit as u64 {
         return Err(format!("{} exceeds the size limit", path.display()));
     }
-    let data = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+
+    let mut data = Vec::with_capacity(metadata.len() as usize);
+    file.take(limit.saturating_add(1) as u64)
+        .read_to_end(&mut data)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
     if data.len() > limit {
         return Err(format!("{} exceeds the size limit", path.display()));
     }
@@ -438,6 +454,31 @@ fn url_hostname(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn read_regular_text_opens_the_file_without_following_symlinks() {
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("rust-safe-read-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let original = root.join("source.txt");
+        let link = root.join("link.txt");
+        let directory = root.join("directory");
+        fs::write(&original, "safe contents\n").unwrap();
+        fs::create_dir(&directory).unwrap();
+        symlink(&original, &link).unwrap();
+
+        assert_eq!(read_regular_text(&original, 64).unwrap(), "safe contents\n");
+        assert!(read_regular_text(&link, 64).is_err());
+        assert!(read_regular_text(&directory, 64).is_err());
+        assert!(read_regular_text(&original, 4).unwrap_err().contains("size limit"));
+        fs::write(&original, [0xff, 0xfe]).unwrap();
+        assert!(read_regular_text(&original, 64).unwrap_err().contains("UTF-8"));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn parses_local_hosts_and_preserves_empty_nodata_entries() {
