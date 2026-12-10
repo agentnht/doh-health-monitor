@@ -284,9 +284,7 @@ fn probe_candidate(
             duration: started.elapsed(),
             addresses: verified_addresses.into_iter().collect(),
         });
-        if !output.last().is_some_and(|result| result.success) && !last_error.is_empty() {
-            // Error details are intentionally not part of selector scoring.
-        }
+        let _diagnostic = last_error;
         if output.last().is_some_and(|result| result.success) && plan.stop_at_first_success {
             break;
         }
