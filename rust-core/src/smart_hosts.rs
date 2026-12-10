@@ -630,11 +630,22 @@ impl SmartHostsRuntime {
 
     /// Recheck fallback identity and hold the runtime lock until response bytes
     /// are built, so disable/source transitions cannot publish stale results.
-    pub fn with_fallback_response<F>(&self, host: &str, identity: &SmartDnsFallbackIdentity, build: F) -> Option<Vec<u8>>
+    pub fn with_fallback_response<F>(
+        &self,
+        lease: SmartHostsLease,
+        host: &str,
+        identity: &SmartDnsFallbackIdentity,
+        build: F,
+    ) -> Option<Vec<u8>>
     where F: FnOnce(&str) -> Vec<u8> {
         let host = normalize_host(host);
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if !state.enabled { return None; }
+        if !state.enabled
+            || state.generation != lease.generation
+            || state.source_generation != lease.source_generation
+        {
+            return None;
+        }
         let entry = state.fallbacks.get(&host)?;
         if !entry.matches(identity) { return None; }
         Some(build(&entry.ipv4))

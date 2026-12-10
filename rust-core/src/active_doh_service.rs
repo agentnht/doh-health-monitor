@@ -613,7 +613,7 @@ fn smart_hosts_dns_response(
 
     // A matching fallback is served immediately while any due base checks
     // continue in the background; without it, wait at most 750 ms for base.
-    let (addresses, lease, ready) = resolver.smart_hosts.resolve_a(&host, !fallback_hit);
+    let (addresses, mut lease, ready) = resolver.smart_hosts.resolve_a(&host, !fallback_hit);
     if ready
         && let Some(response) = resolver.smart_hosts.with_base_response(
             lease,
@@ -628,15 +628,19 @@ fn smart_hosts_dns_response(
     // The operation may finish just as the 750 ms wait expires. Recheck once
     // without waiting before falling back, matching the Go publication path.
     let (retry_addresses, retry_lease, retry_ready) = resolver.smart_hosts.resolve_a(&host, false);
-    if retry_ready
-        && let Some(response) = resolver.smart_hosts.with_base_response(
+    if retry_ready {
+        if let Some(response) = resolver.smart_hosts.with_base_response(
             retry_lease,
             &host,
             &retry_addresses,
             |verified| crate::smart_hosts::build_a_response(query, verified),
-        )
-    {
-        return response;
+        ) {
+            return response;
+        }
+    } else {
+        // Match Go: fallback publication is guarded by the lease from the
+        // final non-waiting lookup, not by a stale lease from before a reload.
+        lease = retry_lease;
     }
 
     // Hold the selection snapshot read lease through fallback response creation
@@ -658,6 +662,7 @@ fn smart_hosts_dns_response(
         return dns_server::servfail_response(query);
     }
     if let Some(response) = resolver.smart_hosts.with_fallback_response(
+        lease,
         &host,
         &identity,
         |ip| crate::smart_hosts::build_a_response(query, &[ip.to_owned()]),
