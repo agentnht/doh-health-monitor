@@ -99,7 +99,7 @@ impl Config {
   let mut groups=BTreeSet::new();for g in &self.groups{if g.id.is_empty()||!groups.insert(g.id.clone())||g.upstreams.is_empty(){return Err(format!("invalid group {:?}",g.id))}for u in &g.upstreams{if !ids.contains(u){return Err(format!("group {} references unknown upstream {}",g.id,u))}}for check in &g.checks{if check.domain.trim().is_empty()||check.qtypes.contains(&0){return Err(format!("invalid check in group {}",g.id))}}}
   if self.groups.len()!=1||!groups.contains("google"){return Err("exactly one group with id 'google' is required".into())}
   
-  if self.gemini_api.enabled{if Path::new(&self.gemini_api.key_file).is_absolute()||self.gemini_api.key_file.starts_with("..")||self.gemini_api.model.is_empty()||self.gemini_api.key_file.is_empty()||self.gemini_api.interval_seconds<60{return Err("invalid gemini_api settings".into())}}
+  if self.gemini_api.enabled&&(Path::new(&self.gemini_api.key_file).is_absolute()||self.gemini_api.key_file.starts_with("..")||self.gemini_api.model.is_empty()||self.gemini_api.key_file.is_empty()||self.gemini_api.interval_seconds<60){return Err("invalid gemini_api settings".into())}
   Ok(())
  }
  pub fn bootstrap_sockets(&self)->Vec<SocketAddr>{let ips=if self.bootstrap_resolvers.is_empty(){vec!["1.1.1.1".parse::<IpAddr>().unwrap(),"8.8.8.8".parse().unwrap()]}else{self.bootstrap_resolvers.clone()};ips.into_iter().map(|ip|SocketAddr::new(ip,53)).collect()}
