@@ -282,6 +282,28 @@ pub fn source_snapshot_path(data_dir: &Path, source_id: &str) -> Result<PathBuf,
     Ok(data_dir.join(SOURCES_DIR).join(format!("{source_id}.txt")))
 }
 
+pub fn status(data_dir: &Path, enabled: bool, mode: &str, poll_interval_minutes: u64) -> BuilderStatus {
+    let state = load_state(data_dir);
+    let mode = normalize_mode(mode);
+    let sources = default_sources(&mode).into_iter().map(|spec| {
+        let mut source = state.source_files.get(&spec.id).cloned().unwrap_or_default();
+        if source.source_id.is_empty() { source.source_id = spec.id.clone(); }
+        if source.repository.is_empty() { source.repository = spec.repository; }
+        if source.file_path.is_empty() { source.file_path = spec.path; }
+        if source.last_commit_sha.is_empty() {
+            source.last_commit_sha = state.source_commits.get(&spec.id).cloned().unwrap_or_default();
+        }
+        source
+    }).collect();
+    BuilderStatus {
+        enabled,
+        mode,
+        poll_interval_minutes: normalize_poll_interval(poll_interval_minutes),
+        last_build_at: state.last_build_at,
+        sources,
+    }
+}
+
 pub fn load_state(data_dir: &Path) -> BuilderState {
     let path = data_dir.join(STATE_FILE);
     let bytes = match read_regular_file(&path, MAX_STATE_BYTES) {
