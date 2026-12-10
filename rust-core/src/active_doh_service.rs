@@ -20,7 +20,7 @@ use crate::http_server::StatusHandler;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::net::{IpAddr, SocketAddr};
@@ -104,10 +104,47 @@ impl ResolverSettings {
     }
 }
 
+struct DnsRequestGate {
+    limit: usize,
+    active: Mutex<usize>,
+}
+
+struct DnsRequestPermit<'a> {
+    gate: &'a DnsRequestGate,
+}
+
+impl DnsRequestGate {
+    fn new(limit: usize) -> Self {
+        Self { limit: limit.max(1), active: Mutex::new(0) }
+    }
+
+    fn try_acquire(&self) -> Option<DnsRequestPermit<'_>> {
+        let mut active = self.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *active >= self.limit {
+            return None;
+        }
+        *active += 1;
+        Some(DnsRequestPermit { gate: self })
+    }
+
+    #[cfg(test)]
+    fn active(&self) -> usize {
+        *self.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Drop for DnsRequestPermit<'_> {
+    fn drop(&mut self) {
+        let mut active = self.gate.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *active = active.saturating_sub(1);
+    }
+}
+
 struct SharedResolver {
     snapshot: RwLock<ResolverSnapshot>,
     settings: RwLock<ResolverSettings>,
     cache: DnsCache,
+    dns_gate: DnsRequestGate,
     smart_hosts: Arc<SmartHostsRuntime>,
 }
 
@@ -147,8 +184,23 @@ fn requires_process_restart(current: &Config, requested: &Config) -> bool {
         || requested.dns_max_concurrent != current.dns_max_concurrent
 }
 
+fn preserve_active_listener_settings(requested: &mut Config, active: &Config) {
+    requested.dns_listen_udp = active.dns_listen_udp;
+    requested.dns_listen_tcp = active.dns_listen_tcp;
+    requested.http_listen = active.http_listen;
+    requested.dns_max_concurrent = active.dns_max_concurrent;
+}
+
+fn restore_requested_listener_settings(persisted: &mut Config, requested: &Config) {
+    persisted.dns_listen_udp = requested.dns_listen_udp;
+    persisted.dns_listen_tcp = requested.dns_listen_tcp;
+    persisted.http_listen = requested.http_listen;
+    persisted.dns_max_concurrent = requested.dns_max_concurrent;
+}
+
 pub struct ActiveDohService {
     config: Config,
+    persisted_config: Config,
     endpoints: Vec<UpstreamEndpoint>,
     bootstrap_resolvers: Vec<std::net::SocketAddr>,
     targets: Vec<ProbeTarget>,
@@ -174,6 +226,7 @@ impl ActiveDohService {
         let (endpoints, targets) = build_runtime_inputs(&config, &doh_urls)?;
         let bootstrap_resolvers = config.bootstrap_sockets();
         let settings = ResolverSettings::from_config(&config);
+        let dns_gate = DnsRequestGate::new(config.dns_max_concurrent);
         let resolver = Arc::new_cyclic(|weak: &Weak<SharedResolver>| {
             let weak_resolver = weak.clone();
             let probe: Arc<crate::smart_hosts::PairProbe> = Arc::new(move |endpoint_ip, domain, timeout| {
@@ -185,11 +238,13 @@ impl ActiveDohService {
                 snapshot: RwLock::new(ResolverSnapshot::default()),
                 settings: RwLock::new(settings),
                 cache: DnsCache::default(),
+                dns_gate,
                 smart_hosts: SmartHostsRuntime::new(probe),
             }
         });
         Ok(Self {
             bootstrap_resolvers,
+            persisted_config: config.clone(),
             config,
             endpoints,
             targets,
@@ -220,15 +275,11 @@ impl ActiveDohService {
     /// rejected without disturbing the last known-good runtime state.
     pub fn reload_from_disk(&mut self) -> Result<bool, String> {
         let Some(data_dir) = self.data_dir.clone() else { return Ok(false); };
-        let (config, doh_urls) = Config::load_directory_unpersisted(&data_dir)?;
-        // The Web UI marks listener and DNS concurrency changes as
-        // restart-required. Keep the complete last-known-good runtime snapshot
-        // until the process restarts; do not partially apply unrelated fields
-        // from the same pending config file on the old listener set.
-        if requires_process_restart(&self.config, &config) {
-            return Ok(false);
-        }
-        let smart_hosts_changed = match self.resolver.smart_hosts.reload(&data_dir, config.smart_hosts_enabled) {
+        let (requested_config, doh_urls) = Config::load_directory_unpersisted(&data_dir)?;
+        let smart_hosts_changed = match self.resolver.smart_hosts.reload(
+            &data_dir,
+            requested_config.smart_hosts_enabled,
+        ) {
             Ok(changed) => changed,
             Err(error) => {
                 eprintln!("Smart Hosts source reload rejected; retaining last good runtime: {error}");
@@ -236,24 +287,45 @@ impl ActiveDohService {
             }
         };
         self.resolver.smart_hosts.start_background();
-        if config == self.config && doh_urls == self.doh_urls {
+
+        if requested_config == self.persisted_config && doh_urls == self.doh_urls {
             return Ok(smart_hosts_changed);
         }
+
+        // Match the Go runtime: listener addresses and the DNS admission
+        // semaphore are bound at process start. Keep their active values while
+        // applying unrelated hot-reload settings, and retain the requested
+        // values in config.json for the next process restart.
+        let mut config = requested_config.clone();
+        let restart_required = requires_process_restart(&self.config, &requested_config);
+        preserve_active_listener_settings(&mut config, &self.config);
+
+        let mut persisted_config = config.clone();
+        if restart_required {
+            restore_requested_listener_settings(&mut persisted_config, &requested_config);
+        }
+
+        if config == self.config && doh_urls == self.doh_urls {
+            Config::persist_snapshot(&data_dir, &persisted_config)?;
+            self.persisted_config = persisted_config;
+            return Ok(smart_hosts_changed);
+        }
+
         let (endpoints, targets) = build_runtime_inputs(&config, &doh_urls)?;
-        Config::persist_snapshot(&data_dir, &config)?;
+        Config::persist_snapshot(&data_dir, &persisted_config)?;
         let bootstrap_resolvers = config.bootstrap_sockets();
         let settings = ResolverSettings::from_config(&config);
         self.resolver.cache.clear();
         *self.resolver.settings.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = settings;
         *self.resolver.snapshot.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = ResolverSnapshot::default();
+        self.persisted_config = persisted_config;
         self.config = config;
         self.doh_urls = doh_urls;
         self.endpoints = endpoints;
         self.targets = targets;
         self.bootstrap_resolvers = bootstrap_resolvers;
         self.config_generation = self.config_generation.saturating_add(1);
-        Ok(true)
-    }
+        Ok(true)    }
 
     pub fn status_handler(&self) -> StatusHandler {
         let resolver = Arc::clone(&self.resolver);
@@ -524,6 +596,9 @@ fn handle_dns_query(resolver: &Arc<SharedResolver>, query: &[u8], peer: Option<S
     let query = request.as_slice();
     let flags = u16::from_be_bytes([query[2], query[3]]);
     if (flags >> 11) & 0x0f != 0 { return dns_server::notimp_response(query); }
+    let Some(_permit) = resolver.dns_gate.try_acquire() else {
+        return dns_server::servfail_response(query);
+    };
     let settings = resolver.settings.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
     if let Some(response) = local_hosts::response(query, &settings.local_hosts) { return response; }
     let snapshot = resolver.snapshot.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
@@ -1115,9 +1190,22 @@ mod tests {
         fs::write(&config_path, &changed).unwrap();
         assert!(!service.reload_from_disk().unwrap());
         assert_eq!(service.config.dns_listen_udp.to_string(), "127.0.0.1:5355");
+        assert_eq!(service.persisted_config.dns_listen_udp.to_string(), "127.0.0.1:5356");
         assert_eq!(service.config_generation, original_generation);
-        assert_eq!(fs::read_to_string(&config_path).unwrap(), changed);
+        let persisted = Config::from_json(&fs::read_to_string(&config_path).unwrap()).unwrap();
+        assert_eq!(persisted.dns_listen_udp.to_string(), "127.0.0.1:5356");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dns_request_gate_rejects_overload_and_releases_capacity_on_drop() {
+        let gate = DnsRequestGate::new(1);
+        let first = gate.try_acquire().unwrap();
+        assert_eq!(gate.active(), 1);
+        assert!(gate.try_acquire().is_none());
+        drop(first);
+        assert_eq!(gate.active(), 0);
+        assert!(gate.try_acquire().is_some());
     }
 
     #[test]
@@ -1153,10 +1241,11 @@ mod tests {
         assert_ne!(raw, changed);
         fs::write(&config_path, &changed).unwrap();
 
-        assert!(!service.reload_from_disk().unwrap());
+        assert!(service.reload_from_disk().unwrap());
         assert_eq!(service.config.dns_listen_udp.to_string(), "127.0.0.1:5355");
-        assert_eq!(service.config.health.timeout_seconds, 5);
-        assert_eq!(service.config_generation, original_generation);
+        assert_eq!(service.config.health.timeout_seconds, 9);
+        assert_eq!(service.persisted_config.dns_listen_udp.to_string(), "127.0.0.1:5356");
+        assert_eq!(service.config_generation, original_generation + 1);
         fs::remove_dir_all(dir).unwrap();
     }
 
