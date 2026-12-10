@@ -905,27 +905,32 @@ dig +tcp @127.0.0.1 -p 5355 example.com A +time=5 +tries=1
 
 ## 11. Сборка из исходников
 
-Исходный архив распространяется отдельно от установочного ZIP. Для сборки `linux/amd64` с Go:
+**Целевая платформа Rust sidecar:** Linux x86-64 (`amd64`), один статически слинкованный бинарник. Экспериментальное Rust-ядро собирается из каталога репозитория:
+
+На Ubuntu/WSL2:
 
 ```bash
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go build -trimpath -ldflags="-s -w" \
-  -o bin/doh-health-monitor .
+bash scripts/build-rust-core-release.sh
 ```
 
-Тесты и статический анализ:
+В Windows PowerShell (требуется установленный WSL2):
+
+```powershell
+.\scripts\build-release.ps1
+```
+
+Скрипт проверяет согласованность версии `manifest.json`, Cargo, Go compatibility sources, README, SSH-меню и CHANGELOG; запускает Rust format/test/Clippy, собирает musl ELF, выполняет runtime smoke (Plugin Manager entrypoint, HTTP health, Web UI session, DNS UDP/TCP и SIGTERM), затем формирует ZIP в `dist/doh-health-monitor-v3.2.0.zip` и SHA-256. В ZIP находится ровно один бинарник `bin/doh-health-monitor`, существующий `manifest.json` и два поддерживаемых shell-скрипта.
+
+Проверки legacy Go-реализации, сохраняемой для регрессионного сравнения:
 
 ```bash
 go test -race ./...
 go vet ./...
 ```
 
-**Автоматические проверки версии 3.2.0:**
-- GitHub Actions CI: module tidy, shell/JavaScript syntax, management helper tests, DNS checker tests, `go vet ./...`, `go test -coverprofile=coverage.out ./...`, критический coverage gate (>60%), `go test -race ./...`, `staticcheck`, `govulncheck` и Linux amd64 package build.
-- Go sidecar не содержит встроенного panel mutation adapter или Xray planner; DNS-процессом управляет LucX-UI Plugin Manager. Root SSH-скрипт отдельно обращается к штатному Panel API, получая короткоживущий admin Bearer token через локальный CLI панели; токен удаляется или ротируется после операции. SQLite dependency в Go sidecar отсутствует.
-- Регрессионные тесты охватывают анонимный доступ к Web UI, одноразовый bootstrap token, listener validation, Gemini key path, DoH URL redaction, resolver SERVFAIL/cooldown, ActiveDoH hard-failure failover, EDNS-aware UDP truncation, DNS error packet shape, OIDC URL validation, reload interval, pending restart semantics, status redaction, bootstrap public-IP filtering, symlinked configuration sources, PID/lock lifecycle, stale PID recovery и HTTP health probe.
-- Для PR #36 (CI run `45058053887`, commit `f3bc4b4`) прошли module tidy, gofmt, shell/JavaScript syntax checks, Geosite DNS integration tests, `go vet`, Go tests с critical-path coverage gate, race detector, staticcheck, govulncheck и Linux amd64 package build.
-- Ручной smoke test через DNS роутера: Gemini загрузился с HTTP 200; AI Studio и Notebook также открылись после дополнительной проверки безопасности аккаунта Google. Это подтверждает проверенный пользовательский маршрут, но не гарантирует работу каждого домена или API Google.
+**Статус миграции:** Rust release builder и tag-based Release workflow подготовлены в ветке `experiment/rust-core`. До завершения более широких Go/Rust parity-тестов и проверки установки на реальном LucX-UI production-версия на `main` остаётся Go. Существующий тег `v3.2.0` не переиспользуется; будущий Rust-релиз потребует новой согласованной версии и нового тега.
+
+**CI-проверки legacy Go-контракта** дополнительно включают module tidy, gofmt, shell/JavaScript syntax, management helper tests, DNS integration checker, coverage gate, race detector, fuzz-smoke, resilience benchmark, staticcheck и govulncheck. Экспериментальный Rust workflow отдельно проверяет 185 unit-тестов, Clippy, статическую musl-сборку, реальный runtime smoke и sidecar ZIP artifact.
 
 [↑ К меню](#навигация-по-readme)
 
