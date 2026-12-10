@@ -9,6 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 pub const MAX_DOH_RESPONSE: usize = 4096;
+pub const MAX_HTTPS_RESPONSE: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DohError {
@@ -159,6 +160,59 @@ pub fn send_dns_query(
         return Err(DohError::InvalidDnsResponse);
     }
     Ok(body)
+}
+
+/// Perform a GET request against a checked website hostname while pinning
+/// the TCP connection to one DNS-derived address. TLS SNI and certificate
+/// verification continue to use the URL hostname; redirects and proxies are off.
+pub fn send_pinned_https_get(
+    url: &str,
+    expected_host: &str,
+    bootstrap_ip: IpAddr,
+    timeout: Duration,
+) -> Result<(u16, Vec<u8>), DohError> {
+    if timeout.is_zero() {
+        return Err(DohError::InvalidEndpoint);
+    }
+    let endpoint = parse_https_endpoint(url)?;
+    if endpoint.port != 443 || !endpoint.host.eq_ignore_ascii_case(expected_host) {
+        return Err(DohError::InvalidEndpoint);
+    }
+    validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
+    let resolver_host = endpoint.host.clone();
+    let resolver_address = SocketAddr::new(bootstrap_ip, endpoint.port);
+    let agent = ureq::AgentBuilder::new()
+        .https_only(true)
+        .redirects(0)
+        .try_proxy_from_env(false)
+        .timeout(timeout)
+        .resolver(move |requested: &str| {
+            if requested.eq_ignore_ascii_case(&resolver_host) {
+                Ok(vec![resolver_address])
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "pinned HTTPS verifier only permits the checked hostname",
+                ))
+            }
+        })
+        .build();
+    let response = match agent.get(url).call() {
+        Ok(response) => response,
+        Err(ureq::Error::Status(_, response)) => response,
+        Err(_) => return Err(DohError::Transport),
+    };
+    let status = response.status();
+    let mut body = Vec::new();
+    response
+        .into_reader()
+        .take((MAX_HTTPS_RESPONSE + 1) as u64)
+        .read_to_end(&mut body)
+        .map_err(|_| DohError::Transport)?;
+    if body.len() > MAX_HTTPS_RESPONSE {
+        return Err(DohError::ResponseTooLarge);
+    }
+    Ok((status, body))
 }
 
 #[derive(Debug, PartialEq, Eq)]
