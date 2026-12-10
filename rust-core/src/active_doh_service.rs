@@ -383,6 +383,31 @@ mod tests {
     }
 
     #[test]
+    fn reload_applies_valid_source_changes_and_keeps_last_good_snapshot_on_error() {
+        let dir = temp_dir();
+        Config::load_directory(&dir).unwrap();
+        let mut service = ActiveDohService::load(&dir).unwrap();
+        let generation = service.config_generation;
+        fs::write(
+            dir.join("doh-servers.txt"),
+            "# provider-id;https-url\ncustom;https://custom.example/dns-query\n",
+        ).unwrap();
+        assert!(service.reload_from_disk().unwrap());
+        assert_eq!(service.endpoints().len(), 1);
+        assert_eq!(service.endpoints()[0].server_id, "custom");
+        assert_eq!(service.config_generation, generation + 1);
+
+        fs::write(
+            dir.join("doh-servers.txt"),
+            "# provider-id;https-url\ncustom;https://custom.example/dns-query\ncustom;https://other.example/dns-query\n",
+        ).unwrap();
+        assert!(service.reload_from_disk().is_err());
+        assert_eq!(service.endpoints().len(), 1);
+        assert_eq!(service.endpoints()[0].server_id, "custom");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn rejects_a_snapshot_without_any_provider_endpoint() {
         let config = Config::default_config();
         assert!(ActiveDohService::from_snapshot(config, BTreeMap::new()).is_err());
