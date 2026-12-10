@@ -43,6 +43,11 @@ pub struct ProbeResult {
     pub checked_at: SystemTime,
     pub duration: Duration,
     pub addresses: Vec<String>,
+    pub dns_ok: bool,
+    pub http_checked: bool,
+    pub http_ok: bool,
+    pub http_status: Option<u16>,
+    pub error: String,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -451,6 +456,11 @@ mod tests {
             checked_at: now,
             duration: Duration::from_millis(ms),
             addresses: vec![],
+            dns_ok: success,
+            http_checked: success,
+            http_ok: success,
+            http_status: success.then_some(200),
+            error: if success { String::new() } else { "probe failed".into() },
         }
     }
 
