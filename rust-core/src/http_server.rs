@@ -1503,12 +1503,6 @@ fn check_minimal_http_health(address: std::net::SocketAddr) -> Result<(), String
     let mut response = Vec::new();
     stream.take(1024).read_to_end(&mut response)
         .map_err(|_| "could not read health endpoint response".to_string())?;
-    let Some((headers, body)) = response.split_once(|window: &u8| *window == 0) else {
-        // Split below using the exact HTTP header delimiter; this branch is intentionally
-        // replaced by the byte-window search because response bodies are not UTF-8 trusted.
-        return check_minimal_http_health_response(&response);
-    };
-    let _ = (headers, body);
     check_minimal_http_health_response(&response)
 }
 
@@ -2491,9 +2485,9 @@ mod tests {
 
     #[test]
     fn plugin_preflight_listener_check_requires_loopback_port_and_exact_systemd_pid() {
-        let good_tcp = "LISTEN 0 128 127.0.0.1:5355 0.0.0.0:* users:((\\"doh-health\\",pid=321,fd=7))";
-        let good_udp = "UNCONN 0 0 [::1]:5355 [::]:* users:((\\"doh-health\\",pid=321,fd=8))";
-        let wrong_pid = "LISTEN 0 128 127.0.0.1:5355 0.0.0.0:* users:((\\"other\\",pid=999,fd=7))";
+        let good_tcp = "LISTEN 0 128 127.0.0.1:5355 0.0.0.0:* users:(doh-health,pid=321,fd=7)";
+        let good_udp = "UNCONN 0 0 [::1]:5355 [::]:* users:(doh-health,pid=321,fd=8)";
+        let wrong_pid = "LISTEN 0 128 127.0.0.1:5355 0.0.0.0:* users:(other,pid=999,fd=7)";
         let wildcard = "LISTEN 0 128 0.0.0.0:5355 0.0.0.0:* users:((\\"doh-health\\",pid=321,fd=7))";
         assert!(listener_owned_by_pid(good_tcp, 5355, 321));
         assert!(listener_owned_by_pid(good_udp, 5355, 321));
