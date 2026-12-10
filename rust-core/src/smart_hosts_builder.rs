@@ -775,18 +775,11 @@ where
     if raw_source.is_empty() || raw_source.len() > MAX_SOURCE_FILE_BYTES {
         return Err(format!("generated Source size invalid: {} bytes", raw_source.len()));
     }
-    let published = manager.publish_source(data_dir, &raw_source)?;
-    if !published {
-        return Ok(BuildCycleResult {
-            published: false,
-            domain_count: domains.len(),
-            candidate_domain_count: catalog.values().filter(|ips| !ips.is_empty()).count(),
-            checked_pairs,
-            resolver_count: admitted.len(),
-            fingerprint,
-        });
-    }
+    let source_changed = manager.publish_source(data_dir, &raw_source)?;
 
+    // The catalogue can be byte-identical while the resolver fingerprint has
+    // changed. Persist the successful build checkpoint even when Runtime did
+    // not need to advance its Source generation.
     state.last_build_fingerprint = fingerprint.clone();
     state.last_build_at = rfc3339_utc(SystemTime::now());
     state.cache_population_version = CACHE_POPULATION_VERSION;
@@ -794,7 +787,7 @@ where
     save_state(data_dir, &state)?;
 
     Ok(BuildCycleResult {
-        published: true,
+        published: source_changed,
         domain_count: domains.len(),
         candidate_domain_count: catalog.values().filter(|ips| !ips.is_empty()).count(),
         checked_pairs,
