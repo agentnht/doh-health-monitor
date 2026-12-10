@@ -116,11 +116,9 @@ where
                     .collect::<Vec<_>>();
                 let (endpoint_probes, selected_endpoint_ip) =
                     probe_endpoint_ips(&endpoint.url, &probe_ips, timeout, probe);
-                // A hostname resolution alone is not proof that the DoH
-                // endpoint can serve queries. Go requires this probe before
-                // endpoint health checks can pass.
-                if selected_endpoint_ip.is_none() { continue; }
-
+                // Keep failed endpoint-probe results so the selector can
+                // apply required-check hysteresis and SmartDNS can retain a
+                // same-generation Last Known Good answer.
                 let candidate = Candidate {
                     server_id: endpoint.server_id.clone(),
                     url: endpoint.url.clone(),

@@ -199,7 +199,10 @@ impl ActiveDohService {
             if let Some(selected) = snapshot.selected { candidates.push(selected); }
             candidates.extend(snapshot.fallbacks);
             for candidate in candidates {
-                for raw_ip in candidate.ipv4.iter().chain(candidate.ipv6.iter()) {
+                for raw_ip in candidate.endpoint_probes.iter()
+                    .filter(|probe| probe.success)
+                    .map(|probe| probe.ip.as_str())
+                {
                     let Ok(ip) = raw_ip.parse::<IpAddr>() else { continue };
                     let Ok(response) = doh_client::send_dns_query(
                         &candidate.url, ip, query, settings.timeout,
@@ -423,7 +426,7 @@ fn smartdns_status_json(settings: &ResolverSettings, address: Option<&SmartDnsAd
     let ipv6 = address.ipv6.as_ref().map(|value| format!(",\"ipv6\":{}", json_quote(value))).unwrap_or_default();
     let age_seconds = now.duration_since(address.updated_at).unwrap_or_default().as_secs();
     format!(
-        "{{\"enabled\":true,\"ipv6_enabled\":{} ,\"active\":true{}{},\"generation\":{},\"since\":{},\"updated_at\":{},\"age_seconds\":{},\"last_known_good\":{},\"answer_ttl_seconds\":{}}}",
+        "{{\"enabled\":true,\"ipv6_enabled\":{},\"active\":true{}{},\"generation\":{},\"since\":{},\"updated_at\":{},\"age_seconds\":{},\"last_known_good\":{},\"answer_ttl_seconds\":{}}}",
         settings.ipv6_enabled, ipv4, ipv6, address.generation,
         json_quote(&rfc3339_utc(address.since)), json_quote(&rfc3339_utc(address.updated_at)),
         age_seconds, address.last_known_good, SMARTDNS_ANSWER_TTL_SECONDS,
@@ -443,7 +446,7 @@ fn rfc3339_utc(value: SystemTime) -> String {
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = mp + if mp < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
+    if month <= 2 { year += 1; }
     let hour = day_seconds / 3_600;
     let minute = (day_seconds % 3_600) / 60;
     let second = day_seconds % 60;
@@ -844,7 +847,7 @@ mod tests {
         assert!(status.contains("\"ipv4\":\"8.8.8.8\""));
         let response = smart_dns_response(&smartdns_query("alpha.example", 1, true), Some(&active), true);
         assert_eq!(u16::from_be_bytes([response[10], response[11]]), 1);
-        assert_eq!(&response[response.len()-11..], &[0,0,41,4,208,0,0,0,0,0x80,0,0]);
+        assert_eq!(&response[response.len()-11..], &[0,0,41,4,208,0,0,0,0x80,0,0]);
     }
 
     #[test]

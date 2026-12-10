@@ -135,11 +135,9 @@ fn probe_candidate(
     timeout: Duration,
     checked_at: SystemTime,
 ) -> Vec<ProbeResult> {
-    let bootstrap_ips = candidate
-        .ipv4
-        .iter()
-        .chain(candidate.ipv6.iter())
-        .filter_map(|value| value.parse::<IpAddr>().ok())
+    let bootstrap_ips = candidate.endpoint_probes.iter()
+        .filter(|probe| probe.success)
+        .filter_map(|probe| probe.ip.parse::<IpAddr>().ok())
         .collect::<Vec<_>>();
     let mut output = Vec::with_capacity(targets.len());
 
@@ -376,8 +374,10 @@ mod tests {
             hostname: format!("{id}.example"),
             ipv4: vec!["192.0.2.1".into()],
             ipv6: vec![],
-            endpoint_probes: Vec::new(),
-            selected_endpoint_ip: None,
+            endpoint_probes: vec![crate::active_doh_selector::EndpointProbe {
+                ip: "192.0.2.1".into(), success: true, duration: Duration::from_millis(5),
+            }],
+            selected_endpoint_ip: Some("192.0.2.1".into()),
             resolved_at: SystemTime::now(),
             config_generation: 1,
         }
