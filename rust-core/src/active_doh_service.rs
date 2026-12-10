@@ -249,12 +249,29 @@ impl ActiveDohService {
 
     pub fn status_handler(&self) -> StatusHandler {
         let resolver = Arc::clone(&self.resolver);
+        let builder_data_dir = self.data_dir.clone();
         Arc::new(move || {
             let snapshot = resolver.snapshot.read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
             let settings = resolver.settings.read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
             let cache = resolver.cache.stats();
+            let builder_status = builder_data_dir.as_deref().map(|data_dir| crate::smart_hosts_builder::status(
+                data_dir, settings.smart_hosts_enabled, &settings.smart_hosts_source_mode,
+                settings.smart_hosts_source_poll_interval_minutes,
+            )).unwrap_or_default();
+            let builder_sources = builder_status.sources.iter().map(|source| format!(
+                "{{\"source_id\":{},\"repository\":{},\"file_path\":{},\"last_commit_sha\":{},\"content_hash\":{},\"last_successful_fetch\":{},\"last_checked_at\":{},\"last_error\":{}}}",
+                json_quote(&source.source_id), json_quote(&source.repository), json_quote(&source.file_path),
+                json_quote(&source.last_commit_sha), json_quote(&source.content_hash),
+                json_quote(&source.last_successful_fetch), json_quote(&source.last_checked_at),
+                json_quote(&source.last_error),
+            )).collect::<Vec<_>>().join(",");
+            let builder_json = format!(
+                "{{\"enabled\":{},\"mode\":{},\"poll_interval_minutes\":{},\"last_build_at\":{},\"sources\":[{}]}}",
+                builder_status.enabled, json_quote(&builder_status.mode), builder_status.poll_interval_minutes,
+                json_quote(&builder_status.last_build_at), builder_sources,
+            );
             let active = snapshot.selected.as_ref().map(|candidate| format!(
                 "\"active_doh\":{{\"type\":\"https\",\"server_id\":{},\"hostname\":{},\"ipv4\":{},\"ipv6\":{},\"generation\":{},\"score\":{},\"check_count\":{},\"latency_ms\":{}}},",
                 json_quote(&candidate.server_id), json_quote(&endpoint_hostname(&candidate.url)),
@@ -290,7 +307,7 @@ impl ActiveDohService {
                     "\"cache\":{},{}",
                     "\"groups\":{{}},",
                     "\"smartdns\":{},",
-                    "\"smart_hosts\":{},",
+                    "\"smart_hosts\":{},\"smart_hosts_builder\":{},",
                     "\"gemini_api\":{},\"queries\":0,\"cache_hits\":0,\"dns_coalesced\":0,\"stale_cache_hits\":{},",
                     "\"bootstrap_extra_attempts\":0,\"hedge_wins\":0,\"dns_quality_rejections\":0,\"failures\":0,",
                     "\"active_udp\":0,\"udp_queue_depth\":0,\"udp_dropped\":0,\"active_tcp\":0,\"tcp_rejected\":0}}"
@@ -299,7 +316,7 @@ impl ActiveDohService {
                 json_quote(&settings.dns_listen_udp), json_quote(&settings.dns_listen_tcp),
                 json_quote(dns_mode), json_quote(&settings.http_listen),
                 cache_json, active, smartdns,
-                smart_hosts_json,
+                smart_hosts_json, builder_json,
                 json_quote(if settings.gemini_enabled { "enabled" } else { "disabled" }),
                 cache.stale_hits,
             )
