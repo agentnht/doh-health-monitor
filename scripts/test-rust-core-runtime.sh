@@ -172,7 +172,7 @@ PY
 
 LOGOUT_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -X POST -H "Cookie: $COOKIE" -o /dev/null -w '%{http_code}' \
     "http://127.0.0.1:$HTTP_PORT/api/v1/logout")"
-[[ "$LOGOUT_CODE" == "200" ]] || { echo "logout returned $LOGOUT_CODE" >&2; exit 1; }
+[[ "$LOGOUT_CODE" == "204" ]] || { echo "logout returned $LOGOUT_CODE" >&2; exit 1; }
 REVOKED_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -H "Cookie: $COOKIE" -o /dev/null -w '%{http_code}' \
     "http://127.0.0.1:$HTTP_PORT/api/v1/status")"
 [[ "$REVOKED_CODE" == "401" ]] || { echo "revoked session still returned $REVOKED_CODE" >&2; exit 1; }
