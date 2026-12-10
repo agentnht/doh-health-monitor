@@ -286,7 +286,7 @@ where
         domains, resolvers, started, stop, lookup,
     )?;
     if stop.load(std::sync::atomic::Ordering::Acquire)
-        || started.elapsed() >= CYCLE_TIMEOUT
+        || started.elapsed() >= Duration::from_secs(2 * 60 * 60)
     {
         return Err("Builder prewarm cancelled or timed out".into());
     }
