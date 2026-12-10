@@ -146,6 +146,9 @@ fn probe_candidate(
         let target_qtypes = qtypes_for_target(target, plan, configured_qtypes);
         let mut dns_success = false;
         let mut website_ips = BTreeSet::new();
+        let mut http_checked = false;
+        let mut http_success = false;
+        let mut http_status = None;
         let mut last_error = String::new();
 
         for qtype in &target_qtypes {
@@ -219,6 +222,7 @@ fn probe_candidate(
                 last_error = "OIDC discovery URL must be exact and contain no query or fragment".into();
             } else {
                 for ip in &website_ips {
+                    http_checked = true;
                     let (status, body) = match doh_client::send_pinned_https_get(
                         probe_url, &target.domain, *ip, timeout,
                     ) {
@@ -228,10 +232,12 @@ fn probe_candidate(
                             continue;
                         }
                     };
+                    http_status = Some(status);
                     if let Err(error) = validate_http_response(target, &target.domain, probe_url, status, &body) {
                         last_error = error;
                         continue;
                     }
+                    http_success = true;
                     verified_addresses.insert(ip.to_string());
                     if plan.stop_at_first_success { break; }
                 }
@@ -244,16 +250,21 @@ fn probe_candidate(
             last_error = "DNS returned no globally routable address for pinned HTTPS verification".into();
         }
 
+        let success = !verified_addresses.is_empty();
         output.push(ProbeResult {
             server_id: candidate.server_id.clone(),
             domain: target.domain.clone(),
-            success: !verified_addresses.is_empty(),
+            success,
             required: target.required,
             checked_at,
             duration: started.elapsed(),
             addresses: verified_addresses.into_iter().collect(),
+            dns_ok: dns_success,
+            http_checked,
+            http_ok: http_success,
+            http_status,
+            error: if success { String::new() } else { last_error },
         });
-        let _diagnostic = last_error;
         if output.last().is_some_and(|result| result.success) && plan.stop_at_first_success {
             break;
         }
