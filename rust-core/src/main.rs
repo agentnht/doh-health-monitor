@@ -109,7 +109,7 @@ fn main() {
         }
         Some("--help") | Some("-h") => {
             println!(
-                "DoH Health Monitor {}\\n\\nUsage:\\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\\n  doh-health-monitor --version    Print version\\n  doh-health-monitor --self-check Verify embedded Web UI assets",
+                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
                 env!("CARGO_PKG_VERSION"),
             );
         }
