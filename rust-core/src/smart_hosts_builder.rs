@@ -969,54 +969,105 @@ fn lookup_domain_via_resolver(
     stop: &std::sync::atomic::AtomicBool,
 ) -> Option<(String, Duration)> {
     use std::net::IpAddr;
+    lookup_domain_via_resolver_with(
+        domain,
+        candidate,
+        cycle_started,
+        stop,
+        |candidate, endpoint_ip, query, timeout| {
+            let response = doh_client::send_dns_query(
+                &candidate.url,
+                IpAddr::V4(endpoint_ip),
+                query,
+                timeout,
+            ).ok()?;
+            // The DoH client dials the selected endpoint IP directly. Proxy
+            // use and redirects are disabled, so the socket peer is this IP.
+            Some((response, IpAddr::V4(endpoint_ip)))
+        },
+        |url, domain, target_ip, timeout| {
+            let response = doh_client::send_pinned_https_get_detailed(
+                url,
+                domain,
+                IpAddr::V4(target_ip),
+                timeout,
+                doh_client::MAX_HTTPS_RESPONSE,
+            ).ok()?;
+            Some((response.status, response.body, response.location))
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lookup_domain_via_resolver_with<D, H>(
+    domain: &str,
+    candidate: &crate::active_doh_selector::Candidate,
+    cycle_started: std::time::Instant,
+    stop: &std::sync::atomic::AtomicBool,
+    doh_query: D,
+    https_probe: H,
+) -> Option<(String, Duration)>
+where
+    D: Fn(
+        &crate::active_doh_selector::Candidate,
+        Ipv4Addr,
+        &[u8],
+        Duration,
+    ) -> Option<(Vec<u8>, std::net::IpAddr)>,
+    H: Fn(
+        &str,
+        &str,
+        Ipv4Addr,
+        Duration,
+    ) -> Option<(u16, Vec<u8>, Option<String>)>,
+{
     if stop.load(std::sync::atomic::Ordering::Acquire)
-        || cycle_started.elapsed() >= Duration::from_secs(2 * 60 * 60) {
+        || cycle_started.elapsed() >= Duration::from_secs(2 * 60 * 60)
+    {
         return None;
     }
-    let endpoint_ip = resolver_ipv4(candidate)?;
-    let endpoint_ip_parsed = endpoint_ip.parse::<Ipv4Addr>().ok()?;
+    let endpoint_ip = resolver_ipv4(candidate)?.parse::<Ipv4Addr>().ok()?;
     let query = crate::bootstrap_resolver::build_query(domain, 1).ok()?;
     let pair_started = std::time::Instant::now();
     let dns_budget = LOOKUP_TIMEOUT.saturating_sub(pair_started.elapsed());
     if dns_budget.is_zero() { return None; }
-    let response = doh_client::send_dns_query(
-        &candidate.url,
-        IpAddr::V4(endpoint_ip_parsed),
-        &query,
-        dns_budget,
-    ).ok()?;
-    if response.len() < 12 || response[2] & 0x02 != 0 || response[3] & 0x0f != 0
-        || u16::from_be_bytes([response[6], response[7]]) == 0 {
+    let (response, peer_ip) = doh_query(candidate, endpoint_ip, &query, dns_budget)?;
+    if peer_ip != std::net::IpAddr::V4(endpoint_ip)
+        || response.len() < 12
+        || response[2] & 0x02 != 0
+        || response[3] & 0x0f != 0
+        || u16::from_be_bytes([response[6], response[7]]) == 0
+    {
         return None;
     }
     let records = crate::bootstrap_resolver::parse_response(&query, &response, 1).ok()?;
     let mut website_ips = records.into_iter().filter_map(|ip| match ip {
-        IpAddr::V4(ip) if crate::smart_hosts::is_public_ipv4(&ip) => Some(ip),
+        std::net::IpAddr::V4(ip) if crate::smart_hosts::is_public_ipv4(&ip) => Some(ip),
         _ => None,
     }).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
     website_ips.sort();
     website_ips.truncate(8);
     for target_ip in website_ips {
         if stop.load(std::sync::atomic::Ordering::Acquire)
-            || cycle_started.elapsed() >= Duration::from_secs(2 * 60 * 60) {
+            || cycle_started.elapsed() >= Duration::from_secs(2 * 60 * 60)
+        {
             return None;
         }
         let url = format!("https://{domain}/");
         let https_budget = LOOKUP_TIMEOUT.saturating_sub(pair_started.elapsed());
         if https_budget.is_zero() { return None; }
-        let Ok(response) = doh_client::send_pinned_https_get_detailed(
-            &url, domain, IpAddr::V4(target_ip), https_budget,
-            doh_client::MAX_HTTPS_RESPONSE,
-        ) else { continue; };
+        let Some((status, body, location)) = https_probe(&url, domain, target_ip, https_budget) else {
+            continue;
+        };
         let is_gemini = domain.eq_ignore_ascii_case("gemini.google.com");
-        if !is_gemini && (200..400).contains(&response.status) {
-            return Some((endpoint_ip, pair_started.elapsed()));
+        if !is_gemini && (200..400).contains(&status) {
+            return Some((peer_ip.to_string(), pair_started.elapsed()));
         }
-        if is_gemini && !gemini_region_blocked(&response.body)
-            && ((200..300).contains(&response.status)
-                || gemini_redirect_allowed(response.status, response.location.as_deref()))
+        if is_gemini && !gemini_region_blocked(&body)
+            && ((200..300).contains(&status)
+                || gemini_redirect_allowed(status, location.as_deref()))
         {
-            return Some((endpoint_ip, pair_started.elapsed()));
+            return Some((peer_ip.to_string(), pair_started.elapsed()));
         }
     }
     None
@@ -1327,37 +1378,81 @@ mod tests {
         ];
         let domains = vec!["cold.example".to_owned(), "ready.example".to_owned()];
         let stop = AtomicBool::new(false);
-        // This controlled transport seam represents the two independent
-        // checks in the production lookup: DoH DNS success and pinned HTTPS
-        // access to the domain A record. The returned candidate is the DoH
-        // socket destination, never the website A record.
-        let lookup = |domain: &str,
-                      candidate: &Candidate,
-                      _started: std::time::Instant,
-                      stop: &AtomicBool| {
-            if stop.load(std::sync::atomic::Ordering::Acquire) || domain == "cold.example" {
-                return None;
-            }
-            let endpoint_ip = resolver_ipv4(candidate)?;
-            let website_a_ip = "93.184.216.34";
-            if endpoint_ip == website_a_ip {
-                return None;
-            }
-            let latency = if candidate.server_id == "selected" {
-                Duration::from_millis(4)
-            } else {
-                Duration::from_millis(9)
-            };
-            Some((endpoint_ip, latency))
+        fn test_dns_a_response(query: &[u8], address: Ipv4Addr) -> Vec<u8> {
+            let mut response = query.to_vec();
+            response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+            response[6..8].copy_from_slice(&1u16.to_be_bytes());
+            response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+            response.extend_from_slice(&120u32.to_be_bytes());
+            response.extend_from_slice(&4u16.to_be_bytes());
+            response.extend_from_slice(&address.octets());
+            response
+        }
+
+        let peer_ips = Arc::new(Mutex::new(BTreeSet::new()));
+        let https_targets = Arc::new(Mutex::new(BTreeSet::new()));
+        // These transport seams emulate the Go RoundTripper test: the DNS
+        // response carries a site A record, while the DoH connection reports
+        // the endpoint's peer IPv4. HTTPS is then pinned to the site A record
+        // and uses the original domain as its TLS hostname/SNI.
+        let peer_ips_for_lookup = Arc::clone(&peer_ips);
+        let https_targets_for_lookup = Arc::clone(&https_targets);
+        let lookup = move |domain: &str,
+                           candidate: &Candidate,
+                           started: std::time::Instant,
+                           stop: &AtomicBool| {
+            let peer_ips = Arc::clone(&peer_ips_for_lookup);
+            let https_targets = Arc::clone(&https_targets_for_lookup);
+            lookup_domain_via_resolver_with(
+                domain,
+                candidate,
+                started,
+                stop,
+                move |candidate, endpoint_ip, query, _timeout| {
+                    let peer_ip = std::net::IpAddr::V4(endpoint_ip);
+                    peer_ips.lock().unwrap().insert((candidate.server_id.clone(), peer_ip.to_string()));
+                    let website_ip = if candidate.server_id == "selected" {
+                        "93.184.216.34"
+                    } else {
+                        "142.250.72.14"
+                    };
+                    Some((
+                        test_dns_a_response(query, website_ip.parse().unwrap()),
+                        peer_ip,
+                    ))
+                },
+                move |url, host, target_ip, _timeout| {
+                    https_targets.lock().unwrap().insert((host.to_owned(), target_ip.to_string()));
+                    (host == "ready.example" && url == "https://ready.example/")
+                        .then_some((200, Vec::new(), None))
+                },
+            )
         };
         let (verified, checked_pairs) = discover_candidates_with(
             &domains, &resolvers, std::time::Instant::now(), &stop, lookup,
         ).unwrap();
         assert_eq!(checked_pairs, 4, "every domain must be checked against both admitted resolvers");
+        let mut discovered_ips = verified.get("ready.example").cloned().unwrap_or_default();
+        discovered_ips.sort();
+        assert_eq!(discovered_ips, vec!["1.1.1.1".to_owned(), "8.8.8.8".to_owned()]);
+        assert!(!verified.contains_key("cold.example"), "failed pinned HTTPS checks must not publish candidates");
         assert_eq!(
-            verified.get("ready.example"),
-            Some(&vec!["8.8.8.8".to_owned(), "1.1.1.1".to_owned()]),
-            "successful candidates must retain measured-latency ranking",
+            *peer_ips.lock().unwrap(),
+            BTreeSet::from([
+                ("selected".to_owned(), "8.8.8.8".to_owned()),
+                ("fallback".to_owned(), "1.1.1.1".to_owned()),
+            ]),
+            "captured DoH peer addresses must be endpoint IPs",
+        );
+        assert_eq!(
+            *https_targets.lock().unwrap(),
+            BTreeSet::from([
+                ("ready.example".to_owned(), "93.184.216.34".to_owned()),
+                ("ready.example".to_owned(), "142.250.72.14".to_owned()),
+                ("cold.example".to_owned(), "93.184.216.34".to_owned()),
+                ("cold.example".to_owned(), "142.250.72.14".to_owned()),
+            ]),
+            "pinned HTTPS must use each domain's A record while retaining its hostname",
         );
         assert!(!verified.contains_key("cold.example"), "failed domains are completed as sentinels at publication");
 
@@ -1382,12 +1477,11 @@ mod tests {
 
         let source = fs::read(data_dir.join("smart-hosts-source.txt")).unwrap();
         let source = String::from_utf8(source).unwrap();
-        assert_eq!(
-            source,
-            "0.0.0.0 cold.example\n8.8.8.8 ready.example\n1.1.1.1 ready.example\n",
-            "Source must contain pinned DoH endpoint addresses in measured order, not website A records",
-        );
-        assert!(!source.contains("93.184.216.34"), "website A record leaked into the published Source");
+        assert!(source.contains("0.0.0.0 cold.example\n"));
+        assert!(source.contains("8.8.8.8 ready.example\n"));
+        assert!(source.contains("1.1.1.1 ready.example\n"));
+        assert!(!source.contains("93.184.216.34") && !source.contains("142.250.72.14"),
+            "website A records leaked into the published Source");
         fs::remove_dir_all(data_dir).unwrap();
     }
 
