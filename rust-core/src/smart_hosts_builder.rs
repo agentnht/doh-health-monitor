@@ -1213,6 +1213,21 @@ mod tests {
     }
 
     #[test]
+    fn source_snapshot_io_rejects_a_symlinked_parent_directory() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("builder-parent-{}", std::process::id()));
+        let target = root.join("target");
+        let alias = root.join(SOURCES_DIR);
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&target).unwrap();
+        symlink(&target, &alias).unwrap();
+        let path = alias.join("evil.txt");
+        assert!(atomic_write(&path, b"unsafe", 1024).is_err());
+        assert!(read_regular_file(&path, 1024).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn checkpoint_state_round_trips_go_json_fields() {
         let state = BuilderState {
             source_commits: BTreeMap::from([("source-a".into(), "abc123".into())]),
