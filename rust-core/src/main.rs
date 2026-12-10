@@ -1,4 +1,54 @@
-#![forbid(unsafe_code)]
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn shutdown_signal_handler(_signal: libc::c_int) {
+    // A single atomic store is signal-safe on the supported Linux x86_64 target.
+    SHUTDOWN_REQUESTED.store(true, Ordering::Relaxed);
+}
+
+fn install_shutdown_handlers() -> Result<(), String> {
+    SHUTDOWN_REQUESTED.store(false, Ordering::Release);
+    let handler = shutdown_signal_handler as libc::sighandler_t;
+    // SAFETY: the handler has the POSIX signal ABI and only writes a lock-free atomic flag.
+    unsafe {
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            if libc::signal(signal, handler) == libc::SIG_ERR {
+                return Err(format!("install signal handler for {signal}: {}", std::io::Error::last_os_error()));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn acquire_process_lock(data_dir: &std::path::Path) -> Result<File, String> {
+    let path = data_dir.join("daemon.lock");
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let mut file = options.open(&path)
+        .map_err(|error| format!("open daemon lock {}: {error}", path.display()))?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("secure daemon lock {}: {error}", path.display()))?;
+    // SAFETY: file is a live descriptor and LOCK_EX | LOCK_NB are valid flock flags.
+    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if locked != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            return Err("another doh-health-monitor daemon already holds the data-directory lock".into());
+        }
+        return Err(format!("lock daemon data directory: {error}"));
+    }
+    file.set_len(0).map_err(|error| format!("truncate daemon lock: {error}"))?;
+    writeln!(file, "{}", std::process::id()).map_err(|error| format!("write daemon lock PID: {error}"))?;
+    file.sync_data().map_err(|error| format!("sync daemon lock: {error}"))?;
+    Ok(file)
+}
 
 #[allow(dead_code)]
 mod active_doh_candidates;
@@ -78,13 +128,17 @@ fn run_daemon() -> Result<(), String> {
     use crate::dns_server::{serve_tcp, serve_udp, DnsServerConfig, DnsServerCounters};
     use crate::http_server::{serve as serve_http, write_status_token};
     use std::net::{TcpListener, UdpSocket};
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc};
     use std::thread;
 
     let data_dir = std::env::var("LUCX_PLUGIN_DATA")
         .map_err(|_| "LUCX_PLUGIN_DATA is required".to_string())?;
-    let service = ActiveDohService::load(std::path::Path::new(&data_dir))?;
+    let data_path = std::path::Path::new(&data_dir);
+    std::fs::create_dir_all(data_path)
+        .map_err(|error| format!("create data directory {}: {error}", data_path.display()))?;
+    let _process_lock = acquire_process_lock(data_path)?;
+    install_shutdown_handlers()?;
+    let service = ActiveDohService::load(data_path)?;
     let config = service.config().clone();
     let handler = service.dns_handler();
     let status_handler = service.status_handler();
@@ -128,15 +182,58 @@ fn run_daemon() -> Result<(), String> {
         result
     });
 
-    let udp_result = udp_thread.join().map_err(|_| "DNS/UDP listener panicked".to_string())?;
+    // Wait for an explicit termination signal or a listener/scheduler failure.
+    while !SHUTDOWN_REQUESTED.load(Ordering::Acquire)
+        && !udp_thread.is_finished()
+        && !tcp_thread.is_finished()
+        && !http_thread.is_finished()
+        && !service_thread.is_finished()
+    {
+        thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // Stop the DNS/HTTP loops and disconnect the recurring scheduler together.
     stop.store(true, Ordering::Release);
+    drop(_wake_tx);
+    let udp_result = udp_thread.join().map_err(|_| "DNS/UDP listener panicked".to_string())?;
     let tcp_result = tcp_thread.join().map_err(|_| "DNS/TCP listener panicked".to_string())?;
     let http_result = http_thread.join().map_err(|_| "status HTTP listener panicked".to_string())?;
-    drop(_wake_tx);
     service_thread.join().map_err(|_| "ActiveDoH scheduler panicked".to_string())?;
 
     udp_result.map_err(|error| format!("DNS/UDP listener: {error}"))?;
     tcp_result.map_err(|error| format!("DNS/TCP listener: {error}"))?;
     http_result.map_err(|error| format!("status HTTP listener: {error}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod process_lifecycle_tests {
+    use super::*;
+
+    fn temporary_directory() -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("rust-daemon-lock-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn process_lock_is_exclusive_and_released_when_file_closes() {
+        let directory = temporary_directory();
+        let first = acquire_process_lock(&directory).unwrap();
+        assert!(acquire_process_lock(&directory).is_err());
+        assert_eq!(std::fs::read_to_string(directory.join("daemon.lock")).unwrap(), format!("{}\n", std::process::id()));
+        assert_eq!(std::fs::metadata(directory.join("daemon.lock")).unwrap().permissions().mode() & 0o777, 0o600);
+        drop(first);
+        let second = acquire_process_lock(&directory).unwrap();
+        drop(second);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn shutdown_signal_handler_only_sets_the_shared_atomic_flag() {
+        SHUTDOWN_REQUESTED.store(false, Ordering::Release);
+        shutdown_signal_handler(libc::SIGTERM);
+        assert!(SHUTDOWN_REQUESTED.load(Ordering::Acquire));
+        SHUTDOWN_REQUESTED.store(false, Ordering::Release);
+    }
 }

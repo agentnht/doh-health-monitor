@@ -39,6 +39,7 @@ dependencies = [
 name = "doh-health-monitor"
 version = "3.2.0"
 dependencies = [
+ "libc",
  "ureq",
 ]
 
