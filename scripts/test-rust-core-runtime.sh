@@ -136,7 +136,7 @@ import struct
 import sys
 
 port = int(sys.argv[1])
-question = b"\x07smoke\x04test\x00" + struct.pack("!HH", 1, 1)
+question = b"\x05smoke\x04test\x00" + struct.pack("!HH", 1, 1)
 query = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + question
 expected = b"\xc0\x00\x02\x7b"
 
@@ -147,7 +147,7 @@ response, _ = udp.recvfrom(4096)
 udp.close()
 assert response[:2] == b"\x12\x34", "UDP response transaction ID mismatch"
 assert response[2] & 0x80, "UDP response QR bit is not set"
-assert expected in response, "UDP response did not contain the local-host A record"
+assert expected in response, f"UDP response did not contain the local-host A record: {response.hex()}"
 
 tcp = socket.create_connection(("127.0.0.1", port), timeout=3)
 tcp.settimeout(3)
@@ -167,7 +167,7 @@ tcp.close()
 response = b"".join(chunks)
 assert response[:2] == b"\x12\x34", "TCP response transaction ID mismatch"
 assert response[2] & 0x80, "TCP response QR bit is not set"
-assert expected in response, "TCP response did not contain the local-host A record"
+assert expected in response, f"TCP response did not contain the local-host A record: {response.hex()}"
 PY
 
 LOGOUT_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -X POST -H "Cookie: $COOKIE" -o /dev/null -w '%{http_code}' \
