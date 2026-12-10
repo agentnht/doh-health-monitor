@@ -478,7 +478,7 @@ mod tests {
     fn results_are_deterministically_sorted_by_candidate_and_domain() {
         let targets = vec![
             ProbeTarget { domain: "z.example".into(), qtypes: Vec::new(), required: false, http_url: None, expected_status: Vec::new(), verify_oidc: false },
-            ProbeTarget { domain: "a.example".into(), qtypes: Vec::new(), required: true },
+            ProbeTarget { domain: "a.example".into(), qtypes: Vec::new(), required: true, http_url: None, expected_status: Vec::new(), verify_oidc: false },
         ];
         // Invalid network destinations fail quickly, but still produce a
         // complete result matrix without leaking worker threads.
