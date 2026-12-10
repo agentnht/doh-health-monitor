@@ -421,10 +421,10 @@ fn write_config_backup_and_replace(
 ) -> Result<(), String> {
     let config_path = root.join("config.json");
     let backup_path = root.join("config.json.bak");
-    if let Ok(metadata) = std::fs::symlink_metadata(&backup_path) {
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err("refusing to replace a symlink or non-regular config.json.bak".into());
-        }
+    if let Ok(metadata) = std::fs::symlink_metadata(&backup_path)
+        && (metadata.file_type().is_symlink() || !metadata.is_file())
+    {
+        return Err("refusing to replace a symlink or non-regular config.json.bak".into());
     }
     crate::config_sources::atomic_write_regular_file(&backup_path, original)
         .map_err(|error| format!("create config.json.bak: {error}"))?;
