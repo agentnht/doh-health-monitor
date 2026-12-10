@@ -73,6 +73,7 @@ struct ResolverSettings {
     gemini_enabled: bool,
     smart_hosts_source_mode: String,
     smart_hosts_source_poll_interval_minutes: u64,
+    bootstrap_resolvers: Vec<SocketAddr>,
 }
 
 impl ResolverSettings {
@@ -98,6 +99,7 @@ impl ResolverSettings {
             gemini_enabled: config.gemini_api.enabled,
             smart_hosts_source_mode: crate::smart_hosts_builder::normalize_mode(&config.smart_hosts_source_mode),
             smart_hosts_source_poll_interval_minutes: crate::smart_hosts_builder::normalize_poll_interval(config.smart_hosts_source_poll_interval_minutes),
+            bootstrap_resolvers: config.bootstrap_sockets(),
         }
     }
 }
@@ -449,7 +451,6 @@ fn smart_hosts_builder_worker(
             &state.source_commits,
             &pool.resolver_ips(),
         );
-        let runtime_status = resolver.smart_hosts.status();
         let incomplete = resolver.smart_hosts.domains_without_candidates() > 0;
         let should_run = periodic_due
             || state.last_build_at.is_empty()
@@ -477,7 +478,6 @@ fn smart_hosts_builder_worker(
                 eprintln!("SMART_HOSTS_BUILDER cycle deferred: {error}");
             }
         }
-        let _ = runtime_status;
     }
 }
 
