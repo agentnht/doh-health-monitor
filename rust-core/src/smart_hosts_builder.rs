@@ -262,6 +262,13 @@ fn publish_catalog(
     Ok((source_changed, catalog))
 }
 
+struct PrewarmPublication {
+    source_changed: bool,
+    catalog: BTreeMap<String, Vec<String>>,
+    checked_pairs: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn prewarm_and_publish_with<F, V>(
     data_dir: &Path,
     manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
@@ -271,7 +278,7 @@ fn prewarm_and_publish_with<F, V>(
     stop: &std::sync::atomic::AtomicBool,
     verify_before_publish: V,
     lookup: F,
-) -> Result<(bool, BTreeMap<String, Vec<String>>, usize), String>
+) -> Result<PrewarmPublication, String>
 where
     F: Fn(
             &str,
@@ -292,7 +299,11 @@ where
     }
     verify_before_publish()?;
     let (source_changed, catalog) = publish_catalog(data_dir, manager, domains, &verified)?;
-    Ok((source_changed, catalog, checked_pairs))
+    Ok(PrewarmPublication {
+        source_changed,
+        catalog,
+        checked_pairs,
+    })
 }
 
 pub fn serialize_source(catalog: &BTreeMap<String, Vec<String>>) -> Vec<u8> {
@@ -882,7 +893,11 @@ where
         });
     }
 
-    let (source_changed, catalog, checked_pairs) = prewarm_and_publish_with(
+    let PrewarmPublication {
+        source_changed,
+        catalog,
+        checked_pairs,
+    } = prewarm_and_publish_with(
         data_dir,
         manager,
         &domains,
@@ -1472,7 +1487,11 @@ mod tests {
                 },
             )
         };
-        let (published, catalog, checked_pairs) = prewarm_and_publish_with(
+        let PrewarmPublication {
+            source_changed: published,
+            catalog,
+            checked_pairs,
+        } = prewarm_and_publish_with(
             &data_dir,
             &manager,
             &domains,
