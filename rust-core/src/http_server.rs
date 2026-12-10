@@ -2,7 +2,7 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -48,6 +48,7 @@ struct WebUiSession {
     bootstrap_used: bool,
     session_token: Option<String>,
     expires_at: Option<Instant>,
+    data_dir: Option<PathBuf>,
 }
 
 impl WebUiSession {
@@ -57,7 +58,14 @@ impl WebUiSession {
             bootstrap_used: false,
             session_token: None,
             expires_at: None,
+            data_dir: None,
         }
+    }
+
+    fn with_data_dir(bootstrap_token: String, data_dir: PathBuf) -> Self {
+        let mut session = Self::new(bootstrap_token);
+        session.data_dir = Some(data_dir);
+        session
     }
 
     fn authorized(&self, cookie_token: Option<&str>) -> bool {
@@ -183,6 +191,82 @@ fn bootstrap_query_token(target: &str) -> Option<&str> {
         }
     }
     found
+}
+
+
+fn editable_config_json(config: &crate::config::Config) -> String {
+    use crate::config::json_quote;
+
+    let health = format!(
+        "{{\"interval_seconds\":{},\"timeout_seconds\":{},\"failure_threshold\":{},\"success_threshold\":{}}}",
+        config.health.interval_seconds,
+        config.health.timeout_seconds,
+        config.health.failure_threshold,
+        config.health.success_threshold,
+    );
+    let cache = format!(
+        "{{\"enabled\":{},\"min_ttl_seconds\":{},\"max_ttl_seconds\":{},\"negative_ttl_seconds\":{},\"stale_ttl_seconds\":{},\"max_entries\":{},\"max_bytes\":{}}}",
+        config.cache.enabled,
+        config.cache.min_ttl_seconds,
+        config.cache.max_ttl_seconds,
+        config.cache.negative_ttl_seconds,
+        config.cache.stale_ttl_seconds,
+        config.cache.max_entries,
+        config.cache.max_bytes,
+    );
+    let bootstrap_resolvers = config.bootstrap_resolvers.iter()
+        .map(|address| json_quote(&address.to_string()))
+        .collect::<Vec<_>>()
+        .join(",");
+    let gemini = format!(
+        "{{\"enabled\":{},\"required_for_group\":{},\"group_id\":{},\"model\":{},\"interval_seconds\":{},\"key_file\":{},\"prompt\":{},\"max_output_tokens\":{}}}",
+        config.gemini_api.enabled,
+        config.gemini_api.required_for_group,
+        json_quote(&config.gemini_api.group_id),
+        json_quote(&config.gemini_api.model),
+        config.gemini_api.interval_seconds,
+        json_quote(&config.gemini_api.key_file),
+        json_quote(&config.gemini_api.prompt),
+        config.gemini_api.max_output_tokens,
+    );
+    format!(
+        concat!(
+            "{{\"dns_listen_udp\":{},\"dns_listen_tcp\":{},\"http_listen\":{},",
+            "\"reload_interval_seconds\":{},\"dns_query_timeout_seconds\":{},",
+            "\"doh_timeout_seconds\":{},\"dns_max_concurrent\":{},",
+            "\"health\":{},\"cache\":{},\"bootstrap_resolvers\":[{}],\"gemini_api\":{},",
+            "\"smartdns_enabled\":{},\"smart_hosts_enabled\":{},\"smart_hosts_source_mode\":{},",
+            "\"smart_hosts_source_poll_interval_minutes\":{},\"ipv6_enabled\":{}}}"
+        ),
+        json_quote(&config.dns_listen_udp.to_string()),
+        json_quote(&config.dns_listen_tcp.to_string()),
+        json_quote(&config.http_listen.to_string()),
+        config.reload_interval_seconds,
+        config.dns_query_timeout_seconds,
+        config.doh_timeout_seconds,
+        config.dns_max_concurrent,
+        health,
+        cache,
+        bootstrap_resolvers,
+        gemini,
+        config.smartdns_enabled,
+        config.smart_hosts_enabled,
+        json_quote(&config.smart_hosts_source_mode),
+        config.smart_hosts_source_poll_interval_minutes,
+        config.ipv6_enabled,
+    )
+}
+
+fn read_webui_config(data_dir: &Path) -> Result<String, String> {
+    let metadata = std::fs::symlink_metadata(data_dir)
+        .map_err(|_| "configuration directory is unavailable".to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("configuration directory must be a real directory".into());
+    }
+    let path = data_dir.join("config.json");
+    let raw = crate::config_sources::read_regular_text(&path, 2 * 1024 * 1024)?;
+    let config = crate::config::Config::from_json(&raw)?;
+    Ok(editable_config_json(&config))
 }
 
 fn method_not_allowed(allow: &'static str) -> HttpResponse {
@@ -328,6 +412,21 @@ fn response_for(
             }
             HttpResponse::new(200, "OK", "application/json; charset=utf-8", status())
         }
+        "/api/v1/config" => {
+            if method != "GET" {
+                return method_not_allowed("GET");
+            }
+            if !authenticated {
+                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+            }
+            let Some(data_dir) = session.data_dir.as_deref() else {
+                return HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"configuration unavailable\"}");
+            };
+            match read_webui_config(data_dir) {
+                Ok(config) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", config),
+                Err(_) => HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"configuration unavailable\"}"),
+            }
+        }
         "/api/v1/logout" => {
             if method != "POST" {
                 return method_not_allowed("POST");
@@ -396,11 +495,12 @@ pub fn serve(
     listener: TcpListener,
     status_token: String,
     bootstrap_token: String,
+    data_dir: PathBuf,
     status: StatusHandler,
     stop: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     listener.set_nonblocking(true)?;
-    let mut session = WebUiSession::new(bootstrap_token);
+    let mut session = WebUiSession::with_data_dir(bootstrap_token, data_dir);
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
