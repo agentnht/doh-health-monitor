@@ -84,6 +84,16 @@ fn validate_bootstrap_ip(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr) -> Resu
     Ok(())
 }
 
+/// ureq 2.x passes the resolver authority as "hostname:port", not only
+/// the hostname. IPv6 authorities must retain their brackets.
+fn pinned_resolver_netloc(host: &str, port: u16) -> String {
+    if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 /// Send one DNS wire query to a DoH endpoint, pinning the TCP destination to
 /// the supplied bootstrap IP while retaining the URL hostname for TLS verification.
 pub fn send_dns_query(
@@ -102,7 +112,7 @@ pub fn send_dns_query(
     }
     let endpoint = parse_https_endpoint(endpoint_url)?;
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
-    let resolver_host = endpoint.host.clone();
+    let resolver_netloc = pinned_resolver_netloc(&endpoint.host, endpoint.port);
     let resolver_address = SocketAddr::new(bootstrap_ip, endpoint.port);
 
     let agent = ureq::AgentBuilder::new()
@@ -111,7 +121,7 @@ pub fn send_dns_query(
         .try_proxy_from_env(false)
         .timeout(timeout)
         .resolver(move |requested: &str| {
-            if requested == resolver_host {
+            if requested.eq_ignore_ascii_case(&resolver_netloc) {
                 Ok(vec![resolver_address])
             } else {
                 Err(std::io::Error::new(
@@ -234,7 +244,7 @@ pub fn send_pinned_https_post(
         return Err(DohError::InvalidEndpoint);
     }
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
-    let resolver_host = endpoint.host.clone();
+    let resolver_netloc = pinned_resolver_netloc(&endpoint.host, endpoint.port);
     let resolver_address = SocketAddr::new(bootstrap_ip, endpoint.port);
     let agent = ureq::AgentBuilder::new()
         .https_only(true)
@@ -242,7 +252,7 @@ pub fn send_pinned_https_post(
         .try_proxy_from_env(false)
         .timeout(timeout)
         .resolver(move |requested: &str| {
-            if requested.eq_ignore_ascii_case(&resolver_host) {
+            if requested.eq_ignore_ascii_case(&resolver_netloc) {
                 Ok(vec![resolver_address])
             } else {
                 Err(std::io::Error::new(
@@ -294,7 +304,7 @@ pub fn send_pinned_https_get_detailed(
         return Err(DohError::InvalidEndpoint);
     }
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
-    let resolver_host = endpoint.host.clone();
+    let resolver_netloc = pinned_resolver_netloc(&endpoint.host, endpoint.port);
     let resolver_address = SocketAddr::new(bootstrap_ip, endpoint.port);
     let agent = ureq::AgentBuilder::new()
         .https_only(true)
@@ -302,7 +312,7 @@ pub fn send_pinned_https_get_detailed(
         .try_proxy_from_env(false)
         .timeout(timeout)
         .resolver(move |requested: &str| {
-            if requested.eq_ignore_ascii_case(&resolver_host) {
+            if requested.eq_ignore_ascii_case(&resolver_netloc) {
                 Ok(vec![resolver_address])
             } else {
                 Err(std::io::Error::new(
@@ -422,6 +432,18 @@ mod tests {
         let mut packet = query();
         packet[2] |= 0x80;
         packet
+    }
+
+    #[test]
+    fn ureq_resolver_authority_includes_port_for_ipv4_domain_and_ipv6_hosts() {
+        let domain = pinned_resolver_netloc("eu.geohide.ru", 443);
+        assert_eq!(domain, "eu.geohide.ru:443");
+        assert!("EU.GEOHIDE.RU:443".eq_ignore_ascii_case(&domain));
+        assert!(!"eu.geohide.ru".eq_ignore_ascii_case(&domain));
+
+        let ipv6 = pinned_resolver_netloc("2001:db8::1", 443);
+        assert_eq!(ipv6, "[2001:db8::1]:443");
+        assert!("[2001:DB8::1]:443".eq_ignore_ascii_case(&ipv6));
     }
 
     #[test]
