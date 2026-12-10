@@ -273,6 +273,7 @@ mod tests {
         let mut query = vec![0xabu8, 0xcdu8, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
         query.extend_from_slice(&[3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1]);
         let key = cache_key(&query).unwrap();
+        let ttl_offset = query.len() + 6;
         let mut response = query.clone();
         response[..2].copy_from_slice(&[0x12, 0x34]);
         response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
@@ -296,7 +297,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         let stale = handler(&query);
         assert_eq!(&stale[..2], &[0xab, 0xcd]);
-        assert_eq!(u32::from_be_bytes(stale[25..29].try_into().unwrap()), 1);
+        assert_eq!(u32::from_be_bytes(stale[ttl_offset..ttl_offset + 4].try_into().unwrap()), 1);
     }
 
     #[test]
