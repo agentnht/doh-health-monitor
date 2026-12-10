@@ -14,10 +14,9 @@ use crate::dns_cache::{cache_key, minimum_response_ttl, prepare_dns_response_for
 use crate::dns_cache_store::{CacheLimits, DnsCache};
 use crate::dns_server::{self, DnsHandler};
 use crate::config::Config;
-use crate::config_sources::LocalHost;
 use crate::local_hosts;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, RwLock};
 use std::net::IpAddr;
@@ -33,45 +32,68 @@ struct ResolverSnapshot {
     fallbacks: Vec<Candidate>,
 }
 
-struct SharedResolver {
-    snapshot: RwLock<ResolverSnapshot>,
+#[derive(Clone)]
+struct ResolverSettings {
     timeout: Duration,
-    cache: DnsCache,
     cache_limits: CacheLimits,
     cache_stale_window: Duration,
     cache_min_ttl: u32,
     cache_max_ttl: u32,
     cache_negative_ttl: u32,
-    local_hosts: BTreeMap<String, LocalHost>,
+    local_hosts: BTreeMap<String, crate::config_sources::LocalHost>,
 }
 
-fn cached_response(resolver: &SharedResolver, key: Option<&str>, request_id: u16) -> Option<Vec<u8>> {
-    if !resolver.cache_limits.enabled { return None; }
-    resolver.cache.get(key?, request_id, resolver.cache_stale_window)
+impl ResolverSettings {
+    fn from_config(config: &Config) -> Self {
+        Self {
+            timeout: config.doh_timeout(),
+            cache_limits: CacheLimits {
+                enabled: config.cache.enabled,
+                max_entries: config.cache.max_entries,
+                max_bytes: config.cache.max_bytes,
+            },
+            cache_stale_window: Duration::from_secs(config.cache.stale_ttl_seconds),
+            cache_min_ttl: config.cache.min_ttl_seconds.max(1).min(u32::MAX as u64) as u32,
+            cache_max_ttl: config.cache.max_ttl_seconds.min(u32::MAX as u64) as u32,
+            cache_negative_ttl: config.cache.negative_ttl_seconds.min(u32::MAX as u64) as u32,
+            local_hosts: config.local_hosts.clone(),
+        }
+    }
 }
 
-fn store_response(resolver: &SharedResolver, key: Option<&str>, response: &[u8]) {
-    if !resolver.cache_limits.enabled { return; }
+struct SharedResolver {
+    snapshot: RwLock<ResolverSnapshot>,
+    settings: RwLock<ResolverSettings>,
+    cache: DnsCache,
+}
+
+fn cached_response(resolver: &SharedResolver, settings: &ResolverSettings, key: Option<&str>, request_id: u16) -> Option<Vec<u8>> {
+    if !settings.cache_limits.enabled { return None; }
+    resolver.cache.get(key?, request_id, settings.cache_stale_window)
+}
+
+fn store_response(resolver: &SharedResolver, settings: &ResolverSettings, key: Option<&str>, response: &[u8]) {
+    if !settings.cache_limits.enabled { return; }
     let Some(key) = key else { return; };
     let mut packet = response.to_vec();
     if prepare_dns_response_for_cache_with_policy(
         &mut packet,
-        resolver.cache_min_ttl,
-        resolver.cache_max_ttl,
-        resolver.cache_negative_ttl,
+        settings.cache_min_ttl,
+        settings.cache_max_ttl,
+        settings.cache_negative_ttl,
     ) && let Some(ttl) = minimum_response_ttl(&packet) {
         let _ = resolver.cache.store_with_ttl(
             key,
             &packet,
             Duration::from_secs(ttl as u64),
-            resolver.cache_limits,
+            settings.cache_limits,
         );
     }
 }
 
-fn stale_response(resolver: &SharedResolver, key: Option<&str>, request_id: u16) -> Option<Vec<u8>> {
-    if !resolver.cache_limits.enabled { return None; }
-    resolver.cache.get_stale(key?, request_id, resolver.cache_stale_window)
+fn stale_response(resolver: &SharedResolver, settings: &ResolverSettings, key: Option<&str>, request_id: u16) -> Option<Vec<u8>> {
+    if !settings.cache_limits.enabled { return None; }
+    resolver.cache.get_stale(key?, request_id, settings.cache_stale_window)
 }
 
 pub struct ActiveDohService {
@@ -82,43 +104,23 @@ pub struct ActiveDohService {
     selector: Selector,
     config_generation: u64,
     resolver: Arc<SharedResolver>,
+    data_dir: Option<PathBuf>,
+    doh_urls: BTreeMap<String, String>,
 }
 
 impl ActiveDohService {
     pub fn load(data_dir: &Path) -> Result<Self, String> {
         let (config, doh_urls) = Config::load_directory(data_dir)?;
-        Self::from_snapshot(config, doh_urls)
+        let mut service = Self::from_snapshot(config, doh_urls)?;
+        service.data_dir = Some(data_dir.to_path_buf());
+        Ok(service)
     }
 
     pub fn from_snapshot(config: Config, doh_urls: BTreeMap<String, String>) -> Result<Self, String> {
         config.validate()?;
-        let endpoints = config.upstreams.iter().filter_map(|upstream| {
-            doh_urls.get(&upstream.id).map(|url| UpstreamEndpoint {
-                server_id: upstream.id.clone(),
-                url: url.clone(),
-            })
-        }).collect::<Vec<_>>();
-        if endpoints.is_empty() {
-            return Err("no configured DoH endpoints are available".into());
-        }
-        let group = config.groups.iter().find(|group| group.id == "google")
-            .ok_or("config.json has no Google group")?;
-        let targets = group.checks.iter().map(|check| ProbeTarget {
-            domain: check.domain.clone(),
-            qtypes: check.qtypes.clone(),
-            required: check.required,
-            http_url: check.http_url.clone(),
-            expected_status: check.expected_status.clone(),
-            verify_oidc: check.verify_oidc,
-        }).collect();
-        let doh_timeout = config.doh_timeout();
+        let (endpoints, targets) = build_runtime_inputs(&config, &doh_urls)?;
         let bootstrap_resolvers = config.bootstrap_sockets();
-        let cache_limits = CacheLimits { enabled: config.cache.enabled, max_entries: config.cache.max_entries, max_bytes: config.cache.max_bytes };
-        let cache_stale_window = Duration::from_secs(config.cache.stale_ttl_seconds);
-        let cache_min_ttl = config.cache.min_ttl_seconds.max(1).min(u32::MAX as u64) as u32;
-        let cache_max_ttl = config.cache.max_ttl_seconds.min(u32::MAX as u64) as u32;
-        let cache_negative_ttl = config.cache.negative_ttl_seconds.min(u32::MAX as u64) as u32;
-        let local_hosts = config.local_hosts.clone();
+        let settings = ResolverSettings::from_config(&config);
         Ok(Self {
             bootstrap_resolvers,
             config,
@@ -126,9 +128,16 @@ impl ActiveDohService {
             targets,
             selector: Selector::new(Policy::default()),
             config_generation: 1,
-            resolver: Arc::new(SharedResolver { snapshot: RwLock::new(ResolverSnapshot::default()), timeout: doh_timeout, cache: DnsCache::default(), cache_limits, cache_stale_window, cache_min_ttl, cache_max_ttl, cache_negative_ttl, local_hosts }),
+            resolver: Arc::new(SharedResolver {
+                snapshot: RwLock::new(ResolverSnapshot::default()),
+                settings: RwLock::new(settings),
+                cache: DnsCache::default(),
+            }),
+            data_dir: None,
+            doh_urls,
         })
     }
+
 
     pub fn config(&self) -> &Config { &self.config }
 
@@ -137,13 +146,15 @@ impl ActiveDohService {
     pub fn dns_handler(&self) -> Arc<DnsHandler> {
         let resolver = Arc::clone(&self.resolver);
         Arc::new(move |query: &[u8]| {
-            if let Some(response) = local_hosts::response(query, &resolver.local_hosts) {
+            let settings = resolver.settings.read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            if let Some(response) = local_hosts::response(query, &settings.local_hosts) {
                 return response;
             }
             let key = cache_key(query);
             let request_id = query.get(..2).and_then(|bytes| bytes.try_into().ok())
                 .map(u16::from_be_bytes).unwrap_or_default();
-            if let Some(cached) = cached_response(&resolver, key.as_deref(), request_id) {
+            if let Some(cached) = cached_response(&resolver, &settings, key.as_deref(), request_id) {
                 return cached;
             }
 
@@ -156,20 +167,43 @@ impl ActiveDohService {
                 for raw_ip in candidate.ipv4.iter().chain(candidate.ipv6.iter()) {
                     let Ok(ip) = raw_ip.parse::<IpAddr>() else { continue };
                     let Ok(response) = doh_client::send_dns_query(
-                        &candidate.url, ip, query, resolver.timeout,
+                        &candidate.url, ip, query, settings.timeout,
                     ) else { continue };
                     if response.get(3).is_some_and(|flags| flags & 0x0f == 2) {
                         continue;
                     }
-                    store_response(&resolver, key.as_deref(), &response);
+                    store_response(&resolver, &settings, key.as_deref(), &response);
                     return response;
                 }
             }
-            if let Some(stale) = stale_response(&resolver, key.as_deref(), request_id) {
+            if let Some(stale) = stale_response(&resolver, &settings, key.as_deref(), request_id) {
                 return stale;
             }
             dns_server::servfail_response(query)
         })
+    }
+
+    /// Reload the complete configuration/source snapshot. Invalid edits are
+    /// rejected without disturbing the last known-good runtime state.
+    pub fn reload_from_disk(&mut self) -> Result<bool, String> {
+        let Some(data_dir) = self.data_dir.clone() else { return Ok(false); };
+        let (config, doh_urls) = Config::load_directory(&data_dir)?;
+        if config == self.config && doh_urls == self.doh_urls {
+            return Ok(false);
+        }
+        let (endpoints, targets) = build_runtime_inputs(&config, &doh_urls)?;
+        let bootstrap_resolvers = config.bootstrap_sockets();
+        let settings = ResolverSettings::from_config(&config);
+        self.resolver.cache.clear();
+        *self.resolver.settings.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = settings;
+        *self.resolver.snapshot.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = ResolverSnapshot::default();
+        self.config = config;
+        self.doh_urls = doh_urls;
+        self.endpoints = endpoints;
+        self.targets = targets;
+        self.bootstrap_resolvers = bootstrap_resolvers;
+        self.config_generation = self.config_generation.saturating_add(1);
+        Ok(true)
     }
 
     pub fn targets(&self) -> &[ProbeTarget] { &self.targets }
@@ -207,10 +241,39 @@ impl ActiveDohService {
     pub fn run(self, wake_or_stop: Receiver<()>) {
         let mut service = self;
         ProbeSchedule::default().run(wake_or_stop, || {
+            if let Err(error) = service.reload_from_disk() {
+                eprintln!("configuration reload rejected: {error}");
+            }
             service.run_cycle(SystemTime::now())
                 .is_ok_and(|cycle| cycle.selection.is_some())
         });
     }
+}
+
+fn build_runtime_inputs(
+    config: &Config,
+    doh_urls: &BTreeMap<String, String>,
+) -> Result<(Vec<UpstreamEndpoint>, Vec<ProbeTarget>), String> {
+    let endpoints = config.upstreams.iter().filter_map(|upstream| {
+        doh_urls.get(&upstream.id).map(|url| UpstreamEndpoint {
+            server_id: upstream.id.clone(),
+            url: url.clone(),
+        })
+    }).collect::<Vec<_>>();
+    if endpoints.is_empty() {
+        return Err("no configured DoH endpoints are available".into());
+    }
+    let group = config.groups.iter().find(|group| group.id == "google")
+        .ok_or("config.json has no Google group")?;
+    let targets = group.checks.iter().map(|check| ProbeTarget {
+        domain: check.domain.clone(),
+        qtypes: check.qtypes.clone(),
+        required: check.required,
+        http_url: check.http_url.clone(),
+        expected_status: check.expected_status.clone(),
+        verify_oidc: check.verify_oidc,
+    }).collect();
+    Ok((endpoints, targets))
 }
 
 #[cfg(test)]
