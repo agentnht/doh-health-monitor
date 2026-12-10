@@ -85,10 +85,13 @@ fn parse_health(raw:&str)->Result<Vec<HealthCheck>,String>{parse_health_checks(r
 impl Config {
  pub fn load_directory(data_dir:&Path)->Result<(Self,BTreeMap<String,String>),String>{
   crate::config_sources::initialize_files(data_dir)?;
-  let raw=crate::config_sources::read_regular_text(&data_dir.join("config.json"),MAX_CONFIG_BYTES)?;
+  let config_path=data_dir.join("config.json");
+  let raw=crate::config_sources::read_regular_text(&config_path,MAX_CONFIG_BYTES)?;
   let base=Self::from_json(&raw)?;
   let sources=crate::config_sources::read_sources(data_dir)?;
-  base.apply_sources(&sources.providers,sources.checks,sources.local_hosts)
+  let (config,urls)=base.apply_sources(&sources.providers,sources.checks,sources.local_hosts)?;
+  crate::config_sources::atomic_replace_regular_file(&config_path,config.to_json_pretty().as_bytes())?;
+  Ok((config,urls))
  }
  pub fn from_json(data:&str)->Result<Self,String>{
   if data.len()>MAX_CONFIG_BYTES{return Err("config.json exceeds 2 MiB".into())}
