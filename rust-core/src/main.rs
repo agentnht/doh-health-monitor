@@ -101,11 +101,17 @@ fn main() {
         Some("--version") | Some("-V") => {
             println!("doh-health-monitor {}", env!("CARGO_PKG_VERSION"));
         }
-        Some("--run") => {
+        Some("--run") | None => {
             if let Err(error) = run_daemon() {
                 eprintln!("runtime error: {error}");
                 std::process::exit(1);
             }
+        }
+        Some("--help") | Some("-h") => {
+            println!(
+                "DoH Health Monitor {}\\n\\nUsage:\\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\\n  doh-health-monitor --version    Print version\\n  doh-health-monitor --self-check Verify embedded Web UI assets",
+                env!("CARGO_PKG_VERSION"),
+            );
         }
         Some("--self-check") => {
             println!(
@@ -119,12 +125,7 @@ fn main() {
             eprintln!("unknown argument: {other}; supported: --version, --self-check, --run");
             std::process::exit(2);
         }
-        None => {
-            eprintln!(
-                "Rust core migration is experimental; the Go runtime remains production. Use --self-check to verify the embedded UI or --run to start the Rust DNS/ActiveDoH runtime."
-            );
-            std::process::exit(2);
-        }
+
     }
 }
 
