@@ -87,6 +87,16 @@ fn ensure_existing_regular_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub fn atomic_write_regular_file(path: &Path, contents: &[u8]) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => atomic_replace_regular_file(path, contents),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if atomic_create(path, contents)? { Ok(()) } else { atomic_replace_regular_file(path, contents) }
+        }
+        Err(error) => Err(format!("inspect {}: {error}", path.display())),
+    }
+}
+
 pub fn atomic_replace_regular_file(path: &Path, contents: &[u8]) -> Result<(), String> {
     ensure_existing_regular_file(path)?;
     if contents.len() > MAX_SOURCE_FILE_BYTES {
