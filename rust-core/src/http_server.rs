@@ -269,6 +269,64 @@ fn read_webui_config(data_dir: &Path) -> Result<String, String> {
     Ok(editable_config_json(&config))
 }
 
+
+fn source_rows_json(data: &str, field_count: usize, header: &str) -> String {
+    use crate::config::json_quote;
+
+    let rows = data.lines().filter_map(|original| {
+        let trimmed = original.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut active = true;
+        let mut value = trimmed;
+        if let Some(comment) = value.strip_prefix('#') {
+            active = false;
+            value = comment.trim();
+            if value.is_empty()
+                || value.to_ascii_lowercase().starts_with(&header.to_ascii_lowercase())
+                || !value.contains(';')
+            {
+                return Some(format!(
+                    "{{\"active\":false,\"editable\":false,\"raw\":{}}}",
+                    json_quote(trimmed),
+                ));
+            }
+        }
+        let mut fields = value.splitn(field_count, ';')
+            .map(str::trim)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        fields.resize(field_count, String::new());
+        let fields_json = fields.iter().map(|field| json_quote(field)).collect::<Vec<_>>().join(",");
+        Some(format!(
+            "{{\"active\":{active},\"editable\":true,\"fields\":[{fields_json}]}}",
+        ))
+    }).collect::<Vec<_>>();
+    format!("[{}]", rows.join(","))
+}
+
+fn read_webui_sources(data_dir: &Path) -> Result<String, String> {
+    let metadata = std::fs::symlink_metadata(data_dir)
+        .map_err(|_| "configuration directory is unavailable".to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("configuration directory must be a real directory".into());
+    }
+
+    let doh = crate::config_sources::read_regular_text(&data_dir.join("doh-servers.txt"), 2 * 1024 * 1024)?;
+    let checks = crate::config_sources::read_regular_text(&data_dir.join("tst-domen.txt"), 2 * 1024 * 1024)?;
+    let hosts = crate::config_sources::read_regular_text(&data_dir.join("local-hosts.txt"), 2 * 1024 * 1024)?;
+    crate::config_sources::parse_local_hosts(&hosts)
+        .map_err(|_| "local-hosts.txt validation failed".to_string())?;
+
+    Ok(format!(
+        "{{\"doh\":{},\"checks\":{},\"hosts\":{}}}",
+        source_rows_json(&doh, 2, "id;url"),
+        source_rows_json(&checks, 6, "domain;qtypes"),
+        source_rows_json(&hosts, 3, "hostname;ipv4"),
+    ))
+}
+
 fn method_not_allowed(allow: &'static str) -> HttpResponse {
     HttpResponse::new(405, "Method Not Allowed", "text/plain; charset=utf-8", "method not allowed")
         .header("Allow", allow)
@@ -425,6 +483,21 @@ fn response_for(
             match read_webui_config(data_dir) {
                 Ok(config) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", config),
                 Err(_) => HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"configuration unavailable\"}"),
+            }
+        }
+        "/api/v1/sources" => {
+            if method != "GET" {
+                return method_not_allowed("GET");
+            }
+            if !authenticated {
+                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+            }
+            let Some(data_dir) = session.data_dir.as_deref() else {
+                return HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"sources unavailable\"}");
+            };
+            match read_webui_sources(data_dir) {
+                Ok(sources) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", sources),
+                Err(_) => HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"sources unavailable\"}"),
             }
         }
         "/api/v1/logout" => {
@@ -806,6 +879,110 @@ mod tests {
         );
         assert_eq!(response.status, 503);
         std::fs::remove_file(data_dir.join("config.json")).unwrap();
+        std::fs::remove_dir_all(data_dir).unwrap();
+        std::fs::remove_file(outside).unwrap();
+    }
+
+    #[test]
+    fn sources_api_preserves_read_only_comment_rows_and_editable_fields() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("rust-webui-sources-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(data_dir.join("doh-servers.txt"), "# id;url\n# This is a comment\nprovider;https://dns.example/dns-query\n").unwrap();
+        std::fs::write(data_dir.join("tst-domen.txt"), "# domain;qtypes;required;http_url;expected_status;verify_oidc\nexample.com;A,AAAA;1;;;0\n").unwrap();
+        std::fs::write(data_dir.join("local-hosts.txt"), "# hostname;ipv4;ipv6\n# preserved comment\nexample.com;192.0.2.1;\n").unwrap();
+
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+        let response = response_for(
+            &request("GET", "/api/v1/sources", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 200);
+        let body = String::from_utf8(response.body).unwrap();
+        assert!(body.contains("\"doh\":[{\"active\":false,\"editable\":false,\"raw\":\"# id;url\"}"));
+        assert!(body.contains("\"raw\":\"# This is a comment\""));
+        assert!(body.contains("\"fields\":[\"provider\",\"https://dns.example/dns-query\"]"));
+        assert!(body.contains("\"checks\":[{\"active\":false,\"editable\":false"));
+        assert!(body.contains("\"fields\":[\"example.com\",\"A,AAAA\",\"1\",\"\",\"\",\"0\"]"));
+        assert!(body.contains("\"hosts\":[{\"active\":false,\"editable\":false"));
+        assert!(body.contains("\"fields\":[\"example.com\",\"192.0.2.1\",\"\"]"));
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn sources_api_requires_session_and_remains_read_only() {
+        let data_dir = std::env::temp_dir();
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir);
+        let unauthenticated = response_for(
+            &request("GET", "/api/v1/sources", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(unauthenticated.status, 401);
+
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+        let write = response_for(
+            &request("POST", "/api/v1/sources", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(write.status, 405);
+        assert!(write.headers.iter().any(|(name, value)| name == "Allow" && value == "GET"));
+    }
+
+    #[test]
+    fn sources_api_rejects_invalid_local_hosts_and_symlinked_sources() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("rust-webui-sources-link-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(data_dir.join("doh-servers.txt"), "# id;url\n").unwrap();
+        std::fs::write(data_dir.join("tst-domen.txt"), "# domain;qtypes;required;http_url;expected_status;verify_oidc\n").unwrap();
+        std::fs::write(data_dir.join("local-hosts.txt"), "bad host;192.0.2.1;\n").unwrap();
+
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
+        assert!(read_webui_sources(&data_dir).is_err());
+        std::fs::write(data_dir.join("local-hosts.txt"), "# hostname;ipv4;ipv6\n").unwrap();
+        let outside = data_dir.with_extension("outside");
+        std::fs::write(&outside, "# id;url\n").unwrap();
+        std::fs::remove_file(data_dir.join("doh-servers.txt")).unwrap();
+        std::os::unix::fs::symlink(&outside, data_dir.join("doh-servers.txt")).unwrap();
+
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+        let response = response_for(
+            &request("GET", "/api/v1/sources", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 503);
+        std::fs::remove_file(data_dir.join("doh-servers.txt")).unwrap();
         std::fs::remove_dir_all(data_dir).unwrap();
         std::fs::remove_file(outside).unwrap();
     }
