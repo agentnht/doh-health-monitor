@@ -214,6 +214,69 @@ pub fn send_pinned_https_get_with_limit(
     Ok((response.status, response.body))
 }
 
+/// Send a pinned HTTPS POST with explicit headers and bounded response body.
+/// The configured hostname remains the TLS name; the socket connects only to
+/// the supplied DNS-derived bootstrap IP. Redirects and proxy environment are disabled.
+pub fn send_pinned_https_post(
+    url: &str,
+    expected_host: &str,
+    bootstrap_ip: IpAddr,
+    timeout: Duration,
+    headers: &[(&str, &str)],
+    request_body: &[u8],
+    max_response_bytes: usize,
+) -> Result<PinnedHttpsGetResponse, DohError> {
+    if timeout.is_zero() || max_response_bytes == 0 {
+        return Err(DohError::InvalidEndpoint);
+    }
+    let endpoint = parse_https_endpoint(url)?;
+    if endpoint.port != 443 || !endpoint.host.eq_ignore_ascii_case(expected_host) {
+        return Err(DohError::InvalidEndpoint);
+    }
+    validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
+    let resolver_host = endpoint.host.clone();
+    let resolver_address = SocketAddr::new(bootstrap_ip, endpoint.port);
+    let agent = ureq::AgentBuilder::new()
+        .https_only(true)
+        .redirects(0)
+        .try_proxy_from_env(false)
+        .timeout(timeout)
+        .resolver(move |requested: &str| {
+            if requested.eq_ignore_ascii_case(&resolver_host) {
+                Ok(vec![resolver_address])
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "pinned HTTPS POST only permits the configured hostname",
+                ))
+            }
+        })
+        .build();
+    let mut request = agent.post(url)
+        .set("User-Agent", "LucX-DoH-HealthMonitor/3.2.0")
+        .set("Content-Type", "application/json")
+        .set("Accept", "application/json");
+    for (name, value) in headers {
+        request = request.set(name, value);
+    }
+    let response = match request.send_bytes(request_body) {
+        Ok(response) => response,
+        Err(ureq::Error::Status(_, response)) => response,
+        Err(_) => return Err(DohError::Transport),
+    };
+    let status = response.status();
+    let location = response.header("Location").map(str::to_owned);
+    let mut body = Vec::new();
+    response.into_reader()
+        .take(max_response_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut body)
+        .map_err(|_| DohError::Transport)?;
+    if body.len() > max_response_bytes {
+        return Err(DohError::ResponseTooLarge);
+    }
+    Ok(PinnedHttpsGetResponse { status, body, location })
+}
+
 /// Detailed response variant retains Location for Go-compatible Gemini
 /// redirects; connection pinning, SNI and body limits are unchanged.
 pub fn send_pinned_https_get_detailed(

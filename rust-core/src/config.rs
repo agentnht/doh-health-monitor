@@ -192,7 +192,25 @@ impl Config {
   let mut groups=BTreeSet::new();for g in &self.groups{if g.id.is_empty()||!groups.insert(g.id.clone())||g.upstreams.is_empty(){return Err(format!("invalid group {:?}",g.id))}for u in &g.upstreams{if !ids.contains(u){return Err(format!("group {} references unknown upstream {}",g.id,u))}}for check in &g.checks{if check.domain.trim().is_empty()||check.qtypes.contains(&0){return Err(format!("invalid check in group {}",g.id))}}}
   if self.groups.len()!=1||!groups.contains("google"){return Err("exactly one group with id 'google' is required".into())}
   
-  if self.gemini_api.enabled&&(Path::new(&self.gemini_api.key_file).is_absolute()||self.gemini_api.key_file.starts_with("..")||self.gemini_api.model.is_empty()||self.gemini_api.key_file.is_empty()||self.gemini_api.interval_seconds<60){return Err("invalid gemini_api settings".into())}
+  if self.gemini_api.enabled {
+   let key_path = Path::new(&self.gemini_api.key_file);
+   let safe_relative = !key_path.is_absolute()
+    && key_path.components().all(|component| matches!(component, std::path::Component::Normal(_) | std::path::Component::CurDir))
+    && key_path.components().any(|component| matches!(component, std::path::Component::Normal(_)));
+   let base = key_path.file_name().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase();
+   let reserved = matches!(base.as_str(),
+    "config.json" | "config.json.bak" | "config.json.lock"
+    | "doh-servers.txt" | "tst-domen.txt" | "local-hosts.txt"
+    | "plugin.log" | "webui-admin-check.log" | "status-api.token" | "daemon.lock"
+    | "smart-hosts-cache.txt")
+    || base.ends_with(".bak") || base.ends_with(".tmp");
+   if !safe_relative || reserved || self.gemini_api.model.trim().is_empty()
+    || self.gemini_api.key_file.is_empty() || !(60..=86400).contains(&self.gemini_api.interval_seconds)
+    || self.gemini_api.prompt.len() > 16384 || !(1..=8192).contains(&self.gemini_api.max_output_tokens)
+    || !self.groups.iter().any(|group| group.id == self.gemini_api.group_id) {
+    return Err("invalid gemini_api settings".into())
+   }
+  }
   Ok(())
  }
  pub fn apply_sources(mut self, providers:&[DoHProvider], checks:Vec<HealthCheck>, source_hosts:BTreeMap<String,LocalHost>)->Result<(Self,BTreeMap<String,String>),String>{

@@ -79,6 +79,7 @@ mod dns_cache_store;
 #[allow(dead_code)]
 mod local_hosts;
 mod http_server;
+mod gemini;
 #[allow(dead_code)]
 mod dns_server;
 #[allow(dead_code)]
