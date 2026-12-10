@@ -75,9 +75,9 @@ pub fn json_string_field(data:&[u8], key:&str)->Option<String>{
 }
 fn obj(v:Json)->Result<BTreeMap<String,Json>,String>{if let Json::Object(x)=v{Ok(x)}else{Err("expected JSON object".into())}}
 fn take(o:&mut BTreeMap<String,Json>,k:&str)->Option<Json>{o.remove(k)}
-fn string(v:Option<Json>,d:&str)->Result<String,String>{match v{None=>Ok(d.into()),Some(Json::String(s))=>Ok(s),_=>Err("expected string".into())}}
-fn boolean(v:Option<Json>,d:bool)->Result<bool,String>{match v{None=>Ok(d),Some(Json::Bool(b))=>Ok(b),_=>Err("expected boolean".into())}}
-fn integer(v:Option<Json>,d:i64)->Result<i64,String>{let n=match v{None=>d,Some(Json::Number(n))=>n,_=>return Err("expected integer".into())};if n<0{Err("integer must not be negative".into())}else{Ok(n)}}
+fn string(v:Option<Json>,d:&str)->Result<String,String>{match v{None|Some(Json::Null)=>Ok(d.into()),Some(Json::String(s))=>Ok(s),_=>Err("expected string".into())}}
+fn boolean(v:Option<Json>,d:bool)->Result<bool,String>{match v{None|Some(Json::Null)=>Ok(d),Some(Json::Bool(b))=>Ok(b),_=>Err("expected boolean".into())}}
+fn integer(v:Option<Json>,d:i64)->Result<i64,String>{let n=match v{None|Some(Json::Null)=>d,Some(Json::Number(n))=>n,_=>return Err("expected integer".into())};if n<0{Err("integer must not be negative".into())}else{Ok(n)}}
 fn strings(v:Option<Json>)->Result<Vec<String>,String>{match v{None|Some(Json::Null)=>Ok(Vec::new()),Some(Json::Array(a))=>a.into_iter().map(|x|if let Json::String(s)=x{Ok(s)}else{Err("expected string array".into())}).collect(),_=>Err("expected array".into())}}
 fn ensure_empty(o:BTreeMap<String,Json>,context:&str)->Result<(),String>{if let Some(k)=o.keys().next(){Err(format!("unknown field {k:?} in {context}"))}else{Ok(())}}
 fn ip_list(v:Option<Json>,default:&[&str])->Result<Vec<IpAddr>,String>{let raw=match v{None=>default.iter().map(|s|s.to_string()).collect(),Some(v)=>strings(Some(v))?};raw.into_iter().map(|s|s.parse().map_err(|_|format!("invalid IP address {s:?}"))).collect()}
