@@ -30,9 +30,8 @@ pub struct SelectionCycle {
     pub selection: Option<Selection>,
 }
 
-/// Refresh candidates and execute the regular DNS/HTTPS health probes without
-/// mutating the selector. Runtime adapters may append independent required
-/// checks (for example Gemini API) before applying the selection once.
+/// Refresh candidates and execute regular DNS/HTTPS probes without mutating the selector.
+/// Runtime adapters may append independent required checks before applying selection.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_selection_cycle(
     endpoints: &[UpstreamEndpoint],
@@ -44,41 +43,16 @@ pub fn prepare_selection_cycle(
     probe_timeout: Duration,
     max_parallel: usize,
     config_generation: u64,
+    preferred_candidate: Option<&Candidate>,
     now: SystemTime,
 ) -> Result<SelectionCycle, SelectionCycleError> {
-    endpoints: &[UpstreamEndpoint],
-    bootstrap_resolvers: &[SocketAddr],
-    targets: &[ProbeTarget],
-    plan: ProbePlan,
-    configured_qtypes: &[u16],
-    lookup_timeout: Duration,
-    probe_timeout: Duration,
-    max_parallel: usize,
-    config_generation: u64,
-    now: SystemTime,
-) -> Result<SelectionCycle, SelectionCycleError> {
-    let previous = selector.last_selection();
     let candidates = refresh_candidates(
-        endpoints,
-        bootstrap_resolvers,
-        lookup_timeout,
-        config_generation,
-        now,
-        previous.as_ref().map(|selection| &selection.candidate),
+        endpoints, bootstrap_resolvers, lookup_timeout, config_generation, now, preferred_candidate,
     )?;
-
     let results = if candidates.is_empty() || targets.is_empty() {
         Vec::new()
     } else {
-        run_probe_cycle(
-            &candidates,
-            targets,
-            plan,
-            configured_qtypes,
-            probe_timeout,
-            max_parallel,
-            now,
-        )?
+        run_probe_cycle(&candidates, targets, plan, configured_qtypes, probe_timeout, max_parallel, now)?
     };
     Ok(SelectionCycle { candidates, results, selection: None })
 }
@@ -98,14 +72,15 @@ pub fn run_selection_cycle(
     config_generation: u64,
     now: SystemTime,
 ) -> Result<SelectionCycle, SelectionCycleError> {
+    let previous = selector.last_selection();
     let mut cycle = prepare_selection_cycle(
         endpoints, bootstrap_resolvers, targets, plan, configured_qtypes,
-        lookup_timeout, probe_timeout, max_parallel, config_generation, now,
+        lookup_timeout, probe_timeout, max_parallel, config_generation,
+        previous.as_ref().map(|selection| &selection.candidate), now,
     )?;
     cycle.selection = selector.select(&cycle.candidates, &cycle.results, now);
     Ok(cycle)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
