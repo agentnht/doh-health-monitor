@@ -796,6 +796,135 @@ fn save_webui_sources(data_dir: &Path, request_body: &[u8]) -> Result<String, St
 
 
 
+fn parse_gemini_key_request(body: &[u8]) -> Result<String, String> {
+    use crate::config::{parse_json_value, Json};
+
+    if body.is_empty() || body.len() > MAX_HTTP_BODY_BYTES {
+        return Err("request body is empty or exceeds 1 MiB".into());
+    }
+    let text = std::str::from_utf8(body).map_err(|_| "request body must be UTF-8 JSON".to_string())?;
+    let Json::Object(mut fields) = parse_json_value(text)? else {
+        return Err("Gemini key request must be a JSON object".into());
+    };
+    let key = match fields.remove("key") {
+        Some(Json::String(value)) => value.trim().to_owned(),
+        _ => return Err("key must be a string".into()),
+    };
+    if !fields.is_empty() {
+        return Err(format!("unknown Gemini key request field {:?}", fields.keys().next().unwrap()));
+    }
+    if key.is_empty() || key.len() > 8192 || key.bytes().any(|byte| matches!(byte, b'\r' | b'\n' | b'\t' | b' ')) {
+        return Err("gemini API key must be a non-empty single-line value of at most 8192 bytes".into());
+    }
+    if !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
+        return Err("gemini API key contains unsupported characters".into());
+    }
+    Ok(key)
+}
+
+fn save_webui_gemini_key(data_dir: &Path, body: &[u8]) -> Result<(), String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let key = parse_gemini_key_request(body)?;
+    let root = safe_config_data_root(data_dir)?;
+    let _lock = acquire_config_file_lock(&root)?;
+    let config_bytes = read_config_nofollow(&root.join("config.json"))?;
+    let config_text = std::str::from_utf8(&config_bytes)
+        .map_err(|_| "config.json must be UTF-8".to_string())?;
+    let config = crate::config::Config::from_json(config_text)
+        .map_err(|error| format!("config.json is invalid: {error}"))?;
+
+    let configured = Path::new(&config.gemini_api.key_file);
+    if configured.as_os_str().is_empty() || configured.is_absolute() {
+        return Err("gemini_api.key_file must stay inside the plugin data directory".into());
+    }
+    let mut components = Vec::new();
+    for component in configured.components() {
+        match component {
+            std::path::Component::Normal(value) => components.push(value.to_os_string()),
+            std::path::Component::CurDir => {},
+            _ => return Err("gemini_api.key_file must stay inside the plugin data directory".into()),
+        }
+    }
+    if components.is_empty() {
+        return Err("gemini_api.key_file must name a file inside the plugin data directory".into());
+    }
+
+    let mut relative = PathBuf::new();
+    for component in &components { relative.push(component); }
+    const RESERVED: &[&str] = &[
+        "config.json", "config.json.bak", "config.json.lock",
+        "doh-servers.txt", "doh-servers.txt.bak",
+        "tst-domen.txt", "tst-domen.txt.bak",
+        "local-hosts.txt", "local-hosts.txt.bak",
+        "smart-hosts-cache.txt", "status-api.token",
+        "webui-admin-check.log", "plugin.log",
+    ];
+    if RESERVED.iter().any(|name| relative == Path::new(name)) {
+        return Err("gemini_api.key_file must not target a managed plugin file".into());
+    }
+
+    let mut parent = root.clone();
+    for component in &components[..components.len() - 1] {
+        parent.push(component);
+        match std::fs::symlink_metadata(&parent) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err("Gemini key parent path must contain only real directories".into());
+            }
+            Ok(_) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::create_dir(&parent) {
+                    Ok(()) => std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700))
+                        .map_err(|_| "could not secure Gemini key directory".to_string())?,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let metadata = std::fs::symlink_metadata(&parent)
+                            .map_err(|_| "Gemini key parent path is unavailable".to_string())?;
+                        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                            return Err("Gemini key parent path must contain only real directories".into());
+                        }
+                    }
+                    Err(_) => return Err("could not create Gemini key directory".into()),
+                }
+            }
+            Err(_) => return Err("could not inspect Gemini key directory".into()),
+        }
+    }
+
+    let target = root.join(&relative);
+    match std::fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err("Gemini key target must be a regular non-symlink file".into());
+        }
+        Ok(_) => {},
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+        Err(_) => return Err("could not inspect Gemini key target".into()),
+    }
+
+    static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temp_path = parent.join(format!(".gemini-key-{}-{sequence}.tmp", std::process::id()));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    let mut temp = options.open(&temp_path)
+        .map_err(|_| "could not create temporary Gemini key file".to_string())?;
+    let write_result = temp.write_all(key.as_bytes())
+        .and_then(|_| temp.write_all(b"\n"))
+        .and_then(|_| temp.sync_all());
+    drop(temp);
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err("could not write or sync Gemini key file".into());
+    }
+    if let Err(_) = std::fs::rename(&temp_path, &target) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err("could not atomically install Gemini key file".into());
+    }
+    std::fs::File::open(&parent).and_then(|directory| directory.sync_all())
+        .map_err(|_| "could not sync Gemini key directory".to_string())?;
+    Ok(())
+}
+
 fn read_webui_smart_hosts_cache(data_dir: &Path) -> Result<String, String> {
     use crate::config::json_quote;
     use std::io::ErrorKind;
@@ -1224,6 +1353,27 @@ fn response_for(
                     }
                 }
                 _ => method_not_allowed("GET, POST"),
+            }
+        }
+        "/api/v1/gemini-key" => {
+            if !authenticated {
+                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+            }
+            if method != "POST" {
+                return method_not_allowed("POST");
+            }
+            let Some(data_dir) = session.data_dir.as_deref() else {
+                return management_error(503, "Service Unavailable", "configuration unavailable");
+            };
+            let Some(body) = request_body(request) else { return bad() };
+            match save_webui_gemini_key(data_dir, body) {
+                Ok(()) => HttpResponse::new(
+                    200,
+                    "OK",
+                    "application/json; charset=utf-8",
+                    "{\"ok\":true,\"message\":\"Ключ сохранён в приватный файл с правами 0600. Содержимое не возвращается.\"}",
+                ),
+                Err(error) => management_error(400, "Bad Request", &error),
             }
         }
         "/api/v1/smart-hosts-cache" => {
