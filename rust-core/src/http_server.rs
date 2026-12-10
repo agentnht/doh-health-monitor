@@ -1398,7 +1398,11 @@ fn run_trusted_xray_policy_script(
     }
     let output = output.trim().to_owned();
     let output = if output.len() > 4096 {
-        output[output.len() - 4096..].to_owned()
+        let start = output.len() - 4096;
+        let boundary = (start..output.len())
+            .find(|index| output.is_char_boundary(*index))
+            .unwrap_or(output.len());
+        output[boundary..].to_owned()
     } else {
         output
     };
@@ -2676,6 +2680,15 @@ mod tests {
         ).unwrap();
         assert!(!ok);
         assert!(output.contains("expected failure"));
+
+        let unicode = "Проверка-".repeat(1000);
+        let script = format!("printf '%s' '{}'; exit 0\n", unicode);
+        let (ok, output) = run_trusted_xray_policy_script(script.as_bytes(), &data_dir, &config).unwrap();
+        assert!(ok);
+        assert!(output.len() <= 4096);
+        assert!(output.is_char_boundary(output.len()));
+        assert!(output.chars().all(|character| !character.is_control()));
+
         std::fs::remove_dir_all(parent).unwrap();
     }
 
