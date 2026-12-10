@@ -44,6 +44,11 @@ impl<'a> JsonParser<'a>{
  fn array(&mut self)->Result<Json,String>{self.p+=1;let mut a=Vec::new();self.ws();if self.b.get(self.p)==Some(&b']'){self.p+=1;return Ok(Json::Array(a))}loop{a.push(self.value()?);self.ws();match self.b.get(self.p){Some(b',')=>self.p+=1,Some(b']')=>{self.p+=1;break},_=>return Err(format!("expected ',' or ']' at byte {}",self.p))}}Ok(Json::Array(a))}
  fn object(&mut self)->Result<Json,String>{self.p+=1;let mut o=BTreeMap::new();self.ws();if self.b.get(self.p)==Some(&b'}'){self.p+=1;return Ok(Json::Object(o))}loop{self.ws();if self.b.get(self.p)!=Some(&b'"'){return Err("object key must be a string".into())}let k=self.string()?;self.ws();if self.b.get(self.p)!=Some(&b':'){return Err("expected ':' after object key".into())}self.p+=1;let v=self.value()?;if o.insert(k.clone(),v).is_some(){return Err(format!("duplicate JSON key {k:?}"))}self.ws();match self.b.get(self.p){Some(b',')=>self.p+=1,Some(b'}')=>{self.p+=1;break},_=>return Err(format!("expected ',' or '}}' at byte {}",self.p))}}Ok(Json::Object(o))}
 }
+pub fn json_string_field(data:&[u8], key:&str)->Option<String>{
+ let text=std::str::from_utf8(data).ok()?;
+ let Json::Object(object)=JsonParser::new(text).parse().ok()? else{return None};
+ match object.get(key){Some(Json::String(value))=>Some(value.clone()),_=>None}
+}
 fn obj(v:Json)->Result<BTreeMap<String,Json>,String>{if let Json::Object(x)=v{Ok(x)}else{Err("expected JSON object".into())}}
 fn take(o:&mut BTreeMap<String,Json>,k:&str)->Option<Json>{o.remove(k)}
 fn string(v:Option<Json>,d:&str)->Result<String,String>{match v{None=>Ok(d.into()),Some(Json::String(s))=>Ok(s),_=>Err("expected string".into())}}
