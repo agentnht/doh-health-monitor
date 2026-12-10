@@ -132,7 +132,7 @@ fn main() {
 fn run_daemon() -> Result<(), String> {
     use crate::active_doh_service::ActiveDohService;
     use crate::dns_server::{serve_tcp_with_peer, serve_udp_with_peer, DnsServerConfig, DnsServerCounters};
-    use crate::http_server::{serve as serve_http, write_status_token};
+    use crate::http_server::{create_webui_bootstrap_token, serve as serve_http, write_status_token};
     use std::net::{TcpListener, UdpSocket};
     use std::sync::{mpsc, Arc};
     use std::thread;
@@ -154,8 +154,14 @@ fn run_daemon() -> Result<(), String> {
         .map_err(|error| format!("bind DNS/UDP {}: {error}", config.dns_listen_udp))?;
     let tcp = TcpListener::bind(config.dns_listen_tcp)
         .map_err(|error| format!("bind DNS/TCP {}: {error}", config.dns_listen_tcp))?;
+    if !config.http_listen.ip().is_loopback() {
+        return Err("status and Web UI HTTP listener must bind to a loopback address".into());
+    }
     let http = TcpListener::bind(config.http_listen)
-        .map_err(|error| format!("bind status HTTP {}: {error}", config.http_listen))?;
+        .map_err(|error| format!("bind status/Web UI HTTP {}: {error}", config.http_listen))?;
+    let http_port = http.local_addr().map_err(|error| format!("read HTTP listener address: {error}"))?.port();
+    let webui_bootstrap_token = create_webui_bootstrap_token()?;
+    println!("WEB_UI_READY port={http_port} token={webui_bootstrap_token}");
 
     let stop = Arc::new(AtomicBool::new(false));
     let counters = Arc::new(DnsServerCounters::default());
@@ -175,7 +181,7 @@ fn run_daemon() -> Result<(), String> {
 
     let http_stop = Arc::clone(&stop);
     let http_thread = thread::spawn(move || {
-        let result = serve_http(http, status_token, status_handler, Arc::clone(&http_stop));
+        let result = serve_http(http, status_token, webui_bootstrap_token, status_handler, Arc::clone(&http_stop));
         http_stop.store(true, Ordering::Release);
         result
     });

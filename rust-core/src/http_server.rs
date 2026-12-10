@@ -1,15 +1,26 @@
-//! Minimal loopback-only daemon health/status HTTP API.
+//! Loopback-only daemon status API and authenticated Web UI session endpoint.
 use std::fs::File;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
+const WEB_UI_SESSION_COOKIE: &str = "doh_web_session";
+const WEB_UI_SESSION_LIFETIME: Duration = Duration::from_secs(8 * 60 * 60);
+const WEB_UI_SESSION_MAX_AGE: u64 = 8 * 60 * 60;
+const SECURITY_HEADERS: &[(&str, &str)] = &[
+    ("Cache-Control", "no-store"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+];
+
 pub type StatusHandler = Arc<dyn Fn() -> String + Send + Sync>;
 
 #[derive(Debug)]
@@ -17,125 +28,382 @@ struct HttpResponse {
     status: u16,
     reason: &'static str,
     content_type: &'static str,
-    body: String,
+    body: Vec<u8>,
+    headers: Vec<(String, String)>,
+}
+
+impl HttpResponse {
+    fn new(status: u16, reason: &'static str, content_type: &'static str, body: impl Into<Vec<u8>>) -> Self {
+        Self { status, reason, content_type, body: body.into(), headers: Vec::new() }
+    }
+
+    fn header(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.headers.push((name.to_string(), value.into()));
+        self
+    }
+}
+
+struct WebUiSession {
+    bootstrap_token: String,
+    bootstrap_used: bool,
+    session_token: Option<String>,
+    expires_at: Option<Instant>,
+}
+
+impl WebUiSession {
+    fn new(bootstrap_token: String) -> Self {
+        Self {
+            bootstrap_token,
+            bootstrap_used: false,
+            session_token: None,
+            expires_at: None,
+        }
+    }
+
+    fn authorized(&self, cookie_token: Option<&str>) -> bool {
+        let (Some(expected), Some(expires_at), Some(provided)) =
+            (self.session_token.as_deref(), self.expires_at, cookie_token)
+        else {
+            return false;
+        };
+        Instant::now() < expires_at && constant_time_equal(expected.as_bytes(), provided.as_bytes())
+    }
+
+    fn exchange_bootstrap(&mut self, provided: Option<&str>) -> Result<Option<String>, String> {
+        let valid = !self.bootstrap_used
+            && provided.is_some_and(|token| {
+                constant_time_equal(token.as_bytes(), self.bootstrap_token.as_bytes())
+            });
+        if !valid {
+            return Ok(None);
+        }
+        let token = secure_random_hex_token()?;
+        self.bootstrap_used = true;
+        self.session_token = Some(token.clone());
+        self.expires_at = Some(Instant::now() + WEB_UI_SESSION_LIFETIME);
+        Ok(Some(token))
+    }
+
+    fn revoke(&mut self) {
+        self.session_token = None;
+        self.expires_at = None;
+    }
 }
 
 fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() { return false; }
+    if left.len() != right.len() {
+        return false;
+    }
     left.iter().zip(right).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 
-fn response_for(request: &[u8], token: &str, status: &dyn Fn() -> String) -> HttpResponse {
-    let bad = || HttpResponse {
-        status: 400, reason: "Bad Request", content_type: "text/plain; charset=utf-8",
-        body: "bad request".into(),
+fn secure_random_hex_token() -> Result<String, String> {
+    let mut random = [0u8; 32];
+    File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut random))
+        .map_err(|error| format!("read secure random source: {error}"))?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Create the one-time 256-bit URL-safe bootstrap token used to open the local UI.
+pub fn create_webui_bootstrap_token() -> Result<String, String> {
+    secure_random_hex_token()
+}
+
+/// Write a fresh 256-bit bearer token with mode 0600 into the private data directory.
+pub fn write_status_token(data_dir: &Path) -> Result<String, String> {
+    let token = secure_random_hex_token()?;
+    let token_file = data_dir.join("status-api.token");
+    crate::config_sources::atomic_write_regular_file(&token_file, format!("{token}\n").as_bytes())?;
+    Ok(token)
+}
+
+fn is_loopback_host(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() {
+        return false;
+    }
+    let host = if value.starts_with('[') {
+        let Some(end) = value.find(']') else { return false };
+        if !value[end + 1..].is_empty() && !value[end + 1..].starts_with(':') {
+            return false;
+        }
+        &value[1..end]
+    } else if value.matches(':').count() == 1 {
+        value.split_once(':').map(|(host, _)| host).unwrap_or(value)
+    } else {
+        value
     };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback())
+}
+
+fn valid_origin(origin: Option<&str>, host: &str) -> bool {
+    let Some(origin) = origin.map(str::trim).filter(|origin| !origin.is_empty()) else {
+        return true;
+    };
+    let Some(authority_and_path) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = authority_and_path.split('/').next().unwrap_or_default();
+    let path = &authority_and_path[authority.len()..];
+    (path.is_empty() || path == "/")
+        && !authority.contains(['?', '#', '@'])
+        && is_loopback_host(authority)
+        && authority.eq_ignore_ascii_case(host)
+}
+
+fn session_cookie_value(header: Option<&str>) -> Result<Option<&str>, ()> {
+    let Some(header) = header else { return Ok(None) };
+    let mut found = None;
+    for cookie in header.split(';') {
+        let Some((name, value)) = cookie.trim().split_once('=') else { continue };
+        if name.trim() == WEB_UI_SESSION_COOKIE {
+            if found.is_some() {
+                return Err(());
+            }
+            found = Some(value.trim());
+        }
+    }
+    Ok(found)
+}
+
+fn bootstrap_query_token(target: &str) -> Option<&str> {
+    let query = target.split_once('?')?.1;
+    let mut found = None;
+    for parameter in query.split('&') {
+        let (key, value) = parameter.split_once('=').unwrap_or((parameter, ""));
+        if key == "token" {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(value);
+        }
+    }
+    found
+}
+
+fn method_not_allowed(allow: &'static str) -> HttpResponse {
+    HttpResponse::new(405, "Method Not Allowed", "text/plain; charset=utf-8", "method not allowed")
+        .header("Allow", allow)
+}
+
+fn response_for(
+    request: &[u8],
+    status_token: &str,
+    session: &mut WebUiSession,
+    status: &dyn Fn() -> String,
+) -> HttpResponse {
+    let bad = || HttpResponse::new(400, "Bad Request", "text/plain; charset=utf-8", "bad request");
     let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
         return bad();
     };
-    if header_end > MAX_HTTP_HEADER_BYTES { return bad(); }
-    let Ok(headers) = std::str::from_utf8(&request[..header_end]) else { return bad(); };
-    let mut lines = headers.split("\r\n");
-    let Some(request_line) = lines.next() else { return bad(); };
-    let mut parts = request_line.split_ascii_whitespace();
-    let (Some(method), Some(path), Some(version)) = (parts.next(), parts.next(), parts.next()) else {
+    if header_end > MAX_HTTP_HEADER_BYTES {
+        return bad();
+    }
+    let Ok(headers) = std::str::from_utf8(&request[..header_end]) else {
         return bad();
     };
-    if parts.next().is_some() || !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
+    let mut lines = headers.split("\r\n");
+    let Some(request_line) = lines.next() else { return bad() };
+    let mut parts = request_line.split_ascii_whitespace();
+    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next()) else {
+        return bad();
+    };
+    if parts.next().is_some()
+        || !matches!(version, "HTTP/1.0" | "HTTP/1.1")
+        || !target.starts_with('/')
+        || target.starts_with("//")
+    {
         return bad();
     }
+
+    let mut host = None;
+    let mut origin = None;
     let mut authorization = None;
     let mut duplicate_authorization = false;
+    let mut cookie_header = None;
+    let mut duplicate_host_or_cookie = false;
     for line in lines {
-        let Some((name, value)) = line.split_once(':') else { return bad(); };
-        if name.eq_ignore_ascii_case("authorization") {
-            if authorization.is_some() { duplicate_authorization = true; }
-            authorization = Some(value.trim());
+        let Some((name, value)) = line.split_once(':') else { return bad() };
+        if name.is_empty()
+            || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return bad();
+        }
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("host") {
+            if host.replace(value).is_some() {
+                duplicate_host_or_cookie = true;
+            }
+        } else if name.eq_ignore_ascii_case("origin") {
+            if origin.replace(value).is_some() {
+                return bad();
+            }
+        } else if name.eq_ignore_ascii_case("authorization") {
+            if authorization.replace(value).is_some() {
+                duplicate_authorization = true;
+            }
+        } else if name.eq_ignore_ascii_case("cookie") {
+            if cookie_header.replace(value).is_some() {
+                duplicate_host_or_cookie = true;
+            }
         }
     }
-    if method != "GET" {
-        return HttpResponse {
-            status: 405, reason: "Method Not Allowed", content_type: "text/plain; charset=utf-8",
-            body: "method not allowed".into(),
-        };
+    let Some(host) = host else {
+        return HttpResponse::new(400, "Bad Request", "text/plain; charset=utf-8", "missing host");
+    };
+    if duplicate_host_or_cookie || !is_loopback_host(host) {
+        return HttpResponse::new(403, "Forbidden", "text/plain; charset=utf-8", "invalid host");
     }
-    match path {
-        "/healthz" => HttpResponse {
-            status: 200, reason: "OK", content_type: "text/plain; charset=utf-8", body: "ok".into(),
-        },
+    if !valid_origin(origin, host) {
+        return HttpResponse::new(403, "Forbidden", "text/plain; charset=utf-8", "invalid origin");
+    }
+    let cookie = match session_cookie_value(cookie_header) {
+        Ok(value) => value,
+        Err(()) => return bad(),
+    };
+    let authenticated = session.authorized(cookie);
+
+    match target.split('?').next().unwrap_or(target) {
+        "/healthz" => {
+            if method != "GET" {
+                return method_not_allowed("GET");
+            }
+            HttpResponse::new(200, "OK", "text/plain; charset=utf-8", "ok")
+        }
         "/status" => {
-            let expected = format!("Bearer {token}");
-            if duplicate_authorization || !authorization.is_some_and(|value| {
-                constant_time_equal(value.as_bytes(), expected.as_bytes())
-            }) {
-                return HttpResponse {
-                    status: 401, reason: "Unauthorized", content_type: "text/plain; charset=utf-8",
-                    body: "unauthorized".into(),
-                };
+            if method != "GET" {
+                return method_not_allowed("GET");
             }
-            HttpResponse {
-                status: 200, reason: "OK", content_type: "application/json", body: status(),
+            let expected = format!("Bearer {status_token}");
+            if duplicate_authorization
+                || !authorization.is_some_and(|value| {
+                    constant_time_equal(value.as_bytes(), expected.as_bytes())
+                })
+            {
+                return HttpResponse::new(401, "Unauthorized", "text/plain; charset=utf-8", "unauthorized")
+                    .header("WWW-Authenticate", "Bearer");
+            }
+            HttpResponse::new(200, "OK", "application/json", status())
+        }
+        "/" => {
+            if !matches!(method, "GET" | "HEAD") {
+                return method_not_allowed("GET, HEAD");
+            }
+            if authenticated {
+                let body = if method == "HEAD" { Vec::new() } else { crate::WEB_UI_INDEX.as_bytes().to_vec() };
+                return HttpResponse::new(200, "OK", "text/html; charset=utf-8", body);
+            }
+            if method != "GET" {
+                return HttpResponse::new(401, "Unauthorized", "text/plain; charset=utf-8", "authentication required");
+            }
+            match session.exchange_bootstrap(bootstrap_query_token(target)) {
+                Ok(Some(token)) => HttpResponse::new(303, "See Other", "text/plain; charset=utf-8", "")
+                    .header("Location", "/")
+                    .header(
+                        "Set-Cookie",
+                        format!("{WEB_UI_SESSION_COOKIE}={token}; Path=/; Max-Age={WEB_UI_SESSION_MAX_AGE}; HttpOnly; SameSite=Strict"),
+                    ),
+                Ok(None) => HttpResponse::new(401, "Unauthorized", "text/plain; charset=utf-8", "authentication required"),
+                Err(_) => HttpResponse::new(500, "Internal Server Error", "text/plain; charset=utf-8", "could not create session"),
             }
         }
-        _ => HttpResponse {
-            status: 404, reason: "Not Found", content_type: "text/plain; charset=utf-8",
-            body: "not found".into(),
-        },
+        "/app.js" => {
+            if !matches!(method, "GET" | "HEAD") {
+                return method_not_allowed("GET, HEAD");
+            }
+            let body = if method == "HEAD" { Vec::new() } else { crate::WEB_UI_APP.as_bytes().to_vec() };
+            HttpResponse::new(200, "OK", "text/javascript; charset=utf-8", body)
+        }
+        "/api/v1/status" => {
+            if method != "GET" {
+                return method_not_allowed("GET");
+            }
+            if !authenticated {
+                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+            }
+            HttpResponse::new(200, "OK", "application/json; charset=utf-8", status())
+        }
+        "/api/v1/logout" => {
+            if method != "POST" {
+                return method_not_allowed("POST");
+            }
+            if !authenticated {
+                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+            }
+            session.revoke();
+            HttpResponse::new(204, "No Content", "text/plain; charset=utf-8", "")
+                .header(
+                    "Set-Cookie",
+                    format!("{WEB_UI_SESSION_COOKIE}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict"),
+                )
+        }
+        _ => HttpResponse::new(404, "Not Found", "text/plain; charset=utf-8", "not found"),
     }
 }
 
 fn write_response(stream: &mut TcpStream, response: HttpResponse) -> std::io::Result<()> {
     write!(
         stream,
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
-        response.status, response.reason, response.content_type, response.body.len(),
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        response.status,
+        response.reason,
+        response.content_type,
+        response.body.len(),
     )?;
-    if response.status == 401 {
-        stream.write_all(b"WWW-Authenticate: Bearer\r\n")?;
+    for (name, value) in SECURITY_HEADERS {
+        write!(stream, "{name}: {value}\r\n")?;
+    }
+    for (name, value) in response.headers {
+        write!(stream, "{name}: {value}\r\n")?;
     }
     stream.write_all(b"\r\n")?;
-    stream.write_all(response.body.as_bytes())
+    stream.write_all(&response.body)
 }
 
-fn handle_connection(mut stream: TcpStream, token: &str, status: &dyn Fn() -> String) -> std::io::Result<()> {
+fn handle_connection(
+    mut stream: TcpStream,
+    status_token: &str,
+    session: &mut WebUiSession,
+    status: &dyn Fn() -> String,
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut request = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     loop {
         let read = stream.read(&mut chunk)?;
-        if read == 0 { break; }
+        if read == 0 {
+            break;
+        }
         request.extend_from_slice(&chunk[..read]);
-        if request.windows(4).any(|window| window == b"\r\n\r\n") { break; }
-        if request.len() >= MAX_HTTP_HEADER_BYTES { break; }
+        if request.windows(4).any(|window| window == b"\r\n\r\n") {
+            break;
+        }
+        if request.len() >= MAX_HTTP_HEADER_BYTES {
+            break;
+        }
     }
-    let response = response_for(&request, token, status);
+    let response = response_for(&request, status_token, session, status);
     write_response(&mut stream, response)
-}
-
-/// Write a fresh 256-bit bearer token with mode 0600 into the private data directory.
-pub fn write_status_token(data_dir: &Path) -> Result<String, String> {
-    let mut random = [0u8; 32];
-    File::open("/dev/urandom")
-        .and_then(|mut source| source.read_exact(&mut random))
-        .map_err(|error| format!("read secure random source: {error}"))?;
-    let token = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let token_file = data_dir.join("status-api.token");
-    crate::config_sources::atomic_write_regular_file(&token_file, format!("{token}\n").as_bytes())?;
-    Ok(token)
 }
 
 pub fn serve(
     listener: TcpListener,
-    token: String,
+    status_token: String,
+    bootstrap_token: String,
     status: StatusHandler,
     stop: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     listener.set_nonblocking(true)?;
+    let mut session = WebUiSession::new(bootstrap_token);
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
-                let _ = handle_connection(stream, &token, status.as_ref());
+                let _ = handle_connection(stream, &status_token, &mut session, status.as_ref());
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(10));
@@ -150,58 +418,227 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
-    fn request(path: &str, authorization: Option<&str>) -> Vec<u8> {
-        let mut request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n").into_bytes();
-        if let Some(value) = authorization {
-            request.extend_from_slice(format!("Authorization: {value}\r\n").as_bytes());
+    fn request(method: &str, target: &str, extra_headers: &[(&str, &str)]) -> Vec<u8> {
+        let mut request = format!("{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:18765\r\n").into_bytes();
+        for (name, value) in extra_headers {
+            request.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
         }
         request.extend_from_slice(b"\r\n");
         request
     }
 
+    fn cookie_from(response: &HttpResponse) -> String {
+        response.headers.iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+            .unwrap().1.split(';').next().unwrap().to_string()
+    }
+
+    fn cookie_value(response: &HttpResponse) -> String {
+        cookie_from(response).split_once('=').unwrap().1.to_string()
+    }
+
     #[test]
     fn status_token_is_256_bit_hex_and_written_private() {
-        let dir = std::env::temp_dir().join(format!("rust-status-token-{}", std::process::id()));
+        let nonce = Instant::now().elapsed().as_nanos();
+        let dir = std::env::temp_dir().join(format!("rust-status-token-{}-{nonce}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let token = write_status_token(&dir).unwrap();
         assert_eq!(token.len(), 64);
         assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
         let path = dir.join("status-api.token");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{token}\n"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        }
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn healthz_is_minimal_and_does_not_require_authentication() {
-        let response = response_for(&request("/healthz", None), "secret", &|| "{}".into());
-        assert_eq!(response.status, 200);
-        assert_eq!(response.body, "ok");
-        assert_eq!(response.content_type, "text/plain; charset=utf-8");
+    fn bootstrap_token_is_one_time_and_rotates_to_an_http_only_strict_cookie() {
+        let mut session = WebUiSession::new("bootstrap-secret".into());
+        let response = response_for(
+            &request("GET", "/?token=bootstrap-secret", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{\"ok\":true}".into(),
+        );
+        assert_eq!(response.status, 303);
+        assert_eq!(response.headers.iter().find(|(name, _)| name == "Location").unwrap().1, "/");
+        let cookie = cookie_from(&response);
+        assert!(cookie.starts_with(&format!("{WEB_UI_SESSION_COOKIE}=")));
+        assert!(response.headers.iter().any(|(name, value)| name == "Set-Cookie"
+            && value.contains("HttpOnly") && value.contains("SameSite=Strict")
+            && value.contains("Max-Age=28800")));
+        let session_token = cookie_value(&response);
+        assert_eq!(session_token.len(), 64);
+        assert_ne!(session_token, "bootstrap-secret");
+
+        let page = response_for(
+            &request("GET", "/", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{\"ok\":true}".into(),
+        );
+        assert_eq!(page.status, 200);
+        assert!(String::from_utf8_lossy(&page.body).contains("<html"));
+
+        let replay = response_for(
+            &request("GET", "/?token=bootstrap-secret", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(replay.status, 401);
     }
 
     #[test]
-    fn status_requires_exact_bearer_token_and_returns_json() {
-        let unauthorized = response_for(&request("/status", None), "secret", &|| "{}".into());
+    fn session_cookie_authorizes_status_and_logout_revokes_it() {
+        let mut session = WebUiSession::new("bootstrap".into());
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+
+        let status = response_for(
+            &request("GET", "/api/v1/status", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{\"state\":\"ready\"}".into(),
+        );
+        assert_eq!(status.status, 200);
+        assert_eq!(status.body, b"{\"state\":\"ready\"}");
+
+        let logout = response_for(
+            &request("POST", "/api/v1/logout", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(logout.status, 204);
+        assert!(logout.headers.iter().any(|(name, value)| name == "Set-Cookie"
+            && value.contains("Max-Age=0") && value.contains("HttpOnly") && value.contains("SameSite=Strict")));
+
+        let replay = response_for(
+            &request("GET", "/api/v1/status", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(replay.status, 401);
+    }
+
+    #[test]
+    fn expired_or_wrong_session_cookie_is_rejected() {
+        let mut session = WebUiSession::new("bootstrap".into());
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+        assert!(!session.authorized(Some("wrong")));
+        session.expires_at = Some(Instant::now() - Duration::from_secs(1));
+        assert_eq!(
+            response_for(
+                &request("GET", "/api/v1/status", &[("Cookie", &cookie)]),
+                "status-secret",
+                &mut session,
+                &|| "{}".into(),
+            ).status,
+            401
+        );
+    }
+
+    #[test]
+    fn loopback_host_and_same_origin_are_required() {
+        let mut session = WebUiSession::new("bootstrap".into());
+        let public_host = b"GET /healthz HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        assert_eq!(response_for(public_host, "status", &mut session, &|| "{}".into()).status, 403);
+
+        let mismatched_origin = request(
+            "GET",
+            "/healthz",
+            &[("Origin", "http://localhost:18765")],
+        );
+        assert_eq!(response_for(&mismatched_origin, "status", &mut session, &|| "{}".into()).status, 403);
+
+        let matching_origin = request(
+            "GET",
+            "/healthz",
+            &[("Origin", "http://127.0.0.1:18765")],
+        );
+        assert_eq!(response_for(&matching_origin, "status", &mut session, &|| "{}".into()).status, 200);
+    }
+
+    #[test]
+    fn health_and_bearer_status_routes_remain_compatible() {
+        let mut session = WebUiSession::new("bootstrap".into());
+        let health = response_for(&request("GET", "/healthz", &[]), "secret", &mut session, &|| "{}".into());
+        assert_eq!(health.status, 200);
+        assert_eq!(health.body, b"ok");
+
+        let unauthorized = response_for(&request("GET", "/status", &[]), "secret", &mut session, &|| "{}".into());
         assert_eq!(unauthorized.status, 401);
-        let wrong = response_for(&request("/status", Some("Bearer wrong")), "secret", &|| "{}".into());
-        assert_eq!(wrong.status, 401);
-        let accepted = response_for(&request("/status", Some("Bearer secret")), "secret", &|| "{\"ok\":true}".into());
+        let accepted = response_for(
+            &request("GET", "/status", &[("Authorization", "Bearer secret")]),
+            "secret",
+            &mut session,
+            &|| "{\"ok\":true}".into(),
+        );
         assert_eq!(accepted.status, 200);
-        assert_eq!(accepted.content_type, "application/json");
-        assert_eq!(accepted.body, "{\"ok\":true}");
+        assert_eq!(accepted.body, b"{\"ok\":true}");
+        assert!(accepted.headers.iter().any(|(name, value)| name == "WWW-Authenticate" && value == "Bearer") == false);
     }
 
     #[test]
-    fn rejects_duplicate_authorization_headers_and_unknown_paths() {
-        let mut duplicate = request("/status", Some("Bearer secret"));
-        duplicate.splice(duplicate.len() - 2..duplicate.len() - 2, b"Authorization: Bearer secret\r\n".iter().copied());
-        assert_eq!(response_for(&duplicate, "secret", &|| "{}".into()).status, 401);
-        assert_eq!(response_for(&request("/other", None), "secret", &|| "{}".into()).status, 404);
+    fn duplicate_authorization_and_cookie_headers_are_rejected() {
+        let mut session = WebUiSession::new("bootstrap".into());
+        let duplicate_auth = request(
+            "GET",
+            "/status",
+            &[("Authorization", "Bearer secret"), ("Authorization", "Bearer secret")],
+        );
+        assert_eq!(response_for(&duplicate_auth, "secret", &mut session, &|| "{}".into()).status, 401);
+
+        let duplicate_cookie = request(
+            "GET",
+            "/api/v1/status",
+            &[("Cookie", "doh_web_session=a"), ("Cookie", "doh_web_session=b")],
+        );
+        assert_eq!(response_for(&duplicate_cookie, "secret", &mut session, &|| "{}".into()).status, 403);
+    }
+
+    #[test]
+    fn static_script_is_available_without_a_session_but_unknown_paths_are_not() {
+        let mut session = WebUiSession::new("bootstrap".into());
+        let script = response_for(&request("GET", "/app.js", &[]), "secret", &mut session, &|| "{}".into());
+        assert_eq!(script.status, 200);
+        assert!(String::from_utf8_lossy(&script.body).contains("api("));
+        assert_eq!(
+            response_for(&request("GET", "/missing", &[]), "secret", &mut session, &|| "{}".into()).status,
+            404
+        );
+        assert_eq!(
+            response_for(&request("GET", "/api/v1/status", &[]), "secret", &mut session, &|| "{}".into()).status,
+            401
+        );
+    }
+
+    #[test]
+    fn method_and_origin_checks_reject_mutation_from_another_origin() {
+        let mut session = WebUiSession::new("bootstrap".into());
+        let wrong_method = response_for(&request("POST", "/healthz", &[]), "secret", &mut session, &|| "{}".into());
+        assert_eq!(wrong_method.status, 405);
+
+        let wrong_origin = request(
+            "POST",
+            "/api/v1/logout",
+            &[("Origin", "http://127.0.0.2:18765"), ("Cookie", "doh_web_session=any")],
+        );
+        assert_eq!(response_for(&wrong_origin, "secret", &mut session, &|| "{}".into()).status, 403);
     }
 }
