@@ -10,7 +10,7 @@ use crate::active_doh_probe_runner::ProbeTarget;
 use crate::active_doh_runtime::ProbeSchedule;
 use crate::active_doh_selector::{Candidate, Policy, Selector};
 use crate::doh_client;
-use crate::dns_cache::{cache_key, minimum_response_ttl, prepare_dns_response_for_cache_with_policy};
+use crate::dns_cache::{cache_key, extract_edns_opt, minimum_response_ttl, prepare_dns_response_for_cache_with_policy, question_info};
 use crate::dns_cache_store::{CacheLimits, DnsCache};
 use crate::dns_server::{self, DnsHandler};
 use crate::config::Config;
@@ -21,16 +21,30 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, RwLock};
 use std::net::IpAddr;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(9);
 pub const DEFAULT_PROBE_WORKERS: usize = 6;
+const SMARTDNS_ANSWER_TTL_SECONDS: u32 = 60;
+const SMARTDNS_LAST_KNOWN_GOOD_MAX_AGE: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Clone, Debug)]
+struct SmartDnsAddress {
+    ipv4: Option<String>,
+    ipv6: Option<String>,
+    generation: u64,
+    since: SystemTime,
+    updated_at: SystemTime,
+    last_known_good: bool,
+}
 
 #[derive(Clone, Default)]
 struct ResolverSnapshot {
     selected: Option<Candidate>,
     fallbacks: Vec<Candidate>,
+    selection_generation: u64,
+    smartdns: Option<SmartDnsAddress>,
     score: usize,
     check_count: usize,
     latency_ms: u64,
@@ -169,6 +183,11 @@ impl ActiveDohService {
             if let Some(response) = local_hosts::response(query, &settings.local_hosts) {
                 return response;
             }
+            let snapshot = resolver.snapshot.read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            if settings.smartdns_enabled {
+                return smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled);
+            }
             let key = cache_key(query);
             let request_id = query.get(..2).and_then(|bytes| bytes.try_into().ok())
                 .map(u16::from_be_bytes).unwrap_or_default();
@@ -176,8 +195,6 @@ impl ActiveDohService {
                 return cached;
             }
 
-            let snapshot = resolver.snapshot.read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
             let mut candidates = Vec::new();
             if let Some(selected) = snapshot.selected { candidates.push(selected); }
             candidates.extend(snapshot.fallbacks);
@@ -239,13 +256,14 @@ impl ActiveDohService {
             let settings = resolver.settings.read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
             let cache = resolver.cache.stats();
-            let active = snapshot.selected.map(|candidate| format!(
+            let active = snapshot.selected.as_ref().map(|candidate| format!(
                 "\"active_doh\":{{\"type\":\"https\",\"server_id\":{},\"hostname\":{},\"ipv4\":{},\"ipv6\":{},\"generation\":{},\"score\":{},\"check_count\":{},\"latency_ms\":{}}},",
                 json_quote(&candidate.server_id), json_quote(&endpoint_hostname(&candidate.url)),
                 json_string_array(&candidate.ipv4), json_string_array(&candidate.ipv6),
-                candidate.config_generation, snapshot.score, snapshot.check_count, snapshot.latency_ms,
+                snapshot.selection_generation, snapshot.score, snapshot.check_count, snapshot.latency_ms,
             )).unwrap_or_default();
-            let dns_mode = if active.is_empty() { "unavailable" } else { "endpoint_ip" };
+            let dns_mode = if snapshot.selected.is_none() { "unavailable" } else { "endpoint_ip" };
+            let smartdns = smartdns_status_json(&settings, snapshot.smartdns.as_ref(), SystemTime::now());
             let cache_json = format!(
                 "{{\"enabled\":{},\"entries\":{},\"max_entries\":{},\"bytes\":{},\"max_bytes\":{}}}",
                 settings.cache_limits.enabled, cache.entries, settings.cache_limits.max_entries,
@@ -257,7 +275,7 @@ impl ActiveDohService {
                     "\"dns_udp\":{},\"dns_tcp\":{},\"dns_mode\":{},\"http\":{},\"config\":\"ok\",",
                     "\"cache\":{},{}",
                     "\"groups\":{{}},",
-                    "\"smartdns\":{{\"enabled\":{},\"ipv6_enabled\":{},\"active\":false,\"last_known_good\":false,\"answer_ttl_seconds\":60}},",
+                    "\"smartdns\":{},",
                     "\"smart_hosts\":{{\"enabled\":{},\"source_domains\":0,\"source_ipv4_candidates\":0,\"cache_domains\":0,\"cache_ipv4\":0,\"probe_successes\":0,\"probe_failures\":0,\"active_operations\":0,\"active_probes\":0}},",
                     "\"gemini_api\":{},\"queries\":0,\"cache_hits\":0,\"dns_coalesced\":0,\"stale_cache_hits\":{},",
                     "\"bootstrap_extra_attempts\":0,\"hedge_wins\":0,\"dns_quality_rejections\":0,\"failures\":0,",
@@ -266,7 +284,7 @@ impl ActiveDohService {
                 json_quote(env!("CARGO_PKG_VERSION")),
                 json_quote(&settings.dns_listen_udp), json_quote(&settings.dns_listen_tcp),
                 json_quote(dns_mode), json_quote(&settings.http_listen),
-                cache_json, active, settings.smartdns_enabled, settings.ipv6_enabled,
+                cache_json, active, smartdns,
                 settings.smart_hosts_enabled,
                 json_quote(if settings.gemini_enabled { "enabled" } else { "disabled" }),
                 cache.stale_hits,
@@ -292,10 +310,25 @@ impl ActiveDohService {
             self.config_generation,
             now,
         )?;
+        let previous = self.resolver.snapshot.read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         let published = if let Some(selection) = &cycle.selection {
+            let smartdns = if self.config.smartdns_enabled {
+                build_smartdns_address(
+                    &selection.candidate,
+                    selection.generation,
+                    self.config.ipv6_enabled,
+                    previous.smartdns.as_ref(),
+                    now,
+                )
+            } else {
+                None
+            };
             ResolverSnapshot {
                 selected: Some(selection.candidate.clone()),
                 fallbacks: self.selector.healthy_fallback_candidates(&selection.candidate.server_id),
+                selection_generation: selection.generation,
+                smartdns,
                 score: selection.score,
                 check_count: selection.check_count,
                 latency_ms: selection.latency.as_millis().min(u64::MAX as u128) as u64,
@@ -328,6 +361,159 @@ impl ActiveDohService {
     }
 }
 
+fn verified_endpoint_ip(candidate: &Candidate, want_ipv6: bool) -> Option<String> {
+    let matches_family = |raw: &str| {
+        raw.parse::<IpAddr>().is_ok_and(|ip| ip.is_ipv6() == want_ipv6)
+    };
+    let is_verified = |raw: &str| {
+        candidate.endpoint_probes.iter().any(|probe| probe.success && probe.ip == raw)
+    };
+    if let Some(selected) = candidate.selected_endpoint_ip.as_deref()
+        && matches_family(selected)
+        && is_verified(selected)
+    {
+        return Some(selected.to_owned());
+    }
+    candidate.endpoint_probes.iter()
+        .filter(|probe| probe.success && matches_family(&probe.ip))
+        .min_by(|a, b| a.duration.cmp(&b.duration).then_with(|| a.ip.cmp(&b.ip)))
+        .map(|probe| probe.ip.clone())
+}
+
+fn build_smartdns_address(
+    candidate: &Candidate,
+    selection_generation: u64,
+    ipv6_enabled: bool,
+    previous: Option<&SmartDnsAddress>,
+    now: SystemTime,
+) -> Option<SmartDnsAddress> {
+    let ipv4 = verified_endpoint_ip(candidate, false);
+    let ipv6 = if ipv6_enabled { verified_endpoint_ip(candidate, true) } else { None };
+    if ipv4.is_none() && ipv6.is_none() {
+        if let Some(previous) = previous
+            && previous.generation == selection_generation
+            && now.duration_since(previous.updated_at)
+                .is_ok_and(|age| age < SMARTDNS_LAST_KNOWN_GOOD_MAX_AGE)
+        {
+            let mut retained = previous.clone();
+            retained.last_known_good = true;
+            return Some(retained);
+        }
+        return None;
+    }
+    let since = previous
+        .filter(|old| old.generation == selection_generation && old.ipv4 == ipv4 && old.ipv6 == ipv6)
+        .map_or(now, |old| old.since);
+    Some(SmartDnsAddress {
+        ipv4, ipv6, generation: selection_generation, since, updated_at: now, last_known_good: false,
+    })
+}
+
+fn smartdns_status_json(settings: &ResolverSettings, address: Option<&SmartDnsAddress>, now: SystemTime) -> String {
+    let inactive = format!(
+        "{{\"enabled\":{},\"ipv6_enabled\":{},\"active\":false,\"last_known_good\":false,\"answer_ttl_seconds\":{}}}",
+        settings.smartdns_enabled, settings.ipv6_enabled, SMARTDNS_ANSWER_TTL_SECONDS,
+    );
+    if !settings.smartdns_enabled { return inactive; }
+    let Some(address) = address.filter(|active| {
+        !active.last_known_good || now.duration_since(active.updated_at)
+            .is_ok_and(|age| age < SMARTDNS_LAST_KNOWN_GOOD_MAX_AGE)
+    }) else { return inactive; };
+    let ipv4 = address.ipv4.as_ref().map(|value| format!(",\"ipv4\":{}", json_quote(value))).unwrap_or_default();
+    let ipv6 = address.ipv6.as_ref().map(|value| format!(",\"ipv6\":{}", json_quote(value))).unwrap_or_default();
+    let age_seconds = now.duration_since(address.updated_at).unwrap_or_default().as_secs();
+    format!(
+        "{{\"enabled\":true,\"ipv6_enabled\":{} ,\"active\":true{}{},\"generation\":{},\"since\":{},\"updated_at\":{},\"age_seconds\":{},\"last_known_good\":{},\"answer_ttl_seconds\":{}}}",
+        settings.ipv6_enabled, ipv4, ipv6, address.generation,
+        json_quote(&rfc3339_utc(address.since)), json_quote(&rfc3339_utc(address.updated_at)),
+        age_seconds, address.last_known_good, SMARTDNS_ANSWER_TTL_SECONDS,
+    )
+}
+
+fn rfc3339_utc(value: SystemTime) -> String {
+    let seconds = value.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let days = seconds.div_euclid(86_400);
+    let day_seconds = seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    let hour = day_seconds / 3_600;
+    let minute = (day_seconds % 3_600) / 60;
+    let second = day_seconds % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn smart_dns_response(query: &[u8], address: Option<&SmartDnsAddress>, ipv6_enabled: bool) -> Vec<u8> {
+    if query.len() < 12 { return Vec::new(); }
+    let Some((_, qtype, qclass, question_end)) = question_info(query) else {
+        return dns_error_response(query, 1);
+    };
+    let query_flags = u16::from_be_bytes([query[2], query[3]]);
+    if query_flags & 0x8000 != 0 { return dns_error_response(query, 1); }
+    let mut response = query[..12].to_vec();
+    response[2..4].copy_from_slice(&((query_flags & 0x7900) | 0x8080).to_be_bytes());
+    response[4..6].copy_from_slice(&1u16.to_be_bytes());
+    response[6..12].fill(0);
+    response.extend_from_slice(&query[12..question_end]);
+    if qclass != 1 || !matches!(qtype, 1 | 28) || (qtype == 28 && !ipv6_enabled) {
+        append_smartdns_opt(&mut response, query);
+        return response;
+    }
+    let now = SystemTime::now();
+    let current = address.filter(|active| {
+        !active.last_known_good || now.duration_since(active.updated_at)
+            .is_ok_and(|age| age < SMARTDNS_LAST_KNOWN_GOOD_MAX_AGE)
+    });
+    let Some(current) = current else { return crate::dns_server::servfail_response(query); };
+    let raw_ip = if qtype == 1 { current.ipv4.as_deref() } else { current.ipv6.as_deref() };
+    let Some(raw_ip) = raw_ip else {
+        append_smartdns_opt(&mut response, query);
+        return response;
+    };
+    let Ok(ip) = raw_ip.parse::<IpAddr>() else { return crate::dns_server::servfail_response(query); };
+    let rdata = match (qtype, ip) {
+        (1, IpAddr::V4(ip)) => ip.octets().to_vec(),
+        (28, IpAddr::V6(ip)) if ip.to_ipv4_mapped().is_none() => ip.octets().to_vec(),
+        _ => { append_smartdns_opt(&mut response, query); return response; }
+    };
+    response.extend_from_slice(&[0xc0, 0x0c]);
+    response.extend_from_slice(&qtype.to_be_bytes());
+    response.extend_from_slice(&1u16.to_be_bytes());
+    response.extend_from_slice(&SMARTDNS_ANSWER_TTL_SECONDS.to_be_bytes());
+    response.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+    response.extend_from_slice(&rdata);
+    response[6..8].copy_from_slice(&1u16.to_be_bytes());
+    append_smartdns_opt(&mut response, query);
+    response
+}
+
+fn dns_error_response(query: &[u8], rcode: u16) -> Vec<u8> {
+    if query.len() < 12 { return Vec::new(); }
+    let flags = u16::from_be_bytes([query[2], query[3]]);
+    let mut response = query[..12].to_vec();
+    response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8080 | (rcode & 0x000f)).to_be_bytes());
+    response[6..12].fill(0);
+    if let Some((_, _, _, end)) = question_info(query) {
+        response.extend_from_slice(&query[12..end]);
+        response[4..6].copy_from_slice(&1u16.to_be_bytes());
+    }
+    response
+}
+
+fn append_smartdns_opt(response: &mut Vec<u8>, query: &[u8]) {
+    let Some(opt) = extract_edns_opt(query) else { return };
+    if opt.len() < 11 { return; }
+    response.extend_from_slice(&[0, 0, 41, opt[3], opt[4], 0, opt[6], 0, opt[8] & 0x80, 0, 0]);
+    let arcount = u16::from_be_bytes([response[10], response[11]]).saturating_add(1);
+    response[10..12].copy_from_slice(&arcount.to_be_bytes());
+}
 fn endpoint_hostname(url: &str) -> String {
     let authority = url.strip_prefix("https://").unwrap_or(url).split('/').next().unwrap_or("");
     if authority.starts_with('[') {
@@ -553,5 +739,116 @@ mod tests {
     fn rejects_a_snapshot_without_any_provider_endpoint() {
         let config = Config::default_config();
         assert!(ActiveDohService::from_snapshot(config, BTreeMap::new()).is_err());
+    }
+    fn smartdns_candidate() -> Candidate {
+        Candidate {
+            server_id: "resolver".into(),
+            url: "https://resolver.example/dns-query".into(),
+            hostname: "resolver.example".into(),
+            ipv4: vec!["1.1.1.1".into(), "8.8.8.8".into()],
+            ipv6: vec!["2606:4700:4700::1111".into()],
+            endpoint_probes: vec![
+                crate::active_doh_selector::EndpointProbe { ip: "1.1.1.1".into(), success: true, duration: Duration::from_millis(20) },
+                crate::active_doh_selector::EndpointProbe { ip: "8.8.8.8".into(), success: true, duration: Duration::from_millis(5) },
+                crate::active_doh_selector::EndpointProbe { ip: "2606:4700:4700::1111".into(), success: true, duration: Duration::from_millis(10) },
+            ],
+            selected_endpoint_ip: Some("1.1.1.1".into()),
+            resolved_at: SystemTime::now(),
+            config_generation: 1,
+        }
+    }
+
+    fn smartdns_query(name: &str, qtype: u16, with_opt: bool) -> Vec<u8> {
+        let mut packet = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        for label in name.split('.') { packet.push(label.len() as u8); packet.extend_from_slice(label.as_bytes()); }
+        packet.extend_from_slice(&[0, (qtype >> 8) as u8, qtype as u8, 0, 1]);
+        if with_opt {
+            packet[10..12].copy_from_slice(&1u16.to_be_bytes());
+            packet.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0, 0x80, 0, 0]);
+        }
+        packet
+    }
+
+    #[test]
+    fn smartdns_only_uses_successfully_probed_endpoint_addresses() {
+        let candidate = smartdns_candidate();
+        assert_eq!(verified_endpoint_ip(&candidate, false).as_deref(), Some("1.1.1.1"));
+        assert_eq!(verified_endpoint_ip(&candidate, true).as_deref(), Some("2606:4700:4700::1111"));
+        let mut failed = candidate;
+        for probe in &mut failed.endpoint_probes { probe.success = false; }
+        assert_eq!(verified_endpoint_ip(&failed, false), None);
+        assert_eq!(verified_endpoint_ip(&failed, true), None);
+    }
+
+    #[test]
+    fn smartdns_last_known_good_is_limited_to_same_generation_and_thirty_minutes() {
+        let now = SystemTime::now();
+        let previous = SmartDnsAddress {
+            ipv4: Some("1.1.1.1".into()), ipv6: None, generation: 7,
+            since: now - Duration::from_secs(900), updated_at: now - Duration::from_secs(900),
+            last_known_good: false,
+        };
+        let mut candidate = smartdns_candidate();
+        for probe in &mut candidate.endpoint_probes { probe.success = false; }
+        assert!(build_smartdns_address(&candidate, 7, false, Some(&previous), now)
+            .is_some_and(|active| active.last_known_good && active.ipv4.as_deref() == Some("1.1.1.1")));
+        assert!(build_smartdns_address(&candidate, 8, false, Some(&previous), now).is_none());
+        let expired = SmartDnsAddress { updated_at: now - SMARTDNS_LAST_KNOWN_GOOD_MAX_AGE - Duration::from_secs(1), ..previous };
+        assert!(build_smartdns_address(&candidate, 7, false, Some(&expired), now).is_none());
+    }
+
+    #[test]
+    fn smartdns_returns_same_global_a_for_different_qnames_and_nodata_for_missing_family() {
+        let now = SystemTime::now();
+        let active = SmartDnsAddress {
+            ipv4: Some("1.1.1.1".into()), ipv6: None, generation: 3,
+            since: now, updated_at: now, last_known_good: false,
+        };
+        let first = smart_dns_response(&smartdns_query("alpha.example", 1, false), Some(&active), true);
+        let second = smart_dns_response(&smartdns_query("beta.example", 1, false), Some(&active), true);
+        assert_eq!(u16::from_be_bytes(first[6..8].try_into().unwrap()), 1);
+        assert_eq!(&first[first.len()-4..], &[1,1,1,1]);
+        assert_eq!(&second[second.len()-4..], &[1,1,1,1]);
+        let ttl_offset = first.len() - 10;
+        assert_eq!(u32::from_be_bytes(first[ttl_offset..ttl_offset+4].try_into().unwrap()), 60);
+        let aaaa = smart_dns_response(&smartdns_query("alpha.example", 28, false), Some(&active), true);
+        assert_eq!(u16::from_be_bytes(aaaa[6..8].try_into().unwrap()), 0);
+        assert_eq!(u16::from_be_bytes([aaaa[2], aaaa[3]]) & 0x000f, 0);
+        let unsupported = smart_dns_response(&smartdns_query("alpha.example", 16, false), None, true);
+        assert_eq!(u16::from_be_bytes(unsupported[6..8].try_into().unwrap()), 0);
+        assert_eq!(u16::from_be_bytes([unsupported[2], unsupported[3]]) & 0x000f, 0);
+    }
+
+    #[test]
+    fn smartdns_servfails_without_verified_address_and_nodatas_when_ipv6_is_disabled() {
+        let a = smart_dns_response(&smartdns_query("alpha.example", 1, false), None, true);
+        assert_eq!(u16::from_be_bytes([a[2], a[3]]) & 0x000f, 2);
+        let aaaa = smart_dns_response(&smartdns_query("alpha.example", 28, false), None, false);
+        assert_eq!(u16::from_be_bytes([aaaa[2], aaaa[3]]) & 0x000f, 0);
+        assert_eq!(u16::from_be_bytes(aaaa[6..8].try_into().unwrap()), 0);
+    }
+
+    #[test]
+    fn smartdns_status_and_minimized_edns_reflect_active_state() {
+        let now = SystemTime::now();
+        let active = SmartDnsAddress {
+            ipv4: Some("8.8.8.8".into()), ipv6: Some("2606:4700:4700::1111".into()),
+            generation: 9, since: now, updated_at: now, last_known_good: true,
+        };
+        let mut settings = ResolverSettings::from_config(&Config::default_config());
+        settings.smartdns_enabled = true; settings.ipv6_enabled = true;
+        let status = smartdns_status_json(&settings, Some(&active), now);
+        assert!(status.contains("\"active\":true"));
+        assert!(status.contains("\"generation\":9"));
+        assert!(status.contains("\"last_known_good\":true"));
+        assert!(status.contains("\"ipv4\":\"8.8.8.8\""));
+        let response = smart_dns_response(&smartdns_query("alpha.example", 1, true), Some(&active), true);
+        assert_eq!(u16::from_be_bytes([response[10], response[11]]), 1);
+        assert_eq!(&response[response.len()-11..], &[0,0,41,4,208,0,0,0,0,0x80,0,0]);
+    }
+
+    #[test]
+    fn smartdns_status_timestamp_is_rfc3339_utc() {
+        assert_eq!(rfc3339_utc(UNIX_EPOCH), "1970-01-01T00:00:00Z");
     }
 }
