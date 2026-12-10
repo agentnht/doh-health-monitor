@@ -19,7 +19,7 @@ pub struct Upstream { pub id:String, pub name:String, pub kind:String, pub boots
 pub struct Group { pub id:String, pub upstreams:Vec<String>, pub checks:Vec<HealthCheck> }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeminiApi { pub enabled:bool, pub required_for_group:bool, pub group_id:String, pub model:String, pub interval_seconds:u64, pub key_file:String, pub prompt:String, pub max_output_tokens:u64 }
-fn json_quote(value: &str) -> String {
+pub(crate) fn json_quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for ch in value.chars() {
@@ -54,8 +54,12 @@ pub struct Config {
     pub groups:Vec<Group>, pub gemini_api:GeminiApi,
 }
 #[derive(Clone,Debug,PartialEq)]
-enum Json { Null, Bool(bool), Number(i64), String(String), Array(Vec<Json>), Object(BTreeMap<String,Json>) }
+pub(crate) enum Json { Null, Bool(bool), Number(i64), String(String), Array(Vec<Json>), Object(BTreeMap<String,Json>) }
 struct JsonParser<'a>{ b:&'a [u8], p:usize }
+pub(crate) fn parse_json_value(text: &str) -> Result<Json, String> {
+ JsonParser::new(text).parse()
+}
+
 impl<'a> JsonParser<'a>{
  fn new(s:&'a str)->Self{Self{b:s.as_bytes(),p:0}}
  fn ws(&mut self){while self.p<self.b.len()&&self.b[self.p].is_ascii_whitespace(){self.p+=1;}}

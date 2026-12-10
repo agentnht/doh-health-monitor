@@ -51,6 +51,8 @@ fn acquire_process_lock(data_dir: &std::path::Path) -> Result<File, String> {
 }
 
 #[allow(dead_code)]
+mod smart_hosts;
+#[allow(dead_code)]
 mod active_doh_candidates;
 #[allow(dead_code)]
 mod active_doh_cycle;
