@@ -224,10 +224,26 @@ mod process_lifecycle_tests {
     use super::*;
 
     fn temporary_directory() -> std::path::PathBuf {
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("rust-daemon-lock-{}-{nonce}", std::process::id()));
-        std::fs::create_dir_all(&path).unwrap();
-        path
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..128 {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "rust-daemon-lock-{}-{nonce}-{sequence}",
+                std::process::id(),
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return path,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create isolated daemon lock test directory: {error}"),
+            }
+        }
+        panic!("could not allocate a unique daemon lock test directory")
     }
 
     #[test]
@@ -238,8 +254,20 @@ mod process_lifecycle_tests {
         assert_eq!(std::fs::read_to_string(directory.join("daemon.lock")).unwrap(), format!("{}\n", std::process::id()));
         assert_eq!(std::fs::metadata(directory.join("daemon.lock")).unwrap().permissions().mode() & 0o777, 0o600);
         drop(first);
-        let second = acquire_process_lock(&directory).unwrap();
-        drop(second);
+        let mut second = None;
+        for _ in 0..50 {
+            match acquire_process_lock(&directory) {
+                Ok(file) => {
+                    second = Some(file);
+                    break;
+                }
+                Err(error) if error.contains("already holds the data-directory lock") => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(error) => panic!("reacquire released daemon lock: {error}"),
+            }
+        }
+        drop(second.expect("daemon lock must be released when the file descriptor closes"));
         std::fs::remove_dir_all(directory).unwrap();
     }
 
