@@ -71,14 +71,16 @@ impl ActiveDohService {
             expected_status: check.expected_status.clone(),
             verify_oidc: check.verify_oidc,
         }).collect();
+        let doh_timeout = config.doh_timeout();
+        let bootstrap_resolvers = config.bootstrap_sockets();
         Ok(Self {
-            bootstrap_resolvers: config.bootstrap_sockets(),
+            bootstrap_resolvers,
             config,
             endpoints,
             targets,
             selector: Selector::new(Policy::default()),
             config_generation: 1,
-            resolver: Arc::new(SharedResolver { snapshot: RwLock::new(ResolverSnapshot::default()), timeout: config.doh_timeout() }),
+            resolver: Arc::new(SharedResolver { snapshot: RwLock::new(ResolverSnapshot::default()), timeout: doh_timeout }),
         })
     }
 
@@ -184,8 +186,19 @@ mod tests {
 
     #[test]
     fn dns_handler_returns_servfail_until_a_candidate_is_published() {
-        let service = ActiveDohService::from_snapshot(Config::default_config(), BTreeMap::new());
-        assert!(service.is_err());
+        let config = Config::default_config();
+        let urls = config.upstreams.iter().map(|upstream| {
+            (upstream.id.clone(), format!("https://{}.example/dns-query", upstream.id))
+        }).collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let handler = service.dns_handler();
+        let mut query = vec![0u8; 12];
+        query[2] = 1;
+        query[5] = 1;
+        let response = handler(&query);
+        assert_eq!(response.len(), 12);
+        assert_eq!(response[2] & 0x80, 0x80);
+        assert_eq!(response[3] & 0x0f, 2);
     }
 
     #[test]
