@@ -151,6 +151,7 @@ impl ActiveDohService {
         let (config, doh_urls) = Config::load_directory(data_dir)?;
         let mut service = Self::from_snapshot(config, doh_urls)?;
         service.resolver.smart_hosts.reload(data_dir, service.config.smart_hosts_enabled)?;
+        service.resolver.smart_hosts.start_background();
         service.data_dir = Some(data_dir.to_path_buf());
         Ok(service)
     }
@@ -261,6 +262,7 @@ impl ActiveDohService {
                 false
             }
         };
+        self.resolver.smart_hosts.start_background();
         if config == self.config && doh_urls == self.doh_urls {
             return Ok(smart_hosts_changed);
         }
