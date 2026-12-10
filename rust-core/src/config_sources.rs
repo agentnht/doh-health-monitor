@@ -6,11 +6,107 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MAX_LOCAL_HOST_ENTRIES: usize = 1_000;
 pub const MAX_LOCAL_HOST_IPS_PER_FAMILY: usize = 16;
 pub const MAX_SOURCE_FILE_BYTES: usize = 2 * 1024 * 1024;
 pub const LOCAL_HOSTS_HEADER: &str = "# hostname;ipv4[,ipv4...];ipv6[,ipv6...]";
+
+static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug)]
+pub struct ConfigSources {
+    pub providers: Vec<DoHProvider>,
+    pub checks: Vec<HealthCheck>,
+    pub local_hosts: BTreeMap<String, LocalHost>,
+}
+
+pub fn initialize_files(data_dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(data_dir).map_err(|e| format!("create plugin data directory: {e}"))?;
+    ensure_embedded_file(&data_dir.join("config.json"), include_str!("../../defaults/config.json"))?;
+    ensure_embedded_file(&data_dir.join("doh-servers.txt"), include_str!("../../defaults/doh-servers.txt"))?;
+    ensure_embedded_file(&data_dir.join("tst-domen.txt"), include_str!("../../defaults/tst-domen.txt"))?;
+    ensure_embedded_file(&data_dir.join("local-hosts.txt"), include_str!("../../defaults/local-hosts.txt"))?;
+    Ok(())
+}
+
+fn ensure_embedded_file(path: &Path, contents: &str) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() || meta.len() as usize > MAX_SOURCE_FILE_BYTES {
+                return Err(format!("{} must be a regular non-symlink file within the size limit", path.display()));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => atomic_create(path, contents.as_bytes()),
+        Err(e) => Err(format!("stat {}: {e}", path.display())),
+    }
+}
+
+fn atomic_create(path: &Path, contents: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or("configuration path has no parent directory")?;
+    let name = path.file_name().and_then(|v| v.to_str()).ok_or("invalid configuration file name")?;
+    let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temp: PathBuf = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sequence));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp).map_err(|e| format!("create temporary {}: {e}", temp.display()))?;
+    let write_result = file.write_all(contents).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = write_result {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("write temporary {}: {e}", temp.display()));
+    }
+    let linked = fs::hard_link(&temp, path);
+    let _ = fs::remove_file(&temp);
+    match linked {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => ensure_existing_regular_file(path),
+        Err(e) => Err(format!("publish {}: {e}", path.display())),
+    }
+}
+
+fn ensure_existing_regular_file(path: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() as usize > MAX_SOURCE_FILE_BYTES {
+        return Err(format!("{} must be a regular non-symlink file within the size limit", path.display()));
+    }
+    Ok(())
+}
+
+pub fn read_regular_text(path: &Path, limit: usize) -> Result<String, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!("{} must be a regular non-symlink file", path.display()));
+    }
+    if meta.len() as usize > limit {
+        return Err(format!("{} exceeds the size limit", path.display()));
+    }
+    let data = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    if data.len() > limit {
+        return Err(format!("{} exceeds the size limit", path.display()));
+    }
+    String::from_utf8(data).map_err(|_| format!("{} is not valid UTF-8", path.display()))
+}
+
+pub fn read_sources(data_dir: &Path) -> Result<ConfigSources, String> {
+    let doh = read_regular_text(&data_dir.join("doh-servers.txt"), MAX_SOURCE_FILE_BYTES)?;
+    let checks = read_regular_text(&data_dir.join("tst-domen.txt"), MAX_SOURCE_FILE_BYTES)?;
+    let hosts = read_regular_text(&data_dir.join("local-hosts.txt"), MAX_SOURCE_FILE_BYTES)?;
+    let providers = parse_doh_servers(&doh).map_err(|e| format!("doh-servers.txt: {e}"))?;
+    let checks = parse_health_checks(&checks).map_err(|e| format!("tst-domen.txt: {e}"))?;
+    let local_hosts = parse_local_hosts(&hosts).map_err(|e| format!("local-hosts.txt: {e}"))?;
+    Ok(ConfigSources { providers, checks, local_hosts })
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocalHost {
