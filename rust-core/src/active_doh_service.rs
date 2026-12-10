@@ -428,7 +428,7 @@ fn current_smartdns_fallback_identity(snapshot: &ResolverSnapshot) -> Option<Sma
 fn smart_hosts_dns_response(
     resolver: &SharedResolver,
     query: &[u8],
-    snapshot: &ResolverSnapshot,
+    _snapshot: &ResolverSnapshot,
     smartdns_enabled: bool,
 ) -> Vec<u8> {
     let Some((host, qtype, qclass, _)) = question_info(query) else {
@@ -438,15 +438,18 @@ fn smart_hosts_dns_response(
         return dns_server::servfail_response(query);
     }
 
-    let identity = if smartdns_enabled {
-        current_smartdns_fallback_identity(snapshot)
+    let initial_snapshot = resolver.snapshot.read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    let initial_identity = if smartdns_enabled {
+        current_smartdns_fallback_identity(&initial_snapshot)
     } else {
         None
     };
-    let fallback = resolver.smart_hosts.fallback_for(&host, identity.as_ref());
-    // A previously published per-domain SmartDNS fallback avoids holding the
-    // DNS client while fresh base candidates are rechecked in the background.
-    let (addresses, lease, ready) = resolver.smart_hosts.resolve_a(&host, fallback.is_none());
+    let fallback_hit = resolver.smart_hosts.fallback_for(&host, initial_identity.as_ref()).is_some();
+
+    // A matching fallback is served immediately while any due base checks
+    // continue in the background; without it, wait at most 750 ms for base.
+    let (addresses, lease, ready) = resolver.smart_hosts.resolve_a(&host, !fallback_hit);
     if ready
         && let Some(response) = resolver.smart_hosts.with_base_response(
             lease,
@@ -458,17 +461,44 @@ fn smart_hosts_dns_response(
         return response;
     }
 
-    if let Some(identity) = identity {
-        if fallback.is_none() {
-            let _ = resolver.smart_hosts.store_fallback(&host, &identity);
-        }
-        if let Some(response) = resolver.smart_hosts.with_fallback_response(
+    // The operation may finish just as the 750 ms wait expires. Recheck once
+    // without waiting before falling back, matching the Go publication path.
+    let (retry_addresses, retry_lease, retry_ready) = resolver.smart_hosts.resolve_a(&host, false);
+    if retry_ready
+        && let Some(response) = resolver.smart_hosts.with_base_response(
+            retry_lease,
             &host,
-            &identity,
-            |ip| crate::smart_hosts::build_a_response(query, &[ip.to_owned()]),
-        ) {
-            return response;
-        }
+            &retry_addresses,
+            |verified| crate::smart_hosts::build_a_response(query, verified),
+        )
+    {
+        return response;
+    }
+
+    // Hold the selection snapshot read lease through fallback response creation
+    // so a concurrent ActiveDoH generation change cannot publish a stale IP.
+    let current_snapshot = resolver.snapshot.read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let identity = if smartdns_enabled {
+        current_smartdns_fallback_identity(&current_snapshot)
+    } else {
+        None
+    };
+    let Some(identity) = identity else {
+        resolver.smart_hosts.fallback_for(&host, None);
+        return dns_server::servfail_response(query);
+    };
+    if resolver.smart_hosts.fallback_for(&host, Some(&identity)).is_none()
+        && !resolver.smart_hosts.store_fallback(&host, &identity)
+    {
+        return dns_server::servfail_response(query);
+    }
+    if let Some(response) = resolver.smart_hosts.with_fallback_response(
+        &host,
+        &identity,
+        |ip| crate::smart_hosts::build_a_response(query, &[ip.to_owned()]),
+    ) {
+        return response;
     }
     dns_server::servfail_response(query)
 }

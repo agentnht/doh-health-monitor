@@ -337,7 +337,9 @@ impl SmartHostsRuntime {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(pair) = pairs.get(index).cloned() else { break; };
                     if !self.acquire_probe_slot(lease) { break; }
-                    let verified = (self.probe)(&pair.ip, &pair.host, PROBE_TIMEOUT);
+                    let verified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        (self.probe)(&pair.ip, &pair.host, PROBE_TIMEOUT)
+                    })).unwrap_or(false);
                     self.active_probes.fetch_sub(1, Ordering::Relaxed);
                     if !self.lease_current(lease) { break; }
                     results.lock().unwrap_or_else(|p| p.into_inner()).insert(pair, verified);
@@ -610,7 +612,9 @@ impl SmartHostsRuntime {
                 let probe_host = host.clone();
                 scope.spawn(move || {
                     if !manager.acquire_probe_slot(lease) { return; }
-                    let success = (manager.probe)(&ip, &probe_host, PROBE_TIMEOUT);
+                    let success = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        (manager.probe)(&ip, &probe_host, PROBE_TIMEOUT)
+                    })).unwrap_or(false);
                     manager.active_probes.fetch_sub(1, Ordering::Relaxed);
                     if manager.record_probe(&probe_host, &ip, lease, &op, success) && success {
                         op.publish_success(&ip);
