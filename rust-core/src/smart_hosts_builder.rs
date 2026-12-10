@@ -262,6 +262,39 @@ fn publish_catalog(
     Ok((source_changed, catalog))
 }
 
+fn prewarm_and_publish_with<F, V>(
+    data_dir: &Path,
+    manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
+    domains: &[String],
+    resolvers: &[crate::active_doh_selector::Candidate],
+    started: std::time::Instant,
+    stop: &std::sync::atomic::AtomicBool,
+    verify_before_publish: V,
+    lookup: F,
+) -> Result<(bool, BTreeMap<String, Vec<String>>, usize), String>
+where
+    F: Fn(
+            &str,
+            &crate::active_doh_selector::Candidate,
+            std::time::Instant,
+            &std::sync::atomic::AtomicBool,
+        ) -> Option<(String, Duration)>
+        + Sync,
+    V: Fn() -> Result<(), String>,
+{
+    let (verified, checked_pairs) = discover_candidates_with(
+        domains, resolvers, started, stop, lookup,
+    )?;
+    if stop.load(std::sync::atomic::Ordering::Acquire)
+        || started.elapsed() >= CYCLE_TIMEOUT
+    {
+        return Err("Builder prewarm cancelled or timed out".into());
+    }
+    verify_before_publish()?;
+    let (source_changed, catalog) = publish_catalog(data_dir, manager, domains, &verified)?;
+    Ok((source_changed, catalog, checked_pairs))
+}
+
 pub fn serialize_source(catalog: &BTreeMap<String, Vec<String>>) -> Vec<u8> {
     let mut output = String::new();
     for (domain, addresses) in catalog {
@@ -849,17 +882,25 @@ where
         });
     }
 
-    let (verified, checked_pairs) = discover_candidates(
-        &domains, &admitted, started, stop,
+    let (source_changed, catalog, checked_pairs) = prewarm_and_publish_with(
+        data_dir,
+        manager,
+        &domains,
+        &admitted,
+        started,
+        stop,
+        || {
+            let after_preheat = current_pool();
+            if initial_pool.same_ready_pool(&after_preheat) {
+                Ok(())
+            } else {
+                Err("ActiveDoH pool changed during domain prewarm; generated Source discarded".into())
+            }
+        },
+        |domain, resolver, cycle_started, stop| {
+            lookup_domain_via_resolver(domain, resolver, cycle_started, stop)
+        },
     )?;
-    if stop.load(std::sync::atomic::Ordering::Acquire) || started.elapsed() >= CYCLE_TIMEOUT {
-        return Err("Builder prewarm cancelled or timed out".into());
-    }
-    let after_preheat = current_pool();
-    if !initial_pool.same_ready_pool(&after_preheat) {
-        return Err("ActiveDoH pool changed during domain prewarm; generated Source discarded".into());
-    }
-    let (source_changed, catalog) = publish_catalog(data_dir, manager, &domains, &verified)?;
 
     // The catalogue can be byte-identical while the resolver fingerprint has
     // changed. Persist the successful build checkpoint even when Runtime did
@@ -878,17 +919,6 @@ where
         checked_pairs,
         resolver_count: admitted.len(),
         fingerprint,
-    })
-}
-
-fn discover_candidates(
-    domains: &[String],
-    resolvers: &[crate::active_doh_selector::Candidate],
-    started: std::time::Instant,
-    stop: &std::sync::atomic::AtomicBool,
-) -> Result<(BTreeMap<String, Vec<String>>, usize), String> {
-    discover_candidates_with(domains, resolvers, started, stop, |domain, resolver, cycle_started, stop| {
-        lookup_domain_via_resolver(domain, resolver, cycle_started, stop)
     })
 }
 
@@ -1344,6 +1374,15 @@ mod tests {
         let catalog = catalog_candidates(&domains, &candidates);
         assert_eq!(catalog["alpha.example"], vec!["1.1.1.1", "8.8.8.8"]);
         assert!(catalog["empty.example"].is_empty());
+        let ranked = BTreeMap::from([(
+            "ranked.example".into(),
+            vec!["8.8.8.8".into(), "1.1.1.1".into()],
+        )]);
+        assert_eq!(
+            catalog_candidates(&["ranked.example".into()], &ranked)["ranked.example"],
+            vec!["8.8.8.8", "1.1.1.1"],
+            "catalog serialization must preserve measured-latency order instead of lexically sorting IPs",
+        );
     }
 
     #[test]
@@ -1386,6 +1425,14 @@ mod tests {
             response
         }
 
+        let data_dir = std::env::temp_dir().join(format!(
+            "rust-builder-publish-{}-{}",
+            std::process::id(),
+            now.duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        fs::create_dir_all(&data_dir).unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| false);
+        let manager = SmartHostsRuntime::new(probe);
         let peer_ips = Arc::new(Mutex::new(BTreeSet::new()));
         let https_targets = Arc::new(Mutex::new(BTreeSet::new()));
         // These transport seams emulate the Go RoundTripper test: the DNS
@@ -1425,14 +1472,22 @@ mod tests {
                 },
             )
         };
-        let (verified, checked_pairs) = discover_candidates_with(
-            &domains, &resolvers, std::time::Instant::now(), &stop, lookup,
+        let (published, catalog, checked_pairs) = prewarm_and_publish_with(
+            &data_dir,
+            &manager,
+            &domains,
+            &resolvers,
+            std::time::Instant::now(),
+            &stop,
+            || Ok(()),
+            lookup,
         ).unwrap();
+        assert!(published, "positive Builder output should publish a new Source");
         assert_eq!(checked_pairs, 4, "every domain must be checked against both admitted resolvers");
         let mut discovered_ips = verified.get("ready.example").cloned().unwrap_or_default();
         discovered_ips.sort();
         assert_eq!(discovered_ips, vec!["1.1.1.1".to_owned(), "8.8.8.8".to_owned()]);
-        assert!(!verified.contains_key("cold.example"), "failed pinned HTTPS checks must not publish candidates");
+        assert_eq!(catalog.get("cold.example").unwrap(), &Vec::<String>::new());
         assert_eq!(
             *peer_ips.lock().unwrap(),
             BTreeSet::from([
@@ -1453,19 +1508,9 @@ mod tests {
         );
         assert!(!verified.contains_key("cold.example"), "failed domains are completed as sentinels at publication");
 
-        let data_dir = std::env::temp_dir().join(format!(
-            "rust-builder-publish-{}-{}",
-            std::process::id(),
-            now.duration_since(UNIX_EPOCH).unwrap().as_nanos(),
-        ));
-        fs::create_dir_all(&data_dir).unwrap();
-        let probe: Arc<PairProbe> = Arc::new(|_, _, _| false);
-        let manager = SmartHostsRuntime::new(probe);
-        let (published, catalog) = publish_catalog(&data_dir, &manager, &domains, &verified).unwrap();
-        assert!(published, "positive Builder output should publish a new Source");
-        assert_eq!(catalog.get("ready.example").unwrap(), &vec![
-            "8.8.8.8".to_owned(), "1.1.1.1".to_owned()
-        ]);
+        let mut catalog_ips = catalog.get("ready.example").unwrap().clone();
+        catalog_ips.sort();
+        assert_eq!(catalog_ips, vec!["1.1.1.1", "8.8.8.8"]);
         assert_eq!(catalog.get("cold.example").unwrap(), &Vec::<String>::new());
         assert_eq!(manager.status().source_domains, 2);
         assert_eq!(manager.status().source_ipv4_candidates, 2);
