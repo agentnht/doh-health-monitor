@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "\${BASH_SOURCE[0]}")/.." && pwd -P)"
+BIN="\${1:-$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor}"
+[[ -x "$BIN" ]] || { echo "Rust daemon binary is not executable: $BIN" >&2; exit 1; }
+command -v python3 >/dev/null
+command -v curl >/dev/null
+
+"$BIN" --version | grep -Eq '^doh-health-monitor [0-9]+\.[0-9]+\.[0-9]+$'
+"$BIN" --self-check | grep -q 'ui=index.html:.*app.js:'
+
+TMP="$(mktemp -d)"
+DATA="$TMP/data"
+LOG="$TMP/daemon.log"
+mkdir -m 700 "$DATA"
+cp "$ROOT/defaults/config.json" "$DATA/config.json"
+printf 'smoke.test;192.0.2.123;\n' > "$DATA/local-hosts.txt"
+
+read -r DNS_PORT HTTP_PORT < <(python3 - <<'PY'
+import socket
+
+for _ in range(100):
+    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    http = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        tcp.bind(("127.0.0.1", 0))
+        port = tcp.getsockname()[1]
+        udp.bind(("127.0.0.1", port))
+        http.bind(("127.0.0.1", 0))
+        print(port, http.getsockname()[1])
+        break
+    except OSError:
+        pass
+    finally:
+        tcp.close()
+        udp.close()
+        http.close()
+else:
+    raise SystemExit("could not reserve temporary loopback ports")
+PY
+)
+
+python3 - "$DATA/config.json" "$DNS_PORT" "$HTTP_PORT" <<'PY'
+import json
+import sys
+
+path, dns_port, http_port = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+with open(path, encoding="utf-8") as stream:
+    config = json.load(stream)
+config["dns_listen_udp"] = f"127.0.0.1:{dns_port}"
+config["dns_listen_tcp"] = f"127.0.0.1:{dns_port}"
+config["http_listen"] = f"127.0.0.1:{http_port}"
+with open(path, "w", encoding="utf-8") as stream:
+    json.dump(config, stream)
+    stream.write("\n")
+PY
+
+PID=""
+cleanup() {
+    local status=$?
+    if [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null; then
+        kill -TERM "$PID" 2>/dev/null || true
+        for _ in $(seq 1 100); do
+            kill -0 "$PID" 2>/dev/null || break
+            sleep 0.05
+        done
+        if kill -0 "$PID" 2>/dev/null; then
+            kill -KILL "$PID" 2>/dev/null || true
+        fi
+        wait "$PID" 2>/dev/null || true
+    fi
+    rm -rf "$TMP"
+    exit "$status"
+}
+trap cleanup EXIT INT TERM
+
+# No arguments is the real Plugin Manager entrypoint contract (same as Go main()).
+LUCX_PLUGIN_DATA="$DATA" "$BIN" >"$LOG" 2>&1 &
+PID=$!
+
+HEALTH_OK=0
+for _ in $(seq 1 200); do
+    if ! kill -0 "$PID" 2>/dev/null; then
+        cat "$LOG" >&2
+        echo "Rust daemon exited before becoming healthy" >&2
+        exit 1
+    fi
+    CODE="$(curl --connect-timeout 1 --max-time 2 -sS -o "$TMP/health" -w '%{http_code}' \
+        "http://127.0.0.1:$HTTP_PORT/healthz" 2>/dev/null || true)"
+    if [[ "$CODE" == "200" ]] && [[ "$(cat "$TMP/health")" == "ok" ]]; then
+        HEALTH_OK=1
+        break
+    fi
+    sleep 0.1
+done
+if [[ "$HEALTH_OK" != "1" ]]; then
+    cat "$LOG" >&2
+    echo "Rust daemon did not return HTTP 200 /healthz" >&2
+    exit 1
+fi
+
+READY="$(grep -m1 '^WEB_UI_READY ' "$LOG" || true)"
+[[ -n "$READY" ]] || { cat "$LOG" >&2; echo "missing WEB_UI_READY line" >&2; exit 1; }
+TOKEN="\${READY##* token=}"
+[[ -n "$TOKEN" ]] || { echo "missing Web UI bootstrap token" >&2; exit 1; }
+
+BOOTSTRAP_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -D "$TMP/bootstrap.headers" -o /dev/null -w '%{http_code}' \
+    "http://127.0.0.1:$HTTP_PORT/?token=$TOKEN")"
+[[ "$BOOTSTRAP_CODE" == "303" ]] || { cat "$TMP/bootstrap.headers" >&2; echo "bootstrap exchange returned $BOOTSTRAP_CODE" >&2; exit 1; }
+
+COOKIE="$(sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' "$TMP/bootstrap.headers" | head -n1 | tr -d '\r')"
+[[ "$COOKIE" == doh_web_session=* ]] || { echo "bootstrap did not issue the expected session cookie" >&2; exit 1; }
+
+STATUS_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -H "Cookie: $COOKIE" -o "$TMP/status.json" -w '%{http_code}' \
+    "http://127.0.0.1:$HTTP_PORT/api/v1/status")"
+[[ "$STATUS_CODE" == "200" ]] || { cat "$TMP/status.json" >&2; echo "authenticated status returned $STATUS_CODE" >&2; exit 1; }
+
+CONFIG_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -H "Cookie: $COOKIE" -o "$TMP/config.json" -w '%{http_code}' \
+    "http://127.0.0.1:$HTTP_PORT/api/v1/config")"
+[[ "$CONFIG_CODE" == "200" ]] || { cat "$TMP/config.json" >&2; echo "authenticated config returned $CONFIG_CODE" >&2; exit 1; }
+grep -q '"dns_listen_udp"' "$TMP/config.json"
+
+python3 - "$DNS_PORT" <<'PY'
+import socket
+import struct
+import sys
+
+port = int(sys.argv[1])
+question = b"\x07smoke\x04test\x00" + struct.pack("!HH", 1, 1)
+query = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + question
+expected = b"\xc0\x02\x00\x7b"
+
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+udp.settimeout(3)
+udp.sendto(query, ("127.0.0.1", port))
+response, _ = udp.recvfrom(4096)
+udp.close()
+assert response[:2] == b"\x12\x34", "UDP response transaction ID mismatch"
+assert response[2] & 0x80, "UDP response QR bit is not set"
+assert expected in response, "UDP response did not contain the local-host A record"
+
+tcp = socket.create_connection(("127.0.0.1", port), timeout=3)
+tcp.settimeout(3)
+tcp.sendall(struct.pack("!H", len(query)) + query)
+prefix = tcp.recv(2)
+assert len(prefix) == 2, "short DNS TCP response length"
+length = struct.unpack("!H", prefix)[0]
+chunks = []
+remaining = length
+while remaining:
+    chunk = tcp.recv(remaining)
+    if not chunk:
+        raise AssertionError("DNS TCP response closed early")
+    chunks.append(chunk)
+    remaining -= len(chunk)
+tcp.close()
+response = b"".join(chunks)
+assert response[:2] == b"\x12\x34", "TCP response transaction ID mismatch"
+assert response[2] & 0x80, "TCP response QR bit is not set"
+assert expected in response, "TCP response did not contain the local-host A record"
+PY
+
+LOGOUT_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -X POST -H "Cookie: $COOKIE" -o /dev/null -w '%{http_code}' \
+    "http://127.0.0.1:$HTTP_PORT/api/v1/logout")"
+[[ "$LOGOUT_CODE" == "200" ]] || { echo "logout returned $LOGOUT_CODE" >&2; exit 1; }
+REVOKED_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -H "Cookie: $COOKIE" -o /dev/null -w '%{http_code}' \
+    "http://127.0.0.1:$HTTP_PORT/api/v1/status")"
+[[ "$REVOKED_CODE" == "401" ]] || { echo "revoked session still returned $REVOKED_CODE" >&2; exit 1; }
+
+kill -TERM "$PID"
+wait "$PID"
+PID=""
+echo "Rust runtime smoke passed: default launch, SIGTERM shutdown, DNS UDP/TCP, HTTP health, Web UI bootstrap/session/logout."
