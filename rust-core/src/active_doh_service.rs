@@ -33,6 +33,7 @@ struct ResolverSnapshot {
     fallbacks: Vec<Candidate>,
     score: usize,
     check_count: usize,
+    latency_ms: u64,
 }
 
 #[derive(Clone)]
@@ -242,7 +243,7 @@ impl ActiveDohService {
                 "\"active_doh\":{{\"type\":\"https\",\"server_id\":{},\"hostname\":{},\"ipv4\":{},\"ipv6\":{},\"generation\":{},\"score\":{},\"check_count\":{},\"latency_ms\":{}}},",
                 json_quote(&candidate.server_id), json_quote(&endpoint_hostname(&candidate.url)),
                 json_string_array(&candidate.ipv4), json_string_array(&candidate.ipv6),
-                candidate.config_generation, snapshot.score, snapshot.check_count, 0u64,
+                candidate.config_generation, snapshot.score, snapshot.check_count, snapshot.latency_ms,
             )).unwrap_or_default();
             let dns_mode = if active.is_empty() { "unavailable" } else { "endpoint_ip" };
             let cache_json = format!(
@@ -297,6 +298,7 @@ impl ActiveDohService {
                 fallbacks: self.selector.healthy_fallback_candidates(&selection.candidate.server_id),
                 score: selection.score,
                 check_count: selection.check_count,
+                latency_ms: selection.latency.as_millis().min(u64::MAX as u128) as u64,
             }
         } else {
             ResolverSnapshot::default()
