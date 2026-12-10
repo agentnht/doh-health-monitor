@@ -19,8 +19,10 @@ use crate::local_hosts;
 use crate::http_server::StatusHandler;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, RwLock, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -69,6 +71,8 @@ struct ResolverSettings {
     dns_listen_tcp: String,
     http_listen: String,
     gemini_enabled: bool,
+    smart_hosts_source_mode: String,
+    smart_hosts_source_poll_interval_minutes: u64,
 }
 
 impl ResolverSettings {
@@ -92,6 +96,8 @@ impl ResolverSettings {
             dns_listen_tcp: config.dns_listen_tcp.to_string(),
             http_listen: config.http_listen.to_string(),
             gemini_enabled: config.gemini_api.enabled,
+            smart_hosts_source_mode: crate::smart_hosts_builder::normalize_mode(&config.smart_hosts_source_mode),
+            smart_hosts_source_poll_interval_minutes: crate::smart_hosts_builder::normalize_poll_interval(config.smart_hosts_source_poll_interval_minutes),
         }
     }
 }
@@ -349,22 +355,142 @@ impl ActiveDohService {
     pub fn run(self, wake_or_stop: Receiver<()>) {
         let service = std::cell::RefCell::new(self);
         let reload_interval = Duration::from_secs(service.borrow().config.reload_interval_seconds);
+        let builder_resolver = Arc::clone(&service.borrow().resolver);
+        let builder_data_dir = service.borrow().data_dir.clone();
+        let builder_shutdown = Arc::new(AtomicBool::new(false));
+        let (builder_wake_tx, builder_wake_rx) = mpsc::sync_channel(1);
+        let builder_shutdown_for_thread = Arc::clone(&builder_shutdown);
+        let builder_thread = builder_data_dir.map(|data_dir| {
+            let resolver = Arc::clone(&builder_resolver);
+            thread::Builder::new().name("smart-hosts-builder".into()).spawn(move || {
+                smart_hosts_builder_worker(
+                    builder_wake_rx,
+                    builder_shutdown_for_thread,
+                    resolver,
+                    data_dir,
+                );
+            })
+        }).transpose().map_err(|error| {
+            eprintln!("could not start Smart Hosts Builder worker: {error}");
+        }).ok().flatten();
+
         ProbeSchedule::default().run_with_reload(
             wake_or_stop,
             reload_interval,
-            || match service.borrow_mut().reload_from_disk() {
-                Ok(changed) => changed,
-                Err(error) => {
-                    eprintln!("configuration reload rejected: {error}");
-                    false
+            || {
+                match service.borrow_mut().reload_from_disk() {
+                    Ok(changed) => {
+                        if changed { let _ = builder_wake_tx.try_send(()); }
+                        changed
+                    }
+                    Err(error) => {
+                        eprintln!("configuration reload rejected: {error}");
+                        false
+                    }
                 }
             },
-            || service.borrow_mut().run_cycle(SystemTime::now())
-                .is_ok_and(|cycle| cycle.selection.is_some()),
+            || {
+                let cycle = service.borrow_mut().run_cycle(SystemTime::now());
+                let selected = cycle.as_ref().is_ok_and(|value| value.selection.is_some());
+                if selected { let _ = builder_wake_tx.try_send(()); }
+                selected
+            },
         );
+
+        // A Builder probe can be in flight while the DNS daemon receives a
+        // termination signal. Stop scheduling new work and wait only for the
+        // bounded in-flight HTTPS/DoH requests to return.
+        builder_shutdown.store(true, Ordering::Release);
+        drop(builder_wake_tx);
+        if let Some(handle) = builder_thread {
+            if handle.join().is_err() {
+                eprintln!("Smart Hosts Builder worker panicked");
+            }
+        }
     }
 }
 
+
+fn smart_hosts_builder_worker(
+    wake: Receiver<()>,
+    shutdown: Arc<AtomicBool>,
+    resolver: Arc<SharedResolver>,
+    data_dir: PathBuf,
+) {
+    let mut first_cycle = true;
+    loop {
+        if shutdown.load(Ordering::Acquire) { return; }
+        let settings = resolver.settings.read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let poll_interval = Duration::from_secs(
+            crate::smart_hosts_builder::normalize_poll_interval(settings.smart_hosts_source_poll_interval_minutes)
+                .saturating_mul(60),
+        );
+        let periodic_due = if first_cycle {
+            false
+        } else {
+            match wake.recv_timeout(poll_interval) {
+                Ok(()) => false,
+                Err(RecvTimeoutError::Timeout) => true,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        };
+        first_cycle = false;
+        if shutdown.load(Ordering::Acquire) { return; }
+        if !settings.smart_hosts_enabled || !resolver.smart_hosts.status().enabled {
+            continue;
+        }
+
+        let pool = resolver_pool_snapshot(&resolver);
+        let state = crate::smart_hosts_builder::load_state(&data_dir);
+        let specs = crate::smart_hosts_builder::default_sources(&settings.smart_hosts_source_mode);
+        let current_fingerprint = crate::smart_hosts_builder::fingerprint(
+            &specs,
+            &state.source_commits,
+            &pool.resolver_ips(),
+        );
+        let runtime_status = resolver.smart_hosts.status();
+        let incomplete = resolver.smart_hosts.domains_without_candidates() > 0;
+        let should_run = periodic_due
+            || state.last_build_at.is_empty()
+            || (incomplete && current_fingerprint != state.last_build_fingerprint);
+        if !should_run { continue; }
+
+        match crate::smart_hosts_builder::run_cycle(
+            &data_dir,
+            &settings.smart_hosts_source_mode,
+            &settings.bootstrap_resolvers,
+            &resolver.smart_hosts,
+            pool,
+            || resolver_pool_snapshot(&resolver),
+            &shutdown,
+        ) {
+            Ok(result) if result.published => {
+                eprintln!(
+                    "SMART_HOSTS_BUILDER published domains={} warmed_domains={} checked_pairs={} resolvers={} mode={}",
+                    result.domain_count, result.candidate_domain_count, result.checked_pairs,
+                    result.resolver_count, settings.smart_hosts_source_mode,
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("SMART_HOSTS_BUILDER cycle deferred: {error}");
+            }
+        }
+        let _ = runtime_status;
+    }
+}
+
+fn resolver_pool_snapshot(resolver: &SharedResolver) -> crate::smart_hosts_builder::ResolverPool {
+    let snapshot = resolver.snapshot.read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    crate::smart_hosts_builder::ResolverPool {
+        selected: snapshot.selected,
+        candidates: snapshot.candidates,
+        probe_results: snapshot.probe_results,
+        selection_generation: snapshot.selection_generation,
+    }
+}
 
 fn handle_dns_query(resolver: &Arc<SharedResolver>, query: &[u8], peer: Option<SocketAddr>) -> Vec<u8> {
     if query.len() < 12 || query[2] & 0x80 != 0 { return Vec::new(); }
