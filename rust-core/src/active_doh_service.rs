@@ -531,7 +531,7 @@ fn handle_dns_query(resolver: &Arc<SharedResolver>, query: &[u8], peer: Option<S
     {
         return smart_hosts_dns_response(resolver, query, &snapshot, settings.smartdns_enabled);
     }
-    if settings.smartdns_enabled { return smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled); }
+    if !diagnostic && settings.smartdns_enabled { return smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled); }
     let key = if diagnostic { None } else { cache_key(query) };
     let request_id = query.get(..2).and_then(|bytes| bytes.try_into().ok()).map(u16::from_be_bytes).unwrap_or_default();
     if !diagnostic && let Some(cached) = cached_response(resolver, &settings, key.as_deref(), request_id) { return cached; }
