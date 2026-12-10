@@ -252,7 +252,7 @@ fn is_response(packet: &[u8]) -> bool {
     packet.len() >= 3 && packet[2] & 0x80 != 0
 }
 
-fn servfail_response(query: &[u8]) -> Vec<u8> {
+pub fn servfail_response(query: &[u8]) -> Vec<u8> {
     if query.len() < 12 {
         return Vec::new();
     }
