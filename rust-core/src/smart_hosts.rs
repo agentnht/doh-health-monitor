@@ -327,6 +327,7 @@ impl SmartHostsRuntime {
     }
 
     fn refresh_verified_cache(&self, generation: u64, started: std::time::Instant) {
+        let cycle_started_at = SystemTime::now();
         let (lease, pairs) = {
             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if !state.enabled || state.generation != generation { return; }
@@ -366,6 +367,8 @@ impl SmartHostsRuntime {
             return;
         }
 
+        let directory = self.data_dir.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let Some(directory) = directory else { return; };
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if !state.enabled || state.generation != lease.generation || state.source_generation != lease.source_generation {
             return;
@@ -380,7 +383,7 @@ impl SmartHostsRuntime {
             checked.insert(pair.clone());
             let verified_now = results.get(pair).copied().unwrap_or(false);
             let current = next_states.get(pair).cloned().unwrap_or_default();
-            let verified = if current.last_checked.is_some_and(|checked_at| checked_at > SystemTime::now().checked_sub(CACHE_REFRESH_TIMEOUT).unwrap_or(SystemTime::UNIX_EPOCH)) {
+            let verified = if current.last_checked.is_some_and(|checked_at| checked_at > cycle_started_at) {
                 current.verified
             } else {
                 let mut next = current;
@@ -427,8 +430,6 @@ impl SmartHostsRuntime {
             .filter(|(host, _)| !next_cache.contains_key(*host))
             .map(|(host, entry)| (host.clone(), entry.clone()))
             .collect::<BTreeMap<_, _>>();
-        let directory = self.data_dir.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        let Some(directory) = directory else { return; };
         if write_runtime_cache(&directory, &state.source, &next_cache, &next_states, &next_fallbacks).is_err() {
             state.last_error = "could not persist periodically verified Smart Hosts cache".into();
             return;
