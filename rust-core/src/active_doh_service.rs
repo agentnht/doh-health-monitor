@@ -325,7 +325,8 @@ impl ActiveDohService {
         self.targets = targets;
         self.bootstrap_resolvers = bootstrap_resolvers;
         self.config_generation = self.config_generation.saturating_add(1);
-        Ok(true)    }
+        Ok(true)
+    }
 
     pub fn status_handler(&self) -> StatusHandler {
         let resolver = Arc::clone(&self.resolver);
@@ -1228,7 +1229,7 @@ mod tests {
     }
 
     #[test]
-    fn restart_required_change_blocks_hot_reload_of_other_fields_in_same_config() {
+    fn restart_required_change_preserves_listeners_while_hot_reloading_other_fields() {
         let dir = temp_dir();
         Config::load_directory(&dir).unwrap();
         let mut service = ActiveDohService::load(&dir).unwrap();
