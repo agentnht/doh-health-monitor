@@ -714,6 +714,103 @@ mod tests {
     }
 
     #[test]
+    fn config_api_returns_only_the_authenticated_editable_config_view() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("rust-webui-config-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let config = crate::config::Config::default_config();
+        std::fs::write(data_dir.join("config.json"), config.to_json_pretty()).unwrap();
+
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+        let response = response_for(
+            &request("GET", "/api/v1/config", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 200);
+        let body = String::from_utf8(response.body).unwrap();
+        assert!(body.contains("\"dns_listen_udp\":\"127.0.0.1:5355\""));
+        assert!(body.contains("\"reload_interval_seconds\":5"));
+        assert!(body.contains("\"bootstrap_resolvers\":[\"1.1.1.1\",\"8.8.8.8\"]"));
+        assert!(body.contains("\"gemini_api\""));
+        assert!(body.contains("\"smart_hosts_source_mode\":\"multi-source\""));
+        assert!(!body.contains("\"smart_hosts_source_url\""));
+        assert!(!body.contains("\"api_key\""));
+        assert!(!body.contains("\"upstreams\""));
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn config_api_requires_a_session_and_does_not_enable_writes() {
+        let data_dir = std::env::temp_dir();
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir);
+        let unauthenticated = response_for(
+            &request("GET", "/api/v1/config", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(unauthenticated.status, 401);
+
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+        let write = response_for(
+            &request("POST", "/api/v1/config", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(write.status, 405);
+        assert!(write.headers.iter().any(|(name, value)| name == "Allow" && value == "GET"));
+    }
+
+    #[test]
+    fn config_api_rejects_symlinked_config_files() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("rust-webui-config-link-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let outside = data_dir.with_extension("outside");
+        std::fs::write(&outside, crate::config::Config::default_config().to_json_pretty()).unwrap();
+        std::os::unix::fs::symlink(&outside, data_dir.join("config.json")).unwrap();
+
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+        let response = response_for(
+            &request("GET", "/api/v1/config", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 503);
+        std::fs::remove_file(data_dir.join("config.json")).unwrap();
+        std::fs::remove_dir_all(data_dir).unwrap();
+        std::fs::remove_file(outside).unwrap();
+    }
+
+    #[test]
     fn static_script_is_available_without_a_session_but_unknown_paths_are_not() {
         let mut session = WebUiSession::new("bootstrap".into());
         let script = response_for(&request("GET", "/app.js", &[]), "secret", &mut session, &|| "{}".into());
