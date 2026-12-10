@@ -288,7 +288,7 @@ pub fn prepare_dns_response_for_cache_with_policy(
         if negative_ttl == 0 { return false; }
         let Some(ttl) = negative_soa_ttl(response) else { return false; };
         let ttl = ttl.min(negative_ttl).min(max_ttl);
-        if ttl == 0 || !set_soa_ttls(response, ttl.max(min_ttl)) { return false; }
+        if ttl == 0 || !set_soa_ttls(response, ttl) { return false; }
     } else if answer_count == 0 {
         return false;
     }
@@ -297,7 +297,8 @@ pub fn prepare_dns_response_for_cache_with_policy(
     for offset in positions {
         let Some(ttl) = read_u32(response, offset) else { return false; };
         if ttl == 0 { return false; }
-        let bounded = ttl.max(min_ttl).min(max_ttl);
+        let effective_min = if negative { 1 } else { min_ttl };
+        let bounded = ttl.max(effective_min).min(max_ttl);
         response[offset..offset + 4].copy_from_slice(&bounded.to_be_bytes());
     }
     minimum_response_ttl(response).is_some_and(|ttl| ttl > 0)
@@ -341,6 +342,39 @@ mod tests {
         p.extend_from_slice(&ttl.to_be_bytes());
         p.extend_from_slice(&4u16.to_be_bytes());
         p.extend_from_slice(&[192, 0, 2, 1]);
+    }
+
+    #[test]
+    fn policy_applies_minimum_positive_ttl_and_negative_ttl_cap() {
+        let mut positive = base_packet(0x8180, 1, 1, 0);
+        append_a(&mut positive, 2);
+        assert!(prepare_dns_response_for_cache_with_policy(&mut positive, 5, 120, 15));
+        assert_eq!(read_u32(&positive, 25).unwrap(), 5);
+
+        let mut negative = base_packet(0x8183, 1, 0, 1);
+        append_soa(&mut negative, 300, 180);
+        assert!(prepare_dns_response_for_cache_with_policy(&mut negative, 5, 90, 15));
+        assert_eq!(read_u32(&negative, 25).unwrap(), 15);
+    }
+
+    #[test]
+    fn zero_ttl_remains_uncacheable_even_with_minimum_ttl() {
+        let mut packet = base_packet(0x8180, 1, 1, 0);
+        append_a(&mut packet, 0);
+        assert!(!prepare_dns_response_for_cache_with_policy(&mut packet, 5, 120, 15));
+    }
+
+    #[test]
+    fn cache_key_is_case_insensitive_and_separates_dnssec_ok() {
+        let mut query = base_packet(0x0100, 1, 0, 0);
+        let key = cache_key(&query).unwrap();
+        query[13] = b'X';
+        assert_eq!(cache_key(&query).unwrap(), key);
+
+        query[10..12].copy_from_slice(&1u16.to_be_bytes());
+        query.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0x80, 0, 0, 0]);
+        let dnssec_key = cache_key(&query).unwrap();
+        assert_ne!(dnssec_key, key);
     }
 
     #[test]
