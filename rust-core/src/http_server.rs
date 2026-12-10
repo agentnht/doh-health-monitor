@@ -1,6 +1,6 @@
 //! Loopback-only daemon status API and authenticated Web UI session endpoint.
-use std::fs::File;
-use std::io::{Read, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -360,6 +360,143 @@ fn read_webui_smart_hosts_cache(data_dir: &Path) -> Result<String, String> {
     ))
 }
 
+
+fn tail_log_lines(value: &str, count: usize) -> Vec<String> {
+    let trimmed = value.trim_end_matches(['\r', '\n']);
+    let lines = trimmed.split('\n').collect::<Vec<_>>();
+    let start = lines.len().saturating_sub(count);
+    lines[start..].iter().map(|line| line.trim_end_matches('\r').to_owned()).collect()
+}
+
+fn read_safe_log_file(path: &Path, count: usize) -> Result<Vec<String>, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const MAX_LOG_READ: u64 = 2 * 1024 * 1024;
+    let mut options = OpenOptions::new();
+    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let mut file = options.open(path).map_err(|_| "log file is unavailable".to_string())?;
+    let metadata = file.metadata().map_err(|_| "log file metadata is unavailable".to_string())?;
+    if !metadata.is_file() || metadata.len() > u64::MAX / 2 {
+        return Err("log file is not a regular file".into());
+    }
+    let start = metadata.len().saturating_sub(MAX_LOG_READ);
+    if start > 0 {
+        file.seek(SeekFrom::Start(start)).map_err(|_| "could not seek to log tail".to_string())?;
+    }
+    let mut bytes = Vec::with_capacity(metadata.len().min(MAX_LOG_READ) as usize);
+    file.take(MAX_LOG_READ).read_to_end(&mut bytes)
+        .map_err(|_| "could not read log tail".to_string())?;
+    let mut value = String::from_utf8_lossy(&bytes).into_owned();
+    if start > 0 {
+        if let Some(newline) = value.find('\n') {
+            value.drain(..=newline);
+        }
+    }
+    Ok(tail_log_lines(&value, count))
+}
+
+fn redact_webui_log_line(line: &str) -> String {
+    let mut output = line.to_owned();
+    for (needle, whitespace_after) in [
+        ("Bearer ", true),
+        ("apiToken:", true),
+        ("XUI_API_TOKEN=", false),
+    ] {
+        let needle_lower = needle.to_ascii_lowercase();
+        let mut offset = 0;
+        loop {
+            let lower = output.to_ascii_lowercase();
+            let Some(relative) = lower.get(offset..).and_then(|tail| tail.find(&needle_lower)) else {
+                break;
+            };
+            let marker_start = offset + relative;
+            let mut value_start = marker_start + needle.len();
+            if whitespace_after {
+                while output.as_bytes().get(value_start).is_some_and(u8::is_ascii_whitespace) {
+                    value_start += 1;
+                }
+            }
+            let value_end = output[value_start..].find(|ch: char| {
+                ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>')
+            }).map(|relative| value_start + relative).unwrap_or(output.len());
+            if value_end == value_start {
+                offset = (value_start + 1).min(output.len());
+                continue;
+            }
+            output.replace_range(value_start..value_end, "[REDACTED]");
+            offset = value_start + "[REDACTED]".len();
+        }
+    }
+    output
+}
+
+fn read_webui_logs(data_dir: &Path, count: usize) -> Result<String, String> {
+    use crate::config::json_quote;
+
+    let metadata = std::fs::symlink_metadata(data_dir)
+        .map_err(|_| "configuration directory is unavailable".to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("configuration directory must be a real directory".into());
+    }
+    let root = std::fs::canonicalize(data_dir)
+        .map_err(|_| "configuration directory is unavailable".to_string())?;
+    let parent = root.parent().ok_or("configuration directory has no parent")?;
+
+    let plugin_lines = read_safe_log_file(&parent.join("plugin.log"), count).unwrap_or_default();
+    let admin_lines = read_safe_log_file(&root.join("webui-admin-check.log"), count).unwrap_or_default();
+    let mut all = Vec::new();
+    let mut sources = Vec::new();
+
+    if !plugin_lines.is_empty() && !admin_lines.is_empty() {
+        let budget = count.saturating_sub(2);
+        let plugin_budget = budget * 2 / 3;
+        let admin_budget = budget - plugin_budget;
+        let plugin_start = plugin_lines.len().saturating_sub(plugin_budget);
+        let admin_start = admin_lines.len().saturating_sub(admin_budget);
+        all.push("--- plugin.log ---".to_owned());
+        all.extend(plugin_lines[plugin_start..].iter().cloned());
+        all.push("--- webui-admin-check.log ---".to_owned());
+        all.extend(admin_lines[admin_start..].iter().cloned());
+        sources.push("plugin.log");
+        sources.push("webui-admin-check.log");
+    } else if !plugin_lines.is_empty() {
+        all.push("--- plugin.log ---".to_owned());
+        all.extend(plugin_lines);
+        sources.push("plugin.log");
+    } else if !admin_lines.is_empty() {
+        all.push("--- webui-admin-check.log ---".to_owned());
+        all.extend(admin_lines);
+        sources.push("webui-admin-check.log");
+    }
+
+    if all.is_empty() {
+        all.push("Записи журнала пока недоступны. Проверьте plugin.log и webui-admin-check.log.".into());
+    }
+    if all.len() > count {
+        all.drain(..all.len() - count);
+    }
+    let all = all.iter().map(|line| json_quote(&redact_webui_log_line(line))).collect::<Vec<_>>().join(",");
+    let source = if sources.is_empty() { "no log source".to_owned() } else { sources.join(" + ") };
+    Ok(format!("{{\"source\":{},\"lines\":[{}]}}", json_quote(&source), all))
+}
+
+fn requested_log_line_count(target: &str) -> Result<usize, ()> {
+    let Some((_, query)) = target.split_once('?') else {
+        return Ok(250);
+    };
+    for parameter in query.split('&') {
+        let (key, value) = parameter.split_once('=').unwrap_or((parameter, ""));
+        if key == "lines" && !value.is_empty() {
+            let count = value.parse::<usize>().map_err(|_| ())?;
+            if !(20..=1000).contains(&count) {
+                return Err(());
+            }
+            return Ok(count);
+        }
+    }
+    Ok(250)
+}
+
 fn method_not_allowed(allow: &'static str) -> HttpResponse {
     HttpResponse::new(405, "Method Not Allowed", "text/plain; charset=utf-8", "method not allowed")
         .header("Allow", allow)
@@ -546,6 +683,27 @@ fn response_for(
             match read_webui_smart_hosts_cache(data_dir) {
                 Ok(cache) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", cache),
                 Err(_) => HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"cache unavailable\"}"),
+            }
+        }
+        "/api/v1/logs" => {
+            if method != "GET" {
+                return method_not_allowed("GET");
+            }
+            if !authenticated {
+                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+            }
+            let count = match requested_log_line_count(target) {
+                Ok(count) => count,
+                Err(()) => {
+                    return HttpResponse::new(400, "Bad Request", "application/json; charset=utf-8", "{\"error\":\"lines must be between 20 and 1000\"}");
+                }
+            };
+            let Some(data_dir) = session.data_dir.as_deref() else {
+                return HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"logs unavailable\"}");
+            };
+            match read_webui_logs(data_dir, count) {
+                Ok(logs) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", logs),
+                Err(_) => HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"logs unavailable\"}"),
             }
         }
         "/api/v1/logout" => {
@@ -1143,6 +1301,109 @@ mod tests {
         std::fs::remove_file(data_dir.join("smart-hosts-cache.txt")).unwrap();
         std::fs::remove_dir_all(data_dir).unwrap();
         std::fs::remove_file(outside).unwrap();
+    }
+
+    #[test]
+    fn logs_api_reads_local_files_and_redacts_bearer_secrets() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("rust-webui-logs-{}-{nonce}", std::process::id()));
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(root.join("plugin.log"), "plugin startup\nAuthorization: Bearer hidden-plugin-secret\n").unwrap();
+        std::fs::write(data_dir.join("webui-admin-check.log"), "admin check\napiToken: hidden-admin-secret\n").unwrap();
+
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+        let response = response_for(
+            &request("GET", "/api/v1/logs?lines=20", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 200);
+        let body = String::from_utf8(response.body).unwrap();
+        assert!(body.contains("\"source\":\"plugin.log + webui-admin-check.log\""));
+        assert!(body.contains("plugin startup"));
+        assert!(body.contains("admin check"));
+        assert!(body.contains("Authorization: Bearer [REDACTED]"));
+        assert!(body.contains("apiToken: [REDACTED]"));
+        assert!(!body.contains("hidden-plugin-secret"));
+        assert!(!body.contains("hidden-admin-secret"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn logs_api_enforces_authentication_method_and_line_bounds() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("rust-webui-logs-auth-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
+        let unauthenticated = response_for(
+            &request("GET", "/api/v1/logs", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(unauthenticated.status, 401);
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+        for path in ["/api/v1/logs?lines=19", "/api/v1/logs?lines=1001", "/api/v1/logs?lines=bad"] {
+            assert_eq!(
+                response_for(&request("GET", path, &[("Cookie", &cookie)]), "status-secret", &mut session, &|| "{}".into()).status,
+                400
+            );
+        }
+        let write = response_for(
+            &request("POST", "/api/v1/logs", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(write.status, 405);
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn logs_api_reports_missing_log_sources_without_external_commands() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("rust-webui-logs-empty-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
+        let exchange = response_for(
+            &request("GET", "/?token=bootstrap", &[]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        let cookie = cookie_from(&exchange);
+        let response = response_for(
+            &request("GET", "/api/v1/logs", &[("Cookie", &cookie)]),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 200);
+        let body = String::from_utf8(response.body).unwrap();
+        assert!(body.contains("\"source\":\"no log source\""));
+        assert!(body.contains("Записи журнала пока недоступны"));
+        std::fs::remove_dir_all(data_dir).unwrap();
     }
 
     #[test]
