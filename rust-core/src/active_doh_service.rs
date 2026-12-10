@@ -421,10 +421,10 @@ impl ActiveDohService {
         // bounded in-flight HTTPS/DoH requests to return.
         builder_shutdown.store(true, Ordering::Release);
         drop(builder_wake_tx);
-        if let Some(handle) = builder_thread {
-            if handle.join().is_err() {
-                eprintln!("Smart Hosts Builder worker panicked");
-            }
+        if let Some(handle) = builder_thread
+            && handle.join().is_err()
+        {
+            eprintln!("Smart Hosts Builder worker panicked");
         }
     }
 }
@@ -469,9 +469,9 @@ fn smart_hosts_builder_worker(
             &pool.resolver_ips(),
         );
         let incomplete = resolver.smart_hosts.domains_without_candidates() > 0;
-        let should_run = periodic_due
-            || state.last_build_at.is_empty()
-            || (incomplete && current_fingerprint != state.last_build_fingerprint);
+        let should_run = crate::smart_hosts_builder::needs_build(
+            &state, &settings.smart_hosts_source_mode, periodic_due, incomplete, &current_fingerprint,
+        );
         if !should_run { continue; }
 
         match crate::smart_hosts_builder::run_cycle(

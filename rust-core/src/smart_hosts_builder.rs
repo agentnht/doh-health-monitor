@@ -61,6 +61,7 @@ pub struct BuilderState {
     pub source_files: BTreeMap<String, SourceState>,
     pub last_build_fingerprint: String,
     pub last_build_at: String,
+    pub last_build_mode: String,
     pub domain_sources: BTreeMap<String, Vec<String>>,
     pub cache_population_version: i64,
 }
@@ -282,6 +283,19 @@ pub fn source_snapshot_path(data_dir: &Path, source_id: &str) -> Result<PathBuf,
     Ok(data_dir.join(SOURCES_DIR).join(format!("{source_id}.txt")))
 }
 
+pub fn needs_build(
+    state: &BuilderState,
+    mode: &str,
+    periodic_due: bool,
+    incomplete: bool,
+    current_fingerprint: &str,
+) -> bool {
+    periodic_due
+        || state.last_build_at.is_empty()
+        || (!state.last_build_at.is_empty() && state.last_build_mode != normalize_mode(mode))
+        || (incomplete && current_fingerprint != state.last_build_fingerprint)
+}
+
 pub fn status(data_dir: &Path, enabled: bool, mode: &str, poll_interval_minutes: u64) -> BuilderStatus {
     let state = load_state(data_dir);
     let mode = normalize_mode(mode);
@@ -326,6 +340,7 @@ fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
     };
     let last_build_fingerprint = take_optional_string(root.remove("last_build_fingerprint"))?;
     let last_build_at = take_optional_string(root.remove("last_build_at"))?;
+    let last_build_mode = take_optional_string(root.remove("last_build_mode"))?;
     let domain_sources = match root.remove("domain_sources") {
         None | Some(Json::Null) => BTreeMap::new(),
         Some(Json::Object(values)) => values.into_iter().map(|(domain, ids)| {
@@ -346,7 +361,7 @@ fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
     // Unknown fields are rejected to avoid silently corrupting a future state schema.
     if !root.is_empty() { return Err("Builder state has unknown fields".into()); }
     Ok(BuilderState {
-        source_commits, source_files, last_build_fingerprint, last_build_at,
+        source_commits, source_files, last_build_fingerprint, last_build_at, last_build_mode,
         domain_sources, cache_population_version,
     })
 }
@@ -372,15 +387,16 @@ fn take_optional_string(value: Option<Json>) -> Result<String, String> {
 
 fn parse_source_state(value: Json) -> Result<SourceState, String> {
     let Json::Object(mut item) = value else { return Err("source state must be an object".into()); };
-    let mut state = SourceState::default();
-    state.source_id = take_optional_string(item.remove("source_id"))?;
-    state.repository = take_optional_string(item.remove("repository"))?;
-    state.file_path = take_optional_string(item.remove("file_path"))?;
-    state.last_commit_sha = take_optional_string(item.remove("last_commit_sha"))?;
-    state.content_hash = take_optional_string(item.remove("content_hash"))?;
-    state.last_successful_fetch = take_optional_string(item.remove("last_successful_fetch"))?;
-    state.last_checked_at = take_optional_string(item.remove("last_checked_at"))?;
-    state.last_error = take_optional_string(item.remove("last_error"))?;
+    let state = SourceState {
+        source_id: take_optional_string(item.remove("source_id"))?,
+        repository: take_optional_string(item.remove("repository"))?,
+        file_path: take_optional_string(item.remove("file_path"))?,
+        last_commit_sha: take_optional_string(item.remove("last_commit_sha"))?,
+        content_hash: take_optional_string(item.remove("content_hash"))?,
+        last_successful_fetch: take_optional_string(item.remove("last_successful_fetch"))?,
+        last_checked_at: take_optional_string(item.remove("last_checked_at"))?,
+        last_error: take_optional_string(item.remove("last_error"))?,
+    };
     if !item.is_empty() { return Err("source state has unknown fields".into()); }
     Ok(state)
 }
@@ -410,10 +426,11 @@ pub fn save_state(data_dir: &Path, state: &BuilderState) -> Result<(), String> {
         format!("{}:[{}]", config::json_quote(domain), ids.iter().map(|id| config::json_quote(id)).collect::<Vec<_>>().join(","))
     }).collect::<Vec<_>>().join(",");
     let json = format!(
-        "{{\n\"source_commits\":{{{source_commits}}},\n\"source_files\":{{{}}},\n\"last_build_fingerprint\":{},\n\"last_build_at\":{},\n\"domain_sources\":{{{domain_sources}}},\n\"cache_population_version\":{}\n}}\n",
+        "{{\n\"source_commits\":{{{source_commits}}},\n\"source_files\":{{{}}},\n\"last_build_fingerprint\":{},\n\"last_build_at\":{},\n\"last_build_mode\":{},\n\"domain_sources\":{{{domain_sources}}},\n\"cache_population_version\":{}\n}}\n",
         source_files.join(","),
         config::json_quote(&state.last_build_fingerprint),
         config::json_quote(&state.last_build_at),
+        config::json_quote(&state.last_build_mode),
         state.cache_population_version.max(0),
     );
     if json.len() > MAX_STATE_BYTES { return Err("Builder state exceeds 2 MiB".into()); }
@@ -595,15 +612,15 @@ pub fn refresh_source(
 
     let snapshot_path = source_snapshot_path(data_dir, &spec.id)?;
     let cached = read_regular_file(&snapshot_path, MAX_SOURCE_FILE_BYTES).ok();
-    if commit == previous.last_commit_sha {
-        if let Some(cached) = cached.as_ref().filter(|bytes| snapshot_matches(bytes, &previous.content_hash, &spec.format)) {
+    if commit == previous.last_commit_sha
+        && let Some(cached) = cached.as_ref().filter(|bytes| snapshot_matches(bytes, &previous.content_hash, &spec.format))
+    {
             return Ok(SourceSnapshot { spec: spec.clone(), state: SourceState {
                 source_id: spec.id.clone(), repository: spec.repository.clone(), file_path: spec.path.clone(),
                 last_commit_sha: commit, content_hash: previous.content_hash.clone(),
                 last_successful_fetch: previous.last_successful_fetch.clone(),
                 last_checked_at: rfc3339_utc(SystemTime::now()), last_error: String::new(),
             }, content: cached.clone(), fetched: false });
-        }
     }
 
     let raw_path = format!("/{}/{}/{}", spec.repository, commit, spec.path);
@@ -829,6 +846,7 @@ where
     // not need to advance its Source generation.
     state.last_build_fingerprint = fingerprint.clone();
     state.last_build_at = rfc3339_utc(SystemTime::now());
+    state.last_build_mode = normalize_mode(mode);
     state.cache_population_version = CACHE_POPULATION_VERSION;
     state.domain_sources = provenance;
     save_state(data_dir, &state)?;
@@ -1228,6 +1246,20 @@ mod tests {
     }
 
     #[test]
+    fn source_mode_change_triggers_builder_immediately() {
+        let state = BuilderState {
+            last_build_fingerprint: "same-fingerprint".into(),
+            last_build_at: "2026-12-10T00:01:00Z".into(),
+            last_build_mode: MODE_MULTI_SOURCE.into(),
+            ..BuilderState::default()
+        };
+        assert!(needs_build(&state, MODE_RUSSIA_FANCY_LISTS, false, false, "same-fingerprint"));
+        assert!(!needs_build(&state, MODE_MULTI_SOURCE, false, false, "same-fingerprint"));
+        assert!(needs_build(&state, MODE_MULTI_SOURCE, true, false, "same-fingerprint"));
+        assert!(needs_build(&state, MODE_MULTI_SOURCE, false, true, "new-fingerprint"));
+    }
+
+    #[test]
     fn checkpoint_state_round_trips_go_json_fields() {
         let state = BuilderState {
             source_commits: BTreeMap::from([("source-a".into(), "abc123".into())]),
@@ -1239,6 +1271,7 @@ mod tests {
             })]),
             last_build_fingerprint: "fingerprint".into(),
             last_build_at: "2026-12-10T00:01:00Z".into(),
+            last_build_mode: MODE_MULTI_SOURCE.into(),
             domain_sources: BTreeMap::from([("alpha.example".into(), vec!["source-a".into()])]),
             cache_population_version: CACHE_POPULATION_VERSION,
         };
