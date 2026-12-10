@@ -10,6 +10,8 @@ use crate::active_doh_probe_runner::ProbeTarget;
 use crate::active_doh_runtime::ProbeSchedule;
 use crate::active_doh_selector::{Candidate, Policy, Selector};
 use crate::doh_client;
+use crate::dns_cache::{cache_key, minimum_response_ttl, prepare_dns_response_for_cache_with_policy};
+use crate::dns_cache_store::{CacheLimits, DnsCache};
 use crate::dns_server::{self, DnsHandler};
 use crate::config::Config;
 use std::collections::BTreeMap;
@@ -32,6 +34,12 @@ struct ResolverSnapshot {
 struct SharedResolver {
     snapshot: RwLock<ResolverSnapshot>,
     timeout: Duration,
+    cache: DnsCache,
+    cache_limits: CacheLimits,
+    cache_stale_window: Duration,
+    cache_min_ttl: u32,
+    cache_max_ttl: u32,
+    cache_negative_ttl: u32,
 }
 
 pub struct ActiveDohService {
@@ -73,6 +81,11 @@ impl ActiveDohService {
         }).collect();
         let doh_timeout = config.doh_timeout();
         let bootstrap_resolvers = config.bootstrap_sockets();
+        let cache_limits = CacheLimits { enabled: config.cache.enabled, max_entries: config.cache.max_entries, max_bytes: config.cache.max_bytes };
+        let cache_stale_window = Duration::from_secs(config.cache.stale_ttl_seconds);
+        let cache_min_ttl = config.cache.min_ttl_seconds.max(1).min(u32::MAX as u64) as u32;
+        let cache_max_ttl = config.cache.max_ttl_seconds.min(u32::MAX as u64) as u32;
+        let cache_negative_ttl = config.cache.negative_ttl_seconds.min(u32::MAX as u64) as u32;
         Ok(Self {
             bootstrap_resolvers,
             config,
@@ -80,7 +93,7 @@ impl ActiveDohService {
             targets,
             selector: Selector::new(Policy::default()),
             config_generation: 1,
-            resolver: Arc::new(SharedResolver { snapshot: RwLock::new(ResolverSnapshot::default()), timeout: doh_timeout }),
+            resolver: Arc::new(SharedResolver { snapshot: RwLock::new(ResolverSnapshot::default()), timeout: doh_timeout, cache: DnsCache::default(), cache_limits, cache_stale_window, cache_min_ttl, cache_max_ttl, cache_negative_ttl }),
         })
     }
 
@@ -91,6 +104,17 @@ impl ActiveDohService {
     pub fn dns_handler(&self) -> Arc<DnsHandler> {
         let resolver = Arc::clone(&self.resolver);
         Arc::new(move |query: &[u8]| {
+            let key = cache_key(query);
+            let request_id = query.get(..2).and_then(|bytes| bytes.try_into().ok())
+                .map(u16::from_be_bytes).unwrap_or_default();
+            if resolver.cache_limits.enabled {
+                if let Some(key) = key.as_deref() {
+                    if let Some(cached) = resolver.cache.get(key, request_id, resolver.cache_stale_window) {
+                        return cached;
+                    }
+                }
+            }
+
             let snapshot = resolver.snapshot.read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
             let mut candidates = Vec::new();
@@ -99,10 +123,39 @@ impl ActiveDohService {
             for candidate in candidates {
                 for raw_ip in candidate.ipv4.iter().chain(candidate.ipv6.iter()) {
                     let Ok(ip) = raw_ip.parse::<IpAddr>() else { continue };
-                    if let Ok(response) = doh_client::send_dns_query(
+                    let Ok(response) = doh_client::send_dns_query(
                         &candidate.url, ip, query, resolver.timeout,
-                    ) {
-                        return response;
+                    ) else { continue };
+                    if response.get(3).is_some_and(|flags| flags & 0x0f == 2) {
+                        continue;
+                    }
+                    if resolver.cache_limits.enabled {
+                        if let Some(key) = key.as_deref() {
+                            let mut cache_packet = response.clone();
+                            if prepare_dns_response_for_cache_with_policy(
+                                &mut cache_packet,
+                                resolver.cache_min_ttl,
+                                resolver.cache_max_ttl,
+                                resolver.cache_negative_ttl,
+                            ) {
+                                if let Some(ttl) = minimum_response_ttl(&cache_packet) {
+                                    let _ = resolver.cache.store_with_ttl(
+                                        key,
+                                        &cache_packet,
+                                        Duration::from_secs(ttl as u64),
+                                        resolver.cache_limits,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    return response;
+                }
+            }
+            if resolver.cache_limits.enabled {
+                if let Some(key) = key.as_deref() {
+                    if let Some(stale) = resolver.cache.get_stale(key, request_id, resolver.cache_stale_window) {
+                        return stale;
                     }
                 }
             }
