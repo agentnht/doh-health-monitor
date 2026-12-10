@@ -1000,8 +1000,14 @@ pub(crate) fn gemini_redirect_allowed(status: u16, location: Option<&str>) -> bo
     if remainder.contains('@') { return false; }
     let authority = remainder.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() { return false; }
-    let host = authority.split(':').next().unwrap_or("")
-        .trim_end_matches('.').to_ascii_lowercase();
+    let host = if let Some((host, port)) = authority.rsplit_once(':') {
+        if host.contains(':') || port.is_empty() || port.parse::<u16>().is_err() {
+            return false;
+        }
+        host
+    } else {
+        authority
+    }.trim_end_matches('.').to_ascii_lowercase();
     if !matches!(host.as_str(),
         "gemini.google.com" | "accounts.google.com" | "consent.google.com" |
         "google.com" | "www.google.com") {
@@ -1042,6 +1048,7 @@ mod tests {
         assert!(!gemini_redirect_allowed(302, Some("https://evil.example/")));
         assert!(!gemini_redirect_allowed(302, Some("https://google.com/sorry/index")));
         assert!(!gemini_redirect_allowed(302, Some("https://google.com/unsupported")));
+        assert!(!gemini_redirect_allowed(302, Some("https://google.com:invalid/")));
         assert!(!gemini_redirect_allowed(302, Some("https://user:pass@google.com/")));
         assert!(!gemini_redirect_allowed(302, None));
         assert!(gemini_region_blocked(b"Service not available in your location"));
@@ -1254,6 +1261,24 @@ mod tests {
         assert!(atomic_write(&path, b"unsafe", 1024).is_err());
         assert!(read_regular_file(&path, 1024).is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_go_builder_checkpoint_without_last_build_mode_still_loads() {
+        let bytes = br#"{
+            "source_commits": {},
+            "source_files": {},
+            "last_build_fingerprint": "old-fingerprint",
+            "last_build_at": "2026-12-10T00:00:00Z",
+            "domain_sources": {},
+            "cache_population_version": 1
+        }"#;
+        let state = parse_state(bytes).unwrap();
+        assert_eq!(state.last_build_fingerprint, "old-fingerprint");
+        assert_eq!(state.last_build_mode, "");
+        assert!(!needs_build(
+            &state, MODE_MULTI_SOURCE, false, false, "old-fingerprint"
+        ));
     }
 
     #[test]
