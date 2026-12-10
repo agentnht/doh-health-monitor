@@ -109,6 +109,11 @@ mod tests {
             checked_at: now,
             duration: Duration::from_millis(10),
             addresses: vec![],
+            dns_ok: true,
+            http_checked: true,
+            http_ok: true,
+            http_status: Some(200),
+            error: String::new(),
         };
         assert!(selector.select(&[active], &[result], now).is_some());
         let before = selector.generation();
