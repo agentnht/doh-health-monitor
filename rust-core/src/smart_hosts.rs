@@ -203,8 +203,9 @@ impl SmartHostsRuntime {
     /// Persisted base addresses are deliberately not considered fresh after restart.
     pub fn reload(self: &Arc<Self>, data_dir: &Path, enabled: bool) -> Result<bool, String> {
         if !enabled {
+            let mut dir = self.data_dir.lock().unwrap_or_else(|p| p.into_inner());
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let changed = state.enabled || self.data_dir.lock().unwrap_or_else(|p| p.into_inner()).as_deref() != Some(data_dir);
+            let changed = state.enabled || dir.as_deref() != Some(data_dir);
             if changed {
                 state.enabled = false;
                 state.generation = state.generation.saturating_add(1);
@@ -215,7 +216,7 @@ impl SmartHostsRuntime {
                 state.probe_states.clear();
                 state.operations.clear();
                 state.negative.clear();
-                *self.data_dir.lock().unwrap_or_else(|p| p.into_inner()) = Some(data_dir.to_path_buf());
+                *dir = Some(data_dir.to_path_buf());
             }
             return Ok(changed);
         }
@@ -394,15 +395,20 @@ impl SmartHostsRuntime {
     }
 
     /// Build an A response while holding the source-generation read lease.
-    pub fn with_base_response<F>(&self, lease: SmartHostsLease, host: &str, build: F) -> Option<Vec<u8>>
+    pub fn with_base_response<F>(&self, lease: SmartHostsLease, host: &str, addresses: &[String], build: F) -> Option<Vec<u8>>
     where F: FnOnce(&[String]) -> Vec<u8> {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if !state.enabled || state.generation != lease.generation || state.source_generation != lease.source_generation {
+        let host = normalize_host(host);
+        if !state.enabled || state.generation != lease.generation || state.source_generation != lease.source_generation
+            || addresses.is_empty() {
             return None;
         }
-        let ready = ready_addresses(&state, &normalize_host(host), SystemTime::now());
-        if ready.is_empty() { return None; }
-        Some(build(&ready))
+        let Some(source) = state.source.domains.get(&host) else { return None; };
+        if addresses.iter().any(|ip| !source.iter().any(|candidate| candidate == ip)
+            || ip.parse::<Ipv4Addr>().is_err_or(|address| !is_public_ipv4(&address))) {
+            return None;
+        }
+        Some(build(addresses))
     }
 
     pub fn fallback_for(&self, raw_host: &str, identity: Option<&SmartDnsFallbackIdentity>) -> Option<String> {
