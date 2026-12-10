@@ -8,7 +8,8 @@ use crate::active_doh_cycle::{run_selection_cycle, SelectionCycle, SelectionCycl
 use crate::active_doh_probe::ProbePlan;
 use crate::active_doh_probe_runner::ProbeTarget;
 use crate::active_doh_runtime::ProbeSchedule;
-use crate::active_doh_selector::{Candidate, Policy, Selector};
+use crate::active_doh_selector::{Candidate, Policy, ProbeResult, Selector};
+use crate::smart_hosts::{SmartDnsFallbackIdentity, SmartHostsRuntime};
 use crate::doh_client;
 use crate::dns_cache::{cache_key, extract_edns_opt, minimum_response_ttl, prepare_dns_response_for_cache_with_policy, question_info};
 use crate::dns_cache_store::{CacheLimits, DnsCache};
@@ -19,7 +20,9 @@ use crate::http_server::StatusHandler;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -48,6 +51,8 @@ struct ResolverSnapshot {
     score: usize,
     check_count: usize,
     latency_ms: u64,
+    candidates: Vec<Candidate>,
+    probe_results: Vec<ProbeResult>,
 }
 
 #[derive(Clone)]
@@ -97,6 +102,7 @@ struct SharedResolver {
     snapshot: RwLock<ResolverSnapshot>,
     settings: RwLock<ResolverSettings>,
     cache: DnsCache,
+    smart_hosts: Arc<SmartHostsRuntime>,
 }
 
 fn cached_response(resolver: &SharedResolver, settings: &ResolverSettings, key: Option<&str>, request_id: u16) -> Option<Vec<u8>> {
@@ -144,6 +150,7 @@ impl ActiveDohService {
     pub fn load(data_dir: &Path) -> Result<Self, String> {
         let (config, doh_urls) = Config::load_directory(data_dir)?;
         let mut service = Self::from_snapshot(config, doh_urls)?;
+        service.resolver.smart_hosts.reload(data_dir, service.config.smart_hosts_enabled)?;
         service.data_dir = Some(data_dir.to_path_buf());
         Ok(service)
     }
@@ -153,6 +160,20 @@ impl ActiveDohService {
         let (endpoints, targets) = build_runtime_inputs(&config, &doh_urls)?;
         let bootstrap_resolvers = config.bootstrap_sockets();
         let settings = ResolverSettings::from_config(&config);
+        let resolver = Arc::new_cyclic(|weak: &Weak<SharedResolver>| {
+            let weak_resolver = weak.clone();
+            let probe: Arc<crate::smart_hosts::PairProbe> = Arc::new(move |endpoint_ip, domain, timeout| {
+                weak_resolver.upgrade().is_some_and(|shared| {
+                    probe_smart_hosts_pair(&shared, endpoint_ip, domain, timeout)
+                })
+            });
+            SharedResolver {
+                snapshot: RwLock::new(ResolverSnapshot::default()),
+                settings: RwLock::new(settings),
+                cache: DnsCache::default(),
+                smart_hosts: SmartHostsRuntime::new(probe),
+            }
+        });
         Ok(Self {
             bootstrap_resolvers,
             config,
@@ -160,11 +181,7 @@ impl ActiveDohService {
             targets,
             selector: Selector::new(Policy::default()),
             config_generation: 1,
-            resolver: Arc::new(SharedResolver {
-                snapshot: RwLock::new(ResolverSnapshot::default()),
-                settings: RwLock::new(settings),
-                cache: DnsCache::default(),
-            }),
+            resolver,
             data_dir: None,
             doh_urls,
         })
@@ -185,6 +202,11 @@ impl ActiveDohService {
             }
             let snapshot = resolver.snapshot.read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            if settings.smart_hosts_enabled
+                && question_info(query).is_some_and(|(_, qtype, qclass, _)| qtype == 1 && qclass == 1)
+            {
+                return smart_hosts_dns_response(&resolver, query, &snapshot, settings.smartdns_enabled);
+            }
             if settings.smartdns_enabled {
                 return smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled);
             }
@@ -232,8 +254,15 @@ impl ActiveDohService {
         {
             return Err("listener address changes require a process restart".into());
         }
+        let smart_hosts_changed = match self.resolver.smart_hosts.reload(&data_dir, config.smart_hosts_enabled) {
+            Ok(changed) => changed,
+            Err(error) => {
+                eprintln!("Smart Hosts source reload rejected; retaining last good runtime: {error}");
+                false
+            }
+        };
         if config == self.config && doh_urls == self.doh_urls {
-            return Ok(false);
+            return Ok(smart_hosts_changed);
         }
         let (endpoints, targets) = build_runtime_inputs(&config, &doh_urls)?;
         Config::persist_snapshot(&data_dir, &config)?;
@@ -266,7 +295,22 @@ impl ActiveDohService {
                 snapshot.selection_generation, snapshot.score, snapshot.check_count, snapshot.latency_ms,
             )).unwrap_or_default();
             let dns_mode = if snapshot.selected.is_none() { "unavailable" } else { "endpoint_ip" };
-            let smartdns = smartdns_status_json(&settings, snapshot.smartdns.as_ref(), SystemTime::now());
+                let smartdns = smartdns_status_json(&settings, snapshot.smartdns.as_ref(), SystemTime::now());
+            let smart_hosts_status = resolver.smart_hosts.status();
+            let smart_hosts_json = format!(
+                "{{\"enabled\":{},\"source_sha256\":{},\"source_domains\":{},\"source_ipv4_candidates\":{},\"cache_domains\":{},\"cache_ipv4\":{},\"probe_successes\":{},\"probe_failures\":{},\"active_operations\":{},\"active_probes\":{},\"last_error\":{}}}",
+                smart_hosts_status.enabled,
+                json_quote(&smart_hosts_status.source_sha256),
+                smart_hosts_status.source_domains,
+                smart_hosts_status.source_ipv4_candidates,
+                smart_hosts_status.cache_domains,
+                smart_hosts_status.cache_ipv4,
+                smart_hosts_status.probe_successes,
+                smart_hosts_status.probe_failures,
+                smart_hosts_status.active_operations,
+                smart_hosts_status.active_probes,
+                json_quote(&smart_hosts_status.last_error),
+            );
             let cache_json = format!(
                 "{{\"enabled\":{},\"entries\":{},\"max_entries\":{},\"bytes\":{},\"max_bytes\":{}}}",
                 settings.cache_limits.enabled, cache.entries, settings.cache_limits.max_entries,
@@ -279,7 +323,7 @@ impl ActiveDohService {
                     "\"cache\":{},{}",
                     "\"groups\":{{}},",
                     "\"smartdns\":{},",
-                    "\"smart_hosts\":{{\"enabled\":{},\"source_domains\":0,\"source_ipv4_candidates\":0,\"cache_domains\":0,\"cache_ipv4\":0,\"probe_successes\":0,\"probe_failures\":0,\"active_operations\":0,\"active_probes\":0}},",
+                    "\"smart_hosts\":{},",
                     "\"gemini_api\":{},\"queries\":0,\"cache_hits\":0,\"dns_coalesced\":0,\"stale_cache_hits\":{},",
                     "\"bootstrap_extra_attempts\":0,\"hedge_wins\":0,\"dns_quality_rejections\":0,\"failures\":0,",
                     "\"active_udp\":0,\"udp_queue_depth\":0,\"udp_dropped\":0,\"active_tcp\":0,\"tcp_rejected\":0}}"
@@ -288,7 +332,7 @@ impl ActiveDohService {
                 json_quote(&settings.dns_listen_udp), json_quote(&settings.dns_listen_tcp),
                 json_quote(dns_mode), json_quote(&settings.http_listen),
                 cache_json, active, smartdns,
-                settings.smart_hosts_enabled,
+                smart_hosts_json,
                 json_quote(if settings.gemini_enabled { "enabled" } else { "disabled" }),
                 cache.stale_hits,
             )
@@ -315,29 +359,27 @@ impl ActiveDohService {
         )?;
         let previous = self.resolver.snapshot.read()
             .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-        let published = if let Some(selection) = &cycle.selection {
-            let smartdns = if self.config.smartdns_enabled {
-                build_smartdns_address(
-                    &selection.candidate,
-                    selection.generation,
-                    self.config.ipv6_enabled,
-                    previous.smartdns.as_ref(),
-                    now,
-                )
-            } else {
-                None
-            };
-            ResolverSnapshot {
-                selected: Some(selection.candidate.clone()),
-                fallbacks: self.selector.healthy_fallback_candidates(&selection.candidate.server_id),
-                selection_generation: selection.generation,
-                smartdns,
-                score: selection.score,
-                check_count: selection.check_count,
-                latency_ms: selection.latency.as_millis().min(u64::MAX as u128) as u64,
-            }
-        } else {
-            ResolverSnapshot::default()
+        let selected = cycle.selection.as_ref();
+        let smartdns = selected.and_then(|selection| {
+            self.config.smartdns_enabled.then(|| build_smartdns_address(
+                &selection.candidate,
+                selection.generation,
+                self.config.ipv6_enabled,
+                previous.smartdns.as_ref(),
+                now,
+            )).flatten()
+        });
+        let published = ResolverSnapshot {
+            selected: selected.map(|selection| selection.candidate.clone()),
+            fallbacks: selected.map(|selection| self.selector.healthy_fallback_candidates(&selection.candidate.server_id))
+                .unwrap_or_default(),
+            selection_generation: selected.map_or(0, |selection| selection.generation),
+            smartdns,
+            score: selected.map_or(0, |selection| selection.score),
+            check_count: selected.map_or(0, |selection| selection.check_count),
+            latency_ms: selected.map_or(0, |selection| selection.latency.as_millis().min(u64::MAX as u128) as u64),
+            candidates: cycle.candidates.clone(),
+            probe_results: cycle.results.clone(),
         };
         *self.resolver.snapshot.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = published;
         Ok(cycle)
@@ -362,6 +404,153 @@ impl ActiveDohService {
                 .is_ok_and(|cycle| cycle.selection.is_some()),
         );
     }
+}
+
+
+fn current_smartdns_fallback_identity(snapshot: &ResolverSnapshot) -> Option<SmartDnsFallbackIdentity> {
+    let selected = snapshot.selected.as_ref()?;
+    let address = snapshot.smartdns.as_ref()?;
+    if address.generation != snapshot.selection_generation {
+        return None;
+    }
+    if address.last_known_good && SystemTime::now().duration_since(address.updated_at)
+        .map_or(true, |age| age >= SMARTDNS_LAST_KNOWN_GOOD_MAX_AGE) {
+        return None;
+    }
+    Some(SmartDnsFallbackIdentity {
+        server_id: selected.server_id.clone(),
+        active_doh_generation: selected.config_generation,
+        selection_generation: snapshot.selection_generation,
+        ipv4: address.ipv4.clone()?,
+    })
+}
+
+fn smart_hosts_dns_response(
+    resolver: &SharedResolver,
+    query: &[u8],
+    snapshot: &ResolverSnapshot,
+    smartdns_enabled: bool,
+) -> Vec<u8> {
+    let Some((host, qtype, qclass, _)) = question_info(query) else {
+        return dns_server::servfail_response(query);
+    };
+    if qtype != 1 || qclass != 1 {
+        return dns_server::servfail_response(query);
+    }
+
+    let identity = if smartdns_enabled {
+        current_smartdns_fallback_identity(snapshot)
+    } else {
+        None
+    };
+    let fallback = resolver.smart_hosts.fallback_for(&host, identity.as_ref());
+    // A previously published per-domain SmartDNS fallback avoids holding the
+    // DNS client while fresh base candidates are rechecked in the background.
+    let (addresses, lease, ready) = resolver.smart_hosts.resolve_a(&host, fallback.is_none());
+    if ready {
+        if let Some(response) = resolver.smart_hosts.with_base_response(
+            lease,
+            &host,
+            &addresses,
+            |verified| crate::smart_hosts::build_a_response(query, verified),
+        ) {
+            return response;
+        }
+    }
+
+    if let Some(identity) = identity {
+        if fallback.is_none() {
+            let _ = resolver.smart_hosts.store_fallback(&host, &identity);
+        }
+        if let Some(response) = resolver.smart_hosts.with_fallback_response(
+            &host,
+            &identity,
+            |ip| crate::smart_hosts::build_a_response(query, &[ip.to_owned()]),
+        ) {
+            return response;
+        }
+    }
+    dns_server::servfail_response(query)
+}
+
+fn probe_smart_hosts_pair(
+    resolver: &SharedResolver,
+    endpoint_ip: &str,
+    domain: &str,
+    timeout: Duration,
+) -> bool {
+    let Ok(ip) = endpoint_ip.parse::<IpAddr>() else { return false; };
+    if !ip.is_ipv4() || timeout.is_zero() {
+        return false;
+    }
+    let snapshot = resolver.snapshot.read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    let Some(selected) = snapshot.selected.as_ref() else { return false; };
+    let mut candidates = Vec::new();
+    candidates.push(selected.clone());
+    for candidate in &snapshot.candidates {
+        if candidate.server_id == selected.server_id || candidate.config_generation != selected.config_generation {
+            continue;
+        }
+        let required = snapshot.probe_results.iter()
+            .filter(|result| result.server_id == candidate.server_id && result.required)
+            .collect::<Vec<_>>();
+        if required.is_empty() || required.iter().any(|result| !result.success) {
+            continue;
+        }
+        candidates.push(candidate.clone());
+    }
+
+    let started = std::time::Instant::now();
+    for candidate in candidates {
+        if !candidate.endpoint_probes.iter().any(|probe| probe.success && probe.ip == endpoint_ip) {
+            continue;
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() { break; }
+        let Ok(query) = crate::bootstrap_resolver::build_query(domain, 1) else { return false; };
+        let Ok(response) = doh_client::send_dns_query(&candidate.url, ip, &query, remaining) else { continue; };
+        if response.len() < 12
+            || response[2] & 0x02 != 0
+            || response[3] & 0x0f != 0
+            || u16::from_be_bytes([response[6], response[7]]) == 0
+        {
+            continue;
+        }
+        let Ok(answers) = crate::bootstrap_resolver::parse_response(&query, &response, 1) else { continue; };
+        let mut website_ips = answers.into_iter()
+            .filter_map(|answer| match answer {
+                IpAddr::V4(value) if crate::smart_hosts::is_public_ipv4(&value) => Some(value.to_string()),
+                _ => None,
+            }).collect::<Vec<_>>();
+        website_ips.sort();
+        website_ips.dedup();
+        for website_ip in website_ips.into_iter().take(8) {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() { return false; }
+            let url = format!("https://{domain}/");
+            let Ok((status, body)) = doh_client::send_pinned_https_get(
+                &url, domain, website_ip.parse().unwrap(), remaining,
+            ) else { continue; };
+            if !(200..400).contains(&status) {
+                continue;
+            }
+            if domain.eq_ignore_ascii_case("gemini.google.com") {
+                let lower = String::from_utf8_lossy(&body).to_ascii_lowercase();
+                if [
+                    "not available in your country",
+                    "not supported in your country",
+                    "not available in your region",
+                    "not supported in your region",
+                    "gemini isn't currently supported",
+                ].iter().any(|needle| lower.contains(needle)) {
+                    continue;
+                }
+            }
+            return true;
+        }
+    }
+    false
 }
 
 fn verified_endpoint_ip(candidate: &Candidate, want_ipv6: bool) -> Option<String> {
