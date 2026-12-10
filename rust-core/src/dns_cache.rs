@@ -73,6 +73,57 @@ fn skip_name(packet: &[u8], start: usize) -> Option<usize> {
     }
 }
 
+fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<Vec<u8>>, usize)> {
+    let mut labels = Vec::new();
+    let mut cursor = start;
+    let mut next = None;
+    let mut visited = HashSet::new();
+    loop {
+        let length = *packet.get(cursor)?;
+        match length & 0xc0 {
+            0xc0 => {
+                let second = *packet.get(cursor + 1)?;
+                let target = (((length & 0x3f) as usize) << 8) | second as usize;
+                if target >= packet.len() || !visited.insert(target) { return None; }
+                next.get_or_insert(cursor + 2);
+                cursor = target;
+            }
+            0x00 => {
+                cursor += 1;
+                if length == 0 { return Some((labels, next.unwrap_or(cursor))); }
+                if length > 63 { return None; }
+                let end = cursor.checked_add(length as usize)?;
+                let label = packet.get(cursor..end)?;
+                labels.push(label.iter().map(u8::to_ascii_lowercase).collect());
+                cursor = end;
+            }
+            _ => return None,
+        }
+        if visited.len() > packet.len() { return None; }
+    }
+}
+
+/// Canonical cache key: DNS name (case-insensitive), QType/QClass, opcode,
+/// checking-disabled flag and EDNS DNSSEC-OK bit. Transaction IDs and OPT
+/// payload sizes are intentionally excluded.
+pub fn cache_key(query: &[u8]) -> Option<String> {
+    if query.len() < DNS_HEADER_LEN || read_u16(query, 4)? != 1 { return None; }
+    let flags = read_u16(query, 2)?;
+    let (labels, question_end) = decode_name(query, DNS_HEADER_LEN)?;
+    let qtype = read_u16(query, question_end)?;
+    let qclass = read_u16(query, question_end + 2)?;
+    let mut dnssec_ok = false;
+    for rr in records_in_section(query, 2)? {
+        if rr.kind == 41 {
+            dnssec_ok = read_u32(query, rr.ttl_offset)? & 0x8000 != 0;
+        }
+    }
+    let name = labels.iter().map(|label| {
+        label.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    }).collect::<Vec<_>>().join(".");
+    Some(format!("{name}|{qtype}|{qclass}|{}|{}", flags & (0x7800 | 0x0010), dnssec_ok as u8))
+}
+
 fn parse_question(packet: &[u8]) -> Option<Question> {
     if packet.len() < DNS_HEADER_LEN || read_u16(packet, 4)? != 1 {
         return None;
@@ -204,24 +255,29 @@ pub fn decrement_ttls(packet: &mut [u8], elapsed_seconds: u32) -> bool {
 /// Validate and normalize a DNS response in-place before caching it.
 /// Returns false for malformed, incomplete, unsupported, or zero-TTL answers.
 pub fn prepare_dns_response_for_cache(response: &mut [u8], max_ttl: u32) -> bool {
-    if response.len() < DNS_HEADER_LEN || max_ttl == 0 {
+    prepare_dns_response_for_cache_with_policy(response, 1, max_ttl, max_ttl)
+}
+
+/// Apply positive/negative TTL bounds before cache insertion. Zero-TTL
+/// authoritative records remain uncacheable even when a minimum is configured.
+pub fn prepare_dns_response_for_cache_with_policy(
+    response: &mut [u8],
+    min_ttl: u32,
+    max_ttl: u32,
+    negative_ttl: u32,
+) -> bool {
+    if response.len() < DNS_HEADER_LEN || max_ttl == 0 || min_ttl == 0 || min_ttl > max_ttl {
         return false;
     }
-    let Some(flags) = read_u16(response, 2) else {
-        return false;
-    };
+    let Some(flags) = read_u16(response, 2) else { return false; };
     let rcode = flags & 0x000f;
-    if rcode != 0 && rcode != 3 {
-        return false;
-    }
+    if rcode != 0 && rcode != 3 { return false; }
 
     let answer_count = read_u16(response, 6).unwrap_or(0);
     let negative = if rcode == 3 {
         true
     } else {
-        let Some(question) = parse_question(response) else {
-            return false;
-        };
+        let Some(question) = parse_question(response) else { return false; };
         match records_in_section(response, 0) {
             Some(answers) => !answers.iter().any(|rr| rr.kind == question.qtype),
             None => return false,
@@ -229,26 +285,20 @@ pub fn prepare_dns_response_for_cache(response: &mut [u8], max_ttl: u32) -> bool
     };
 
     if negative {
-        let Some(ttl) = negative_soa_ttl(response) else {
-            return false;
-        };
-        if ttl == 0 || !set_soa_ttls(response, ttl.min(max_ttl)) {
-            return false;
-        }
+        if negative_ttl == 0 { return false; }
+        let Some(ttl) = negative_soa_ttl(response) else { return false; };
+        let ttl = ttl.min(negative_ttl).min(max_ttl);
+        if ttl == 0 || !set_soa_ttls(response, ttl.max(min_ttl)) { return false; }
     } else if answer_count == 0 {
         return false;
     }
 
-    let Some(positions) = rr_ttl_positions(response) else {
-        return false;
-    };
+    let Some(positions) = rr_ttl_positions(response) else { return false; };
     for offset in positions {
-        let Some(ttl) = read_u32(response, offset) else {
-            return false;
-        };
-        if ttl > max_ttl {
-            response[offset..offset + 4].copy_from_slice(&max_ttl.to_be_bytes());
-        }
+        let Some(ttl) = read_u32(response, offset) else { return false; };
+        if ttl == 0 { return false; }
+        let bounded = ttl.max(min_ttl).min(max_ttl);
+        response[offset..offset + 4].copy_from_slice(&bounded.to_be_bytes());
     }
     minimum_response_ttl(response).is_some_and(|ttl| ttl > 0)
 }
