@@ -1,0 +1,693 @@
+//! Smart Hosts Builder source catalogue and GitHub refresh engine.
+//!
+//! This module is deliberately separate from Smart Hosts Runtime. It fetches,
+//! validates and checkpoints upstream catalogue inputs; publication into the
+//! Runtime Source is performed only after endpoint-specific DoH and pinned
+//! HTTPS checks complete.
+
+use crate::bootstrap_resolver::BootstrapResolver;
+use crate::config::{self, Json};
+use crate::doh_client;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const MODE_MULTI_SOURCE: &str = "multi-source";
+pub const MODE_RUSSIA_FANCY_LISTS: &str = "russiafancylists";
+pub const DEFAULT_POLL_INTERVAL_MINUTES: u64 = 60;
+pub const MIN_POLL_INTERVAL_MINUTES: u64 = 30;
+pub const MAX_POLL_INTERVAL_MINUTES: u64 = 60;
+pub const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(9);
+pub const MAX_SOURCE_FILE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_STATE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_DOMAINS: usize = 20_000;
+pub const MAX_RESOLVERS: usize = 8;
+pub const MAX_CANDIDATES_PER_DOMAIN: usize = 16;
+pub const MAX_LOOKUP_WORKERS: usize = 24;
+pub const CACHE_POPULATION_VERSION: i64 = 1;
+pub const VERIFICATION_VERSION: &str = "dns-https-access-v2-domain-catalog";
+pub const STATE_FILE: &str = "smart-hosts-builder-state.json";
+pub const SOURCES_DIR: &str = "smart-hosts-builder-sources";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceSpec {
+    pub id: String,
+    pub repository: String,
+    pub path: String,
+    pub format: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceState {
+    pub source_id: String,
+    pub repository: String,
+    pub file_path: String,
+    pub last_commit_sha: String,
+    pub content_hash: String,
+    pub last_successful_fetch: String,
+    pub last_checked_at: String,
+    pub last_error: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BuilderState {
+    pub source_commits: BTreeMap<String, String>,
+    pub source_files: BTreeMap<String, SourceState>,
+    pub last_build_fingerprint: String,
+    pub last_build_at: String,
+    pub domain_sources: BTreeMap<String, Vec<String>>,
+    pub cache_population_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceSnapshot {
+    pub spec: SourceSpec,
+    pub state: SourceState,
+    pub content: Vec<u8>,
+    pub fetched: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BuilderStatus {
+    pub enabled: bool,
+    pub mode: String,
+    pub poll_interval_minutes: u64,
+    pub last_build_at: String,
+    pub sources: Vec<SourceState>,
+}
+
+pub fn normalize_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | MODE_MULTI_SOURCE => MODE_MULTI_SOURCE.to_owned(),
+        MODE_RUSSIA_FANCY_LISTS => MODE_RUSSIA_FANCY_LISTS.to_owned(),
+        value => value.to_owned(),
+    }
+}
+
+pub fn valid_mode(raw: &str) -> bool {
+    matches!(normalize_mode(raw).as_str(), MODE_MULTI_SOURCE | MODE_RUSSIA_FANCY_LISTS)
+}
+
+pub fn normalize_poll_interval(minutes: u64) -> u64 {
+    minutes.clamp(MIN_POLL_INTERVAL_MINUTES, MAX_POLL_INTERVAL_MINUTES)
+}
+
+pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
+    let make = |id: &str, repository: &str, path: &str, format: &str| SourceSpec {
+        id: id.into(), repository: repository.into(), path: path.into(), format: format.into(),
+    };
+    if normalize_mode(mode) == MODE_RUSSIA_FANCY_LISTS {
+        return vec![make(
+            "russiafancylists-smart-hosts",
+            "Noktomezo/RussiaFancyLists",
+            "lists/hosts/smart.hosts",
+            "hosts",
+        )];
+    }
+    vec![
+        make("dartraiden-hosts", "dartraiden/no-russia-hosts", "hosts.txt", "hosts"),
+        make("astracat-base-hosts", "ASTRACAT2022/host-DNS", "base_hosts.txt", "hosts"),
+        make("immalware-hosts", "ImMALWARE/dns.malw.link", "hosts", "hosts"),
+        make("immalware-domain-groups", "ImMALWARE/dns.malw.link", "hosts-generator/input_domains.json", "json"),
+        make("immalware-domains", "ImMALWARE/dns.malw.link", "lists/domains.txt", "domains"),
+        make("immalware-root-domains", "ImMALWARE/dns.malw.link", "lists/domains_with_subdomains.txt", "domains"),
+        make("geohidedns-hosts", "Internet-Helper/GeoHideDNS", "hosts/hosts", "hosts"),
+        make("geohidedns-domains", "Internet-Helper/GeoHideDNS", "lists/domains.txt", "domains"),
+    ]
+}
+
+pub fn parse_imported_domains(data: &[u8], format: &str) -> Result<Vec<String>, String> {
+    if data.is_empty() || data.len() > MAX_SOURCE_FILE_BYTES {
+        return Err("invalid source size".into());
+    }
+    let text = std::str::from_utf8(data).map_err(|_| "source is not UTF-8")?;
+    let mut domains = BTreeSet::new();
+    let mut add = |raw: &str| {
+        let mut value = raw.trim().trim_end_matches('.');
+        value = value.strip_prefix("+.").unwrap_or(value);
+        value = value.strip_prefix("*.").unwrap_or(value);
+        value = value.strip_prefix('.').unwrap_or(value);
+        let value = normalize_domain(value);
+        if valid_domain(&value) {
+            domains.insert(value);
+        }
+    };
+
+    match format {
+        "json" => {
+            let root = config::parse_json_value(text)?;
+            let Json::Array(groups) = root else { return Err("domain-group JSON root must be an array".into()); };
+            for group in groups {
+                let Json::Object(mut object) = group else { continue; };
+                match object.remove("domains") {
+                    Some(Json::Array(values)) => {
+                        for value in values {
+                            if let Json::String(value) = value { add(&value); }
+                        }
+                    }
+                    Some(Json::String(value)) => add(&value),
+                    _ => {}
+                }
+            }
+        }
+        "domains" | "hosts" => {
+            for (index, raw_line) in text.lines().enumerate() {
+                if raw_line.len() > (64 << 10) {
+                    return Err(format!("source line {} exceeds 64 KiB", index + 1));
+                }
+                let mut line = raw_line.trim();
+                if index == 0 { line = line.trim_start_matches('\u{feff}'); }
+                if line.is_empty() || line.starts_with('#') || line.starts_with("//") { continue; }
+                if let Some((before, _)) = line.split_once('#') { line = before.trim(); }
+                let fields = line.split_whitespace().collect::<Vec<_>>();
+                if fields.is_empty() { continue; }
+                if format == "domains" {
+                    for field in fields { add(field); }
+                    continue;
+                }
+                let first = fields[0].trim_matches(['[', ']']);
+                if first.parse::<IpAddr>().is_ok() {
+                    for field in fields.iter().skip(1) { add(field); }
+                } else {
+                    for field in fields { add(field); }
+                }
+            }
+        }
+        _ => return Err(format!("unsupported source format {format:?}")),
+    }
+
+    if domains.is_empty() { return Err("source contains no valid domains".into()); }
+    if domains.len() > MAX_DOMAINS { return Err(format!("source exceeds {MAX_DOMAINS} domains")); }
+    Ok(domains.into_iter().collect())
+}
+
+fn normalize_domain(raw: &str) -> String {
+    raw.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn valid_domain(domain: &str) -> bool {
+    if domain.is_empty() || domain.len() > 253 || domain.parse::<IpAddr>().is_ok()
+        || domain == "localhost" || domain.ends_with(".localhost") || domain == "broadcasthost" {
+        return false;
+    }
+    domain.split('.').all(|label| {
+        !label.is_empty() && label.len() <= 63
+            && label.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            && !label.starts_with('-') && !label.ends_with('-')
+    })
+}
+
+pub fn restore_unavailable_domains(
+    current: &mut BTreeMap<String, BTreeSet<String>>,
+    previous: &BTreeMap<String, Vec<String>>,
+    specs: &[SourceSpec],
+    parsed: &BTreeSet<String>,
+) -> BTreeMap<String, usize> {
+    let mut restored = BTreeMap::new();
+    for spec in specs {
+        if parsed.contains(&spec.id) { continue; }
+        for (domain, source_ids) in previous {
+            if source_ids.iter().any(|id| id == &spec.id) {
+                current.entry(domain.clone()).or_default().insert(spec.id.clone());
+                *restored.entry(spec.id.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    restored
+}
+
+pub fn catalog_candidates(
+    domains: &[String],
+    candidates: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, Vec<String>> {
+    domains.iter().map(|domain| {
+        let mut ips = candidates.get(domain).cloned().unwrap_or_default();
+        ips.retain(|raw| raw.parse::<Ipv4Addr>().is_ok_and(|ip| crate::smart_hosts::is_public_ipv4(&ip)));
+        ips.sort();
+        ips.dedup();
+        ips.truncate(MAX_CANDIDATES_PER_DOMAIN);
+        (domain.clone(), ips)
+    }).collect()
+}
+
+pub fn serialize_source(catalog: &BTreeMap<String, Vec<String>>) -> Vec<u8> {
+    let mut output = String::new();
+    for (domain, addresses) in catalog {
+        if addresses.is_empty() {
+            output.push_str(&format!("0.0.0.0 {domain}\n"));
+        } else {
+            for ip in addresses {
+                output.push_str(&format!("{ip} {domain}\n"));
+            }
+        }
+    }
+    output.into_bytes()
+}
+
+pub fn fingerprint(
+    specs: &[SourceSpec],
+    commits: &BTreeMap<String, String>,
+    resolver_ips: &BTreeMap<String, String>,
+) -> String {
+    let mut ids = specs.iter().map(|spec| spec.id.clone()).collect::<Vec<_>>();
+    ids.sort();
+    let mut canonical = format!("verification-version={VERIFICATION_VERSION}\n");
+    for id in ids {
+        canonical.push_str(&format!("{id}={}\n", commits.get(&id).map(String::as_str).unwrap_or("")));
+    }
+    for (id, ip) in resolver_ips {
+        canonical.push_str(&format!("resolver:{id}={ip}\n"));
+    }
+    sha256_hex(canonical.as_bytes())
+}
+
+pub fn resolver_ipv4(candidate: &crate::active_doh_selector::Candidate) -> Option<String> {
+    let ip = candidate.selected_endpoint_ip.as_ref()?.parse::<Ipv4Addr>().ok()?;
+    if !crate::smart_hosts::is_public_ipv4(&ip) { return None; }
+    candidate.endpoint_probes.iter().any(|probe| {
+        probe.success && probe.ip.parse::<Ipv4Addr>().is_ok_and(|tested| tested == ip)
+    }).then(|| ip.to_string())
+}
+
+pub fn source_snapshot_path(data_dir: &Path, source_id: &str) -> Result<PathBuf, String> {
+    if source_id.is_empty() || !source_id.bytes().all(|value| value.is_ascii_lowercase() || value.is_ascii_digit() || value == b'-') {
+        return Err("invalid Builder source ID".into());
+    }
+    Ok(data_dir.join(SOURCES_DIR).join(format!("{source_id}.txt")))
+}
+
+pub fn load_state(data_dir: &Path) -> BuilderState {
+    let path = data_dir.join(STATE_FILE);
+    let bytes = match read_regular_file(&path, MAX_STATE_BYTES) {
+        Ok(bytes) => bytes,
+        Err(_) => return BuilderState::default(),
+    };
+    parse_state(&bytes).unwrap_or_default()
+}
+
+fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "Builder state is not UTF-8")?;
+    let Json::Object(mut root) = config::parse_json_value(text)? else { return Err("Builder state root must be an object".into()); };
+    let source_commits = take_string_map(root.remove("source_commits"))?;
+    let source_files = match root.remove("source_files") {
+        None | Some(Json::Null) => BTreeMap::new(),
+        Some(Json::Object(values)) => values.into_iter().map(|(id, value)| {
+            Ok((id, parse_source_state(value)?))
+        }).collect::<Result<BTreeMap<_, _>, String>>()?,
+        _ => return Err("source_files must be an object".into()),
+    };
+    let last_build_fingerprint = take_optional_string(root.remove("last_build_fingerprint"))?;
+    let last_build_at = take_optional_string(root.remove("last_build_at"))?;
+    let domain_sources = match root.remove("domain_sources") {
+        None | Some(Json::Null) => BTreeMap::new(),
+        Some(Json::Object(values)) => values.into_iter().map(|(domain, ids)| {
+            let Json::Array(ids) = ids else { return Err("domain_sources entries must be arrays".into()); };
+            let ids = ids.into_iter().map(|value| match value {
+                Json::String(value) => Ok(value),
+                _ => Err("domain_sources values must be strings".into()),
+            }).collect::<Result<Vec<_>, _>>()?;
+            Ok((domain, ids))
+        }).collect::<Result<BTreeMap<_, _>, String>>()?,
+        _ => return Err("domain_sources must be an object".into()),
+    };
+    let cache_population_version = match root.remove("cache_population_version") {
+        None | Some(Json::Null) => 0,
+        Some(Json::Number(value)) if value >= 0 => value,
+        _ => return Err("cache_population_version must be non-negative".into()),
+    };
+    // Unknown fields are rejected to avoid silently corrupting a future state schema.
+    if !root.is_empty() { return Err("Builder state has unknown fields".into()); }
+    Ok(BuilderState {
+        source_commits, source_files, last_build_fingerprint, last_build_at,
+        domain_sources, cache_population_version,
+    })
+}
+
+fn take_string_map(value: Option<Json>) -> Result<BTreeMap<String, String>, String> {
+    match value {
+        None | Some(Json::Null) => Ok(BTreeMap::new()),
+        Some(Json::Object(values)) => values.into_iter().map(|(key, value)| match value {
+            Json::String(value) => Ok((key, value)),
+            _ => Err("source_commits values must be strings".into()),
+        }).collect(),
+        _ => Err("source_commits must be an object".into()),
+    }
+}
+
+fn take_optional_string(value: Option<Json>) -> Result<String, String> {
+    match value {
+        None | Some(Json::Null) => Ok(String::new()),
+        Some(Json::String(value)) => Ok(value),
+        _ => Err("Builder state field must be a string".into()),
+    }
+}
+
+fn parse_source_state(value: Json) -> Result<SourceState, String> {
+    let Json::Object(mut item) = value else { return Err("source state must be an object".into()); };
+    let mut state = SourceState::default();
+    state.source_id = take_optional_string(item.remove("source_id"))?;
+    state.repository = take_optional_string(item.remove("repository"))?;
+    state.file_path = take_optional_string(item.remove("file_path"))?;
+    state.last_commit_sha = take_optional_string(item.remove("last_commit_sha"))?;
+    state.content_hash = take_optional_string(item.remove("content_hash"))?;
+    state.last_successful_fetch = take_optional_string(item.remove("last_successful_fetch"))?;
+    state.last_checked_at = take_optional_string(item.remove("last_checked_at"))?;
+    state.last_error = take_optional_string(item.remove("last_error"))?;
+    if !item.is_empty() { return Err("source state has unknown fields".into()); }
+    Ok(state)
+}
+
+pub fn save_state(data_dir: &Path, state: &BuilderState) -> Result<(), String> {
+    let source_commits = state.source_commits.iter().map(|(key, value)| {
+        format!("{}:{}", config::json_quote(key), config::json_quote(value))
+    }).collect::<Vec<_>>().join(",");
+    let mut source_files = Vec::new();
+    for (id, source) in &state.source_files {
+        let fields = [
+            ("source_id", &source.source_id),
+            ("repository", &source.repository),
+            ("file_path", &source.file_path),
+            ("last_commit_sha", &source.last_commit_sha),
+            ("content_hash", &source.content_hash),
+            ("last_successful_fetch", &source.last_successful_fetch),
+            ("last_checked_at", &source.last_checked_at),
+            ("last_error", &source.last_error),
+        ];
+        let body = fields.iter().filter(|(_, value)| !value.is_empty())
+            .map(|(key, value)| format!("{}:{}", config::json_quote(key), config::json_quote(value)))
+            .collect::<Vec<_>>().join(",");
+        source_files.push(format!("{}:{{{body}}}", config::json_quote(id)));
+    }
+    let domain_sources = state.domain_sources.iter().map(|(domain, ids)| {
+        format!("{}:[{}]", config::json_quote(domain), ids.iter().map(|id| config::json_quote(id)).collect::<Vec<_>>().join(","))
+    }).collect::<Vec<_>>().join(",");
+    let json = format!(
+        "{{\n\"source_commits\":{{{source_commits}}},\n\"source_files\":{{{}}},\n\"last_build_fingerprint\":{},\n\"last_build_at\":{},\n\"domain_sources\":{{{domain_sources}}},\n\"cache_population_version\":{}\n}}\n",
+        source_files.join(","),
+        config::json_quote(&state.last_build_fingerprint),
+        config::json_quote(&state.last_build_at),
+        state.cache_population_version.max(0),
+    );
+    if json.len() > MAX_STATE_BYTES { return Err("Builder state exceeds 2 MiB".into()); }
+    atomic_write(&data_dir.join(STATE_FILE), json.as_bytes(), MAX_STATE_BYTES)
+}
+
+fn read_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > max_bytes as u64 {
+        return Err("Builder file must be a regular non-symlink within its size limit".into());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let file = options.open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(max_bytes.saturating_add(1) as u64).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    if bytes.len() > max_bytes { return Err("Builder file exceeds size limit".into()); }
+    Ok(bytes)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8], max_bytes: usize) -> Result<(), String> {
+    if bytes.len() > max_bytes { return Err("Builder atomic write exceeds size limit".into()); }
+    let parent = path.parent().ok_or("Builder path has no parent")?;
+    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => return Err("refusing to replace a non-regular Builder file".into()),
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    let _ = metadata;
+    let sequence = TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().and_then(|value| value.to_str()).ok_or("invalid Builder filename")?;
+    let temporary = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sequence));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let mut file = options.open(&temporary).map_err(|error| error.to_string())?;
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.to_string());
+    }
+    drop(file);
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.to_string());
+    }
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    if let Ok(directory) = File::open(parent) { let _ = directory.sync_all(); }
+    Ok(())
+}
+
+static TEMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn content_hash(data: &[u8]) -> String {
+    sha256_hex(data)
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    // Reuse the dependency-free SHA-256 implementation owned by Runtime.
+    crate::smart_hosts::sha256_hex(data)
+}
+
+fn snapshot_matches(data: &[u8], expected_hash: &str, format: &str) -> bool {
+    !data.is_empty() && !expected_hash.is_empty()
+        && content_hash(data) == expected_hash
+        && parse_imported_domains(data, format).is_ok()
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn public_bootstrap_ips(resolved: Vec<IpAddr>) -> Vec<IpAddr> {
+    let mut ips = resolved.into_iter().filter(|ip| match ip {
+        IpAddr::V4(ip) => crate::smart_hosts::is_public_ipv4(ip),
+        IpAddr::V6(ip) => !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast()
+            && !ip.is_unique_local() && !ip.is_unicast_link_local(),
+    }).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    ips.sort();
+    ips
+}
+
+fn github_get(
+    hostname: &str,
+    path_and_query: &str,
+    bootstrap_resolvers: &[std::net::SocketAddr],
+    timeout: Duration,
+) -> Result<(u16, Vec<u8>), String> {
+    let resolver = BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
+        .map_err(|error| format!("bootstrap resolver: {error:?}"))?;
+    let mut ips = public_bootstrap_ips(resolver.resolve(hostname)
+        .map_err(|error| format!("resolve {hostname}: {error:?}"))?);
+    if ips.is_empty() { return Err(format!("no public bootstrap IP for {hostname}")); }
+    ips.sort();
+    let url = format!("https://{hostname}{path_and_query}");
+    let mut last_error = String::new();
+    for ip in ips {
+        match doh_client::send_pinned_https_get(&url, hostname, ip, timeout) {
+            Ok(response) => return Ok(response),
+            Err(error) => last_error = format!("{error:?}"),
+        }
+    }
+    Err(format!("pinned HTTPS request to {hostname} failed: {last_error}"))
+}
+
+pub fn refresh_source(
+    data_dir: &Path,
+    spec: &SourceSpec,
+    previous: &SourceState,
+    bootstrap_resolvers: &[std::net::SocketAddr],
+    timeout: Duration,
+) -> Result<SourceSnapshot, String> {
+    if timeout.is_zero() { return Err("Builder HTTP timeout must be positive".into()); }
+    let api_path = format!(
+        "/repos/{}/commits?path={}&per_page=1",
+        spec.repository,
+        percent_encode(&spec.path),
+    );
+    let (status, commit_body) = github_get("api.github.com", &api_path, bootstrap_resolvers, timeout.min(HTTP_TIMEOUT))?;
+    if status != 200 { return Err(format!("GitHub commit lookup returned HTTP {status}")); }
+    if commit_body.len() > (1 << 20) { return Err("GitHub commit response exceeds 1 MiB".into()); }
+    let commits = config::parse_json_value(std::str::from_utf8(&commit_body).map_err(|_| "GitHub commit response is not UTF-8")?)?;
+    let Json::Array(commits) = commits else { return Err("GitHub commit response is not an array".into()); };
+    let commit = commits.first().and_then(|value| match value {
+        Json::Object(object) => match object.get("sha") { Some(Json::String(sha)) => Some(sha.clone()), _ => None },
+        _ => None,
+    }).filter(|sha| !sha.trim().is_empty()).ok_or("GitHub commit lookup returned no usable commit")?;
+
+    let snapshot_path = source_snapshot_path(data_dir, &spec.id)?;
+    let cached = read_regular_file(&snapshot_path, MAX_SOURCE_FILE_BYTES).ok();
+    if commit == previous.last_commit_sha {
+        if let Some(cached) = cached.as_ref().filter(|bytes| snapshot_matches(bytes, &previous.content_hash, &spec.format)) {
+            return Ok(SourceSnapshot { spec: spec.clone(), state: SourceState {
+                source_id: spec.id.clone(), repository: spec.repository.clone(), file_path: spec.path.clone(),
+                last_commit_sha: commit, content_hash: previous.content_hash.clone(),
+                last_successful_fetch: previous.last_successful_fetch.clone(),
+                last_checked_at: rfc3339_utc(SystemTime::now()), last_error: String::new(),
+            }, content: cached.clone(), fetched: false });
+        }
+    }
+
+    let raw_path = format!("/{}/{}/{}", spec.repository, commit, spec.path);
+    let (raw_status, content) = github_get("raw.githubusercontent.com", &raw_path, bootstrap_resolvers, timeout.min(HTTP_TIMEOUT))?;
+    if raw_status != 200 { return Err(format!("GitHub source download returned HTTP {raw_status}")); }
+    if content.is_empty() || content.len() > MAX_SOURCE_FILE_BYTES {
+        return Err(format!("source size must be 1..{MAX_SOURCE_FILE_BYTES} bytes"));
+    }
+    parse_imported_domains(&content, &spec.format).map_err(|_| "source format validation failed")?;
+    atomic_write(&snapshot_path, &content, MAX_SOURCE_FILE_BYTES)
+        .map_err(|error| format!("persist source snapshot: {error}"))?;
+    let now = rfc3339_utc(SystemTime::now());
+    Ok(SourceSnapshot { spec: spec.clone(), state: SourceState {
+        source_id: spec.id.clone(), repository: spec.repository.clone(), file_path: spec.path.clone(),
+        last_commit_sha: commit, content_hash: content_hash(&content),
+        last_successful_fetch: now.clone(), last_checked_at: now, last_error: String::new(),
+    }, content, fetched: true })
+}
+
+fn rfc3339_utc(value: SystemTime) -> String {
+    let seconds = value.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let days = seconds.div_euclid(86_400);
+    let day_seconds = seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    if month <= 2 { year += 1; }
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        day_seconds / 3_600, day_seconds % 3_600 / 60, day_seconds % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_modes_have_exact_upstream_specs_and_poll_bounds() {
+        assert_eq!(default_sources(MODE_MULTI_SOURCE).len(), 8);
+        assert_eq!(default_sources(MODE_RUSSIA_FANCY_LISTS).len(), 1);
+        assert_eq!(default_sources(MODE_RUSSIA_FANCY_LISTS)[0].repository, "Noktomezo/RussiaFancyLists");
+        assert_eq!(normalize_poll_interval(1), 30);
+        assert_eq!(normalize_poll_interval(45), 45);
+        assert_eq!(normalize_poll_interval(90), 60);
+        assert!(!valid_mode("unknown"));
+    }
+
+    #[test]
+    fn hosts_importer_uses_domains_only_and_ignores_source_ip_values() {
+        let input = b"# comments\n1.2.3.4 alpha.example beta.example\n0.0.0.0 sink.example\n[2001:db8::1] v6.example\nbare.example other.example\n";
+        let domains = parse_imported_domains(input, "hosts").unwrap();
+        assert_eq!(domains, vec!["alpha.example", "bare.example", "beta.example", "other.example", "sink.example", "v6.example"]);
+    }
+
+    #[test]
+    fn domains_importer_normalizes_wildcards_comments_and_localhost_filters() {
+        let input = b"*.Example.COM.\n+.sub.example.com\n.example.net\nlocalhost\nx.localhost\nbroadcasthost\n192.0.2.1\n# ignored\n// ignored too\n";
+        let domains = parse_imported_domains(input, "domains").unwrap();
+        assert_eq!(domains, vec!["example.com", "example.net", "sub.example.com"]);
+    }
+
+    #[test]
+    fn json_importer_accepts_domain_arrays_and_single_domain_strings() {
+        let input = br#"[{"name":"group-a","domains":["alpha.example","*.beta.example"]},{"domains":"gamma.example"}]"#;
+        let domains = parse_imported_domains(input, "json").unwrap();
+        assert_eq!(domains, vec!["alpha.example", "beta.example", "gamma.example"]);
+    }
+
+    #[test]
+    fn parser_rejects_oversize_files_lines_and_empty_catalogues() {
+        assert!(parse_imported_domains(b"# empty\n", "hosts").is_err());
+        let line = vec![b'a'; (64 << 10) + 1];
+        assert!(parse_imported_domains(&line, "domains").is_err());
+        assert!(parse_imported_domains(&vec![b'x'; MAX_SOURCE_FILE_BYTES + 1], "domains").is_err());
+    }
+
+    #[test]
+    fn unavailable_source_domains_are_retained_with_provenance() {
+        let spec = default_sources(MODE_MULTI_SOURCE)[0].clone();
+        let mut current = BTreeMap::new();
+        let previous = BTreeMap::from([("alpha.example".into(), vec![spec.id.clone()])]);
+        let restored = restore_unavailable_domains(&mut current, &previous, &[spec.clone()], &BTreeSet::new());
+        assert_eq!(restored[&spec.id], 1);
+        assert!(current["alpha.example"].contains(&spec.id));
+        let parsed = BTreeSet::from([spec.id.clone()]);
+        let mut current = BTreeMap::new();
+        assert!(restore_unavailable_domains(&mut current, &previous, &[spec], &parsed).is_empty());
+    }
+
+    #[test]
+    fn source_serialization_preserves_empty_membership_with_sink_sentinel() {
+        let catalog = BTreeMap::from([
+            ("alpha.example".into(), vec!["1.1.1.1".into(), "8.8.8.8".into()]),
+            ("empty.example".into(), Vec::new()),
+        ]);
+        assert_eq!(
+            String::from_utf8(serialize_source(&catalog)).unwrap(),
+            "1.1.1.1 alpha.example\n8.8.8.8 alpha.example\n0.0.0.0 empty.example\n",
+        );
+    }
+
+    #[test]
+    fn resolver_fingerprint_changes_when_warmed_endpoint_pin_changes() {
+        let specs = default_sources(MODE_MULTI_SOURCE);
+        let commits = BTreeMap::from([("a".into(), "deadbeef".into())]);
+        let first = BTreeMap::from([("resolver-a".into(), "1.1.1.1".into())]);
+        let second = BTreeMap::from([("resolver-a".into(), "8.8.8.8".into())]);
+        assert_ne!(fingerprint(&specs, &commits, &first), fingerprint(&specs, &commits, &second));
+    }
+
+    #[test]
+    fn resolver_ip_requires_matching_successful_endpoint_probe() {
+        let mut candidate = crate::active_doh_selector::Candidate {
+            server_id: "resolver".into(), url: "https://resolver.example/dns-query".into(),
+            hostname: "resolver.example".into(), ipv4: vec!["1.1.1.1".into()],
+            ipv6: vec![], endpoint_probes: vec![
+                crate::active_doh_selector::EndpointProbe { ip: "1.1.1.1".into(), success: true, duration: Duration::from_millis(2) }
+            ], selected_endpoint_ip: Some("1.1.1.1".into()),
+            resolved_at: SystemTime::now(), config_generation: 1,
+        };
+        assert_eq!(resolver_ipv4(&candidate).as_deref(), Some("1.1.1.1"));
+        candidate.endpoint_probes[0].success = false;
+        assert!(resolver_ipv4(&candidate).is_none());
+    }
+
+    #[test]
+    fn checkpoint_state_round_trips_go_json_fields() {
+        let state = BuilderState {
+            source_commits: BTreeMap::from([("source-a".into(), "abc123".into())]),
+            source_files: BTreeMap::from([("source-a".into(), SourceState {
+                source_id: "source-a".into(), repository: "owner/repo".into(), file_path: "hosts.txt".into(),
+                last_commit_sha: "abc123".into(), content_hash: "0123".into(),
+                last_successful_fetch: "2026-12-10T00:00:00Z".into(),
+                last_checked_at: "2026-12-10T00:01:00Z".into(), last_error: String::new(),
+            })]),
+            last_build_fingerprint: "fingerprint".into(),
+            last_build_at: "2026-12-10T00:01:00Z".into(),
+            domain_sources: BTreeMap::from([("alpha.example".into(), vec!["source-a".into()])]),
+            cache_population_version: CACHE_POPULATION_VERSION,
+        };
+        let dir = std::env::temp_dir().join(format!("builder-state-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        save_state(&dir, &state).unwrap();
+        assert_eq!(load_state(&dir), state);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
