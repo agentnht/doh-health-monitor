@@ -723,23 +723,24 @@ fn probe_smart_hosts_pair(
             let remaining = timeout.saturating_sub(started.elapsed());
             if remaining.is_zero() { return false; }
             let url = format!("https://{domain}/");
-            let Ok((status, body)) = doh_client::send_pinned_https_get(
-                &url, domain, website_ip.parse().unwrap(), remaining,
+            let Ok(response) = doh_client::send_pinned_https_get_detailed(
+                &url,
+                domain,
+                website_ip.parse().unwrap(),
+                remaining,
+                doh_client::MAX_HTTPS_RESPONSE,
             ) else { continue; };
-            if !(200..400).contains(&status) {
-                continue;
-            }
-            if domain.eq_ignore_ascii_case("gemini.google.com")
-                && [
-                    "not available in your country",
-                    "not supported in your country",
-                    "not available in your region",
-                    "not supported in your region",
-                    "gemini isn't currently supported",
-                ].iter().any(|needle| String::from_utf8_lossy(&body).to_ascii_lowercase().contains(needle))
-            {
-                continue;
-            }
+            let is_gemini = domain.eq_ignore_ascii_case("gemini.google.com");
+            let reachable = if is_gemini {
+                !crate::smart_hosts_builder::gemini_region_blocked(&response.body)
+                    && ((200..300).contains(&response.status)
+                        || crate::smart_hosts_builder::gemini_redirect_allowed(
+                            response.status, response.location.as_deref(),
+                        ))
+            } else {
+                (200..400).contains(&response.status)
+            };
+            if !reachable { continue; }
             return true;
         }
     }

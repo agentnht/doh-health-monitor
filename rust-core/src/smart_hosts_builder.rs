@@ -970,7 +970,7 @@ fn lookup_domain_via_resolver(
     None
 }
 
-fn gemini_region_blocked(body: &[u8]) -> bool {
+pub(crate) fn gemini_region_blocked(body: &[u8]) -> bool {
     let text = String::from_utf8_lossy(body).to_ascii_lowercase();
     [
         "not available in your country",
@@ -985,7 +985,7 @@ fn gemini_region_blocked(body: &[u8]) -> bool {
     ].iter().any(|needle| text.contains(needle))
 }
 
-fn gemini_redirect_allowed(status: u16, location: Option<&str>) -> bool {
+pub(crate) fn gemini_redirect_allowed(status: u16, location: Option<&str>) -> bool {
     if !(300..400).contains(&status) { return false; }
     let Some(location) = location else { return false; };
     let Some(remainder) = location.trim().strip_prefix("https://") else { return false; };
