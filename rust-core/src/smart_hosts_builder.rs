@@ -932,12 +932,14 @@ fn lookup_domain_via_resolver(
     let endpoint_ip = resolver_ipv4(candidate)?;
     let endpoint_ip_parsed = endpoint_ip.parse::<Ipv4Addr>().ok()?;
     let query = crate::bootstrap_resolver::build_query(domain, 1).ok()?;
-    let started = std::time::Instant::now();
+    let pair_started = std::time::Instant::now();
+    let dns_budget = LOOKUP_TIMEOUT.saturating_sub(pair_started.elapsed());
+    if dns_budget.is_zero() { return None; }
     let response = doh_client::send_dns_query(
         &candidate.url,
         IpAddr::V4(endpoint_ip_parsed),
         &query,
-        LOOKUP_TIMEOUT,
+        dns_budget,
     ).ok()?;
     if response.len() < 12 || response[2] & 0x02 != 0 || response[3] & 0x0f != 0
         || u16::from_be_bytes([response[6], response[7]]) == 0 {
@@ -956,19 +958,21 @@ fn lookup_domain_via_resolver(
             return None;
         }
         let url = format!("https://{domain}/");
+        let https_budget = LOOKUP_TIMEOUT.saturating_sub(pair_started.elapsed());
+        if https_budget.is_zero() { return None; }
         let Ok(response) = doh_client::send_pinned_https_get_detailed(
-            &url, domain, IpAddr::V4(target_ip), LOOKUP_TIMEOUT,
+            &url, domain, IpAddr::V4(target_ip), https_budget,
             doh_client::MAX_HTTPS_RESPONSE,
         ) else { continue; };
         let is_gemini = domain.eq_ignore_ascii_case("gemini.google.com");
         if !is_gemini && (200..400).contains(&response.status) {
-            return Some((endpoint_ip, started.elapsed()));
+            return Some((endpoint_ip, pair_started.elapsed()));
         }
         if is_gemini && !gemini_region_blocked(&response.body)
             && ((200..300).contains(&response.status)
                 || gemini_redirect_allowed(response.status, response.location.as_deref()))
         {
-            return Some((endpoint_ip, started.elapsed()));
+            return Some((endpoint_ip, pair_started.elapsed()));
         }
     }
     None
