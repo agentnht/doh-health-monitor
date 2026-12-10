@@ -42,6 +42,12 @@ fn main() {
         Some("--version") | Some("-V") => {
             println!("doh-health-monitor {}", env!("CARGO_PKG_VERSION"));
         }
+        Some("--run") => {
+            if let Err(error) = run_daemon() {
+                eprintln!("runtime error: {error}");
+                std::process::exit(1);
+            }
+        }
         Some("--self-check") => {
             println!(
                 "rust-core={} ui=index.html:{}B,app.js:{}B",
@@ -51,14 +57,68 @@ fn main() {
             );
         }
         Some(other) => {
-            eprintln!("unknown argument: {other}");
+            eprintln!("unknown argument: {other}; supported: --version, --self-check, --run");
             std::process::exit(2);
         }
         None => {
             eprintln!(
-                "Rust core migration is experimental; the Go runtime remains production. Use --self-check to verify the embedded UI."
+                "Rust core migration is experimental; the Go runtime remains production. Use --self-check to verify the embedded UI or --run to start the Rust DNS/ActiveDoH runtime."
             );
             std::process::exit(2);
         }
     }
+}
+
+
+fn run_daemon() -> Result<(), String> {
+    use crate::active_doh_service::ActiveDohService;
+    use crate::dns_server::{serve_tcp, serve_udp, DnsServerConfig, DnsServerCounters};
+    use std::net::{TcpListener, UdpSocket};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::thread;
+
+    let data_dir = std::env::var("LUCX_PLUGIN_DATA")
+        .map_err(|_| "LUCX_PLUGIN_DATA is required".to_string())?;
+    let service = ActiveDohService::load(std::path::Path::new(&data_dir))?;
+    let config = service.config().clone();
+    let handler = service.dns_handler();
+
+    let udp = UdpSocket::bind(config.dns_listen_udp)
+        .map_err(|error| format!("bind DNS/UDP {}: {error}", config.dns_listen_udp))?;
+    let tcp = TcpListener::bind(config.dns_listen_tcp)
+        .map_err(|error| format!("bind DNS/TCP {}: {error}", config.dns_listen_tcp))?;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let counters = Arc::new(DnsServerCounters::default());
+    let dns_config = DnsServerConfig::default();
+    let (_wake_tx, wake_rx) = mpsc::channel();
+
+    let service_thread = thread::spawn(move || service.run(wake_rx));
+
+    let udp_stop = Arc::clone(&stop);
+    let udp_counters = Arc::clone(&counters);
+    let udp_handler = Arc::clone(&handler);
+    let udp_thread = thread::spawn(move || {
+        let result = serve_udp(udp, udp_handler, Arc::clone(&udp_stop), dns_config, udp_counters);
+        udp_stop.store(true, Ordering::Release);
+        result
+    });
+
+    let tcp_stop = Arc::clone(&stop);
+    let tcp_counters = Arc::clone(&counters);
+    let tcp_thread = thread::spawn(move || {
+        let result = serve_tcp(tcp, handler, Arc::clone(&tcp_stop), dns_config, tcp_counters);
+        tcp_stop.store(true, Ordering::Release);
+        result
+    });
+
+    let udp_result = udp_thread.join().map_err(|_| "DNS/UDP listener panicked".to_string())?;
+    stop.store(true, Ordering::Release);
+    let tcp_result = tcp_thread.join().map_err(|_| "DNS/TCP listener panicked".to_string())?;
+    service_thread.join().map_err(|_| "ActiveDoH scheduler panicked".to_string())?;
+
+    udp_result.map_err(|error| format!("DNS/UDP listener: {error}"))?;
+    tcp_result.map_err(|error| format!("DNS/TCP listener: {error}"))?;
+    Ok(())
 }
