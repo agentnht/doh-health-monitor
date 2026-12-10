@@ -255,7 +255,10 @@ fn response_for(
     let Some(host) = host else {
         return HttpResponse::new(400, "Bad Request", "text/plain; charset=utf-8", "missing host");
     };
-    if duplicate_host_or_cookie || !is_loopback_host(host) {
+    if duplicate_host_or_cookie {
+        return bad();
+    }
+    if !is_loopback_host(host) {
         return HttpResponse::new(403, "Forbidden", "text/plain; charset=utf-8", "invalid host");
     }
     if !valid_origin(origin, host) {
