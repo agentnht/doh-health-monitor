@@ -7,6 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::fs::{self, OpenOptions};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,6 +29,8 @@ pub struct ConfigSources {
 
 pub fn initialize_files(data_dir: &Path) -> Result<(), String> {
     fs::create_dir_all(data_dir).map_err(|e| format!("create plugin data directory: {e}"))?;
+    #[cfg(unix)]
+    fs::set_permissions(data_dir, fs::Permissions::from_mode(0o700)).map_err(|e| format!("secure plugin data directory: {e}"))?;
     ensure_embedded_file(&data_dir.join("config.json"), include_str!("../../defaults/config.json"))?;
     ensure_embedded_file(&data_dir.join("doh-servers.txt"), include_str!("../../defaults/doh-servers.txt"))?;
     ensure_embedded_file(&data_dir.join("tst-domen.txt"), include_str!("../../defaults/tst-domen.txt"))?;
