@@ -290,7 +290,7 @@ fn read_config_nofollow(path: &Path) -> Result<Vec<u8>, String> {
 
 fn acquire_config_file_lock(root: &Path) -> Result<File, String> {
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let lock_path = root.join("config.json.lock");
     let mut options = OpenOptions::new();
