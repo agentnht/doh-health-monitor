@@ -171,6 +171,14 @@ impl DnsCache {
         Some(packet)
     }
 
+    pub fn clear(&self) {
+        let mut state = self.lock();
+        state.entries.clear();
+        state.order.clear();
+        state.order_head = 0;
+        state.bytes = 0;
+    }
+
     pub fn stats(&self) -> CacheStats {
         let state = self.lock();
         CacheStats {
