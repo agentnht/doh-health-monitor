@@ -162,24 +162,6 @@ struct RuntimeState {
     last_error: String,
 }
 
-impl Default for RuntimeState {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            generation: 0,
-            source_generation: 0,
-            source: SmartHostsSource::default(),
-            cache: BTreeMap::new(),
-            fallbacks: BTreeMap::new(),
-            probe_states: BTreeMap::new(),
-            operations: BTreeMap::new(),
-            negative: BTreeMap::new(),
-            probe_successes: 0,
-            probe_failures: 0,
-            last_error: String::new(),
-        }
-    }
-}
 
 pub struct SmartHostsRuntime {
     data_dir: Mutex<Option<PathBuf>>,
@@ -561,7 +543,7 @@ impl SmartHostsRuntime {
             || addresses.is_empty() {
             return None;
         }
-        let Some(source) = state.source.domains.get(&host) else { return None; };
+        let source = state.source.domains.get(&host)?;
         if addresses.iter().any(|ip| !source.iter().any(|candidate| candidate == ip)
             || ip.parse::<Ipv4Addr>().map_or(true, |address| !is_public_ipv4(&address))) {
             return None;
@@ -728,7 +710,7 @@ impl SmartHostsRuntime {
                 (state.source.clone(), state.cache.clone(), state.probe_states.clone(), state.fallbacks.clone())
             };
             let revision = self.persist_revision.load(Ordering::Acquire);
-            if let Err(_) = write_runtime_cache(&directory, &source, &cache, &states, &fallbacks) {
+            if write_runtime_cache(&directory, &source, &cache, &states, &fallbacks).is_err() {
                 let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 state.last_error = "could not persist Smart Hosts runtime cache".into();
             } else {
@@ -819,10 +801,10 @@ fn ready_addresses(state: &RuntimeState, host: &str, now: SystemTime) -> Vec<Str
 
 fn remember_negative(negative: &mut BTreeMap<String, SystemTime>, host: &str, now: SystemTime) {
     negative.retain(|_, expires| *expires > now);
-    if !negative.contains_key(host) && negative.len() >= MAX_NEGATIVE_ENTRIES {
-        if let Some(oldest) = negative.iter().min_by_key(|(_, expires)| *expires).map(|(host, _)| host.clone()) {
-            negative.remove(&oldest);
-        }
+    if !negative.contains_key(host) && negative.len() >= MAX_NEGATIVE_ENTRIES
+        && let Some(oldest) = negative.iter().min_by_key(|(_, expires)| *expires).map(|(host, _)| host.clone())
+    {
+        negative.remove(&oldest);
     }
     negative.insert(host.to_owned(), now.checked_add(NEGATIVE_TTL).unwrap_or(now));
 }
@@ -868,13 +850,11 @@ fn parse_source(data: &[u8]) -> Result<SmartHostsSource, String> {
                 return Err(format!("Smart Hosts Source exceeds {MAX_DOMAINS} domains"));
             }
             let entries = domains.entry(host).or_default();
-            if let Some(ip) = &candidate {
-                if !entries.contains(ip) {
-                    if entries.len() >= MAX_IPS_PER_DOMAIN {
-                        return Err(format!("Smart Hosts Source domain exceeds {MAX_IPS_PER_DOMAIN} IPv4 candidates"));
-                    }
-                    entries.insert(ip.clone());
+            if let Some(ip) = &candidate && !entries.contains(ip) {
+                if entries.len() >= MAX_IPS_PER_DOMAIN {
+                    return Err(format!("Smart Hosts Source domain exceeds {MAX_IPS_PER_DOMAIN} IPv4 candidates"));
                 }
+                entries.insert(ip.clone());
             }
         }
     }
@@ -912,7 +892,9 @@ fn parse_legacy_cache(data: &[u8], source: &SmartHostsSource) -> BTreeMap<String
     cache.into_iter().map(|(host, ips)| (host, ips.into_iter().collect())).collect()
 }
 
-fn parse_typed_cache(data: &[u8], source: &SmartHostsSource) -> Result<(BTreeMap<String, Vec<String>>, BTreeMap<String, SmartDnsFallbackEntry>), String> {
+type ParsedRuntimeCache = (BTreeMap<String, Vec<String>>, BTreeMap<String, SmartDnsFallbackEntry>);
+
+fn parse_typed_cache(data: &[u8], source: &SmartHostsSource) -> Result<ParsedRuntimeCache, String> {
     if data.is_empty() || data.len() > MAX_CACHE_BYTES { return Err("typed cache size is invalid".into()); }
     let Json::Object(mut root) = config::parse_json_value(std::str::from_utf8(data).map_err(|_| "typed cache is not UTF-8")?)? else {
         return Err("typed cache root must be a JSON object".into());
@@ -1062,10 +1044,10 @@ fn atomic_write(path: &Path, bytes: &[u8], max_bytes: usize) -> Result<(), Strin
     if bytes.len() > max_bytes { return Err("atomic write exceeds size limit".into()); }
     let parent = path.parent().ok_or("atomic write has no parent")?;
     let name = path.file_name().and_then(|name| name.to_str()).ok_or("atomic write has invalid filename")?;
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            return Err("refusing to replace a non-regular Smart Hosts file".into());
-        }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.is_file())
+    {
+        return Err("refusing to replace a non-regular Smart Hosts file".into());
     }
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let temp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sequence));
@@ -1109,7 +1091,7 @@ fn valid_host(host: &str) -> bool {
 
 pub fn is_public_ipv4(ip: &Ipv4Addr) -> bool {
     let [a, b, c, _] = ip.octets();
-    if a == 0 || a == 10 || a == 127 || a >= 224
+    !(a == 0 || a == 10 || a == 127 || a >= 224
         || (a == 100 && (64..=127).contains(&b))
         || (a == 169 && b == 254)
         || (a == 172 && (16..=31).contains(&b))
@@ -1120,8 +1102,7 @@ pub fn is_public_ipv4(ip: &Ipv4Addr) -> bool {
         || (a == 198 && (b == 18 || b == 19))
         || (a == 198 && b == 51 && c == 100)
         || (a == 203 && b == 0 && c == 113)
-    { return false; }
-    true
+    )
 }
 
 fn rfc3339_utc(value: SystemTime) -> String {
@@ -1160,9 +1141,11 @@ fn sha256_hex(data: &[u8]) -> String {
     while message.len() % 64 != 56 { message.push(0); }
     message.extend_from_slice(&bit_len.to_be_bytes());
     let mut h = [0x6a09e667u32,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
-    for chunk in message.chunks_exact(64) {
+    let (chunks, remainder) = message.as_chunks::<64>();
+    debug_assert!(remainder.is_empty());
+    for chunk in chunks {
         let mut w = [0u32; 64];
-        for (index, part) in chunk.chunks_exact(4).enumerate() {
+        for (index, part) in chunk.as_chunks::<4>().0.iter().enumerate() {
             w[index] = u32::from_be_bytes([part[0],part[1],part[2],part[3]]);
         }
         for index in 16..64 {

@@ -21,8 +21,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, RwLock, Weak};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -449,15 +447,15 @@ fn smart_hosts_dns_response(
     // A previously published per-domain SmartDNS fallback avoids holding the
     // DNS client while fresh base candidates are rechecked in the background.
     let (addresses, lease, ready) = resolver.smart_hosts.resolve_a(&host, fallback.is_none());
-    if ready {
-        if let Some(response) = resolver.smart_hosts.with_base_response(
+    if ready
+        && let Some(response) = resolver.smart_hosts.with_base_response(
             lease,
             &host,
             &addresses,
             |verified| crate::smart_hosts::build_a_response(query, verified),
-        ) {
-            return response;
-        }
+        )
+    {
+        return response;
     }
 
     if let Some(identity) = identity {
