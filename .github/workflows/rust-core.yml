@@ -48,6 +48,7 @@ jobs:
         run: |
           bash -n scripts/test-rust-core-runtime.sh
           bash -n scripts/install-musl-tools.sh
+          bash -n scripts/build-rust-core-release.sh
       - name: Run unit tests
         run: cargo test --manifest-path rust-core/Cargo.toml --locked
       - name: Run Clippy
@@ -98,6 +99,29 @@ jobs:
           file "dist/$package"
           sha256sum "dist/$package" | tee "dist/$package.sha256"
           echo "package=$package" >> "$GITHUB_OUTPUT"
+      - name: Build canonical release-layout plugin archive
+        run: bash scripts/build-rust-core-release.sh
+
+      - name: Smoke-test extracted release-layout plugin
+        run: |
+          package="dist/doh-health-monitor-v$(jq -r .version manifest.json).zip"
+          test -s "$package"
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          unzip -q "$package" -d "$stage"
+          test -x "$stage/bin/doh-health-monitor"
+          bash scripts/test-rust-core-runtime.sh "$stage/bin/doh-health-monitor"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        name: upload-release-layout-candidate
+        with:
+          name: doh-health-monitor-rust-release-layout-candidate
+          path: |
+            dist/doh-health-monitor-v*.zip
+            dist/doh-health-monitor-v*.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: doh-health-monitor-rust-linux-amd64-experimental
