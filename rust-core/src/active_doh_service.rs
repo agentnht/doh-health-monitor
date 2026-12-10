@@ -501,6 +501,24 @@ mod tests {
     }
 
     #[test]
+    fn listener_address_changes_require_restart_and_are_not_persisted_by_reload() {
+        let dir = temp_dir();
+        Config::load_directory(&dir).unwrap();
+        let mut service = ActiveDohService::load(&dir).unwrap();
+        let original_generation = service.config_generation;
+        let config_path = dir.join("config.json");
+        let raw = fs::read_to_string(&config_path).unwrap();
+        let changed = raw.replace("127.0.0.1:5355", "127.0.0.1:5356");
+        assert_ne!(raw, changed);
+        fs::write(&config_path, &changed).unwrap();
+        assert!(service.reload_from_disk().is_err());
+        assert_eq!(service.config.dns_listen_udp.to_string(), "127.0.0.1:5355");
+        assert_eq!(service.config_generation, original_generation);
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), changed);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn rejects_a_snapshot_without_any_provider_endpoint() {
         let config = Config::default_config();
         assert!(ActiveDohService::from_snapshot(config, BTreeMap::new()).is_err());
