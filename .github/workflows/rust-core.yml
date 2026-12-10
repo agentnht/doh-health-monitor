@@ -10,6 +10,11 @@ on:
       - "docs/RUST_CORE_MIGRATION.md"
       - ".github/workflows/rust-core.yml"
       - "webui/**"
+      - "defaults/**"
+      - "manifest.json"
+      - "scripts/test-rust-core-runtime.sh"
+      - "scripts/plugin-management.sh"
+      - "scripts/check-dns-integration.sh"
   workflow_dispatch:
 
 permissions:
@@ -50,3 +55,37 @@ jobs:
             echo 'Expected a statically linked Linux executable'
             exit 1
           fi
+      - name: Smoke-test the real daemon and Plugin Manager entrypoint
+        run: bash scripts/test-rust-core-runtime.sh rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor
+      - name: Assemble experimental Linux x86_64 sidecar ZIP
+        id: package
+        run: |
+          set -euo pipefail
+          id=$(jq -r .id manifest.json)
+          version=$(jq -r .version manifest.json)
+          package="$id-v$version-rust-experimental.zip"
+          stage=$(mktemp -d)
+          mkdir -p "$stage/bin" "$stage/scripts"
+          install -m 0755 rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor "$stage/bin/$id"
+          install -m 0644 manifest.json "$stage/manifest.json"
+          install -m 0755 scripts/plugin-management.sh scripts/check-dns-integration.sh "$stage/scripts/"
+          mkdir -p dist
+          (cd "$stage" && zip -qr "$GITHUB_WORKSPACE/dist/$package" .)
+          rm -rf "$stage"
+          unzip -t "dist/$package"
+          unzip -Z1 "dist/$package" | grep -Fx "bin/$id"
+          unzip -Z1 "dist/$package" | grep -Fx "manifest.json"
+          unzip -Z1 "dist/$package" | grep -Fx "scripts/plugin-management.sh"
+          unzip -Z1 "dist/$package" | grep -Fx "scripts/check-dns-integration.sh"
+          unzip -p "dist/$package" manifest.json | jq -e --arg id "$id" --arg version "$version" '.id == $id and .version == $version and .entrypoint == ("bin/" + $id) and .architectures == ["amd64"]' >/dev/null
+          file "dist/$package"
+          sha256sum "dist/$package" | tee "dist/$package.sha256"
+          echo "package=$package" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: doh-health-monitor-rust-linux-amd64-experimental
+          path: |
+            dist/${{ steps.package.outputs.package }}
+            dist/${{ steps.package.outputs.package }}.sha256
+          if-no-files-found: error
+          retention-days: 14
