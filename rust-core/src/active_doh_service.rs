@@ -53,6 +53,18 @@ struct ResolverSnapshot {
     latency_ms: u64,
     candidates: Vec<Candidate>,
     probe_results: Vec<ProbeResult>,
+    upstream_health: BTreeMap<String, UpstreamHealthStatus>,
+}
+
+#[derive(Clone, Default)]
+struct UpstreamHealthStatus {
+    state: String,
+    success_streak: u64,
+    failure_streak: u64,
+    last_check_ms: u128,
+    check_duration_ms: u64,
+    last_error: String,
+    gemini_api_state: String,
 }
 
 #[derive(Clone)]
@@ -71,6 +83,9 @@ struct ResolverSettings {
     dns_listen_tcp: String,
     http_listen: String,
     gemini_enabled: bool,
+    group_id: String,
+    group_upstreams: Vec<String>,
+    health_config: crate::config::HealthConfig,
     smart_hosts_source_mode: String,
     smart_hosts_source_poll_interval_minutes: u64,
     bootstrap_resolvers: Vec<SocketAddr>,
@@ -97,6 +112,9 @@ impl ResolverSettings {
             dns_listen_tcp: config.dns_listen_tcp.to_string(),
             http_listen: config.http_listen.to_string(),
             gemini_enabled: config.gemini_api.enabled,
+            group_id: config.groups.first().map(|group| group.id.clone()).unwrap_or_default(),
+            group_upstreams: config.groups.first().map(|group| group.upstreams.clone()).unwrap_or_default(),
+            health_config: config.health.clone(),
             smart_hosts_source_mode: crate::smart_hosts_builder::normalize_mode(&config.smart_hosts_source_mode),
             smart_hosts_source_poll_interval_minutes: crate::smart_hosts_builder::normalize_poll_interval(config.smart_hosts_source_poll_interval_minutes),
             bootstrap_resolvers: config.bootstrap_sockets(),
@@ -209,6 +227,43 @@ pub struct ActiveDohService {
     resolver: Arc<SharedResolver>,
     data_dir: Option<PathBuf>,
     doh_urls: BTreeMap<String, String>,
+    last_gemini: BTreeMap<String, SystemTime>,
+}
+
+fn groups_status_json(snapshot: &ResolverSnapshot, settings: &ResolverSettings) -> String {
+    use crate::config::json_quote;
+
+    if settings.group_id.is_empty() {
+        return "{}".into();
+    }
+    let active = snapshot.selected.as_ref()
+        .map(|candidate| candidate.server_id.as_str())
+        .unwrap_or("");
+    let upstreams = settings.group_upstreams.iter().map(|id| {
+        let state = snapshot.upstream_health.get(id).cloned().unwrap_or_default();
+        let last_check = if state.last_check_ms == 0 {
+            "null".into()
+        } else {
+            state.last_check_ms.to_string()
+        };
+        format!(
+            "{}:{{\"state\":{},\"success_streak\":{},\"failure_streak\":{},\"last_check\":{},\"check_duration_ms\":{},\"last_error\":{},\"gemini_api_state\":{},\"checks\":[]}}",
+            json_quote(id),
+            json_quote(if state.state.is_empty() { "unknown" } else { &state.state }),
+            state.success_streak,
+            state.failure_streak,
+            last_check,
+            state.check_duration_ms,
+            json_quote(&state.last_error),
+            json_quote(if state.gemini_api_state.is_empty() { "not_checked" } else { &state.gemini_api_state }),
+        )
+    }).collect::<Vec<_>>().join(",");
+    format!(
+        "{{{}:{{\"active_upstream\":{},\"upstreams\":{{{}}}}}}}",
+        json_quote(&settings.group_id),
+        json_quote(active),
+        upstreams,
+    )
 }
 
 impl ActiveDohService {
@@ -253,6 +308,7 @@ impl ActiveDohService {
             resolver,
             data_dir: None,
             doh_urls,
+            last_gemini: BTreeMap::new(),
         })
     }
 
@@ -320,6 +376,8 @@ impl ActiveDohService {
         *self.resolver.snapshot.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = ResolverSnapshot::default();
         self.persisted_config = persisted_config;
         self.config = config;
+        let configured_ids = self.config.upstreams.iter().map(|upstream| upstream.id.clone()).collect::<std::collections::BTreeSet<_>>();
+        self.last_gemini.retain(|id, _| configured_ids.contains(id));
         self.doh_urls = doh_urls;
         self.endpoints = endpoints;
         self.targets = targets;
@@ -337,6 +395,7 @@ impl ActiveDohService {
             let settings = resolver.settings.read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
             let cache = resolver.cache.stats();
+            let groups_json = groups_status_json(&snapshot, &settings);
             let builder_status = builder_data_dir.as_deref().map(|data_dir| crate::smart_hosts_builder::status(
                 data_dir, settings.smart_hosts_enabled, &settings.smart_hosts_source_mode,
                 settings.smart_hosts_source_poll_interval_minutes,
@@ -396,7 +455,7 @@ impl ActiveDohService {
                 json_quote(env!("CARGO_PKG_VERSION")),
                 json_quote(&settings.dns_listen_udp), json_quote(&settings.dns_listen_tcp),
                 json_quote(dns_mode), json_quote(&settings.http_listen),
-                cache_json, active, smartdns,
+                cache_json, active, groups_json, smartdns,
                 smart_hosts_json, builder_json,
                 json_quote(if settings.gemini_enabled { "enabled" } else { "disabled" }),
                 cache.stale_hits,
@@ -409,8 +468,8 @@ impl ActiveDohService {
     pub fn selector(&self) -> &Selector { &self.selector }
 
     pub fn run_cycle(&mut self, now: SystemTime) -> Result<SelectionCycle, SelectionCycleError> {
-        let cycle = run_selection_cycle(
-            &mut self.selector,
+        let previous = self.selector.last_selection();
+        let mut cycle = crate::active_doh_cycle::prepare_selection_cycle(
             &self.endpoints,
             &self.bootstrap_resolvers,
             &self.targets,
@@ -420,17 +479,139 @@ impl ActiveDohService {
             DEFAULT_PROBE_TIMEOUT,
             DEFAULT_PROBE_WORKERS,
             self.config_generation,
+            previous.as_ref().map(|selection| &selection.candidate),
             now,
         )?;
-        let previous = self.resolver.snapshot.read()
+
+        let previous_snapshot = self.resolver.snapshot.read()
             .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let mut gemini_states = BTreeMap::new();
+        let mut gemini_errors = BTreeMap::new();
+        let gemini_config = self.config.gemini_api.clone();
+        let gemini_enabled_for_group = gemini_config.enabled
+            && self.config.groups.iter().any(|group| group.id == gemini_config.group_id);
+
+        if gemini_enabled_for_group {
+            if let Some(data_dir) = self.data_dir.as_deref() {
+                for candidate in &cycle.candidates {
+                    let due = self.last_gemini.get(&candidate.server_id)
+                        .is_none_or(|last| now.duration_since(*last).unwrap_or_default()
+                            >= Duration::from_secs(gemini_config.interval_seconds));
+                    if !due {
+                        gemini_states.insert(candidate.server_id.clone(), "not_due".to_owned());
+                        continue;
+                    }
+                    self.last_gemini.insert(candidate.server_id.clone(), now);
+                    let started = std::time::Instant::now();
+                    match crate::gemini::probe(
+                        data_dir,
+                        &gemini_config,
+                        candidate,
+                        self.config.doh_timeout(),
+                    ) {
+                        Ok(_text) => {
+                            gemini_states.insert(candidate.server_id.clone(), "ok".to_owned());
+                        }
+                        Err(error) => {
+                            gemini_states.insert(candidate.server_id.clone(), "failed".to_owned());
+                            gemini_errors.insert(candidate.server_id.clone(), error.message.clone());
+                            if gemini_config.required_for_group && !error.auth_or_quota {
+                                cycle.results.push(ProbeResult {
+                                    server_id: candidate.server_id.clone(),
+                                    domain: "__gemini_api__".into(),
+                                    success: false,
+                                    required: true,
+                                    checked_at: now,
+                                    duration: started.elapsed(),
+                                    addresses: Vec::new(),
+                                });
+                            }
+                            eprintln!(
+                                "Gemini API probe failed group={} upstream={} error={}",
+                                gemini_config.group_id,
+                                candidate.server_id,
+                                error.message,
+                            );
+                        }
+                    }
+                }
+            } else {
+                for candidate in &cycle.candidates {
+                    gemini_states.insert(candidate.server_id.clone(), "not_checked".into());
+                }
+            }
+        } else {
+            for upstream_id in &self.config.groups[0].upstreams {
+                gemini_states.insert(upstream_id.clone(), "disabled".into());
+            }
+        }
+
+        cycle.selection = self.selector.select(&cycle.candidates, &cycle.results, now);
+
+        let mut upstream_health = BTreeMap::new();
+        for upstream_id in &self.config.groups[0].upstreams {
+            let results = cycle.results.iter()
+                .filter(|result| result.server_id == *upstream_id && result.domain != "__gemini_api__")
+                .collect::<Vec<_>>();
+            let has_candidate = cycle.candidates.iter().any(|candidate| candidate.server_id == *upstream_id);
+            let required_failed = cycle.results.iter().any(|result| {
+                result.server_id == *upstream_id && result.required && !result.success
+            });
+            let ok = has_candidate && !required_failed;
+            let previous_health = previous_snapshot.upstream_health.get(upstream_id).cloned().unwrap_or_default();
+            let (state, success_streak, failure_streak) = if ok {
+                let success = previous_health.success_streak.saturating_add(1);
+                let state = if success >= self.config.health.success_threshold
+                    || previous_health.state.is_empty() && self.config.health.success_threshold == 1
+                {
+                    "up"
+                } else if previous_health.state.is_empty() {
+                    "unknown"
+                } else {
+                    previous_health.state.as_str()
+                };
+                (state.to_owned(), success, 0)
+            } else {
+                let failure = previous_health.failure_streak.saturating_add(1);
+                let state = if failure >= self.config.health.failure_threshold {
+                    "down"
+                } else if previous_health.state.is_empty() {
+                    "unknown"
+                } else {
+                    previous_health.state.as_str()
+                };
+                (state.to_owned(), 0, failure)
+            };
+            let duration_ms = cycle.results.iter()
+                .filter(|result| result.server_id == *upstream_id)
+                .fold(0u64, |total, result| total.saturating_add(
+                    result.duration.as_millis().min(u64::MAX as u128) as u64
+                ));
+            let last_error = if required_failed {
+                gemini_errors.get(upstream_id).cloned()
+                    .unwrap_or_else(|| "required DNS/HTTPS or Gemini API check failed".into())
+            } else {
+                String::new()
+            };
+            upstream_health.insert(upstream_id.clone(), UpstreamHealthStatus {
+                state,
+                success_streak,
+                failure_streak,
+                last_check_ms: now.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+                check_duration_ms: duration_ms,
+                last_error,
+                gemini_api_state: gemini_states.get(upstream_id).cloned()
+                    .unwrap_or_else(|| if gemini_config.enabled { "not_checked" } else { "disabled" }.into()),
+            });
+        }
+
         let selected = cycle.selection.as_ref();
         let smartdns = selected.and_then(|selection| {
             self.config.smartdns_enabled.then(|| build_smartdns_address(
                 &selection.candidate,
                 selection.generation,
                 self.config.ipv6_enabled,
-                previous.smartdns.as_ref(),
+                previous_snapshot.smartdns.as_ref(),
                 now,
             )).flatten()
         });
@@ -445,6 +626,7 @@ impl ActiveDohService {
             latency_ms: selected.map_or(0, |selection| selection.latency.as_millis().min(u64::MAX as u128) as u64),
             candidates: cycle.candidates.clone(),
             probe_results: cycle.results.clone(),
+            upstream_health,
         };
         *self.resolver.snapshot.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = published;
         Ok(cycle)
