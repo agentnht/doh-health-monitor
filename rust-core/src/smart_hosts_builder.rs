@@ -421,6 +421,7 @@ pub fn save_state(data_dir: &Path, state: &BuilderState) -> Result<(), String> {
 }
 
 fn read_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    ensure_safe_parent(path.parent().ok_or("Builder file has no parent")?)?;
     let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
     if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > max_bytes as u64 {
         return Err("Builder file must be a regular non-symlink within its size limit".into());
@@ -434,10 +435,28 @@ fn read_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn ensure_safe_parent(parent: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(parent) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err("Builder parent must be a real directory, not a symlink".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(parent).map_err(|create_error| create_error.to_string())?;
+            let metadata = fs::symlink_metadata(parent).map_err(|meta_error| meta_error.to_string())?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err("Builder parent changed while being created".into());
+            }
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    Ok(())
+}
+
 fn atomic_write(path: &Path, bytes: &[u8], max_bytes: usize) -> Result<(), String> {
     if bytes.len() > max_bytes { return Err("Builder atomic write exceeds size limit".into()); }
     let parent = path.parent().ok_or("Builder path has no parent")?;
-    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    ensure_safe_parent(parent)?;
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => return Err("refusing to replace a non-regular Builder file".into()),
         Ok(metadata) => Some(metadata),
