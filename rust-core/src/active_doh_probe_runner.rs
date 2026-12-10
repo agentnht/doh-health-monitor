@@ -172,12 +172,12 @@ fn probe_candidate(
                     continue;
                 }
                 dns_success = true;
-                if *qtype == 1 || (*qtype == 28 && !plan.skip_ipv6) {
-                    if let Ok(parsed) = crate::bootstrap_resolver::parse_response(
+                if (*qtype == 1 || (*qtype == 28 && !plan.skip_ipv6))
+                    && let Ok(parsed) = crate::bootstrap_resolver::parse_response(
                         &query, &response, *qtype,
-                    ) {
-                        website_ips.extend(parsed.into_iter().filter(is_public_ip));
-                    }
+                    )
+                {
+                    website_ips.extend(parsed.into_iter().filter(is_public_ip));
                 }
                 break;
             }
