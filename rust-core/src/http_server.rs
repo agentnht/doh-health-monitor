@@ -2488,7 +2488,7 @@ mod tests {
         let good_tcp = "LISTEN 0 128 127.0.0.1:5355 0.0.0.0:* users:(doh-health,pid=321,fd=7)";
         let good_udp = "UNCONN 0 0 [::1]:5355 [::]:* users:(doh-health,pid=321,fd=8)";
         let wrong_pid = "LISTEN 0 128 127.0.0.1:5355 0.0.0.0:* users:(other,pid=999,fd=7)";
-        let wildcard = "LISTEN 0 128 0.0.0.0:5355 0.0.0.0:* users:((\\"doh-health\\",pid=321,fd=7))";
+        let wildcard = "LISTEN 0 128 0.0.0.0:5355 0.0.0.0:* users:(doh-health,pid=321,fd=7)";
         assert!(listener_owned_by_pid(good_tcp, 5355, 321));
         assert!(listener_owned_by_pid(good_udp, 5355, 321));
         assert!(!listener_owned_by_pid(wrong_pid, 5355, 321));
