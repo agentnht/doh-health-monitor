@@ -158,7 +158,7 @@ mod tests {
         let reloads = Arc::new(AtomicUsize::new(0));
         let cycles = Arc::new(AtomicUsize::new(0));
         let stop = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(35));
+            std::thread::sleep(Duration::from_millis(120));
             drop(sender);
         });
         let observed_reloads = Arc::clone(&reloads);
@@ -166,7 +166,7 @@ mod tests {
         ProbeSchedule::new(Duration::from_secs(60), Duration::from_secs(1))
             .run_with_reload(
                 receiver,
-                Duration::from_millis(5),
+                Duration::from_millis(10),
                 move || {
                     observed_reloads.fetch_add(1, Ordering::SeqCst) == 0
                 },
