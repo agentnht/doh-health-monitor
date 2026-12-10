@@ -2519,7 +2519,7 @@ mod tests {
         assert!(check_body.contains("\"action\":\"check\""));
         assert!(check_body.contains("\"ok\":false"));
         assert!(check_body.contains("\"output\":"));
-        assert!(check_body.contains("\"ok\":false"));
+        assert!(check_body.contains("\"error\":"));
 
         for action in ["integrate", "remove"] {
             let request_body = format!("{{\"action\":\"{action}\",\"confirmed\":true}}");
