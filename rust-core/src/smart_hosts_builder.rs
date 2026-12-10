@@ -919,19 +919,25 @@ where
     let workers = MAX_LOOKUP_WORKERS.min(total);
     let cycle_timeout = Duration::from_secs(2 * 60 * 60);
     thread::scope(|scope| {
+        let next_ref = &next;
+        let checked_ref = &checked;
+        let found_ref = &found;
+        let domains_ref = domains;
+        let resolvers_ref = resolvers;
+        let stop_ref = stop;
         for _ in 0..workers {
             let lookup = &lookup;
             scope.spawn(move || loop {
-                if stop.load(Ordering::Acquire) || started.elapsed() >= cycle_timeout { break; }
-                let index = next.fetch_add(1, Ordering::Relaxed);
+                if stop_ref.load(Ordering::Acquire) || started.elapsed() >= cycle_timeout { break; }
+                let index = next_ref.fetch_add(1, Ordering::Relaxed);
                 if index >= total { break; }
-                let domain_index = index / resolvers.len();
-                let resolver_index = index % resolvers.len();
-                let domain = &domains[domain_index];
-                let resolver = &resolvers[resolver_index];
-                checked.fetch_add(1, Ordering::Relaxed);
-                if let Some((endpoint_ip, latency)) = lookup(domain, resolver, started, stop) {
-                    let mut guard = found.lock().unwrap_or_else(|p| p.into_inner());
+                let domain_index = index / resolvers_ref.len();
+                let resolver_index = index % resolvers_ref.len();
+                let domain = &domains_ref[domain_index];
+                let resolver = &resolvers_ref[resolver_index];
+                checked_ref.fetch_add(1, Ordering::Relaxed);
+                if let Some((endpoint_ip, latency)) = lookup(domain, resolver, started, stop_ref) {
+                    let mut guard = found_ref.lock().unwrap_or_else(|p| p.into_inner());
                     let by_ip = guard.entry(domain.clone()).or_default();
                     by_ip.entry(endpoint_ip).and_modify(|existing| {
                         if latency < *existing { *existing = latency; }
