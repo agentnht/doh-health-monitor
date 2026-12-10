@@ -738,6 +738,47 @@ fn method_not_allowed(allow: &'static str) -> HttpResponse {
         .header("Allow", allow)
 }
 
+fn expected_http_request_size(request: &[u8]) -> Option<usize> {
+    let header_end = request.windows(4).position(|window| window == b"\r\n\r\n")?;
+    if header_end > MAX_HTTP_HEADER_BYTES {
+        return Some(header_end + 4);
+    }
+    let headers = std::str::from_utf8(&request[..header_end]).ok()?;
+    let mut content_length = 0usize;
+    let mut saw_content_length = false;
+    for line in headers.split("\r\n").skip(1) {
+        let (name, value) = line.split_once(':')?;
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return None;
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            if saw_content_length {
+                return None;
+            }
+            saw_content_length = true;
+            content_length = value.trim().parse::<usize>().ok()?;
+            if content_length > MAX_HTTP_BODY_BYTES {
+                return None;
+            }
+        }
+    }
+    Some(header_end + 4 + content_length)
+}
+
+fn request_body(request: &[u8]) -> Option<&[u8]> {
+    let header_end = request.windows(4).position(|window| window == b"\r\n\r\n")?;
+    request.get(header_end + 4..)
+}
+
+fn management_error(status: u16, reason: &'static str, error: &str) -> HttpResponse {
+    HttpResponse::new(
+        status,
+        reason,
+        "application/json; charset=utf-8",
+        format!("{{\"error\":{}}}", crate::config::json_quote(error)),
+    )
+}
+
 fn response_for(
     request: &[u8],
     status_token: &str,
@@ -773,6 +814,7 @@ fn response_for(
     let mut authorization = None;
     let mut duplicate_authorization = false;
     let mut cookie_header = None;
+    let mut content_length = None;
     let mut duplicate_host_or_cookie = false;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else { return bad() };
@@ -796,7 +838,24 @@ fn response_for(
             }
         } else if name.eq_ignore_ascii_case("cookie") && cookie_header.replace(value).is_some() {
             duplicate_host_or_cookie = true;
+        } else if name.eq_ignore_ascii_case("content-length") {
+            if content_length.replace(value).is_some() {
+                return bad();
+            }
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            return bad();
         }
+    }
+    let body_length = match content_length {
+        Some(value) => match value.parse::<usize>() {
+            Ok(length) if length <= MAX_HTTP_BODY_BYTES => length,
+            _ => return bad(),
+        },
+        None => 0,
+    };
+    let body_start = header_end + 4;
+    if request.len() != body_start.saturating_add(body_length) {
+        return bad();
     }
     let Some(host) = host else {
         return HttpResponse::new(400, "Bad Request", "text/plain; charset=utf-8", "missing host");
@@ -877,18 +936,41 @@ fn response_for(
             HttpResponse::new(200, "OK", "application/json; charset=utf-8", status())
         }
         "/api/v1/config" => {
-            if method != "GET" {
-                return method_not_allowed("GET");
-            }
             if !authenticated {
                 return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
             }
             let Some(data_dir) = session.data_dir.as_deref() else {
-                return HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"configuration unavailable\"}");
+                return management_error(503, "Service Unavailable", "configuration unavailable");
             };
-            match read_webui_config(data_dir) {
-                Ok(config) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", config),
-                Err(_) => HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"configuration unavailable\"}"),
+            match method {
+                "GET" => match read_webui_config(data_dir) {
+                    Ok(config) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", config),
+                    Err(_) => management_error(503, "Service Unavailable", "configuration unavailable"),
+                },
+                "POST" => {
+                    let Some(body) = request_body(request) else { return bad() };
+                    match save_webui_config(data_dir, body) {
+                        Ok(result) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", result),
+                        Err(error) => management_error(400, "Bad Request", &error),
+                    }
+                }
+                _ => method_not_allowed("GET, POST"),
+            }
+        }
+        "/api/v1/config/defaults" => {
+            if !authenticated {
+                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+            }
+            if method != "POST" {
+                return method_not_allowed("POST");
+            }
+            let Some(data_dir) = session.data_dir.as_deref() else {
+                return management_error(503, "Service Unavailable", "configuration unavailable");
+            };
+            let Some(body) = request_body(request) else { return bad() };
+            match reset_webui_config_section(data_dir, body) {
+                Ok(result) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", result),
+                Err(error) => management_error(400, "Bad Request", &error),
             }
         }
         "/api/v1/sources" => {
@@ -995,10 +1077,14 @@ fn handle_connection(
             break;
         }
         request.extend_from_slice(&chunk[..read]);
-        if request.windows(4).any(|window| window == b"\r\n\r\n") {
+        if let Some(expected) = expected_http_request_size(&request) {
+            if request.len() >= expected {
+                break;
+            }
+        } else if request.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
             break;
         }
-        if request.len() >= MAX_HTTP_HEADER_BYTES {
+        if request.len() > MAX_HTTP_HEADER_BYTES + MAX_HTTP_BODY_BYTES {
             break;
         }
     }
