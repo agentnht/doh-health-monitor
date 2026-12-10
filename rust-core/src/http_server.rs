@@ -387,10 +387,8 @@ fn read_safe_log_file(path: &Path, count: usize) -> Result<Vec<String>, String> 
     file.take(MAX_LOG_READ).read_to_end(&mut bytes)
         .map_err(|_| "could not read log tail".to_string())?;
     let mut value = String::from_utf8_lossy(&bytes).into_owned();
-    if start > 0 {
-        if let Some(newline) = value.find('\n') {
-            value.drain(..=newline);
-        }
+    if start > 0 && let Some(newline) = value.find('\n') {
+        value.drain(..=newline);
     }
     Ok(tail_log_lines(&value, count))
 }
