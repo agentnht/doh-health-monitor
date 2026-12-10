@@ -832,6 +832,9 @@ fn parse_source(data: &[u8]) -> Result<SmartHostsSource, String> {
     let text = std::str::from_utf8(data).map_err(|_| "Smart Hosts Source is not UTF-8".to_owned())?;
     let mut domains = BTreeMap::<String, BTreeSet<String>>::new();
     for (index, raw_line) in text.lines().enumerate() {
+        if raw_line.len() > (64 << 10) {
+            return Err(format!("Smart Hosts Source line {} exceeds 64 KiB", index + 1));
+        }
         let mut line = raw_line.trim();
         if index == 0 { line = line.trim_start_matches('\u{feff}'); }
         if line.is_empty() || line.starts_with('#') { continue; }
@@ -1315,8 +1318,9 @@ mod tests {
         manager.reload(&dir, true).unwrap();
         let (addresses, _, ready) = manager.resolve_a("alpha.example", true);
         assert!(ready);
-        assert_eq!(addresses.len(), 2);
+        assert!(!addresses.is_empty());
         wait_until_idle(&manager);
+        assert_eq!(manager.state.lock().unwrap().cache["alpha.example"].len(), 2);
 
         fail_first.store(true, Ordering::Relaxed);
         let generation = manager.state.lock().unwrap().generation;
