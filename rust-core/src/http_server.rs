@@ -376,7 +376,7 @@ fn read_safe_log_file(path: &Path, count: usize) -> Result<Vec<String>, String> 
     options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
     let mut file = options.open(path).map_err(|_| "log file is unavailable".to_string())?;
     let metadata = file.metadata().map_err(|_| "log file metadata is unavailable".to_string())?;
-    if !metadata.is_file() || metadata.len() > u64::MAX / 2 {
+    if !metadata.is_file() {
         return Err("log file is not a regular file".into());
     }
     let start = metadata.len().saturating_sub(MAX_LOG_READ);
@@ -472,8 +472,9 @@ fn read_webui_logs(data_dir: &Path, count: usize) -> Result<String, String> {
     if all.is_empty() {
         all.push("Записи журнала пока недоступны. Проверьте plugin.log и webui-admin-check.log.".into());
     }
-    if all.len() > count {
-        all.drain(..all.len() - count);
+    let overflow = all.len().saturating_sub(count);
+    if overflow > 0 {
+        all.drain(..overflow);
     }
     let all = all.iter().map(|line| json_quote(&redact_webui_log_line(line))).collect::<Vec<_>>().join(",");
     let source = if sources.is_empty() { "no log source".to_owned() } else { sources.join(" + ") };
