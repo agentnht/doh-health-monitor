@@ -1393,7 +1393,7 @@ mod tests {
     }
 
     #[test]
-    fn config_api_requires_a_session_and_does_not_enable_writes() {
+    fn config_api_requires_a_session_and_rejects_empty_writes() {
         let data_dir = std::env::temp_dir();
         let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir);
         let unauthenticated = response_for(
@@ -1417,8 +1417,8 @@ mod tests {
             &mut session,
             &|| "{}".into(),
         );
-        assert_eq!(write.status, 405);
-        assert!(write.headers.iter().any(|(name, value)| name == "Allow" && value == "GET"));
+        assert_eq!(write.status, 400);
+        assert!(String::from_utf8_lossy(&write.body).contains("request body is empty"));
     }
 
     #[test]
