@@ -35,6 +35,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(9);
 const SUCCESS_RECHECK: Duration = Duration::from_secs(10 * 60);
 const ANSWER_TTL: u32 = 60;
 const PERSIST_DEBOUNCE: Duration = Duration::from_secs(1);
+const CACHE_REFRESH_INTERVAL: Duration = Duration::from_secs(3 * 60 * 60);
+const CACHE_REFRESH_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_secs(30);
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub type PairProbe = dyn Fn(&str, &str, Duration) -> bool + Send + Sync + 'static;
@@ -185,6 +188,7 @@ pub struct SmartHostsRuntime {
     active_probes: AtomicUsize,
     persist_pending: AtomicBool,
     persist_revision: AtomicU64,
+    cache_refresh_started_generation: AtomicU64,
 }
 
 impl SmartHostsRuntime {
@@ -196,6 +200,7 @@ impl SmartHostsRuntime {
             active_probes: AtomicUsize::new(0),
             persist_pending: AtomicBool::new(false),
             persist_revision: AtomicU64::new(0),
+            cache_refresh_started_generation: AtomicU64::new(0),
         })
     }
 
@@ -282,6 +287,158 @@ impl SmartHostsRuntime {
             self.schedule_persist();
         }
         Ok(true)
+    }
+
+
+    /// Start the independent cache-only AUTO-CACHE loop for the current
+    /// Runtime generation. It never scans Source and never downloads Builder data.
+    pub fn start_background(self: &Arc<Self>) {
+        let generation = {
+            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if !state.enabled { return; }
+            state.generation
+        };
+        if self.cache_refresh_started_generation.swap(generation, Ordering::AcqRel) == generation {
+            return;
+        }
+        let manager = Arc::clone(self);
+        thread::spawn(move || manager.cache_refresh_loop(generation));
+    }
+
+    fn cache_refresh_loop(self: Arc<Self>, generation: u64) {
+        loop {
+            let mut remaining = CACHE_REFRESH_INTERVAL;
+            while !remaining.is_zero() {
+                if !self.generation_enabled(generation) { return; }
+                let slice = remaining.min(BACKGROUND_POLL_INTERVAL);
+                thread::sleep(slice);
+                remaining = remaining.saturating_sub(slice);
+            }
+            let started = std::time::Instant::now();
+            self.refresh_verified_cache(generation, started);
+            if !self.generation_enabled(generation) { return; }
+            // The next three-hour interval starts only after this refresh ends.
+        }
+    }
+
+    fn generation_enabled(&self, generation: u64) -> bool {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.enabled && state.generation == generation
+    }
+
+    fn refresh_verified_cache(&self, generation: u64, started: std::time::Instant) {
+        let (lease, pairs) = {
+            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if !state.enabled || state.generation != generation { return; }
+            let mut pairs = Vec::new();
+            for (host, addresses) in &state.cache {
+                for ip in addresses {
+                    if state.source.domains.get(host).is_some_and(|source| source.iter().any(|value| value == ip)) {
+                        pairs.push(PairKey { host: host.clone(), ip: ip.clone() });
+                    }
+                }
+            }
+            (SmartHostsLease { generation: state.generation, source_generation: state.source_generation }, pairs)
+        };
+        if pairs.is_empty() { return; }
+        let mut pairs = pairs;
+        pairs.sort();
+        let next = AtomicUsize::new(0);
+        let results = Mutex::new(BTreeMap::<PairKey, bool>::new());
+        let workers = MAX_PROBE_WORKERS.min(pairs.len());
+        thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    if started.elapsed() >= CACHE_REFRESH_TIMEOUT || !self.lease_current(lease) { break; }
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(pair) = pairs.get(index).cloned() else { break; };
+                    if !self.acquire_probe_slot(lease) { break; }
+                    let verified = (self.probe)(&pair.ip, &pair.host, PROBE_TIMEOUT);
+                    self.active_probes.fetch_sub(1, Ordering::Relaxed);
+                    if !self.lease_current(lease) { break; }
+                    results.lock().unwrap_or_else(|p| p.into_inner()).insert(pair, verified);
+                });
+            }
+        });
+        if started.elapsed() >= CACHE_REFRESH_TIMEOUT || !self.lease_current(lease) { return; }
+        let results = results.into_inner().unwrap_or_else(|p| p.into_inner());
+        if results.len() != pairs.len() {
+            return;
+        }
+
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if !state.enabled || state.generation != lease.generation || state.source_generation != lease.source_generation {
+            return;
+        }
+        let now = SystemTime::now();
+        let mut next_states = state.probe_states.clone();
+        let mut next_cache = BTreeMap::<String, Vec<String>>::new();
+        let mut successes = 0u64;
+        let mut failures = 0u64;
+        let mut checked = BTreeSet::new();
+        for pair in &pairs {
+            checked.insert(pair.clone());
+            let verified_now = results.get(pair).copied().unwrap_or(false);
+            let current = next_states.get(pair).cloned().unwrap_or_default();
+            let verified = if current.last_checked.is_some_and(|checked_at| checked_at > SystemTime::now().checked_sub(CACHE_REFRESH_TIMEOUT).unwrap_or(SystemTime::UNIX_EPOCH)) {
+                current.verified
+            } else {
+                let mut next = current;
+                next.last_checked = Some(now);
+                if verified_now {
+                    next.consecutive_failures = 0;
+                    next.verified = true;
+                    next.next_probe_at = now.checked_add(SUCCESS_RECHECK);
+                    successes = successes.saturating_add(1);
+                } else {
+                    next.consecutive_failures = next.consecutive_failures.saturating_add(1);
+                    next.verified = false;
+                    next.next_probe_at = now.checked_add(retry_delay(next.consecutive_failures));
+                    failures = failures.saturating_add(1);
+                }
+                let is_verified = next.verified;
+                next_states.insert(pair.clone(), next);
+                is_verified
+            };
+            if verified {
+                next_cache.entry(pair.host.clone()).or_default().push(pair.ip.clone());
+            }
+        }
+        // Preserve client pairs added or revalidated after this sweep snapshot.
+        for (host, addresses) in &state.cache {
+            for ip in addresses {
+                let pair = PairKey { host: host.clone(), ip: ip.clone() };
+                if checked.contains(&pair) { continue; }
+                if next_states.get(&pair).is_some_and(|item| item.verified)
+                    && state.source.domains.get(host).is_some_and(|source| source.iter().any(|value| value == ip)) {
+                    next_cache.entry(host.clone()).or_default().push(ip.clone());
+                }
+            }
+        }
+        if next_cache.is_empty() {
+            // A full outage must not erase the only last-known cache snapshot.
+            return;
+        }
+        for addresses in next_cache.values_mut() {
+            addresses.sort();
+            addresses.dedup();
+        }
+        let next_fallbacks = state.fallbacks.iter()
+            .filter(|(host, _)| !next_cache.contains_key(*host))
+            .map(|(host, entry)| (host.clone(), entry.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let directory = self.data_dir.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let Some(directory) = directory else { return; };
+        if write_runtime_cache(&directory, &state.source, &next_cache, &next_states, &next_fallbacks).is_err() {
+            state.last_error = "could not persist periodically verified Smart Hosts cache".into();
+            return;
+        }
+        state.cache = next_cache;
+        state.probe_states = next_states;
+        state.fallbacks = next_fallbacks;
+        state.probe_successes = state.probe_successes.saturating_add(successes);
+        state.probe_failures = state.probe_failures.saturating_add(failures);
+        state.last_error.clear();
     }
 
     pub fn status(&self) -> SmartHostsStatus {
