@@ -47,6 +47,10 @@ struct ResolverSettings {
     smartdns_enabled: bool,
     smart_hosts_enabled: bool,
     ipv6_enabled: bool,
+    dns_listen_udp: String,
+    dns_listen_tcp: String,
+    http_listen: String,
+    gemini_enabled: bool,
 }
 
 impl ResolverSettings {
@@ -66,6 +70,10 @@ impl ResolverSettings {
             smartdns_enabled: config.smartdns_enabled,
             smart_hosts_enabled: config.smart_hosts_enabled,
             ipv6_enabled: config.ipv6_enabled,
+            dns_listen_udp: config.dns_listen_udp.to_string(),
+            dns_listen_tcp: config.dns_listen_tcp.to_string(),
+            http_listen: config.http_listen.to_string(),
+            gemini_enabled: config.gemini_api.enabled,
         }
     }
 }
@@ -229,31 +237,38 @@ impl ActiveDohService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
             let settings = resolver.settings.read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-            let (server_id, hostname, ipv4, ipv6, score, check_count, dns_mode) =
-                if let Some(candidate) = snapshot.selected {
-                    (
-                        candidate.server_id,
-                        endpoint_hostname(&candidate.url),
-                        json_string_array(&candidate.ipv4),
-                        json_string_array(&candidate.ipv6),
-                        snapshot.score,
-                        snapshot.check_count,
-                        "endpoint_ip",
-                    )
-                } else {
-                    ("".into(), "".into(), "[]".into(), "[]".into(), 0, 0, "unavailable")
-                };
+            let cache = resolver.cache.stats();
+            let active = snapshot.selected.map(|candidate| format!(
+                "\"active_doh\":{{\"type\":\"https\",\"server_id\":{},\"hostname\":{},\"ipv4\":{},\"ipv6\":{},\"generation\":{},\"score\":{},\"check_count\":{},\"latency_ms\":{}}},",
+                json_quote(&candidate.server_id), json_quote(&endpoint_hostname(&candidate.url)),
+                json_string_array(&candidate.ipv4), json_string_array(&candidate.ipv6),
+                candidate.config_generation, snapshot.score, snapshot.check_count, 0u64,
+            )).unwrap_or_default();
+            let dns_mode = if active.is_empty() { "unavailable" } else { "endpoint_ip" };
+            let cache_json = format!(
+                "{{\"enabled\":{},\"entries\":{},\"max_entries\":{},\"bytes\":{},\"max_bytes\":{}}}",
+                settings.cache_limits.enabled, cache.entries, settings.cache_limits.max_entries,
+                cache.bytes, settings.cache_limits.max_bytes,
+            );
             format!(
                 concat!(
-                    "{{\"dns_mode\":{},",
-                    "\"active_doh\":{{\"server_id\":{},\"hostname\":{},\"ipv4\":{},\"ipv6\":{},\"score\":{},\"check_count\":{}}},",
-                    "\"smartdns\":{{\"enabled\":{},\"ipv6_enabled\":{},\"active\":false,\"ipv4\":\"\",\"ipv6\":\"\",\"last_known_good\":false}},",
-                    "\"smart_hosts\":{{\"enabled\":{},\"source_domains\":0,\"source_ipv4_candidates\":0,\"cache_domains\":0,\"cache_ipv4\":0,\"probe_successes\":0,\"probe_failures\":0,\"active_operations\":0,\"active_probes\":0,\"last_success\":null,\"last_error\":\"\"}},",
-                    "\"last_probe\":[]}}"
+                    "{{\"id\":\"doh-health-monitor\",\"version\":{},",
+                    "\"dns_udp\":{},\"dns_tcp\":{},\"dns_mode\":{},\"http\":{},\"config\":\"ok\",",
+                    "\"cache\":{},{}",
+                    "\"groups\":{{}},",
+                    "\"smartdns\":{{\"enabled\":{},\"ipv6_enabled\":{},\"active\":false,\"last_known_good\":false,\"answer_ttl_seconds\":60}},",
+                    "\"smart_hosts\":{{\"enabled\":{},\"source_domains\":0,\"source_ipv4_candidates\":0,\"cache_domains\":0,\"cache_ipv4\":0,\"probe_successes\":0,\"probe_failures\":0,\"active_operations\":0,\"active_probes\":0}},",
+                    "\"gemini_api\":{},\"queries\":0,\"cache_hits\":0,\"dns_coalesced\":0,\"stale_cache_hits\":{},",
+                    "\"bootstrap_extra_attempts\":0,\"hedge_wins\":0,\"dns_quality_rejections\":0,\"failures\":0,",
+                    "\"active_udp\":0,\"udp_queue_depth\":0,\"udp_dropped\":0,\"active_tcp\":0,\"tcp_rejected\":0}}"
                 ),
-                json_quote(dns_mode), json_quote(&server_id), json_quote(&hostname),
-                ipv4, ipv6, score, check_count, settings.smartdns_enabled,
-                settings.ipv6_enabled, settings.smart_hosts_enabled,
+                json_quote(env!("CARGO_PKG_VERSION")),
+                json_quote(&settings.dns_listen_udp), json_quote(&settings.dns_listen_tcp),
+                json_quote(dns_mode), json_quote(&settings.http_listen),
+                cache_json, active, settings.smartdns_enabled, settings.ipv6_enabled,
+                settings.smart_hosts_enabled,
+                json_quote(if settings.gemini_enabled { "enabled" } else { "disabled" }),
+                cache.stale_hits,
             )
         })
     }
