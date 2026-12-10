@@ -92,6 +92,9 @@ pub fn atomic_replace_regular_file(path: &Path, contents: &[u8]) -> Result<(), S
     if contents.len() > MAX_SOURCE_FILE_BYTES {
         return Err(format!("{} exceeds the size limit", path.display()));
     }
+    if read_regular_text(path, MAX_SOURCE_FILE_BYTES).is_ok_and(|current| current.as_bytes() == contents) {
+        return Ok(());
+    }
     let parent = path.parent().ok_or("configuration path has no parent directory")?;
     let name = path.file_name().and_then(|value| value.to_str()).ok_or("invalid configuration file name")?;
     let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
