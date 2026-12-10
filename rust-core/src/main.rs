@@ -22,6 +22,7 @@ mod dns_cache;
 mod dns_cache_store;
 #[allow(dead_code)]
 mod local_hosts;
+mod http_server;
 #[allow(dead_code)]
 mod dns_server;
 #[allow(dead_code)]
@@ -75,6 +76,7 @@ fn main() {
 fn run_daemon() -> Result<(), String> {
     use crate::active_doh_service::ActiveDohService;
     use crate::dns_server::{serve_tcp, serve_udp, DnsServerConfig, DnsServerCounters};
+    use crate::http_server::{serve as serve_http, write_status_token};
     use std::net::{TcpListener, UdpSocket};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc};
@@ -85,11 +87,15 @@ fn run_daemon() -> Result<(), String> {
     let service = ActiveDohService::load(std::path::Path::new(&data_dir))?;
     let config = service.config().clone();
     let handler = service.dns_handler();
+    let status_handler = service.status_handler();
+    let status_token = write_status_token(std::path::Path::new(&data_dir))?;
 
     let udp = UdpSocket::bind(config.dns_listen_udp)
         .map_err(|error| format!("bind DNS/UDP {}: {error}", config.dns_listen_udp))?;
     let tcp = TcpListener::bind(config.dns_listen_tcp)
         .map_err(|error| format!("bind DNS/TCP {}: {error}", config.dns_listen_tcp))?;
+    let http = TcpListener::bind(config.http_listen)
+        .map_err(|error| format!("bind status HTTP {}: {error}", config.http_listen))?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let counters = Arc::new(DnsServerCounters::default());
@@ -107,6 +113,13 @@ fn run_daemon() -> Result<(), String> {
         result
     });
 
+    let http_stop = Arc::clone(&stop);
+    let http_thread = thread::spawn(move || {
+        let result = serve_http(http, status_token, status_handler, Arc::clone(&http_stop));
+        http_stop.store(true, Ordering::Release);
+        result
+    });
+
     let tcp_stop = Arc::clone(&stop);
     let tcp_counters = Arc::clone(&counters);
     let tcp_thread = thread::spawn(move || {
@@ -118,10 +131,12 @@ fn run_daemon() -> Result<(), String> {
     let udp_result = udp_thread.join().map_err(|_| "DNS/UDP listener panicked".to_string())?;
     stop.store(true, Ordering::Release);
     let tcp_result = tcp_thread.join().map_err(|_| "DNS/TCP listener panicked".to_string())?;
+    let http_result = http_thread.join().map_err(|_| "status HTTP listener panicked".to_string())?;
     drop(_wake_tx);
     service_thread.join().map_err(|_| "ActiveDoH scheduler panicked".to_string())?;
 
     udp_result.map_err(|error| format!("DNS/UDP listener: {error}"))?;
     tcp_result.map_err(|error| format!("DNS/TCP listener: {error}"))?;
+    http_result.map_err(|error| format!("status HTTP listener: {error}"))?;
     Ok(())
 }
