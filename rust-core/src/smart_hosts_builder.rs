@@ -990,6 +990,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gemini_access_requires_allowed_https_redirect_or_success_without_region_block() {
+        assert!(gemini_redirect_allowed(302, Some("https://accounts.google.com/signin")));
+        assert!(gemini_redirect_allowed(307, Some("https://consent.google.com/m")));
+        assert!(!gemini_redirect_allowed(302, Some("http://accounts.google.com/")));
+        assert!(!gemini_redirect_allowed(302, Some("https://evil.example/")));
+        assert!(!gemini_redirect_allowed(302, Some("https://google.com/sorry/index")));
+        assert!(!gemini_redirect_allowed(302, Some("https://google.com/unsupported")));
+        assert!(!gemini_redirect_allowed(302, Some("https://user:pass@google.com/")));
+        assert!(!gemini_redirect_allowed(302, None));
+        assert!(gemini_region_blocked(b"Service not available in your location"));
+        assert!(gemini_region_blocked(b"Error code 1060"));
+        assert!(!gemini_region_blocked(b"Welcome to Gemini"));
+    }
+
+    #[test]
     fn default_modes_have_exact_upstream_specs_and_poll_bounds() {
         assert_eq!(default_sources(MODE_MULTI_SOURCE).len(), 8);
         assert_eq!(default_sources(MODE_RUSSIA_FANCY_LISTS).len(), 1);
