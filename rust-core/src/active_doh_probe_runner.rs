@@ -117,6 +117,14 @@ pub fn run_and_select(
     Ok(selector.select(candidates, &results, now))
 }
 
+fn qtypes_for_target(target: &ProbeTarget, plan: ProbePlan, configured_qtypes: &[u16]) -> Vec<u16> {
+    if target.qtypes.is_empty() {
+        plan.qtypes(configured_qtypes)
+    } else {
+        crate::active_doh_probe::normalize_qtypes(&target.qtypes)
+    }
+}
+
 fn probe_candidate(
     candidate: &Candidate,
     targets: &[ProbeTarget],
@@ -137,7 +145,7 @@ fn probe_candidate(
         let started = Instant::now();
         let mut success = false;
         let mut addresses = BTreeSet::new();
-        let target_qtypes = if target.qtypes.is_empty() { qtypes.to_vec() } else { crate::active_doh_probe::normalize_qtypes(&target.qtypes) };
+        let target_qtypes = qtypes_for_target(target, ProbePlan { stop_at_first_success, skip_ipv6: false }, qtypes);
         if !bootstrap_ips.is_empty() {
             for qtype in &target_qtypes {
                 let Ok(query) = build_query(&target.domain, *qtype) else {
@@ -265,6 +273,15 @@ mod tests {
             resolved_at: SystemTime::now(),
             config_generation: 1,
         }
+    }
+
+    #[test]
+    fn explicit_per_domain_qtypes_override_ipv4_only_implicit_default() {
+        let plan = ProbePlan::new(true, false);
+        let explicit = ProbeTarget { domain: "v6.example".into(), qtypes: vec![28], required: true };
+        let implicit = ProbeTarget { domain: "v4.example".into(), qtypes: Vec::new(), required: true };
+        assert_eq!(qtypes_for_target(&explicit, plan, &[]), vec![28]);
+        assert_eq!(qtypes_for_target(&implicit, plan, &[]), vec![1]);
     }
 
     #[test]
