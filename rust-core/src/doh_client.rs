@@ -363,6 +363,28 @@ mod tests {
     }
 
     #[test]
+    fn pinned_https_get_rejects_host_port_and_scheme_mismatches_before_network_io() {
+        let ip = "1.1.1.1".parse().unwrap();
+        let timeout = Duration::from_secs(1);
+        assert_eq!(
+            send_pinned_https_get("http://example.com/", "example.com", ip, timeout),
+            Err(DohError::InvalidEndpoint)
+        );
+        assert_eq!(
+            send_pinned_https_get("https://other.example/", "example.com", ip, timeout),
+            Err(DohError::InvalidEndpoint)
+        );
+        assert_eq!(
+            send_pinned_https_get("https://example.com:8443/", "example.com", ip, timeout),
+            Err(DohError::InvalidEndpoint)
+        );
+        assert_eq!(
+            send_pinned_https_get("https://user@example.com/", "example.com", ip, timeout),
+            Err(DohError::InvalidEndpoint)
+        );
+    }
+
+    #[test]
     fn validates_transaction_id_opcode_and_question() {
         let query = query();
         assert!(validate_dns_response(&query, &response()));
