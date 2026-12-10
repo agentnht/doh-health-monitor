@@ -1361,6 +1361,41 @@ mod tests {
     }
 
     #[test]
+    fn fallback_response_requires_the_current_runtime_and_source_lease() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "0.0.0.0 alpha.example\n").unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| false);
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let (_, old_lease, _) = manager.resolve_a("alpha.example", false);
+        let identity = SmartDnsFallbackIdentity {
+            server_id: "resolver".into(),
+            active_doh_generation: 2,
+            selection_generation: 3,
+            ipv4: "1.1.1.1".into(),
+        };
+        assert!(manager.store_fallback("alpha.example", &identity));
+        assert_eq!(
+            manager.with_fallback_response(old_lease, "alpha.example", &identity, |ip| ip.as_bytes().to_vec()),
+            Some(b"1.1.1.1".to_vec()),
+        );
+
+        fs::write(dir.join(SOURCE_FILE), "0.0.0.0 beta.example\n").unwrap();
+        assert!(manager.reload(&dir, true).unwrap());
+        assert!(manager.store_fallback("alpha.example", &identity));
+        assert!(manager.with_fallback_response(
+            old_lease, "alpha.example", &identity, |ip| ip.as_bytes().to_vec(),
+        ).is_none());
+
+        let (_, new_lease, _) = manager.resolve_a("beta.example", false);
+        assert_eq!(
+            manager.with_fallback_response(new_lease, "alpha.example", &identity, |ip| ip.as_bytes().to_vec()),
+            Some(b"1.1.1.1".to_vec()),
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn fallback_is_invalidated_when_identity_changes() {
         let dir=temporary_directory();
         let probe:Arc<PairProbe>=Arc::new(|_,_,_|true);
