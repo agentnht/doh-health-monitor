@@ -916,7 +916,7 @@ fn save_webui_gemini_key(data_dir: &Path, body: &[u8]) -> Result<(), String> {
         let _ = std::fs::remove_file(&temp_path);
         return Err("could not write or sync Gemini key file".into());
     }
-    if let Err(_) = std::fs::rename(&temp_path, &target) {
+    if std::fs::rename(&temp_path, &target).is_err() {
         let _ = std::fs::remove_file(&temp_path);
         return Err("could not atomically install Gemini key file".into());
     }
@@ -1993,6 +1993,91 @@ mod tests {
         assert!(String::from_utf8_lossy(&response.body).contains("required health check"));
         assert_eq!(std::fs::read(&checks_path).unwrap(), checks_original);
         std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn gemini_key_api_writes_private_file_without_echoing_the_secret() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let data_dir = fresh_config_data_dir();
+        let key = "AIza-test-private-gemini-secret";
+        let body = format!("{{\"key\":{}}}", crate::config::json_quote(key));
+        let (mut session, cookie) = exchanged_session(&data_dir);
+        let response = response_for(
+            &request_with_body("POST", "/api/v1/gemini-key", &[("Cookie", &cookie)], body.as_bytes()),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        let response_body = String::from_utf8(response.body).unwrap();
+        assert!(response_body.contains("\"ok\":true"));
+        assert!(!response_body.contains(key));
+        let key_path = data_dir.join("gemini_api_key");
+        assert_eq!(std::fs::read_to_string(&key_path).unwrap(), format!("{key}\n"));
+        assert_eq!(
+            std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777,
+            0o600,
+        );
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn gemini_key_api_rejects_bad_keys_and_paths_that_escape_or_alias_managed_files() {
+        let data_dir = fresh_config_data_dir();
+        let (mut session, cookie) = exchanged_session(&data_dir);
+        for bad_body in [
+            br#"{"key":""}"#.as_slice(),
+            br#"{"key":"has space"}"#.as_slice(),
+            br#"{"key":"line\nbreak"}"#.as_slice(),
+            br#"{"key":"secret","extra":true}"#.as_slice(),
+        ] {
+            let response = response_for(
+                &request_with_body("POST", "/api/v1/gemini-key", &[("Cookie", &cookie)], bad_body),
+                "status-secret",
+                &mut session,
+                &|| "{}".into(),
+            );
+            assert_eq!(response.status, 400);
+        }
+        assert!(!data_dir.join("gemini_api_key").exists());
+
+        let mut config = crate::config::Config::load_directory_unpersisted(&data_dir).unwrap().0;
+        config.gemini_api.key_file = "../outside-secret".into();
+        crate::config::Config::persist_snapshot(&data_dir, &config).unwrap();
+        let response = response_for(
+            &request_with_body("POST", "/api/v1/gemini-key", &[("Cookie", &cookie)], br#"{"key":"secret"}"#),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 400);
+        assert!(!data_dir.parent().unwrap().join("outside-secret").exists());
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn gemini_key_api_rejects_symlinked_parent_directories() {
+        let data_dir = fresh_config_data_dir();
+        let outside = data_dir.with_extension("gemini-outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let mut config = crate::config::Config::load_directory_unpersisted(&data_dir).unwrap().0;
+        config.gemini_api.key_file = "nested/key".into();
+        crate::config::Config::persist_snapshot(&data_dir, &config).unwrap();
+        std::os::unix::fs::symlink(&outside, data_dir.join("nested")).unwrap();
+
+        let (mut session, cookie) = exchanged_session(&data_dir);
+        let response = response_for(
+            &request_with_body("POST", "/api/v1/gemini-key", &[("Cookie", &cookie)], br#"{"key":"secret"}"#),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 400);
+        assert!(!outside.join("key").exists());
+        std::fs::remove_file(data_dir.join("nested")).unwrap();
+        std::fs::remove_dir_all(data_dir).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
     }
 
     #[test]
