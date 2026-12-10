@@ -1380,6 +1380,225 @@ fn run_webui_admin_tests(data_dir: &Path) -> String {
     finalize_admin_tests(&results)
 }
 
+fn find_preflight_executable(candidates: &[&str]) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    for candidate in candidates {
+        let path = Path::new(candidate);
+        let Ok(metadata) = std::fs::metadata(path) else { continue };
+        if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
+            return Ok(path.to_path_buf());
+        }
+    }
+    Err("required read-only preflight executable was not found in standard absolute paths".into())
+}
+
+fn drain_command_output<R: Read>(mut reader: R) -> std::io::Result<Vec<u8>> {
+    const MAX_CAPTURE: usize = 1024 * 1024;
+    let mut output = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let count = reader.read(&mut chunk)?;
+        if count == 0 { break; }
+        let keep = MAX_CAPTURE.saturating_sub(output.len()).min(count);
+        output.extend_from_slice(&chunk[..keep]);
+        // Continue draining after the cap so a verbose child cannot block on a full pipe.
+    }
+    Ok(output)
+}
+
+fn run_preflight_command(
+    executable: &Path,
+    arguments: &[&str],
+    timeout: Duration,
+) -> Result<String, String> {
+    use std::process::{Command, Stdio};
+    use std::thread;
+
+    let mut child = Command::new(executable)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| "could not start read-only preflight command".to_string())?;
+    let stdout = child.stdout.take().ok_or("preflight stdout pipe is unavailable")?;
+    let stderr = child.stderr.take().ok_or("preflight stderr pipe is unavailable")?;
+    let stdout_reader = thread::spawn(move || drain_command_output(stdout));
+    let stderr_reader = thread::spawn(move || drain_command_output(stderr));
+    let started = Instant::now();
+
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err("read-only preflight command timed out".to_string());
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err("could not wait for read-only preflight command".to_string());
+            }
+        }
+    };
+    let stdout = stdout_reader.join()
+        .map_err(|_| "preflight stdout reader panicked".to_string())?
+        .map_err(|_| "could not read preflight stdout".to_string())?;
+    let _stderr = stderr_reader.join()
+        .map_err(|_| "preflight stderr reader panicked".to_string())?
+        .map_err(|_| "could not read preflight stderr".to_string())?;
+    let status = status?;
+    if !status.success() {
+        return Err("read-only preflight command returned a non-zero exit status".into());
+    }
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
+fn listener_owned_by_pid(output: &str, port: u16, pid: u32) -> bool {
+    if port == 0 || pid <= 1 { return false; }
+    for line in output.lines() {
+        let fields = line.split_ascii_whitespace().collect::<Vec<_>>();
+        // ss -H -ltnp/-lunp: state, queues, local address, peer, then users.
+        if fields.len() < 6 { continue; }
+        let Some((raw_host, raw_port)) = fields[3].rsplit_once(':') else { continue };
+        if raw_port.parse::<u16>().ok() != Some(port) { continue; }
+        let host = raw_host.trim_start_matches('[').trim_end_matches(']');
+        if !host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback()) { continue; }
+
+        let mut rest = line;
+        while let Some(position) = rest.find("pid=") {
+            rest = &rest[position + 4..];
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 && rest[..digits].parse::<u32>().ok() == Some(pid) {
+                return true;
+            }
+            if digits == 0 {
+                if rest.is_empty() { break; }
+                rest = &rest[1..];
+            } else {
+                rest = &rest[digits..];
+            }
+        }
+    }
+    false
+}
+
+fn check_minimal_http_health(address: std::net::SocketAddr) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
+        .map_err(|_| "DoH Health Monitor health endpoint is unavailable".to_string())?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))
+        .map_err(|_| "could not set health endpoint timeout".to_string())?;
+    stream.set_write_timeout(Some(Duration::from_secs(3)))
+        .map_err(|_| "could not set health endpoint timeout".to_string())?;
+    write!(
+        stream,
+        "GET /healthz HTTP/1.1\r\nHost: {address}\r\nAccept: text/plain\r\nConnection: close\r\n\r\n",
+    ).map_err(|_| "could not send health endpoint request".to_string())?;
+    let mut response = Vec::new();
+    stream.take(1024).read_to_end(&mut response)
+        .map_err(|_| "could not read health endpoint response".to_string())?;
+    let Some((headers, body)) = response.split_once(|window: &u8| *window == 0) else {
+        // Split below using the exact HTTP header delimiter; this branch is intentionally
+        // replaced by the byte-window search because response bodies are not UTF-8 trusted.
+        return check_minimal_http_health_response(&response);
+    };
+    let _ = (headers, body);
+    check_minimal_http_health_response(&response)
+}
+
+fn check_minimal_http_health_response(response: &[u8]) -> Result<(), String> {
+    let Some(boundary) = response.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return Err("health endpoint returned an invalid HTTP response".into());
+    };
+    let header = std::str::from_utf8(&response[..boundary])
+        .map_err(|_| "health endpoint returned invalid HTTP headers".to_string())?;
+    let body = &response[boundary + 4..];
+    if !(header.starts_with("HTTP/1.1 200 ") || header.starts_with("HTTP/1.0 200 "))
+        || body != b"ok"
+    {
+        return Err("health endpoint did not return HTTP 200 with the exact body 'ok'".into());
+    }
+    Ok(())
+}
+
+fn run_webui_plugin_preflight(data_dir: &Path) -> Result<String, (String, String)> {
+    use crate::config::Config;
+
+    let mut output = String::new();
+    let fail = |output: String, message: String| Err((output, message));
+    // SAFETY: geteuid has no preconditions and reads the effective UID.
+    if unsafe { libc::geteuid() } != 0 {
+        return fail(output, "plugin preflight must run as root".into());
+    }
+    let root = safe_config_data_root(data_dir).map_err(|error| (output.clone(), error))?;
+    let config_bytes = read_config_nofollow(&root.join("config.json"))
+        .map_err(|error| (output.clone(), error))?;
+    let config_text = std::str::from_utf8(&config_bytes)
+        .map_err(|_| (output.clone(), "config.json must be UTF-8".into()))?;
+    let config = Config::from_json(config_text)
+        .map_err(|error| (output.clone(), format!("config.json is invalid: {error}")))?;
+    let port = config.dns_listen_udp.port();
+    if !config.dns_listen_udp.ip().is_loopback() || !config.http_listen.ip().is_loopback() {
+        return fail(output, "configured DNS and HTTP listeners must use loopback".into());
+    }
+
+    const SERVICE: &str = "lucx-plugin-doh-health-monitor";
+    let systemctl = find_preflight_executable(&["/usr/bin/systemctl", "/bin/systemctl"])
+        .map_err(|error| (output.clone(), error))?;
+    let ss = find_preflight_executable(&["/usr/bin/ss", "/usr/sbin/ss", "/bin/ss", "/sbin/ss"])
+        .map_err(|error| (output.clone(), error))?;
+
+    output.push_str("Xray policy/plugin check started\n");
+    let load_state = run_preflight_command(
+        &systemctl,
+        &["show", "--property=LoadState", "--value", SERVICE],
+        Duration::from_secs(5),
+    ).map_err(|error| (output.clone(), error))?;
+    if load_state.trim() != "loaded" {
+        return fail(output, format!("DoH Health Monitor service {SERVICE:?} is not installed/loaded"));
+    }
+    let _active = run_preflight_command(
+        &systemctl,
+        &["is-active", "--quiet", SERVICE],
+        Duration::from_secs(5),
+    ).map_err(|_| (output.clone(), format!("DoH Health Monitor service {SERVICE:?} is not active")))?;
+    let pid_output = run_preflight_command(
+        &systemctl,
+        &["show", "--property=MainPID", "--value", SERVICE],
+        Duration::from_secs(5),
+    ).map_err(|error| (output.clone(), error))?;
+    let pid = pid_output.trim().parse::<u32>()
+        .ok()
+        .filter(|pid| *pid > 1)
+        .ok_or_else(|| (output.clone(), format!("DoH Health Monitor service {SERVICE:?} has no valid MainPID")))?;
+    use std::fmt::Write as _;
+    let _ = writeln!(output, "PASS: DoH Health Monitor service {SERVICE:?} is active (MainPID={pid})");
+
+    for (transport, flag) in [("TCP", "-ltnp"), ("UDP", "-lunp")] {
+        let sockets = run_preflight_command(&ss, &["-H", flag], Duration::from_secs(5))
+            .map_err(|error| (output.clone(), error))?;
+        if !listener_owned_by_pid(&sockets, port, pid) {
+            return fail(
+                output,
+                format!("loopback {transport} listener {port} is not owned by service MainPID {pid}"),
+            );
+        }
+        let _ = writeln!(output, "PASS: DoH Health Monitor loopback listener {port}/{transport} belongs to MainPID={pid}");
+    }
+
+    check_minimal_http_health(config.http_listen)
+        .map_err(|error| (output.clone(), error))?;
+    output.push_str("PASS: DoH Health Monitor minimal /healthz endpoint returns ok\n");
+    output.push_str("Xray policy/plugin check completed successfully\n");
+    Ok(output)
+}
+
 fn parse_integration_action(body: &[u8]) -> Result<String, String> {
     use crate::config::{parse_json_value, Json};
 
@@ -1897,15 +2116,27 @@ fn response_for(
             let Some(data_dir) = session.data_dir.as_deref() else {
                 return management_error(503, "Service Unavailable", "configuration unavailable");
             };
-            let output = run_webui_admin_tests(data_dir);
-            let ok = output.starts_with("{\"status\":\"OK\"") || output.starts_with("{\"status\":\"Warning\"");
-            let message = crate::config::json_quote(&output);
-            HttpResponse::new(
-                200,
-                "OK",
-                "application/json; charset=utf-8",
-                format!("{{\"ok\":{ok},\"action\":\"check\",\"output\":{message}}}"),
-            )
+            match run_webui_plugin_preflight(data_dir) {
+                Ok(output) => HttpResponse::new(
+                    200,
+                    "OK",
+                    "application/json; charset=utf-8",
+                    format!(
+                        "{{\"ok\":true,\"action\":\"check\",\"output\":{}}}",
+                        crate::config::json_quote(&output),
+                    ),
+                ),
+                Err((output, error)) => HttpResponse::new(
+                    200,
+                    "OK",
+                    "application/json; charset=utf-8",
+                    format!(
+                        "{{\"ok\":false,\"action\":\"check\",\"output\":{},\"error\":{}}}",
+                        crate::config::json_quote(&output),
+                        crate::config::json_quote(&error),
+                    ),
+                ),
+            }
         }
         "/api/v1/logout" => {
             if method != "POST" {
@@ -2259,6 +2490,20 @@ mod tests {
     }
 
     #[test]
+    fn plugin_preflight_listener_check_requires_loopback_port_and_exact_systemd_pid() {
+        let good_tcp = "LISTEN 0 128 127.0.0.1:5355 0.0.0.0:* users:((\\"doh-health\\",pid=321,fd=7))";
+        let good_udp = "UNCONN 0 0 [::1]:5355 [::]:* users:((\\"doh-health\\",pid=321,fd=8))";
+        let wrong_pid = "LISTEN 0 128 127.0.0.1:5355 0.0.0.0:* users:((\\"other\\",pid=999,fd=7))";
+        let wildcard = "LISTEN 0 128 0.0.0.0:5355 0.0.0.0:* users:((\\"doh-health\\",pid=321,fd=7))";
+        assert!(listener_owned_by_pid(good_tcp, 5355, 321));
+        assert!(listener_owned_by_pid(good_udp, 5355, 321));
+        assert!(!listener_owned_by_pid(wrong_pid, 5355, 321));
+        assert!(!listener_owned_by_pid(wildcard, 5355, 321));
+        assert!(!listener_owned_by_pid(good_tcp, 5356, 321));
+        assert!(!listener_owned_by_pid(good_tcp, 5355, 1));
+    }
+
+    #[test]
     fn integration_api_only_allows_read_only_check_and_rejects_panel_changes() {
         let data_dir = fresh_config_data_dir();
         std::fs::remove_file(data_dir.join("config.json")).unwrap();
@@ -2279,7 +2524,8 @@ mod tests {
         let check_body = String::from_utf8(check.body).unwrap();
         assert!(check_body.contains("\"action\":\"check\""));
         assert!(check_body.contains("\"ok\":false"));
-        assert!(check_body.contains("Read config.json"));
+        assert!(check_body.contains("\"output\":"));
+        assert!(check_body.contains("\"ok\":false"));
 
         for action in ["integrate", "remove"] {
             let request_body = format!("{{\"action\":\"{action}\",\"confirmed\":true}}");
