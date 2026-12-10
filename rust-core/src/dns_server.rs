@@ -267,11 +267,6 @@ fn handle_tcp_connection(
     }
 }
 
-fn invoke_handler(handler: &Arc<DnsHandler>, packet: &[u8]) -> Vec<u8> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(packet)))
-        .unwrap_or_else(|_| servfail_response(packet))
-}
-
 fn invoke_peer_handler(handler: &Arc<PeerDnsHandler>, packet: &[u8], peer: SocketAddr) -> Vec<u8> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(packet, peer)))
         .unwrap_or_else(|_| servfail_response(packet))

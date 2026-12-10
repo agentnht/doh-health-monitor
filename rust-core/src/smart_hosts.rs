@@ -1212,6 +1212,13 @@ mod tests {
     }
 
     #[test]
+    fn source_parser_rejects_lines_beyond_the_go_scanner_limit() {
+        let mut source=vec![b'a'; (64 << 10)+1];
+        source.push(b'\n');
+        assert!(parse_source(&source).is_err());
+    }
+
+    #[test]
     fn typed_cache_round_trip_keeps_fallback_identity_separate_from_source_hash() {
         let source = parse_source(b"1.1.1.1 alpha.example\n").unwrap();
         let fallback = SmartDnsFallbackEntry {
@@ -1271,6 +1278,21 @@ mod tests {
         assert_eq!(addresses,vec!["1.1.1.1"]);
         assert!(manager.lease_current(lease));
         assert_eq!(calls.load(Ordering::Relaxed),1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn aaaa_suppression_tracks_source_membership_without_leaking_to_unknown_hosts() {
+        let dir=temporary_directory();
+        fs::write(dir.join(SOURCE_FILE),"0.0.0.0 empty.example\n1.1.1.1 alpha.example\n").unwrap();
+        let probe:Arc<PairProbe>=Arc::new(|_,_,_|true);
+        let manager=SmartHostsRuntime::new(probe);
+        manager.reload(&dir,true).unwrap();
+        assert!(manager.suppresses_aaaa("empty.example"));
+        assert!(manager.suppresses_aaaa("alpha.example"));
+        assert!(!manager.suppresses_aaaa("outside.example"));
+        manager.reload(&dir,false).unwrap();
+        assert!(!manager.suppresses_aaaa("alpha.example"));
         fs::remove_dir_all(dir).unwrap();
     }
 

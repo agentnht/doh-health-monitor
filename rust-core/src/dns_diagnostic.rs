@@ -80,7 +80,11 @@ fn marker_option_range(packet: &[u8], bounds: OptBounds) -> Option<(usize, usize
 
 /// Recognize and strip the diagnostic marker only for loopback transport peers.
 pub fn strip_loopback_marker(packet: &mut Vec<u8>, peer: SocketAddr) -> bool {
-    if !peer.ip().is_loopback() { return false; }
+    let loopback = match peer.ip() {
+        std::net::IpAddr::V4(ip) => ip.is_loopback(),
+        std::net::IpAddr::V6(ip) => ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|mapped| mapped.is_loopback()),
+    };
+    if !loopback { return false; }
     let Some(bounds) = locate_opt(packet) else { return false; };
     let Some((remove_start, remove_end)) = marker_option_range(packet, bounds) else { return false; };
     let Some(new_length) = (bounds.rdata_end - bounds.rdata_start)
@@ -122,6 +126,19 @@ mod tests {
         let mut p=packet(65000,DIAGNOSTIC_OPTION_VALUE);
         assert!(!strip_loopback_marker(&mut p,"127.0.0.1:53000".parse().unwrap()));
     }
+    #[test]
+    fn stripping_keeps_unrelated_options_in_the_same_opt_record() {
+        let mut p=packet(DIAGNOSTIC_OPTION_CODE,DIAGNOSTIC_OPTION_VALUE);
+        let bounds=locate_opt(&p).unwrap();
+        p.extend_from_slice(&[0,10,0,4,1,2,3,4]);
+        let new_rdlen=(bounds.rdata_end-bounds.rdata_start+8) as u16;
+        p[bounds.rdlength_offset..bounds.rdlength_offset+2].copy_from_slice(&new_rdlen.to_be_bytes());
+        assert!(strip_loopback_marker(&mut p,"127.0.0.1:53000".parse().unwrap()));
+        let after=locate_opt(&p).unwrap();
+        assert_eq!(after.rdata_end-after.rdata_start,8);
+        assert_eq!(&p[after.rdata_start..after.rdata_end], &[0,10,0,4,1,2,3,4]);
+    }
+
     #[test]
     fn malformed_edns_option_length_is_rejected_without_mutation() {
         let mut p=packet(DIAGNOSTIC_OPTION_CODE,DIAGNOSTIC_OPTION_VALUE);
