@@ -382,13 +382,22 @@ mod tests {
         let listener = thread::spawn(move || serve(thread_path, thread_stop));
 
         wait_for_private_socket(&path).unwrap();
-        let response = request(
-            &path,
-            "POST",
-            "/_lucx/events",
-            &vec![b'x'; MAX_EVENT_BODY + 1],
-        )
-        .unwrap();
+        let response = {
+            let mut stream = UnixStream::connect(&path).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write!(
+                stream,
+                "POST /_lucx/events HTTP/1.1\\r\\nHost: localhost\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n",
+                MAX_EVENT_BODY + 1
+            )
+            .unwrap();
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        };
         assert!(response.starts_with("HTTP/1.1 400 "));
 
         stop.store(true, Ordering::Release);
