@@ -323,9 +323,7 @@ mod tests {
                     }
                 },
                 || Duration::from_secs(10),
-                move || {
-                    Duration::from_millis(interval_for_scheduler.load(Ordering::SeqCst) as u64)
-                },
+                move || Duration::from_millis(interval_for_scheduler.load(Ordering::SeqCst) as u64),
                 move || {
                     cycle_count.fetch_add(1, Ordering::SeqCst);
                     true
