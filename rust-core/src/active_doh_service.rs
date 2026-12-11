@@ -75,6 +75,7 @@ struct UpstreamHealthStatus {
 #[derive(Clone)]
 struct ResolverSettings {
     timeout: Duration,
+    dns_query_timeout: Duration,
     cache_limits: CacheLimits,
     cache_stale_window: Duration,
     cache_min_ttl: u32,
@@ -99,6 +100,7 @@ impl ResolverSettings {
     fn from_config(config: &Config) -> Self {
         Self {
             timeout: config.doh_timeout(),
+            dns_query_timeout: Duration::from_secs(config.dns_query_timeout_seconds.max(1)),
             cache_limits: CacheLimits {
                 enabled: config.cache.enabled,
                 max_entries: config.cache.max_entries,
@@ -1180,6 +1182,7 @@ fn handle_dns_query(
         candidates.push(selected);
     }
     candidates.extend(snapshot.fallbacks);
+    let query_deadline = std::time::Instant::now() + settings.dns_query_timeout;
     for candidate in candidates {
         for raw_ip in candidate
             .endpoint_probes
@@ -1187,11 +1190,16 @@ fn handle_dns_query(
             .filter(|probe| probe.success)
             .map(|probe| probe.ip.as_str())
         {
+            let remaining = query_deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let request_timeout = settings.timeout.min(remaining);
             let Ok(ip) = raw_ip.parse::<IpAddr>() else {
                 continue;
             };
             let Ok(mut response) =
-                doh_client::send_dns_query(&candidate.url, ip, query, settings.timeout)
+                doh_client::send_dns_query(&candidate.url, ip, query, request_timeout)
             else {
                 continue;
             };
@@ -1203,6 +1211,9 @@ fn handle_dns_query(
                 store_response(resolver, &settings, key.as_deref(), &response);
             }
             return response;
+        }
+        if query_deadline <= std::time::Instant::now() {
+            break;
         }
     }
     if !diagnostic
