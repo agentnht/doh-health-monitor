@@ -13,6 +13,19 @@ use std::time::{Duration, Instant};
 pub const MAX_DOH_RESPONSE: usize = 65_535;
 pub const MAX_HTTPS_RESPONSE: usize = 2 * 1024 * 1024;
 
+fn read_limited_body(mut reader: impl Read, max_bytes: usize) -> Result<Vec<u8>, DohError> {
+    let mut body = Vec::new();
+    reader
+        .by_ref()
+        .take(max_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut body)
+        .map_err(|_| DohError::Transport)?;
+    if body.len() > max_bytes {
+        return Err(DohError::ResponseTooLarge);
+    }
+    Ok(body)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DohError {
     InvalidEndpoint,
@@ -197,15 +210,7 @@ pub fn send_dns_query(
         return Err(DohError::InvalidContentType);
     }
 
-    let mut body = Vec::new();
-    response
-        .into_reader()
-        .take((MAX_DOH_RESPONSE + 1) as u64)
-        .read_to_end(&mut body)
-        .map_err(|_| DohError::Transport)?;
-    if body.len() > MAX_DOH_RESPONSE {
-        return Err(DohError::ResponseTooLarge);
-    }
+    let body = read_limited_body(response.into_reader(), MAX_DOH_RESPONSE)?;
     if !validate_dns_response(query, &body) {
         return Err(DohError::InvalidDnsResponse);
     }
@@ -462,6 +467,24 @@ mod tests {
         let mut packet = query();
         packet[2] |= 0x80;
         packet
+    }
+
+    #[test]
+    fn doh_response_body_accepts_exact_65535_byte_limit() {
+        let body = vec![0x5a; MAX_DOH_RESPONSE];
+        let read = read_limited_body(std::io::Cursor::new(body.clone()), MAX_DOH_RESPONSE)
+            .expect("exactly-at-limit DoH response must be accepted");
+        assert_eq!(read.len(), MAX_DOH_RESPONSE);
+        assert_eq!(read, body);
+    }
+
+    #[test]
+    fn doh_response_body_rejects_65536_bytes() {
+        let body = vec![0x5a; MAX_DOH_RESPONSE + 1];
+        assert_eq!(
+            read_limited_body(std::io::Cursor::new(body), MAX_DOH_RESPONSE),
+            Err(DohError::ResponseTooLarge)
+        );
     }
 
     #[test]
