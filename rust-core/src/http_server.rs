@@ -3240,7 +3240,7 @@ mod tests {
             &status,
         );
         assert_eq!(daemon_status.status, 200);
-        assert_eq!(daemon_status.body, br#"{\"ok\":true}"#);
+        assert_eq!(daemon_status.body, br#"{"ok":true}"#);
 
         for (method, target) in [
             ("GET", "/"),
