@@ -207,6 +207,7 @@ struct SharedResolver {
     failures: AtomicU64,
     bootstrap_extra_attempts: AtomicU64,
     dns_quality_rejections: AtomicU64,
+    hedge_wins: AtomicU64,
     forward_latency: FixedLatencyHistogram,
     last_reload: Mutex<Option<SystemTime>>,
     last_error: Mutex<Option<String>>,
@@ -218,6 +219,7 @@ struct SharedResolver {
 }
 
 const DOH_FORWARD_LATENCY_BOUNDS_MS: [u64; 8] = [50, 100, 200, 400, 800, 1600, 3200, 60_000];
+const DOH_HEDGE_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 struct FixedLatencyHistogram {
@@ -960,6 +962,7 @@ impl ActiveDohService {
                 cache.stale_hits,
                 resolver.failures.load(Ordering::Relaxed),
                 resolver.bootstrap_extra_attempts.load(Ordering::Relaxed),
+                resolver.hedge_wins.load(Ordering::Relaxed),
                 resolver.dns_quality_rejections.load(Ordering::Relaxed),
                 resolver.forward_latency.percentile_ms(50),
                 resolver.forward_latency.percentile_ms(95),
@@ -1525,6 +1528,199 @@ fn restore_question_wire_case(response: &mut [u8], query: &[u8]) {
     }
 }
 
+#[derive(Debug)]
+struct ForwardAttemptResult {
+    response: Result<Vec<u8>, doh_client::DohError>,
+    elapsed: Duration,
+    hedged: bool,
+}
+
+#[derive(Debug, Default)]
+struct CandidateForwardOutcome {
+    response: Option<Vec<u8>>,
+    elapsed: Duration,
+    hedge_win: bool,
+    quality_rejected: bool,
+    attempts: u64,
+}
+
+fn forward_candidate_hedged_with<F>(
+    candidate: &Candidate,
+    query: &[u8],
+    deadline: Instant,
+    timeout: Duration,
+    send: F,
+) -> CandidateForwardOutcome
+where
+    F: Fn(IpAddr, Vec<u8>, Duration) -> Result<Vec<u8>, doh_client::DohError>
+        + Send
+        + Sync
+        + 'static,
+{
+    let mut ips = Vec::new();
+    for probe in candidate.endpoint_probes.iter().filter(|probe| probe.success) {
+        if let Ok(ip) = probe.ip.parse::<IpAddr>()
+            && !ips.contains(&ip)
+        {
+            ips.push(ip);
+        }
+    }
+    if ips.is_empty() || timeout.is_zero() {
+        return CandidateForwardOutcome::default();
+    }
+
+    let send = Arc::new(send);
+    let (tx, rx) = mpsc::channel::<ForwardAttemptResult>();
+    let mut next_ip = 0usize;
+    let mut active = 0usize;
+    let mut attempts = 0u64;
+    let mut hedge_launched = false;
+    let mut quality_retry_launched = false;
+    let mut hedge_deadline = Instant::now() + DOH_HEDGE_DELAY;
+    let mut last_quality_response: Option<(Vec<u8>, Duration)> = None;
+
+    let launch = |ip: IpAddr, hedged: bool, tx: mpsc::Sender<ForwardAttemptResult>, send: Arc<F>, query: Vec<u8>, request_timeout: Duration| {
+        thread::spawn(move || {
+            let started = Instant::now();
+            let response = send(ip, query, request_timeout);
+            let _ = tx.send(ForwardAttemptResult {
+                response,
+                elapsed: started.elapsed(),
+                hedged,
+            });
+        });
+    };
+
+    let first_timeout = timeout.min(deadline.saturating_duration_since(Instant::now()));
+    if first_timeout.is_zero() {
+        return CandidateForwardOutcome::default();
+    }
+    launch(ips[next_ip], false, tx.clone(), Arc::clone(&send), query.to_vec(), first_timeout);
+    next_ip += 1;
+    active += 1;
+    attempts += 1;
+
+    while active > 0 || next_ip < ips.len() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let wait = if !hedge_launched && next_ip < ips.len() {
+            hedge_deadline.saturating_duration_since(Instant::now()).min(remaining)
+        } else {
+            remaining
+        };
+        match rx.recv_timeout(wait) {
+            Ok(result) => {
+                active = active.saturating_sub(1);
+                match result.response {
+                    Ok(response) => {
+                        let rcode = response.get(3).map_or(0, |flags| flags & 0x0f);
+                        if rcode == 2 || rcode == 5 {
+                            last_quality_response = Some((response, result.elapsed));
+                            if !quality_retry_launched && active == 0 && next_ip < ips.len() {
+                                quality_retry_launched = true;
+                                let request_timeout = timeout.min(deadline.saturating_duration_since(Instant::now()));
+                                if !request_timeout.is_zero() {
+                                    launch(ips[next_ip], false, tx.clone(), Arc::clone(&send), query.to_vec(), request_timeout);
+                                    next_ip += 1;
+                                    active += 1;
+                                    attempts += 1;
+                                }
+                            } else if active == 0 && (quality_retry_launched || next_ip >= ips.len()) {
+                                if let Some((response, elapsed)) = last_quality_response.take() {
+                                    return CandidateForwardOutcome {
+                                        response: Some(response),
+                                        elapsed,
+                                        quality_rejected: true,
+                                        attempts,
+                                        ..CandidateForwardOutcome::default()
+                                    };
+                                }
+                            }
+                        } else {
+                            return CandidateForwardOutcome {
+                                response: Some(response),
+                                elapsed: result.elapsed,
+                                hedge_win: result.hedged,
+                                attempts,
+                                ..CandidateForwardOutcome::default()
+                            };
+                        }
+                    }
+                    Err(_) => {
+                        if next_ip < ips.len() {
+                            let request_timeout = timeout.min(deadline.saturating_duration_since(Instant::now()));
+                            if !request_timeout.is_zero() {
+                                let hedged = active > 0;
+                                launch(ips[next_ip], hedged, tx.clone(), Arc::clone(&send), query.to_vec(), request_timeout);
+                                next_ip += 1;
+                                active += 1;
+                                attempts += 1;
+                                if !hedged {
+                                    hedge_deadline = Instant::now() + DOH_HEDGE_DELAY;
+                                    hedge_launched = false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !hedge_launched && next_ip < ips.len() && Instant::now() >= hedge_deadline {
+                    let request_timeout = timeout.min(deadline.saturating_duration_since(Instant::now()));
+                    if !request_timeout.is_zero() {
+                        launch(ips[next_ip], active > 0, tx.clone(), Arc::clone(&send), query.to_vec(), request_timeout);
+                        next_ip += 1;
+                        active += 1;
+                        attempts += 1;
+                        hedge_launched = true;
+                    }
+                } else if Instant::now() >= deadline {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if active == 0 && next_ip >= ips.len() {
+            break;
+        }
+    }
+
+    if let Some((response, elapsed)) = last_quality_response {
+        CandidateForwardOutcome {
+            response: Some(response),
+            elapsed,
+            quality_rejected: true,
+            attempts,
+            ..CandidateForwardOutcome::default()
+        }
+    } else {
+        CandidateForwardOutcome {
+            attempts,
+            ..CandidateForwardOutcome::default()
+        }
+    }
+}
+
+fn forward_candidate_hedged(
+    candidate: &Candidate,
+    query: &[u8],
+    deadline: Instant,
+    timeout: Duration,
+) -> CandidateForwardOutcome {
+    let endpoint_url = candidate.url.clone();
+    forward_candidate_hedged_with(
+        candidate,
+        query,
+        deadline,
+        timeout,
+        move |ip, query, request_timeout| {
+            doh_client::send_dns_query(&endpoint_url, ip, &query, request_timeout)
+        },
+    )
+}
+
 fn handle_dns_query_counted(
     resolver: &Arc<SharedResolver>,
     query: &[u8],
@@ -1632,39 +1828,35 @@ fn handle_dns_query(
     candidates.extend(snapshot.fallbacks);
     let mut forward_attempts = 0u64;
     for candidate in candidates {
-        for raw_ip in candidate
-            .endpoint_probes
-            .iter()
-            .filter(|probe| probe.success)
-            .map(|probe| probe.ip.as_str())
-        {
-            let remaining = query_deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            let request_timeout = settings.timeout.min(remaining);
-            let Ok(ip) = raw_ip.parse::<IpAddr>() else {
-                continue;
-            };
-            if forward_attempts > 0 {
-                resolver
-                    .bootstrap_extra_attempts
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            forward_attempts = forward_attempts.saturating_add(1);
-            let attempt_started = Instant::now();
-            let Ok(mut response) =
-                doh_client::send_dns_query(&candidate.url, ip, query, request_timeout)
-            else {
-                continue;
-            };
-            if response.get(3).is_some_and(|flags| flags & 0x0f == 2) {
-                resolver
-                    .dns_quality_rejections
-                    .fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
-            resolver.forward_latency.record(attempt_started.elapsed());
+        let remaining = query_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let outcome = forward_candidate_hedged(
+            &candidate,
+            query,
+            query_deadline,
+            settings.timeout.min(remaining),
+        );
+        let extra_attempts = outcome
+            .attempts
+            .saturating_sub(u64::from(forward_attempts == 0));
+        if extra_attempts > 0 {
+            resolver
+                .bootstrap_extra_attempts
+                .fetch_add(extra_attempts, Ordering::Relaxed);
+        }
+        forward_attempts = forward_attempts.saturating_add(outcome.attempts);
+        if outcome.hedge_win {
+            resolver.hedge_wins.fetch_add(1, Ordering::Relaxed);
+        }
+        if outcome.quality_rejected {
+            resolver
+                .dns_quality_rejections
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(mut response) = outcome.response {
+            resolver.forward_latency.record(outcome.elapsed);
             restore_question_wire_case(&mut response, query);
             if !diagnostic {
                 if let Some(cache_key) = key.as_deref() {
