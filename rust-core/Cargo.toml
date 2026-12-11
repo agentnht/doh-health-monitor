@@ -16,4 +16,4 @@ opt-level = 3
 
 [dependencies]
 libc = "0.2.191"
-ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
+ureq = { version = "2.12.1", default-features = false, features = ["tls", "native-certs"] }
