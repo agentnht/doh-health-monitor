@@ -13,6 +13,7 @@ const MAX_HTTP_BODY_BYTES: usize = 1 << 20;
 const MAX_CONFIG_FILE_BYTES: usize = 2 << 20;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const HTTP_REQUEST_DEADLINE: Duration = Duration::from_secs(5);
+#[cfg(test)]
 static NEVER_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 const WEB_UI_SESSION_COOKIE: &str = "doh_web_session";
 const WEB_UI_SESSION_LIFETIME: Duration = Duration::from_secs(8 * 60 * 60);
@@ -2501,6 +2502,7 @@ fn management_error(status: u16, reason: &'static str, error: &str) -> HttpRespo
     )
 }
 
+#[cfg(test)]
 fn response_for(
     request: &[u8],
     status_token: &str,
