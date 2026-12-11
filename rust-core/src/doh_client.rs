@@ -2,6 +2,8 @@
 //!
 //! The request uses the configured HTTPS hostname for TLS SNI and certificate
 //! verification, while a supplied bootstrap IP is used for the TCP connection.
+//! HTTP/2 is negotiated through TLS ALPN when supported by the endpoint. The
+//! connected socket peer is checked against the bootstrap IP on every response.
 //! Redirects and ambient proxy settings are disabled to preserve endpoint pinning.
 
 use std::collections::HashMap;
@@ -101,14 +103,14 @@ fn validate_bootstrap_ip(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr) -> Resu
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct AgentKey {
+struct ClientKey {
     host: String,
     port: u16,
     bootstrap_ip: IpAddr,
     timeout: Duration,
 }
 
-static PINNED_CLIENTS: OnceLock<Mutex<HashMap<AgentKey, Arc<reqwest::blocking::Client>>>> =
+static PINNED_CLIENTS: OnceLock<Mutex<HashMap<ClientKey, Arc<reqwest::blocking::Client>>>> =
     OnceLock::new();
 
 fn pinned_client(
@@ -116,7 +118,7 @@ fn pinned_client(
     bootstrap_ip: IpAddr,
     timeout: Duration,
 ) -> Result<Arc<reqwest::blocking::Client>, DohError> {
-    let key = AgentKey {
+    let key = ClientKey {
         host: endpoint.host.to_ascii_lowercase(),
         port: endpoint.port,
         bootstrap_ip,
