@@ -4,7 +4,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -2322,7 +2322,7 @@ fn write_response(stream: &mut TcpStream, response: HttpResponse) -> std::io::Re
 fn handle_connection(
     mut stream: TcpStream,
     status_token: &str,
-    session: &mut WebUiSession,
+    session: &Arc<Mutex<WebUiSession>>,
     status: &dyn Fn() -> String,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
@@ -2346,7 +2346,17 @@ fn handle_connection(
             break;
         }
     }
-    let response = response_for(&request, status_token, session, status);
+    let request_line = request.split(|byte| *byte == b'\\n').next().unwrap_or_default();
+    let health_request = request_line.starts_with(b\"GET /healthz ") || request_line.starts_with(b\"HEAD /healthz ");
+    let response = if health_request {
+        // Health checks must remain independent of an authenticated admin request
+        // that may be running a long test or configuration operation.
+        let mut isolated_session = WebUiSession::new(String::new());
+        response_for(&request, status_token, &mut isolated_session, status)
+    } else {
+        let mut guard = session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        response_for(&request, status_token, &mut guard, status)
+    };
     write_response(&mut stream, response)
 }
 
@@ -2359,11 +2369,41 @@ pub fn serve(
     stop: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     listener.set_nonblocking(true)?;
-    let mut session = WebUiSession::with_data_dir(bootstrap_token, data_dir);
+    const HTTP_WORKERS: usize = 16;
+    const HTTP_QUEUE_CAPACITY: usize = 64;
+    let (sender, receiver) = mpsc::sync_channel::<TcpStream>(HTTP_QUEUE_CAPACITY);
+    let receiver = Arc::new(Mutex::new(receiver));
+    let session = Arc::new(Mutex::new(WebUiSession::with_data_dir(bootstrap_token, data_dir)));
+    let status_token = Arc::new(status_token);
+    let mut workers = Vec::with_capacity(HTTP_WORKERS);
+    for index in 0..HTTP_WORKERS {
+        let receiver = Arc::clone(&receiver);
+        let session = Arc::clone(&session);
+        let status_token = Arc::clone(&status_token);
+        let status = Arc::clone(&status);
+        workers.push(thread::Builder::new().name(format!("plugin-http-{index}")).spawn(move || {
+            loop {
+                let stream = {
+                    let guard = receiver.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.recv_timeout(Duration::from_millis(100))
+                };
+                match stream {
+                    Ok(stream) => {
+                        let _ = handle_connection(stream, status_token.as_str(), &session, status.as_ref());
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        })?);
+    }
+
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
-                let _ = handle_connection(stream, &status_token, &mut session, status.as_ref());
+                // A full bounded queue drops excess connections instead of allowing
+                // unbounded memory or thread growth under local connection floods.
+                let _ = sender.try_send(stream);
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(10));
@@ -2371,6 +2411,10 @@ pub fn serve(
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
+    }
+    drop(sender);
+    for worker in workers {
+        let _ = worker.join();
     }
     Ok(())
 }
