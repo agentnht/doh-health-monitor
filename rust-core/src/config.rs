@@ -1243,7 +1243,7 @@ mod tests {
     #[test]
     fn explicitly_empty_smart_hosts_source_url_is_preserved() {
         let default_url = "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts";
-        let raw = Config::default().to_json_pretty().replace(default_url, "");
+        let raw = Config::default_config().to_json_pretty().replace(default_url, "");
         let parsed = Config::from_json(&raw).unwrap();
         assert!(parsed.smart_hosts_source_url.is_empty());
     }
