@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 static NEXT_QUERY_ID: AtomicU32 = AtomicU32::new(1);
+const MAX_PROBE_CYCLE_DURATION: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeTarget {
@@ -62,6 +63,10 @@ pub fn run_probe_cycle(
         return Err(ProbeRunnerError::InvalidTimeout);
     }
 
+    let cycle_budget = timeout
+        .saturating_mul(targets.len().min(64) as u32)
+        .min(MAX_PROBE_CYCLE_DURATION);
+    let cycle_deadline = Instant::now() + cycle_budget;
     let worker_count = max_parallel.min(candidates.len());
     if worker_count == 0 {
         return Ok(Vec::new());
@@ -84,6 +89,7 @@ pub fn run_probe_cycle(
                         configured_qtypes,
                         plan,
                         timeout,
+                        cycle_deadline,
                         checked_at,
                     );
                     results
@@ -130,6 +136,11 @@ pub fn run_and_select(
     Ok(selector.select(candidates, &results, now))
 }
 
+fn bounded_request_timeout(timeout: Duration, deadline: Instant) -> Option<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    (!remaining.is_zero()).then_some(timeout.min(remaining))
+}
+
 fn qtypes_for_target(target: &ProbeTarget, plan: ProbePlan, configured_qtypes: &[u16]) -> Vec<u16> {
     if target.qtypes.is_empty() {
         plan.qtypes(configured_qtypes)
@@ -144,6 +155,7 @@ fn probe_candidate(
     configured_qtypes: &[u16],
     plan: ProbePlan,
     timeout: Duration,
+    cycle_deadline: Instant,
     checked_at: SystemTime,
 ) -> Vec<ProbeResult> {
     let bootstrap_ips = candidate
@@ -170,11 +182,15 @@ fn probe_candidate(
                 continue;
             };
             for bootstrap_ip in &bootstrap_ips {
+                let Some(request_timeout) = bounded_request_timeout(timeout, cycle_deadline) else {
+                    last_error = "probe cycle deadline exceeded".into();
+                    break;
+                };
                 let response = match doh_client::send_dns_query(
                     &candidate.url,
                     *bootstrap_ip,
                     &query,
-                    timeout,
+                    request_timeout,
                 ) {
                     Ok(response) => response,
                     Err(error) => {
@@ -197,6 +213,9 @@ fn probe_candidate(
                 }
                 break;
             }
+            if cycle_deadline <= Instant::now() {
+                break;
+            }
             if website_ips.len() >= 8 {
                 break;
             }
@@ -217,8 +236,12 @@ fn probe_candidate(
                     continue;
                 };
                 for bootstrap_ip in &bootstrap_ips {
+                    let Some(request_timeout) = bounded_request_timeout(timeout, cycle_deadline) else {
+                        last_error = "probe cycle deadline exceeded".into();
+                        break;
+                    };
                     let Ok(response) =
-                        doh_client::send_dns_query(&candidate.url, *bootstrap_ip, &query, timeout)
+                        doh_client::send_dns_query(&candidate.url, *bootstrap_ip, &query, request_timeout)
                     else {
                         continue;
                     };
@@ -232,6 +255,9 @@ fn probe_candidate(
                     {
                         website_ips.extend(parsed.into_iter().filter(is_public_ip));
                     }
+                    break;
+                }
+                if cycle_deadline <= Instant::now() {
                     break;
                 }
                 if !website_ips.is_empty() {
@@ -253,12 +279,16 @@ fn probe_candidate(
                     "OIDC discovery URL must be exact and contain no query or fragment".into();
             } else {
                 for ip in &website_ips {
+                    let Some(request_timeout) = bounded_request_timeout(timeout, cycle_deadline) else {
+                        last_error = "probe cycle deadline exceeded".into();
+                        break;
+                    };
                     http_checked = true;
                     let (status, body) = match doh_client::send_pinned_https_get(
                         probe_url,
                         &target.domain,
                         *ip,
-                        timeout,
+                        request_timeout,
                     ) {
                         Ok(response) => response,
                         Err(error) => {
