@@ -307,6 +307,12 @@ mod tests {
     }
 
     #[test]
+    fn accepts_service_labels_with_underscores() {
+        let query = build_query("_service._tcp.dns.example", 1).unwrap();
+        assert_eq!(read_u16(&query, query.len() - 4), Some(1));
+    }
+
+    #[test]
     fn rejects_invalid_hostnames_and_qtypes() {
         assert_eq!(build_query("", 1), Err(BootstrapError::InvalidName));
         assert_eq!(build_query("bad..example", 1), Err(BootstrapError::InvalidName));
