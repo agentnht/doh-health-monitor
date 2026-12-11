@@ -60,6 +60,7 @@ impl HttpResponse {
     }
 }
 
+#[derive(Clone)]
 struct WebUiSession {
     bootstrap_token: String,
     bootstrap_used: bool,
@@ -2942,11 +2943,20 @@ fn handle_connection(
         .unwrap_or_default();
     let health_request =
         request_line.starts_with(b"GET /healthz ") || request_line.starts_with(b"HEAD /healthz ");
+    let long_test_request = request_line.starts_with(b"POST /api/v1/tests/run ");
     let response = if health_request {
         // Health checks must remain independent of an authenticated admin request
         // that may be running a long test or configuration operation.
         let mut isolated_session = WebUiSession::new(String::new());
         response_for(&request, status_token, &mut isolated_session, status)
+    } else if long_test_request {
+        // Diagnostic execution can take tens of seconds. Snapshot auth state so
+        // it does not hold the shared session mutex during the blocking work.
+        let mut session_snapshot = session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        response_for(&request, status_token, &mut session_snapshot, status)
     } else {
         let mut guard = session
             .lock()
@@ -3023,9 +3033,9 @@ pub fn serve(
         }
     }
     drop(sender);
-    for worker in workers {
-        let _ = worker.join();
-    }
+    // Detach bounded workers on shutdown. The daemon process exits after the
+    // listener threads return, so long diagnostic work cannot delay shutdown.
+    drop(workers);
     Ok(())
 }
 
