@@ -2043,21 +2043,23 @@ fn response_for(
 
     match target.split('?').next().unwrap_or(target) {
         "/healthz" => {
-            if method != "GET" {
-                return method_not_allowed("GET");
+            if !matches!(method, "GET" | "HEAD") {
+                return method_not_allowed("GET, HEAD");
             }
-            HttpResponse::new(200, "OK", "text/plain; charset=utf-8", "ok")
+            let body = if method == "HEAD" { Vec::new() } else { b"ok\\n".to_vec() };
+            HttpResponse::new(200, "OK", "text/plain; charset=utf-8", body)
         }
         "/status" => {
             if method != "GET" {
                 return method_not_allowed("GET");
             }
-            let expected = format!("Bearer {status_token}");
-            if duplicate_authorization
-                || !authorization.is_some_and(|value| {
-                    constant_time_equal(value.as_bytes(), expected.as_bytes())
+            let valid_bearer = authorization.is_some_and(|value| {
+                value.split_once(' ').is_some_and(|(scheme, token)| {
+                    scheme.eq_ignore_ascii_case("Bearer")
+                        && constant_time_equal(token.as_bytes(), status_token.as_bytes())
                 })
-            {
+            });
+            if duplicate_authorization || !valid_bearer {
                 return HttpResponse::new(401, "Unauthorized", "text/plain; charset=utf-8", "unauthorized")
                     .header("WWW-Authenticate", "Bearer");
             }
