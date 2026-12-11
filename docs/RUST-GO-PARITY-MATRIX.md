@@ -32,3 +32,45 @@ This matrix separates Go behavior, Rust behavior, and the normative target archi
 6. Inspect the exact candidate ZIP manifest/content and complete LucX acceptance before considering any production switch.
 
 **Production Go and `main` remain unchanged.** The Rust branch stays Draft until these items are closed.
+
+---
+
+# Актуальная матрица функционального паритета Rust / Go (русская версия)
+
+**Срез:** ветка `experiment/rust-core`, HEAD `62b93a4`, 2026-12-11.  
+**База сравнения:** production Go на `main`.  
+**Статус CI:** Rust и Go workflow на указанном HEAD завершились успешно. Это не заменяет приёмку на реальном LucX VPS.
+
+Эта русская матрица является актуальной оценкой и уточняет/заменяет оценки в расположенной выше исторической англоязычной таблице.
+
+| Область | Реализация Go | Реализация Rust | Оценка |
+|---|---|---|---|
+| CLI Plugin Manager | `main.go`, `scripts/plugin-management.sh` | `main.rs`, `plugin_check.rs` | **Совпадает по проверенным entrypoint**: `web`, `check`, `features`, `healthcheck` присутствуют; runtime smoke проходит. |
+| Bootstrap ActiveDoH | Go bootstrap resolver | `active_doh_candidates.rs`, `bootstrap_resolver.rs` | **Близко**: pinned resolvers, случайный DNS ID, проверка Question/owner и CNAME-цепочки. Custom/local CA на целевом VPS не проверен. |
+| ActiveDoH checks и selector | Go проверяет все цели и использует общие probe results | `active_doh_cycle.rs`, `active_doh_probe_runner.rs`, `active_doh_selector.rs`, `active_doh_service.rs` | **Совпадает по ключевой семантике**: все configured targets проверяются; ранний выход ограничен адресами одной цели; health и selection используют общий результат. |
+| Расписание health checks | `min(Health.IntervalSeconds, 5 min)` | `health.interval_seconds.min(300)` | **Совпадает**; динамическое изменение интервала не сбрасывает DNS generation/cache. |
+| Group `active_upstream` | Go as-built использует отдельное правило публикации | Rust публикует общий ActiveDoH selection | **Нормативный конфликт не закрыт**: conformance §3.2 и terminology document расходятся. Текущее поведение Rust не объявлять окончательно согласованным до решения владельца спецификации. |
+| DoH HTTP transport | Go `net/http`, HTTP/2, `GotConn`, hedge attempts | `doh_client.rs`, pinned `ureq::Agent` pool | **Частично**: OS trust store и reuse соединений есть; HTTP/2, hedge-delay/concurrent IP attempts и прямое наблюдение connected peer отсутствуют. |
+| DNS wire limits | Go limit 65535 | Rust `MAX_DOH_RESPONSE` / `MAX_DNS_MESSAGE` = 65535 | **Совпадает по размеру**; EDNS-aware UDP truncation и OPT handling покрыты тестами. |
+| DNS cache | Go TTL admission и canonical cache key | `dns_cache.rs`, `dns_cache_store.rs`, `active_doh_service.rs` | **В основном совпадает**: TTL ниже min threshold не кэшируется и не повышается; ID/QNAME case/Padding нормализуются по Go-правилам; исходный QNAME case восстанавливается. |
+| SmartDNS | Go ActiveDoH selection + endpoint IP probes | `active_doh_service.rs`, `smart_hosts.rs` | **Близко**: опубликованный адрес основан на проверенных DoH endpoint IP, LKG ограничен generation и временем. |
+| Smart Hosts Builder | Go Builder использует реальный connected peer через `GotConn` | `smart_hosts_builder.rs`, `smart_hosts.rs` | **Частично**: endpoint pinning реализован, но фактический peer TCP socket напрямую не считывается. |
+| HTTP health/status | Go `/healthz`, Bearer `/status` | `http_server.rs`, `active_doh_service.rs` | **Частично**: health body/newline, HEAD, регистр Bearer, timestamps и большая часть counters/process metrics реализованы. Отличаются `doh_bootstrap`, `last_reload`, верхнеуровневый `last_error`, heap metrics и goroutine metrics. |
+| Web UI lifecycle | Отдельный временный процесс по запросу менеджера | Rust CLI `web`, отдельный listener на ephemeral port, завершение по EOF/SIGTERM | **Совпадает по архитектурному принципу; live acceptance pending**. |
+| HTTP concurrency / health | Go goroutine per request | Rust bounded worker pool и bounded queue | **Совпадает по требованию независимости health endpoint**; регрессионный тест блокирует status handler и проверяет /healthz. |
+| Process lifecycle | Go lock/PID, signal handling | `main.rs`, `doh-health-monitor.lock`, `doh-health-monitor.pid` | **Совпадает по lock/PID contract и CI smoke**; фактический timeout остановки в LucX не подтверждён. |
+| LucX event socket | Go Unix socket `LUCX_PLUGIN_SOCKET` | `lucx_events.rs` | **Реализовано и unit-tested**: socket 0600, endpoint `/_lucx/events`, ограничение запроса, защита от stale socket. Реальная доставка от LucX не проверена. |
+| Logging | Go timestamped `logLine` | `logging.rs` | **Базовый контракт реализован**: RFC3339 timestamp + level в stderr. Полнота прикладных событий может отличаться. |
+| Release | Production Go release workflow | Go release workflow восстановлен из `main`; Rust workflow публикует только Actions candidate artifacts | **Production release contract сохранён**: Rust не создаёт GitHub Release и не заменяет Go production binary. |
+
+## Блокеры до production switch
+
+1. Приёмка на реальном LucX VPS: install/start/restart/stop, manager timeout, SIGTERM/SIGKILL.
+2. Проверка реальной доставки событий LucX через Unix socket.
+3. Проверка системного trust store и custom/local CA целевого VPS.
+4. Закрытие или формальное согласование отличий `/status`.
+5. Решение о необходимости HTTP/2, hedge attempts и фактического connected peer для parity.
+6. Нормативное разрешение противоречия по group `active_upstream`.
+7. Проверка фактического candidate ZIP/manifest на целевой платформе.
+
+**Итог:** Rust core проходит текущий CI, но это ещё не эквивалент production acceptance. PR #52 должен оставаться Draft; Go production и `main` не затрагиваются.
