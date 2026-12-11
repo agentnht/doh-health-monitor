@@ -114,9 +114,29 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Some("features") => {
+            let rest = args.collect::<Vec<_>>();
+            if let Err(error) = run_features(&rest) {
+                eprintln!("features: {error}");
+                std::process::exit(1);
+            }
+        }
+        Some("check") => {
+            let rest = args.collect::<Vec<_>>();
+            if let Err(error) = run_check(&rest) {
+                eprintln!("check: {error}");
+                std::process::exit(1);
+            }
+        }
+        Some("healthcheck") => {
+            if let Err(error) = run_check(&[]) {
+                eprintln!("healthcheck: {error}");
+                std::process::exit(1);
+            }
+        }
         Some("--help") | Some("-h") => {
             println!(
-                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor web          Start a temporary Web UI process\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
+                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor web          Start a temporary Web UI process\n  doh-health-monitor check --plugin-service NAME\n  doh-health-monitor features status|smart-hosts|smartdns\n  doh-health-monitor healthcheck\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
                 env!("CARGO_PKG_VERSION"),
             );
         }
@@ -137,6 +157,94 @@ fn main() {
 }
 
 
+
+
+fn plugin_data_dir() -> Result<std::path::PathBuf, String> {
+    std::env::var_os("LUCX_PLUGIN_DATA")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| "LUCX_PLUGIN_DATA is required".to_string())
+}
+
+fn load_runtime_config(data_dir: &std::path::Path) -> Result<config::Config, String> {
+    let path = data_dir.join("config.json");
+    let raw = config_sources::read_regular_text(&path, 2 * 1024 * 1024)?;
+    config::Config::from_json(&raw)
+}
+
+fn run_features(args: &[String]) -> Result<(), String> {
+    let data_dir = plugin_data_dir()?;
+    match args {
+        [command] if command == "status" => {
+            let service = active_doh_service::ActiveDohService::load(&data_dir)?;
+            let status = service.status_handler();
+            println!("{}", status());
+            Ok(())
+        }
+        [feature, action] if matches!(feature.as_str(), "smart-hosts" | "smartdns")
+            && matches!(action.as_str(), "enable" | "disable") => {
+            let mut config = load_runtime_config(&data_dir)?;
+            let enabled = action == "enable";
+            match feature.as_str() {
+                "smart-hosts" => config.smart_hosts_enabled = enabled,
+                "smartdns" => config.smartdns_enabled = enabled,
+                _ => unreachable!(),
+            }
+            config_sources::atomic_replace_regular_file(
+                &data_dir.join("config.json"),
+                config.to_json_pretty().as_bytes(),
+            )?;
+            println!("{feature} {}", if enabled { "enabled" } else { "disabled" });
+            Ok(())
+        }
+        _ => Err("usage: features status | features smart-hosts enable|disable | features smartdns enable|disable".into()),
+    }
+}
+
+fn run_check(args: &[String]) -> Result<(), String> {
+    let mut plugin_service = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--plugin-service" if index + 1 < args.len() && plugin_service.is_none() => {
+                plugin_service = Some(args[index + 1].clone());
+                index += 2;
+            }
+            other => return Err(format!("unsupported or incomplete argument {other:?}")),
+        }
+    }
+    if let Some(service) = plugin_service {
+        let status = std::process::Command::new("systemctl")
+            .args(["is-active", "--quiet", service.as_str()])
+            .status()
+            .map_err(|error| format!("run systemctl for {service}: {error}"))?;
+        if !status.success() {
+            return Err(format!("systemd service {service} is not active"));
+        }
+    }
+
+    let data_dir = plugin_data_dir()?;
+    let config = load_runtime_config(&data_dir)?;
+    let mut stream = std::net::TcpStream::connect_timeout(
+        &config.http_listen,
+        std::time::Duration::from_secs(2),
+    ).map_err(|error| format!("connect to HTTP health listener {}: {error}", config.http_listen))?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .map_err(|error| format!("set health read timeout: {error}"))?;
+    stream.write_all(format!(
+        "GET /healthz HTTP/1.1\\r\\nHost: {}\\r\\nConnection: close\\r\\n\\r\\n",
+        config.http_listen,
+    ).as_bytes()).map_err(|error| format!("send HTTP health request: {error}"))?;
+    let mut response = [0u8; 256];
+    let length = stream.read(&mut response)
+        .map_err(|error| format!("read HTTP health response: {error}"))?;
+    let first_line = String::from_utf8_lossy(&response[..length]);
+    if first_line.starts_with("HTTP/1.1 200 ") || first_line.starts_with("HTTP/1.0 200 ") {
+        println!("OK: DoH Health Monitor HTTP listener {} is healthy", config.http_listen);
+        Ok(())
+    } else {
+        Err(format!("HTTP health listener returned an unexpected response: {}", first_line.lines().next().unwrap_or_default()))
+    }
+}
 
 fn run_web_ui() -> Result<(), String> {
     use crate::active_doh_service::ActiveDohService;
