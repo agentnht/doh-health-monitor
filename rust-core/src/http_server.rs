@@ -3037,6 +3037,45 @@ pub fn serve(
     status: StatusHandler,
     stop: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
+    serve_inner(
+        listener,
+        status_token,
+        bootstrap_token,
+        data_dir,
+        status,
+        stop,
+        false,
+    )
+}
+
+pub fn serve_gracefully(
+    listener: TcpListener,
+    status_token: String,
+    bootstrap_token: String,
+    data_dir: PathBuf,
+    status: StatusHandler,
+    stop: Arc<AtomicBool>,
+) -> std::io::Result<()> {
+    serve_inner(
+        listener,
+        status_token,
+        bootstrap_token,
+        data_dir,
+        status,
+        stop,
+        true,
+    )
+}
+
+fn serve_inner(
+    listener: TcpListener,
+    status_token: String,
+    bootstrap_token: String,
+    data_dir: PathBuf,
+    status: StatusHandler,
+    stop: Arc<AtomicBool>,
+    graceful_shutdown: bool,
+) -> std::io::Result<()> {
     listener.set_nonblocking(true)?;
     const HTTP_WORKERS: usize = 16;
     const HTTP_QUEUE_CAPACITY: usize = 64;
@@ -3047,12 +3086,14 @@ pub fn serve(
         data_dir,
     )));
     let status_token = Arc::new(status_token);
+    let (worker_done_tx, worker_done_rx) = mpsc::channel();
     let mut workers = Vec::with_capacity(HTTP_WORKERS);
     for index in 0..HTTP_WORKERS {
         let receiver = Arc::clone(&receiver);
         let session = Arc::clone(&session);
         let status_token = Arc::clone(&status_token);
         let status = Arc::clone(&status);
+        let worker_done = worker_done_tx.clone();
         workers.push(
             thread::Builder::new()
                 .name(format!("plugin-http-{index}"))
@@ -3077,9 +3118,11 @@ pub fn serve(
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         }
                     }
+                    let _ = worker_done.send(());
                 })?,
         );
     }
+    drop(worker_done_tx);
 
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
@@ -3096,8 +3139,20 @@ pub fn serve(
         }
     }
     drop(sender);
-    // Detach bounded workers on shutdown. The daemon process exits after the
-    // listener threads return, so long diagnostic work cannot delay shutdown.
+    if graceful_shutdown {
+        // Match the temporary Go Web UI's bounded graceful shutdown. Workers
+        // finish queued requests where possible, but a long diagnostic cannot
+        // hold the Web UI process beyond this deadline.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for _ in 0..workers.len() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || worker_done_rx.recv_timeout(remaining).is_err() {
+                break;
+            }
+        }
+    }
+    // The daemon keeps its fast-detach path; temporary Web UI workers have
+    // been drained up to the graceful deadline above.
     drop(workers);
     Ok(())
 }
