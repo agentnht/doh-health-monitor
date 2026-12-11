@@ -630,8 +630,8 @@ impl ActiveDohService {
         let builder_data_dir = self.data_dir.clone();
         let dns_counters = self.dns_counters.clone();
         let started_at = self.started_at;
-        let plugin_id = std::env::var("LUCX_PLUGIN_ID")
-            .unwrap_or_else(|_| "doh-health-monitor".to_string());
+        let plugin_id =
+            std::env::var("LUCX_PLUGIN_ID").unwrap_or_else(|_| "doh-health-monitor".to_string());
         let plugin_version = std::env::var("LUCX_PLUGIN_VERSION")
             .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
         Arc::new(move || {
