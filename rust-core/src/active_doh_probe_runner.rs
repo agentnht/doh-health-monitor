@@ -682,7 +682,7 @@ mod tests {
         assert_eq!(
             run_probe_cycle(
                 &[candidate("one")],
-                &[target.clone()],
+                std::slice::from_ref(&target),
                 plan,
                 &[],
                 Duration::from_secs(1),
