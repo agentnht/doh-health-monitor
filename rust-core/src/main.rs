@@ -82,6 +82,7 @@ mod http_server;
 mod gemini;
 #[allow(dead_code)]
 mod dns_server;
+mod lucx_events;
 #[allow(dead_code)]
 mod doh_client;
 #[allow(dead_code)]
@@ -327,6 +328,14 @@ fn run_daemon() -> Result<(), String> {
     // only its loopback health/status listener and never logs an admin token.
 
     let stop = Arc::new(AtomicBool::new(false));
+    let event_thread = std::env::var_os("LUCX_PLUGIN_SOCKET").map(|raw_path| {
+        let event_stop = Arc::clone(&stop);
+        thread::Builder::new().name("lucx-event-socket".into()).spawn(move || {
+            if let Err(error) = lucx_events::serve(std::path::PathBuf::from(raw_path), event_stop) {
+                eprintln!("[ERROR] LucX event socket: {error}");
+            }
+        })
+    }).transpose().map_err(|error| format!("start LucX event listener: {error}"))?;
     let counters = Arc::new(DnsServerCounters::default());
     let dns_config = DnsServerConfig::default();
     let (_wake_tx, wake_rx) = mpsc::channel();
@@ -364,6 +373,7 @@ fn run_daemon() -> Result<(), String> {
         && !tcp_thread.is_finished()
         && !http_thread.is_finished()
         && !service_thread.is_finished()
+        && event_thread.as_ref().is_none_or(|handle| !handle.is_finished())
     {
         thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -374,6 +384,9 @@ fn run_daemon() -> Result<(), String> {
     let tcp_result = tcp_thread.join().map_err(|_| "DNS/TCP listener panicked".to_string())?;
     let http_result = http_thread.join().map_err(|_| "status HTTP listener panicked".to_string())?;
     service_thread.join().map_err(|_| "ActiveDoH scheduler panicked".to_string())?;
+    if let Some(handle) = event_thread {
+        handle.join().map_err(|_| "LucX event listener panicked".to_string())?;
+    }
 
     udp_result.map_err(|error| format!("DNS/UDP listener: {error}"))?;
     tcp_result.map_err(|error| format!("DNS/TCP listener: {error}"))?;
