@@ -416,7 +416,10 @@ fn run_web_ui() -> Result<(), String> {
         let mut input = std::io::stdin().lock();
         let mut sink = std::io::sink();
         let _ = std::io::copy(&mut input, &mut sink);
-        crate::logging::emit("INFO", format_args!("WEB_UI supervisor control pipe closed"));
+        crate::logging::emit(
+            "INFO",
+            format_args!("WEB_UI supervisor control pipe closed"),
+        );
         stop_on_eof.store(true, Ordering::Release);
     });
 
