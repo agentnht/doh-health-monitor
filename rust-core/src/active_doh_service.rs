@@ -932,7 +932,7 @@ impl ActiveDohService {
                     "\"smartdns\":{},",
                     "\"smart_hosts\":{},\"smart_hosts_builder\":{},",
                     "\"gemini_api\":{},\"queries\":{},\"cache_hits\":{},\"dns_coalesced\":{},\"stale_cache_hits\":{},",
-                    "\"failures\":{},\"bootstrap_extra_attempts\":{},\"hedge_wins\":0,\"dns_quality_rejections\":{},",
+                    "\"failures\":{},\"bootstrap_extra_attempts\":{},\"hedge_wins\":{},\"dns_quality_rejections\":{},",
                     "\"doh_forward_p50_ms\":{},\"doh_forward_p95_ms\":{},\"doh_forward_samples\":{},\"process\":{},\"last_reload\":{},\"last_error\":{},",
                     "\"active_udp\":{},\"udp_queue_depth\":{},\"udp_dropped\":{},\"active_tcp\":{},\"tcp_rejected\":{}}}"
                 ),
