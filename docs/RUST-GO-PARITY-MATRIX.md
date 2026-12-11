@@ -96,3 +96,12 @@ Rust `/status` теперь также публикует:
 - Rust workflow [48821291862](https://github.com/agentnht/doh-health-monitor/actions/runs/48821291862) и Go CI [48821291928](https://github.com/agentnht/doh-health-monitor/actions/runs/48821291928) — success. В Rust workflow прошли 229 unit tests, статическая сборка, runtime smoke и release-layout archive smoke.
 
 Итог по `/status`: **частичный паритет**, но отсутствие `doh_bootstrap`, `last_reload` и `last_error` больше не является открытой проблемой.
+
+
+## Дополнение: DoH forwarding hedging (HEAD `8ce0942`)
+
+В Rust добавлен delayed concurrent fallback между проверенными bootstrap IP одного выбранного DoH upstream: первый запрос стартует сразу, следующий запускается через 250 мс при отсутствии ответа; транспортная ошибка запускает следующий IP немедленно. SERVFAIL/REFUSED запускают одну альтернативную попытку с сохранением provider response при неудаче альтернативы. Общий query deadline ограничивает timeout каждой попытки. `hedge_wins` стал реальным счётчиком, `bootstrap_extra_attempts` учитывает дополнительные попытки.
+
+Это закрывает основную функциональную часть H5, но пока не полный Go parity: delay фиксирован 250 мс, без per-IP EWMA; активные проигравшие запросы не отменяются транспортом, а завершаются в пределах своего timeout. Добавлены три регрессионных теста; результаты CI для HEAD `8ce0942` ожидаются.
+
+VPS acceptance временно исключена из текущего этапа по решению пользователя. M1 (нормативное противоречие), M2 (достоверный connected peer API), H4 (HTTP/2) и M12/M13 (другие документы вне разрешённой области) остаются явно открытыми, не маскируются как исправленные.
