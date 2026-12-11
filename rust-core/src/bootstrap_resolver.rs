@@ -5,13 +5,12 @@
 //! DoH endpoint it is trying to bootstrap). Truncated UDP replies retry over TCP.
 
 use std::collections::BTreeSet;
+use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 const MAX_DNS_PACKET: usize = 4096;
-static NEXT_ID: AtomicU16 = AtomicU16::new(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BootstrapError {
@@ -119,8 +118,11 @@ pub fn build_query(hostname: &str, qtype: u16) -> Result<Vec<u8>, BootstrapError
         return Err(BootstrapError::InvalidName);
     }
     let mut packet = vec![0u8; 12];
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    packet[..2].copy_from_slice(&id.to_be_bytes());
+    let mut random_id = [0u8; 2];
+    File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut random_id))
+        .map_err(|_| BootstrapError::Transport)?;
+    packet[..2].copy_from_slice(&random_id);
     packet[2..4].copy_from_slice(&0x0100u16.to_be_bytes());
     packet[4..6].copy_from_slice(&1u16.to_be_bytes());
     for label in name.split('.') {
@@ -243,16 +245,27 @@ pub fn parse_response(query: &[u8], response: &[u8], qtype: u16) -> Result<Vec<I
     }
     let answer_count = read_u16(response, 6).ok_or(BootstrapError::InvalidResponse)? as usize;
     let mut cursor = question_end.checked_add(4).ok_or(BootstrapError::InvalidResponse)?;
+    let mut accepted_names = BTreeSet::from([query_name]);
     let mut addresses = BTreeSet::new();
     for _ in 0..answer_count {
-        cursor = skip_name(response, cursor).ok_or(BootstrapError::InvalidResponse)?;
+        let (owner, owner_end) = decode_name(response, cursor).ok_or(BootstrapError::InvalidResponse)?;
+        cursor = owner_end;
         let rr_type = read_u16(response, cursor).ok_or(BootstrapError::InvalidResponse)?;
         let rr_class = read_u16(response, cursor + 2).ok_or(BootstrapError::InvalidResponse)?;
         let data_len = read_u16(response, cursor + 8).ok_or(BootstrapError::InvalidResponse)? as usize;
         let data_start = cursor.checked_add(10).ok_or(BootstrapError::InvalidResponse)?;
         let data_end = data_start.checked_add(data_len).ok_or(BootstrapError::InvalidResponse)?;
         let data = response.get(data_start..data_end).ok_or(BootstrapError::InvalidResponse)?;
-        if rr_class == 1 && rr_type == qtype {
+        if rr_class == 1 && rr_type == 5 && accepted_names.contains(&owner) {
+            let (target, target_end) = decode_name(response, data_start).ok_or(BootstrapError::InvalidResponse)?;
+            if target_end > data_end {
+                return Err(BootstrapError::InvalidResponse);
+            }
+            accepted_names.insert(target);
+        } else if rr_class == 1 && rr_type == qtype {
+            if !accepted_names.contains(&owner) {
+                return Err(BootstrapError::InvalidResponse);
+            }
             match (qtype, data.len()) {
                 (1, 4) => { addresses.insert(IpAddr::from([data[0], data[1], data[2], data[3]])); }
                 (28, 16) => {
@@ -308,6 +321,18 @@ mod tests {
         let aaaa = build_query("dns.example", 28).unwrap();
         let aaaa_response = answer(&aaaa, 28, &[0x20,1,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,1]);
         assert_eq!(parse_response(&aaaa, &aaaa_response, 28).unwrap(), vec!["2001:db8::1".parse::<IpAddr>().unwrap()]);
+    }
+
+    #[test]
+    fn rejects_address_records_with_unrelated_owner_names() {
+        let query = build_query("dns.example", 1).unwrap();
+        let mut response = answer(&query, 1, &[192, 0, 2, 1]);
+        let owner_offset = query.len();
+        let unrelated_offset = response.len();
+        response.extend_from_slice(&[3, b'b', b'a', b'd', 0]);
+        response[owner_offset] = 0xc0 | ((unrelated_offset >> 8) as u8 & 0x3f);
+        response[owner_offset + 1] = unrelated_offset as u8;
+        assert_eq!(parse_response(&query, &response, 1), Err(BootstrapError::InvalidResponse));
     }
 
     #[test]
