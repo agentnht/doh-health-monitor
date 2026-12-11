@@ -3091,7 +3091,13 @@ fn handle_connection(
         // Health checks must remain independent of an authenticated admin request
         // that may be running a long test or configuration operation.
         let mut isolated_session = WebUiSession::new(String::new());
-        response_for_with_shutdown(&request, status_token, &mut isolated_session, status, shutdown)
+        response_for_with_shutdown(
+            &request,
+            status_token,
+            &mut isolated_session,
+            status,
+            shutdown,
+        )
     } else if long_test_request {
         // Diagnostic execution can take tens of seconds. Snapshot auth state so
         // it does not hold the shared session mutex during the blocking work.
@@ -3099,7 +3105,13 @@ fn handle_connection(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
-        response_for_with_shutdown(&request, status_token, &mut session_snapshot, status, shutdown)
+        response_for_with_shutdown(
+            &request,
+            status_token,
+            &mut session_snapshot,
+            status,
+            shutdown,
+        )
     } else {
         let mut guard = session
             .lock()
@@ -3661,12 +3673,7 @@ mod tests {
         let command = thread::spawn(move || {
             run_preflight_command(
                 Path::new("/bin/sh"),
-                &[
-                    "-c",
-                    "sleep 30; printf done > \"$1\"",
-                    "sh",
-                    &marker_arg,
-                ],
+                &["-c", "sleep 30; printf done > \"$1\"", "sh", &marker_arg],
                 Duration::from_secs(30),
                 worker_shutdown.as_ref(),
             )
@@ -3677,7 +3684,10 @@ mod tests {
         shutdown.store(true, Ordering::Release);
         let result = command.join().unwrap();
 
-        assert!(result.is_err(), "shutdown must cancel the active child command");
+        assert!(
+            result.is_err(),
+            "shutdown must cancel the active child command"
+        );
         assert!(
             shutdown_started.elapsed() < Duration::from_secs(2),
             "child process group should terminate promptly on shutdown"
@@ -3776,13 +3786,8 @@ mod tests {
         let unicode = "Проверка-".repeat(1000);
         let script = format!("printf '%s' '{}'; exit 0\n", unicode);
         let (ok, output) =
-            run_trusted_xray_policy_script(
-                script.as_bytes(),
-                &data_dir,
-                &config,
-                &NEVER_SHUTDOWN,
-            )
-            .unwrap();
+            run_trusted_xray_policy_script(script.as_bytes(), &data_dir, &config, &NEVER_SHUTDOWN)
+                .unwrap();
         assert!(ok);
         assert!(output.len() <= 4096);
         assert!(output.is_char_boundary(output.len()));
