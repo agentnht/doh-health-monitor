@@ -272,7 +272,6 @@ fn remove_if_same(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
     fs::remove_file(path)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,24 +337,37 @@ mod tests {
         assert!(metadata.file_type().is_socket());
         assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
 
-        assert!(request(&path, "GET", "/_lucx/events", b"").unwrap().starts_with("HTTP/1.1 405 "));
-        assert!(request(&path, "POST", "/wrong", b"{}").unwrap().starts_with("HTTP/1.1 404 "));
-        assert!(request(&path, "POST", "/_lucx/events", b"not-json").unwrap().starts_with("HTTP/1.1 400 "));
+        assert!(
+            request(&path, "GET", "/_lucx/events", b"")
+                .unwrap()
+                .starts_with("HTTP/1.1 405 ")
+        );
+        assert!(
+            request(&path, "POST", "/wrong", b"{}")
+                .unwrap()
+                .starts_with("HTTP/1.1 404 ")
+        );
+        assert!(
+            request(&path, "POST", "/_lucx/events", b"not-json")
+                .unwrap()
+                .starts_with("HTTP/1.1 400 ")
+        );
         assert!(
             request(&path, "POST", "/_lucx/events", br#"{"id":"missing-type"}"#)
                 .unwrap()
                 .starts_with("HTTP/1.1 400 ")
         );
-        assert!(
-            request(
-                &path,
-                "POST",
-                "/_lucx/events",
-                br#"{"id":"test","type":"health","source":"test"}"#
-            )
-            .unwrap()
-            .starts_with("HTTP/1.1 204 ")
-        );
+        for event_type in ["xray.crash", "outbound.down", "outbound.up"] {
+            let body = format!(
+                r#"{{"id":"test","type":"{event_type}","source":"test"}}"#
+            );
+            assert!(
+                request(&path, "POST", "/_lucx/events", body.as_bytes())
+                    .unwrap()
+                    .starts_with("HTTP/1.1 204 "),
+                "manifest event {event_type} must be accepted"
+            );
+        }
 
         stop.store(true, Ordering::Release);
         listener.join().unwrap().unwrap();
