@@ -358,9 +358,7 @@ mod tests {
                 .starts_with("HTTP/1.1 400 ")
         );
         for event_type in ["xray.crash", "outbound.down", "outbound.up"] {
-            let body = format!(
-                r#"{{"id":"test","type":"{event_type}","source":"test"}}"#
-            );
+            let body = format!(r#"{{"id":"test","type":"{event_type}","source":"test"}}"#);
             assert!(
                 request(&path, "POST", "/_lucx/events", body.as_bytes())
                     .unwrap()
