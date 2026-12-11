@@ -1591,7 +1591,7 @@ where
                   send: Arc<F>,
                   query: Vec<u8>,
                   request_timeout: Duration| {
-        thread::spawn(move || {
+        let _ = thread::spawn(move || {
             let started = Instant::now();
             let response = send(ip, query, request_timeout);
             let _ = tx.send(ForwardAttemptResult {
