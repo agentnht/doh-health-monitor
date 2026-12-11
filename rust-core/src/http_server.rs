@@ -514,6 +514,57 @@ fn write_config_backup_and_replace(
     Ok(())
 }
 
+pub(crate) fn read_managed_feature_config(data_dir: &Path) -> Result<crate::config::Config, String> {
+    let root = safe_config_data_root(data_dir)?;
+    let _lock = acquire_config_file_lock(&root)?;
+    let raw = read_config_nofollow(&root.join("config.json"))?;
+    let text = std::str::from_utf8(&raw)
+        .map_err(|_| "config.json must be UTF-8".to_string())?;
+    crate::config::Config::from_json(text)
+}
+
+pub(crate) fn update_managed_feature_config(
+    data_dir: &Path,
+    feature: &str,
+    enabled: bool,
+) -> Result<(bool, crate::config::Config), String> {
+    let root = safe_config_data_root(data_dir)?;
+    let _lock = acquire_config_file_lock(&root)?;
+    let config_path = root.join("config.json");
+    let original = read_config_nofollow(&config_path)?;
+    let original_text = std::str::from_utf8(&original)
+        .map_err(|_| "config.json must be UTF-8".to_string())?;
+    let mut config = crate::config::Config::from_json(original_text)
+        .map_err(|error| format!("config.json is invalid: {error}"))?;
+
+    let current = match feature {
+        "smart-hosts" => config.smart_hosts_enabled,
+        "smartdns" => config.smartdns_enabled,
+        _ => return Err(format!("unknown feature {feature:?} (use smart-hosts or smartdns)")),
+    };
+    if current == enabled {
+        return Ok((false, config));
+    }
+
+    if feature == "smartdns" && enabled {
+        let sources = crate::config_sources::read_sources(&root)
+            .map_err(|error| format!("cannot validate SmartDNS health checks: {error}"))?;
+        if !sources.checks.iter().any(|check| check.required) {
+            return Err("SmartDNS requires at least one required health check".into());
+        }
+    }
+
+    match feature {
+        "smart-hosts" => config.smart_hosts_enabled = enabled,
+        "smartdns" => config.smartdns_enabled = enabled,
+        _ => unreachable!(),
+    }
+    let validated = crate::config::Config::from_json(&config.to_json_pretty())
+        .map_err(|error| format!("configuration validation failed: {error}"))?;
+    write_config_backup_and_replace(&root, &original, &validated)?;
+    Ok((true, validated))
+}
+
 fn read_webui_config(data_dir: &Path) -> Result<String, String> {
     let root = safe_config_data_root(data_dir)?;
     let raw = read_config_nofollow(&root.join("config.json"))?;
@@ -3123,6 +3174,56 @@ mod tests {
         assert_eq!(exchange.status, 303);
         let cookie = cookie_from(&exchange);
         (session, cookie)
+    }
+
+    #[test]
+    fn managed_feature_update_uses_lock_backup_and_idempotent_write() {
+        let data_dir = fresh_config_data_dir();
+        let config_path = data_dir.join("config.json");
+        let original = std::fs::read(&config_path).unwrap();
+
+        let (changed, updated) =
+            update_managed_feature_config(&data_dir, "smart-hosts", true).unwrap();
+        assert!(changed);
+        assert!(updated.smart_hosts_enabled);
+        assert_eq!(
+            std::fs::read(data_dir.join("config.json.bak")).unwrap(),
+            original
+        );
+
+        let saved = std::fs::read(&config_path).unwrap();
+        let (changed_again, unchanged) =
+            update_managed_feature_config(&data_dir, "smart-hosts", true).unwrap();
+        assert!(!changed_again);
+        assert!(unchanged.smart_hosts_enabled);
+        assert_eq!(std::fs::read(&config_path).unwrap(), saved);
+        assert_eq!(
+            read_managed_feature_config(&data_dir)
+                .unwrap()
+                .smart_hosts_enabled,
+            true
+        );
+
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn enabling_smartdns_requires_a_required_health_check_and_keeps_config_unchanged() {
+        let data_dir = fresh_config_data_dir();
+        let config_path = data_dir.join("config.json");
+        let original = std::fs::read(&config_path).unwrap();
+        std::fs::write(
+            data_dir.join("tst-domen.txt"),
+            "# domain;qtypes;required;http_url;expected_status;verify_oidc\n",
+        )
+        .unwrap();
+
+        let error = update_managed_feature_config(&data_dir, "smartdns", true).unwrap_err();
+        assert!(error.contains("requires at least one required health check"));
+        assert_eq!(std::fs::read(&config_path).unwrap(), original);
+        assert!(!data_dir.join("config.json.bak").exists());
+
+        std::fs::remove_dir_all(data_dir).unwrap();
     }
 
     #[test]
