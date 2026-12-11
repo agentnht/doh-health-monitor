@@ -70,8 +70,7 @@ impl ProbeSchedule {
         reload_interval: Duration,
         reload: F,
         cycle: R,
-    )
-    where
+    ) where
         F: FnMut() -> bool,
         R: FnMut() -> bool,
     {

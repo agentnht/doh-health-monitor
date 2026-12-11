@@ -15,9 +15,9 @@ use crate::dns_cache::{
     question_info,
 };
 use crate::dns_cache_store::{CacheLimits, DnsCache};
-use crate::dns_server::{self, PeerDnsHandler};
 #[cfg(test)]
 use crate::dns_server::DnsHandler;
+use crate::dns_server::{self, PeerDnsHandler};
 use crate::doh_client;
 use crate::http_server::StatusHandler;
 use crate::local_hosts;
