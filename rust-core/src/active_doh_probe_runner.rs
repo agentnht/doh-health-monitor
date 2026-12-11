@@ -920,17 +920,16 @@ mod tests {
         assert!(results.iter().any(|result| {
             result.server_id == "two" && result.domain == "second.example" && !result.success
         }));
-        assert!(results.iter().filter(|result| result.server_id == "one").all(
-            |result| result.success && result.required && result.dns_ok && result.http_ok
-        ));
+        assert!(
+            results
+                .iter()
+                .filter(|result| result.server_id == "one")
+                .all(|result| result.success && result.required && result.dns_ok && result.http_ok)
+        );
 
         let mut selector = Selector::new(Default::default());
         let selection = selector
-            .select(
-                &candidates,
-                &results,
-                now + Duration::from_millis(1),
-            )
+            .select(&candidates, &results, now + Duration::from_millis(1))
             .expect("healthy candidate should qualify despite another candidate's failed target");
         assert_eq!(selection.candidate.server_id, "one");
         assert_eq!(selection.score, 2);
