@@ -42,7 +42,7 @@ impl ProcessLock {
         let pid = std::process::id();
         crate::config_sources::atomic_write_regular_file(
             &self.pid_path,
-            format!("{pid}\\n").as_bytes(),
+            format!("{pid}\n").as_bytes(),
         )?;
         self.pid = Some(pid);
         Ok(())
@@ -628,7 +628,7 @@ mod process_lifecycle_tests {
         first.publish_pid().unwrap();
         assert_eq!(
             crate::config_sources::read_regular_text(&pid_path, 64).unwrap(),
-            format!("{}\\n", std::process::id())
+            format!("{}\n", std::process::id())
         );
         assert_eq!(
             std::fs::metadata(&pid_path).unwrap().permissions().mode() & 0o777,
