@@ -285,7 +285,7 @@ fn proxy_daemon_status(address: std::net::SocketAddr, token: &str) -> String {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let request = format!(
-        "GET /status HTTP/1.1\\r\\nHost: {address}\\r\\nAuthorization: Bearer {token}\\r\\nConnection: close\\r\\n\\r\\n"
+        "GET /status HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
     );
     if stream.write_all(request.as_bytes()).is_err() {
         return "{\"error\":\"daemon status request failed\"}".into();
@@ -294,7 +294,7 @@ fn proxy_daemon_status(address: std::net::SocketAddr, token: &str) -> String {
     if stream.take(2 * 1024 * 1024).read_to_end(&mut response).is_err() {
         return "{\"error\":\"daemon status response failed\"}".into();
     }
-    let Some(header_end) = response.windows(4).position(|window| window == b"\\r\\n\\r\\n") else {
+    let Some(header_end) = response.windows(4).position(|window| window == b"\r\n\r\n") else {
         return "{\"error\":\"invalid daemon status response\"}".into();
     };
     let headers = String::from_utf8_lossy(&response[..header_end]);
