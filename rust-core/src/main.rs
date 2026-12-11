@@ -28,8 +28,46 @@ fn install_shutdown_handlers() -> Result<(), String> {
     Ok(())
 }
 
-fn acquire_process_lock(data_dir: &std::path::Path) -> Result<File, String> {
-    let path = data_dir.join("daemon.lock");
+struct ProcessLock {
+    _file: File,
+    pid_path: std::path::PathBuf,
+    pid: Option<u32>,
+}
+
+impl ProcessLock {
+    fn publish_pid(&mut self) -> Result<(), String> {
+        if self.pid.is_some() {
+            return Ok(());
+        }
+        let pid = std::process::id();
+        crate::config_sources::atomic_write_regular_file(
+            &self.pid_path,
+            format!("{pid}\\n").as_bytes(),
+        )?;
+        self.pid = Some(pid);
+        Ok(())
+    }
+}
+
+impl Drop for ProcessLock {
+    fn drop(&mut self) {
+        let Some(pid) = self.pid else {
+            return;
+        };
+        let current = crate::config_sources::read_regular_text(&self.pid_path, 64)
+            .ok()
+            .and_then(|value| value.trim().parse::<u32>().ok());
+        if current == Some(pid) {
+            let _ = std::fs::remove_file(&self.pid_path);
+        }
+    }
+}
+
+fn acquire_process_lock(data_dir: &std::path::Path) -> Result<ProcessLock, String> {
+    // Share Go's lock and PID paths so migration and rollback cannot start
+    // two daemons against the same plugin data directory.
+    let lock_path = data_dir.join("doh-health-monitor.lock");
+    let pid_path = data_dir.join("doh-health-monitor.pid");
     let mut options = OpenOptions::new();
     options
         .read(true)
@@ -38,28 +76,37 @@ fn acquire_process_lock(data_dir: &std::path::Path) -> Result<File, String> {
         .mode(0o600)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
     let mut file = options
-        .open(&path)
-        .map_err(|error| format!("open daemon lock {}: {error}", path.display()))?;
+        .open(&lock_path)
+        .map_err(|error| format!("open daemon lock {}: {error}", lock_path.display()))?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| format!("secure daemon lock {}: {error}", path.display()))?;
+        .map_err(|error| format!("secure daemon lock {}: {error}", lock_path.display()))?;
     // SAFETY: file is a live descriptor and LOCK_EX | LOCK_NB are valid flock flags.
     let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if locked != 0 {
         let error = std::io::Error::last_os_error();
         if error.kind() == std::io::ErrorKind::WouldBlock {
-            return Err(
-                "another doh-health-monitor daemon already holds the data-directory lock".into(),
-            );
+            let pid = crate::config_sources::read_regular_text(&pid_path, 64)
+                .ok()
+                .and_then(|value| value.trim().parse::<u32>().ok())
+                .filter(|pid| *pid > 0);
+            return Err(match pid {
+                Some(pid) => format!(
+                    "another doh-health-monitor instance is already running (PID {pid})"
+                ),
+                None => "another doh-health-monitor instance is already starting or running".into(),
+            });
         }
         return Err(format!("lock daemon data directory: {error}"));
     }
     file.set_len(0)
         .map_err(|error| format!("truncate daemon lock: {error}"))?;
-    writeln!(file, "{}", std::process::id())
-        .map_err(|error| format!("write daemon lock PID: {error}"))?;
     file.sync_data()
         .map_err(|error| format!("sync daemon lock: {error}"))?;
-    Ok(file)
+    Ok(ProcessLock {
+        _file: file,
+        pid_path,
+        pid: None,
+    })
 }
 
 mod active_doh_candidates;
@@ -412,7 +459,7 @@ fn run_daemon() -> Result<(), String> {
     let data_path = std::path::Path::new(&data_dir);
     std::fs::create_dir_all(data_path)
         .map_err(|error| format!("create data directory {}: {error}", data_path.display()))?;
-    let _process_lock = acquire_process_lock(data_path)?;
+    let mut process_lock = acquire_process_lock(data_path)?;
     install_shutdown_handlers()?;
     let mut service = ActiveDohService::load(data_path)?;
     let config = service.config().clone();
@@ -431,6 +478,8 @@ fn run_daemon() -> Result<(), String> {
     }
     let http = TcpListener::bind(config.http_listen)
         .map_err(|error| format!("bind status/Web UI HTTP {}: {error}", config.http_listen))?;
+    // Publish PID only after all required listeners are bound, matching Go.
+    process_lock.publish_pid()?;
     // The Web UI is served only by the separate temporary `web` process.
     // The daemon listener exposes /healthz and bearer-protected /status only.
 
@@ -565,37 +614,30 @@ mod process_lifecycle_tests {
     }
 
     #[test]
-    fn process_lock_is_exclusive_and_released_when_file_closes() {
+    fn process_lock_uses_go_compatible_paths_and_pid_lifecycle() {
         let directory = temporary_directory();
-        let first = acquire_process_lock(&directory).unwrap();
+        let mut first = acquire_process_lock(&directory).unwrap();
+        let lock_path = directory.join("doh-health-monitor.lock");
+        let pid_path = directory.join("doh-health-monitor.pid");
         assert!(acquire_process_lock(&directory).is_err());
+        assert_eq!(std::fs::read_to_string(&lock_path).unwrap(), "");
         assert_eq!(
-            std::fs::read_to_string(directory.join("daemon.lock")).unwrap(),
-            format!("{}\n", std::process::id())
+            std::fs::metadata(&lock_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        first.publish_pid().unwrap();
+        assert_eq!(
+            crate::config_sources::read_regular_text(&pid_path, 64).unwrap(),
+            format!("{}\\n", std::process::id())
         );
         assert_eq!(
-            std::fs::metadata(directory.join("daemon.lock"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
+            std::fs::metadata(&pid_path).unwrap().permissions().mode() & 0o777,
             0o600
         );
         drop(first);
-        let mut second = None;
-        for _ in 0..50 {
-            match acquire_process_lock(&directory) {
-                Ok(file) => {
-                    second = Some(file);
-                    break;
-                }
-                Err(error) if error.contains("already holds the data-directory lock") => {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                Err(error) => panic!("reacquire released daemon lock: {error}"),
-            }
-        }
-        drop(second.expect("daemon lock must be released when the file descriptor closes"));
+        assert!(!pid_path.exists());
+        let second = acquire_process_lock(&directory).unwrap();
+        drop(second);
         std::fs::remove_dir_all(directory).unwrap();
     }
 
