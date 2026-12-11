@@ -263,7 +263,7 @@ fn run_web_ui() -> Result<(), String> {
     let token_path = data_path.join("status-api.token");
     let mut options = OpenOptions::new();
     options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let mut token_file = options.open(&token_path)
+    let token_file = options.open(&token_path)
         .map_err(|error| format!("open status API token {}: {error}", token_path.display()))?;
     let mut status_token = String::new();
     token_file.take(4096).read_to_string(&mut status_token)
@@ -282,7 +282,7 @@ fn run_web_ui() -> Result<(), String> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_on_eof = Arc::clone(&stop);
     // Plugin Manager closes the coprocess pipe when the operator exits the UI.
-    thread::spawn(move || {
+    let _stdin_thread = thread::spawn(move || {
         let mut input = std::io::stdin().lock();
         let mut discarded = Vec::new();
         let _ = input.read_to_end(&mut discarded);
