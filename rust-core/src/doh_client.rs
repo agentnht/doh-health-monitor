@@ -181,9 +181,8 @@ pub fn probe_endpoint_ip(
     timeout: Duration,
 ) -> Result<Duration, DohError> {
     const QUERY: [u8; 29] = [
-        0x52, 0x54, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm',
-        0x00, 0x00, 0x01, 0x00, 0x01,
+        0x52, 0x54, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, b'e', b'x',
+        b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm', 0x00, 0x00, 0x01, 0x00, 0x01,
     ];
     let started = Instant::now();
     send_dns_query(endpoint_url, bootstrap_ip, &QUERY, timeout)?;
@@ -199,7 +198,13 @@ pub fn send_pinned_https_get(
     bootstrap_ip: IpAddr,
     timeout: Duration,
 ) -> Result<(u16, Vec<u8>), DohError> {
-    send_pinned_https_get_with_limit(url, expected_host, bootstrap_ip, timeout, MAX_HTTPS_RESPONSE)
+    send_pinned_https_get_with_limit(
+        url,
+        expected_host,
+        bootstrap_ip,
+        timeout,
+        MAX_HTTPS_RESPONSE,
+    )
 }
 
 /// Bounded pinned HTTPS GET for catalogue downloads and other callers with
@@ -219,7 +224,11 @@ pub fn send_pinned_https_get_with_limit(
     max_response_bytes: usize,
 ) -> Result<(u16, Vec<u8>), DohError> {
     let response = send_pinned_https_get_detailed(
-        url, expected_host, bootstrap_ip, timeout, max_response_bytes,
+        url,
+        expected_host,
+        bootstrap_ip,
+        timeout,
+        max_response_bytes,
     )?;
     Ok((response.status, response.body))
 }
@@ -263,7 +272,8 @@ pub fn send_pinned_https_post(
         })
         .build();
     let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
-    let mut request = agent.post(url)
+    let mut request = agent
+        .post(url)
         .set("User-Agent", &user_agent)
         .set("Content-Type", "application/json")
         .set("Accept", "application/json");
@@ -278,14 +288,19 @@ pub fn send_pinned_https_post(
     let status = response.status();
     let location = response.header("Location").map(str::to_owned);
     let mut body = Vec::new();
-    response.into_reader()
+    response
+        .into_reader()
         .take(max_response_bytes.saturating_add(1) as u64)
         .read_to_end(&mut body)
         .map_err(|_| DohError::Transport)?;
     if body.len() > max_response_bytes {
         return Err(DohError::ResponseTooLarge);
     }
-    Ok(PinnedHttpsGetResponse { status, body, location })
+    Ok(PinnedHttpsGetResponse {
+        status,
+        body,
+        location,
+    })
 }
 
 /// Detailed response variant retains Location for Go-compatible Gemini
@@ -332,12 +347,19 @@ pub fn send_pinned_https_get_detailed(
     let status = response.status();
     let location = response.header("Location").map(str::to_owned);
     let mut body = Vec::new();
-    response.into_reader().take(max_response_bytes.saturating_add(1) as u64)
-        .read_to_end(&mut body).map_err(|_| DohError::Transport)?;
+    response
+        .into_reader()
+        .take(max_response_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut body)
+        .map_err(|_| DohError::Transport)?;
     if body.len() > max_response_bytes {
         return Err(DohError::ResponseTooLarge);
     }
-    Ok(PinnedHttpsGetResponse { status, body, location })
+    Ok(PinnedHttpsGetResponse {
+        status,
+        body,
+        location,
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]

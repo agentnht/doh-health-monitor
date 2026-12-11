@@ -26,11 +26,17 @@ pub struct GeminiProbeError {
 
 impl GeminiProbeError {
     fn transient(message: impl Into<String>) -> Self {
-        Self { message: message.into(), auth_or_quota: false }
+        Self {
+            message: message.into(),
+            auth_or_quota: false,
+        }
     }
 
     fn credential(message: impl Into<String>) -> Self {
-        Self { message: message.into(), auth_or_quota: true }
+        Self {
+            message: message.into(),
+            auth_or_quota: true,
+        }
     }
 }
 
@@ -63,7 +69,7 @@ fn read_api_key(data_dir: &Path, relative_path: &str) -> Result<Vec<u8>, String>
     for component in path.components() {
         match component {
             Component::Normal(value) => relative.push(value),
-            Component::CurDir => {},
+            Component::CurDir => {}
             _ => return Err("key file path escapes plugin data directory".into()),
         }
     }
@@ -86,15 +92,22 @@ fn read_api_key(data_dir: &Path, relative_path: &str) -> Result<Vec<u8>, String>
 
     let target = root.join(&relative);
     let mut options = OpenOptions::new();
-    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let file = options.open(&target)
+    options
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options
+        .open(&target)
         .map_err(|error| format!("open key file: {error}"))?;
-    let metadata = file.metadata().map_err(|error| format!("stat key file: {error}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("stat key file: {error}"))?;
     if !metadata.is_file() {
         return Err("key file must be a regular file".into());
     }
     if metadata.mode() & 0o077 != 0 {
-        return Err("key file permissions must not grant group/other access (use 0600 or 0400)".into());
+        return Err(
+            "key file permissions must not grant group/other access (use 0600 or 0400)".into(),
+        );
     }
     // SAFETY: getuid returns the current process real UID.
     let uid = unsafe { libc::getuid() };
@@ -125,9 +138,13 @@ fn build_dns_a_query(domain: &str) -> Result<Vec<u8>, String> {
     packet.extend_from_slice(&1u16.to_be_bytes());
     packet.extend_from_slice(&[0; 6]);
     for label in domain.split('.') {
-        if label.is_empty() || label.len() > 63
-            || !label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            || label.starts_with('-') || label.ends_with('-')
+        if label.is_empty()
+            || label.len() > 63
+            || !label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            || label.starts_with('-')
+            || label.ends_with('-')
         {
             return Err("invalid Gemini API hostname label".into());
         }
@@ -140,36 +157,54 @@ fn build_dns_a_query(domain: &str) -> Result<Vec<u8>, String> {
     Ok(packet)
 }
 
-fn resolve_api_ipv4(candidate: &Candidate, timeout: Duration) -> Result<Vec<Ipv4Addr>, GeminiProbeError> {
-    let query = build_dns_a_query(API_HOST)
-        .map_err(GeminiProbeError::transient)?;
+fn resolve_api_ipv4(
+    candidate: &Candidate,
+    timeout: Duration,
+) -> Result<Vec<Ipv4Addr>, GeminiProbeError> {
+    let query = build_dns_a_query(API_HOST).map_err(GeminiProbeError::transient)?;
     let mut last_error = None;
-    for endpoint in candidate.endpoint_probes.iter().filter(|probe| probe.success) {
-        let Ok(ip) = endpoint.ip.parse::<IpAddr>() else { continue };
+    for endpoint in candidate
+        .endpoint_probes
+        .iter()
+        .filter(|probe| probe.success)
+    {
+        let Ok(ip) = endpoint.ip.parse::<IpAddr>() else {
+            continue;
+        };
         let response = match doh_client::send_dns_query(&candidate.url, ip, &query, timeout) {
             Ok(response) => response,
             Err(error) => {
-                last_error = Some(format!("DoH resolution failed via {}: {error:?}", endpoint.ip));
+                last_error = Some(format!(
+                    "DoH resolution failed via {}: {error:?}",
+                    endpoint.ip
+                ));
                 continue;
             }
         };
         match crate::bootstrap_resolver::parse_response(&query, &response, 1) {
             Ok(addresses) => {
-                let values = addresses.into_iter().filter_map(|address| match address {
-                    IpAddr::V4(value) if !value.is_unspecified() && !value.is_multicast() => Some(value),
-                    _ => None,
-                }).collect::<Vec<_>>();
+                let values = addresses
+                    .into_iter()
+                    .filter_map(|address| match address {
+                        IpAddr::V4(value) if !value.is_unspecified() && !value.is_multicast() => {
+                            Some(value)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
                 if !values.is_empty() {
                     return Ok(values);
                 }
                 last_error = Some("Gemini API hostname returned no usable A records".into());
             }
-            Err(error) => last_error = Some(format!("Gemini API DNS answer was invalid: {error:?}")),
+            Err(error) => {
+                last_error = Some(format!("Gemini API DNS answer was invalid: {error:?}"))
+            }
         }
     }
-    Err(GeminiProbeError::transient(last_error.unwrap_or_else(|| {
-        "no healthy pinned DoH endpoint is available for Gemini API resolution".into()
-    })))
+    Err(GeminiProbeError::transient(last_error.unwrap_or_else(
+        || "no healthy pinned DoH endpoint is available for Gemini API resolution".into(),
+    )))
 }
 
 fn escaped_path_segment(value: &str) -> String {
@@ -193,10 +228,10 @@ fn request_body(config: &GeminiApi) -> String {
 }
 
 fn text_candidate(body: &[u8]) -> Result<String, String> {
-    let text = std::str::from_utf8(body)
-        .map_err(|_| "Gemini API response is not UTF-8".to_string())?;
-    let root = parse_json_value(text)
-        .map_err(|_| "Gemini API response is not valid JSON".to_string())?;
+    let text =
+        std::str::from_utf8(body).map_err(|_| "Gemini API response is not UTF-8".to_string())?;
+    let root =
+        parse_json_value(text).map_err(|_| "Gemini API response is not valid JSON".to_string())?;
     let Json::Object(root) = root else {
         return Err("Gemini API response must be a JSON object".into());
     };
@@ -232,8 +267,9 @@ pub fn probe(
     if timeout.is_zero() {
         return Err(GeminiProbeError::transient("Gemini API timeout is zero"));
     }
-    let key_bytes = read_api_key(data_dir, &config.key_file)
-        .map_err(|error| GeminiProbeError::credential(format!("read Gemini API key file: {error}")))?;
+    let key_bytes = read_api_key(data_dir, &config.key_file).map_err(|error| {
+        GeminiProbeError::credential(format!("read Gemini API key file: {error}"))
+    })?;
     let key = String::from_utf8(key_bytes)
         .map_err(|_| GeminiProbeError::credential("Gemini API key file is not UTF-8"))?;
     let key = key.trim();
@@ -241,7 +277,9 @@ pub fn probe(
         return Err(GeminiProbeError::credential("Gemini API key is empty"));
     }
     if key.len() > MAX_KEY_BYTES || key.bytes().any(|byte| !(0x21..=0x7e).contains(&byte)) {
-        return Err(GeminiProbeError::credential("Gemini API key contains invalid characters"));
+        return Err(GeminiProbeError::credential(
+            "Gemini API key contains invalid characters",
+        ));
     }
 
     let addresses = resolve_api_ipv4(candidate, timeout)?;
@@ -263,7 +301,9 @@ pub fn probe(
         ) {
             Ok(response) => response,
             Err(error) => {
-                last_error = Some(GeminiProbeError::transient(format!("Gemini API HTTPS request failed: {error:?}")));
+                last_error = Some(GeminiProbeError::transient(format!(
+                    "Gemini API HTTPS request failed: {error:?}"
+                )));
                 continue;
             }
         };
@@ -277,7 +317,8 @@ pub fn probe(
         }
         return text_candidate(&response.body).map_err(GeminiProbeError::transient);
     }
-    Err(last_error.unwrap_or_else(|| GeminiProbeError::transient("Gemini API returned no usable address")))
+    Err(last_error
+        .unwrap_or_else(|| GeminiProbeError::transient("Gemini API returned no usable address")))
 }
 
 #[cfg(test)]
@@ -303,8 +344,14 @@ mod tests {
     fn builds_dns_a_query_for_the_generative_language_api() {
         let query = build_dns_a_query(API_HOST).unwrap();
         assert_eq!(u16::from_be_bytes([query[4], query[5]]), 1);
-        assert_eq!(u16::from_be_bytes([query[query.len() - 4], query[query.len() - 3]]), 1);
-        assert_eq!(u16::from_be_bytes([query[query.len() - 2], query[query.len() - 1]]), 1);
+        assert_eq!(
+            u16::from_be_bytes([query[query.len() - 4], query[query.len() - 3]]),
+            1
+        );
+        assert_eq!(
+            u16::from_be_bytes([query[query.len() - 2], query[query.len() - 1]]),
+            1
+        );
     }
 
     #[test]
@@ -323,7 +370,9 @@ mod tests {
         let response = br#"{"candidates":[{"content":{"parts":[{"text":"  OK  "}]}}]}"#;
         assert_eq!(text_candidate(response).unwrap(), "OK");
         assert!(text_candidate(br#"{"candidates":[]}"#).is_err());
-        assert!(text_candidate(br#"{"candidates":[{"content":{"parts":[{"text":"  "}]}}]}"#).is_err());
+        assert!(
+            text_candidate(br#"{"candidates":[{"content":{"parts":[{"text":"  "}]}}]}"#).is_err()
+        );
         assert!(text_candidate(b"{").is_err());
     }
 
@@ -345,7 +394,11 @@ mod tests {
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(read_api_key(&dir, "gemini_api_key").unwrap(), b"secret");
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o640)).unwrap();
-        assert!(read_api_key(&dir, "gemini_api_key").unwrap_err().contains("permissions"));
+        assert!(
+            read_api_key(&dir, "gemini_api_key")
+                .unwrap_err()
+                .contains("permissions")
+        );
         std::fs::remove_file(&key).unwrap();
         let outside = dir.with_extension("outside");
         std::fs::write(&outside, "secret").unwrap();
@@ -375,7 +428,8 @@ mod tests {
             &[("x-goog-api-key", "test")],
             b"{}",
             MAX_HTTPS_RESPONSE,
-        ).unwrap_err();
+        )
+        .unwrap_err();
         assert_eq!(error, DohError::InvalidEndpoint);
     }
 }

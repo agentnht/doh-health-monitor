@@ -37,11 +37,7 @@ pub fn normalize_qtypes(configured: &[u16]) -> Vec<u16> {
             out.push(qtype);
         }
     }
-    if out.is_empty() {
-        vec![1, 28]
-    } else {
-        out
-    }
+    if out.is_empty() { vec![1, 28] } else { out }
 }
 
 pub fn merge_qtypes(first: &[u16], second: &[u16]) -> Vec<u16> {
@@ -79,6 +75,9 @@ mod tests {
 
     #[test]
     fn merged_qtypes_keep_first_order_and_append_new_types() {
-        assert_eq!(merge_qtypes(&[28, 1], &[1, 15, 28, 16]), vec![28, 1, 15, 16]);
+        assert_eq!(
+            merge_qtypes(&[28, 1], &[1, 15, 28, 16]),
+            vec![28, 1, 15, 16]
+        );
     }
 }

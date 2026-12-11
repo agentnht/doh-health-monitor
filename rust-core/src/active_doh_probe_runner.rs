@@ -9,8 +9,8 @@ use crate::active_doh_selector::{Candidate, ProbeResult, Selection, Selector};
 use crate::doh_client;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 static NEXT_QUERY_ID: AtomicU32 = AtomicU32::new(1);
@@ -33,7 +33,10 @@ pub enum ProbeRunnerError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum QueryBuildError { InvalidDomain, UnsupportedQType }
+enum QueryBuildError {
+    InvalidDomain,
+    UnsupportedQType,
+}
 
 /// Run one health cycle with at most `max_parallel` candidate workers.
 ///
@@ -69,23 +72,25 @@ pub fn run_probe_cycle(
 
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
-            scope.spawn(|| loop {
-                let index = next_candidate.fetch_add(1, Ordering::Relaxed);
-                let Some(candidate) = candidates.get(index) else {
-                    break;
-                };
-                let candidate_results = probe_candidate(
-                    candidate,
-                    targets,
-                    configured_qtypes,
-                    plan,
-                    timeout,
-                    checked_at,
-                );
-                results
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .extend(candidate_results);
+            scope.spawn(|| {
+                loop {
+                    let index = next_candidate.fetch_add(1, Ordering::Relaxed);
+                    let Some(candidate) = candidates.get(index) else {
+                        break;
+                    };
+                    let candidate_results = probe_candidate(
+                        candidate,
+                        targets,
+                        configured_qtypes,
+                        plan,
+                        timeout,
+                        checked_at,
+                    );
+                    results
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .extend(candidate_results);
+                }
             });
         }
     });
@@ -114,7 +119,13 @@ pub fn run_and_select(
     now: SystemTime,
 ) -> Result<Option<Selection>, ProbeRunnerError> {
     let results = run_probe_cycle(
-        candidates, targets, plan, configured_qtypes, timeout, max_parallel, now,
+        candidates,
+        targets,
+        plan,
+        configured_qtypes,
+        timeout,
+        max_parallel,
+        now,
     )?;
     Ok(selector.select(candidates, &results, now))
 }
@@ -135,7 +146,9 @@ fn probe_candidate(
     timeout: Duration,
     checked_at: SystemTime,
 ) -> Vec<ProbeResult> {
-    let bootstrap_ips = candidate.endpoint_probes.iter()
+    let bootstrap_ips = candidate
+        .endpoint_probes
+        .iter()
         .filter(|probe| probe.success)
         .filter_map(|probe| probe.ip.parse::<IpAddr>().ok())
         .collect::<Vec<_>>();
@@ -158,7 +171,10 @@ fn probe_candidate(
             };
             for bootstrap_ip in &bootstrap_ips {
                 let response = match doh_client::send_dns_query(
-                    &candidate.url, *bootstrap_ip, &query, timeout,
+                    &candidate.url,
+                    *bootstrap_ip,
+                    &query,
+                    timeout,
                 ) {
                     Ok(response) => response,
                     Err(error) => {
@@ -174,15 +190,16 @@ fn probe_candidate(
                 }
                 dns_success = true;
                 if (*qtype == 1 || (*qtype == 28 && !plan.skip_ipv6))
-                    && let Ok(parsed) = crate::bootstrap_resolver::parse_response(
-                        &query, &response, *qtype,
-                    )
+                    && let Ok(parsed) =
+                        crate::bootstrap_resolver::parse_response(&query, &response, *qtype)
                 {
                     website_ips.extend(parsed.into_iter().filter(is_public_ip));
                 }
                 break;
             }
-            if website_ips.len() >= 8 { break; }
+            if website_ips.len() >= 8 {
+                break;
+            }
         }
 
         // DNS health is based only on the configured QTypes. If those QTypes
@@ -190,24 +207,36 @@ fn probe_candidate(
         // solely to pin the HTTPS verification connection.
         if dns_success && website_ips.is_empty() {
             for qtype in [1u16, 28u16] {
-                if qtype == 28 && plan.skip_ipv6 { continue; }
-                if target_qtypes.contains(&qtype) { continue; }
-                let Ok(query) = build_query(&target.domain, qtype) else { continue };
+                if qtype == 28 && plan.skip_ipv6 {
+                    continue;
+                }
+                if target_qtypes.contains(&qtype) {
+                    continue;
+                }
+                let Ok(query) = build_query(&target.domain, qtype) else {
+                    continue;
+                };
                 for bootstrap_ip in &bootstrap_ips {
-                    let Ok(response) = doh_client::send_dns_query(
-                        &candidate.url, *bootstrap_ip, &query, timeout,
-                    ) else { continue };
+                    let Ok(response) =
+                        doh_client::send_dns_query(&candidate.url, *bootstrap_ip, &query, timeout)
+                    else {
+                        continue;
+                    };
                     if response.get(3).is_none_or(|rcode| rcode & 0x0f != 0)
                         || response.get(6..8).is_none_or(|count| count == [0, 0])
-                    { continue; }
-                    if let Ok(parsed) = crate::bootstrap_resolver::parse_response(
-                        &query, &response, qtype,
-                    ) {
+                    {
+                        continue;
+                    }
+                    if let Ok(parsed) =
+                        crate::bootstrap_resolver::parse_response(&query, &response, qtype)
+                    {
                         website_ips.extend(parsed.into_iter().filter(is_public_ip));
                     }
                     break;
                 }
-                if !website_ips.is_empty() { break; }
+                if !website_ips.is_empty() {
+                    break;
+                }
             }
         }
 
@@ -217,14 +246,19 @@ fn probe_candidate(
             let probe_url = target.http_url.as_deref().unwrap_or(&default_url);
             if target.verify_oidc
                 && (!probe_url.ends_with("/.well-known/openid-configuration")
-                    || probe_url.contains('?') || probe_url.contains('#'))
+                    || probe_url.contains('?')
+                    || probe_url.contains('#'))
             {
-                last_error = "OIDC discovery URL must be exact and contain no query or fragment".into();
+                last_error =
+                    "OIDC discovery URL must be exact and contain no query or fragment".into();
             } else {
                 for ip in &website_ips {
                     http_checked = true;
                     let (status, body) = match doh_client::send_pinned_https_get(
-                        probe_url, &target.domain, *ip, timeout,
+                        probe_url,
+                        &target.domain,
+                        *ip,
+                        timeout,
                     ) {
                         Ok(response) => response,
                         Err(error) => {
@@ -233,13 +267,17 @@ fn probe_candidate(
                         }
                     };
                     http_status = Some(status);
-                    if let Err(error) = validate_http_response(target, &target.domain, probe_url, status, &body) {
+                    if let Err(error) =
+                        validate_http_response(target, &target.domain, probe_url, status, &body)
+                    {
                         last_error = error;
                         continue;
                     }
                     http_success = true;
                     verified_addresses.insert(ip.to_string());
-                    if plan.stop_at_first_success { break; }
+                    if plan.stop_at_first_success {
+                        break;
+                    }
                 }
             }
         } else if !dns_success {
@@ -247,7 +285,8 @@ fn probe_candidate(
                 last_error = "none of the configured DNS QTypes returned an answer".into();
             }
         } else if website_ips.is_empty() && last_error.is_empty() {
-            last_error = "DNS returned no globally routable address for pinned HTTPS verification".into();
+            last_error =
+                "DNS returned no globally routable address for pinned HTTPS verification".into();
         }
 
         let success = !verified_addresses.is_empty();
@@ -293,7 +332,10 @@ fn validate_http_response(
             "not available in your region",
             "not supported in your region",
             "gemini isn't currently supported",
-        ].iter().any(|needle| body_lower.contains(needle)) {
+        ]
+        .iter()
+        .any(|needle| body_lower.contains(needle))
+        {
             return Err("Gemini regional restriction detected".into());
         }
     } else if !accepted {
@@ -301,9 +343,12 @@ fn validate_http_response(
     }
     if target.verify_oidc {
         let suffix = "/.well-known/openid-configuration";
-        let expected_issuer = probe_url.strip_suffix(suffix)
+        let expected_issuer = probe_url
+            .strip_suffix(suffix)
             .filter(|_| !probe_url.contains('?') && !probe_url.contains('#'))
-            .ok_or_else(|| "OIDC discovery URL must be exact and contain no query or fragment".to_string())?;
+            .ok_or_else(|| {
+                "OIDC discovery URL must be exact and contain no query or fragment".to_string()
+            })?;
         let issuer = crate::config::json_string_field(body, "issuer");
         if issuer.as_deref() != Some(expected_issuer) {
             return Err("OIDC issuer does not match discovery URL".into());
@@ -342,7 +387,9 @@ fn is_public_ip(ip: &IpAddr) -> bool {
 }
 
 fn build_query(domain: &str, qtype: u16) -> Result<Vec<u8>, QueryBuildError> {
-    if qtype == 0 { return Err(QueryBuildError::UnsupportedQType); }
+    if qtype == 0 {
+        return Err(QueryBuildError::UnsupportedQType);
+    }
     let name = domain.trim().trim_end_matches('.');
     if name.is_empty() || name.len() > 253 || !name.is_ascii() {
         return Err(QueryBuildError::InvalidDomain);
@@ -356,7 +403,9 @@ fn build_query(domain: &str, qtype: u16) -> Result<Vec<u8>, QueryBuildError> {
     for label in name.split('.') {
         if label.is_empty()
             || label.len() > 63
-            || !label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            || !label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
             || label.starts_with('-')
             || label.ends_with('-')
         {
@@ -383,7 +432,9 @@ mod tests {
             ipv4: vec!["192.0.2.1".into()],
             ipv6: vec![],
             endpoint_probes: vec![crate::active_doh_selector::EndpointProbe {
-                ip: "192.0.2.1".into(), success: true, duration: Duration::from_millis(5),
+                ip: "192.0.2.1".into(),
+                success: true,
+                duration: Duration::from_millis(5),
             }],
             selected_endpoint_ip: Some("192.0.2.1".into()),
             resolved_at: SystemTime::now(),
@@ -394,29 +445,101 @@ mod tests {
     #[test]
     fn explicit_per_domain_qtypes_override_ipv4_only_implicit_default() {
         let plan = ProbePlan::new(true, false);
-        let explicit = ProbeTarget { domain: "v6.example".into(), qtypes: vec![28], required: true, http_url: None, expected_status: Vec::new(), verify_oidc: false };
-        let implicit = ProbeTarget { domain: "v4.example".into(), qtypes: Vec::new(), required: true, http_url: None, expected_status: Vec::new(), verify_oidc: false };
+        let explicit = ProbeTarget {
+            domain: "v6.example".into(),
+            qtypes: vec![28],
+            required: true,
+            http_url: None,
+            expected_status: Vec::new(),
+            verify_oidc: false,
+        };
+        let implicit = ProbeTarget {
+            domain: "v4.example".into(),
+            qtypes: Vec::new(),
+            required: true,
+            http_url: None,
+            expected_status: Vec::new(),
+            verify_oidc: false,
+        };
         assert_eq!(qtypes_for_target(&explicit, plan, &[]), vec![28]);
         assert_eq!(qtypes_for_target(&implicit, plan, &[]), vec![1]);
     }
 
     #[test]
     fn validates_http_status_oidc_issuer_and_gemini_region_policy() {
-        let basic = ProbeTarget { domain: "example.com".into(), qtypes: vec![1], required: true, http_url: None, expected_status: Vec::new(), verify_oidc: false };
-        assert!(validate_http_response(&basic, "example.com", "https://example.com/", 200, b"ok").is_ok());
-        let exact = ProbeTarget { expected_status: vec![204], ..basic.clone() };
-        assert!(validate_http_response(&exact, "example.com", "https://example.com/", 200, b"ok").is_err());
-        let oidc = ProbeTarget { domain: "accounts.example".into(), verify_oidc: true, ..basic.clone() };
+        let basic = ProbeTarget {
+            domain: "example.com".into(),
+            qtypes: vec![1],
+            required: true,
+            http_url: None,
+            expected_status: Vec::new(),
+            verify_oidc: false,
+        };
+        assert!(
+            validate_http_response(&basic, "example.com", "https://example.com/", 200, b"ok")
+                .is_ok()
+        );
+        let exact = ProbeTarget {
+            expected_status: vec![204],
+            ..basic.clone()
+        };
+        assert!(
+            validate_http_response(&exact, "example.com", "https://example.com/", 200, b"ok")
+                .is_err()
+        );
+        let oidc = ProbeTarget {
+            domain: "accounts.example".into(),
+            verify_oidc: true,
+            ..basic.clone()
+        };
         let discovery = "https://accounts.example/.well-known/openid-configuration";
-        assert!(validate_http_response(&oidc, "accounts.example", discovery, 200, br#"{"issuer":"https://accounts.example"}"#).is_ok());
-        assert!(validate_http_response(&oidc, "accounts.example", discovery, 200, br#"{"issuer":"https://wrong.example"}"#).is_err());
-        let gemini = ProbeTarget { domain: "gemini.google.com".into(), expected_status: vec![503], ..basic };
-        assert!(validate_http_response(&gemini, "gemini.google.com", "https://gemini.google.com/", 200, b"Gemini is not available in your country").is_err());
+        assert!(
+            validate_http_response(
+                &oidc,
+                "accounts.example",
+                discovery,
+                200,
+                br#"{"issuer":"https://accounts.example"}"#
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_http_response(
+                &oidc,
+                "accounts.example",
+                discovery,
+                200,
+                br#"{"issuer":"https://wrong.example"}"#
+            )
+            .is_err()
+        );
+        let gemini = ProbeTarget {
+            domain: "gemini.google.com".into(),
+            expected_status: vec![503],
+            ..basic
+        };
+        assert!(
+            validate_http_response(
+                &gemini,
+                "gemini.google.com",
+                "https://gemini.google.com/",
+                200,
+                b"Gemini is not available in your country"
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn public_address_filter_rejects_private_and_documentation_ranges() {
-        for raw in ["127.0.0.1", "10.0.0.1", "100.64.0.1", "192.0.2.1", "198.51.100.1", "203.0.113.1"] {
+        for raw in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "100.64.0.1",
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+        ] {
             assert!(!is_public_ip(&raw.parse().unwrap()), "{raw}");
         }
         assert!(is_public_ip(&"1.1.1.1".parse().unwrap()));
@@ -452,43 +575,100 @@ mod tests {
 
     #[test]
     fn validates_cycle_limits_before_starting_workers() {
-        let target = ProbeTarget { domain: "health.example".into(), qtypes: Vec::new(), required: true, http_url: None, expected_status: Vec::new(), verify_oidc: false };
+        let target = ProbeTarget {
+            domain: "health.example".into(),
+            qtypes: Vec::new(),
+            required: true,
+            http_url: None,
+            expected_status: Vec::new(),
+            verify_oidc: false,
+        };
         let plan = ProbePlan::new(true, true);
         assert_eq!(
-            run_probe_cycle(&[candidate("one")], &[], plan, &[], Duration::from_secs(1), 1, SystemTime::now()).unwrap_err(),
+            run_probe_cycle(
+                &[candidate("one")],
+                &[],
+                plan,
+                &[],
+                Duration::from_secs(1),
+                1,
+                SystemTime::now()
+            )
+            .unwrap_err(),
             ProbeRunnerError::EmptyTargets
         );
         assert_eq!(
-            run_probe_cycle(&[candidate("one")], &[target.clone()], plan, &[], Duration::from_secs(1), 0, SystemTime::now()).unwrap_err(),
+            run_probe_cycle(
+                &[candidate("one")],
+                &[target.clone()],
+                plan,
+                &[],
+                Duration::from_secs(1),
+                0,
+                SystemTime::now()
+            )
+            .unwrap_err(),
             ProbeRunnerError::InvalidConcurrency
         );
         assert_eq!(
-            run_probe_cycle(&[candidate("one")], &[target], plan, &[], Duration::ZERO, 1, SystemTime::now()).unwrap_err(),
+            run_probe_cycle(
+                &[candidate("one")],
+                &[target],
+                plan,
+                &[],
+                Duration::ZERO,
+                1,
+                SystemTime::now()
+            )
+            .unwrap_err(),
             ProbeRunnerError::InvalidTimeout
         );
     }
 
     #[test]
     fn empty_candidate_list_returns_empty_cycle() {
-        let target = ProbeTarget { domain: "health.example".into(), qtypes: Vec::new(), required: true, http_url: None, expected_status: Vec::new(), verify_oidc: false };
-        assert!(run_probe_cycle(
-            &[],
-            &[target],
-            ProbePlan::new(true, true),
-            &[],
-            Duration::from_secs(1),
-            2,
-            SystemTime::now(),
-        )
-        .unwrap()
-        .is_empty());
+        let target = ProbeTarget {
+            domain: "health.example".into(),
+            qtypes: Vec::new(),
+            required: true,
+            http_url: None,
+            expected_status: Vec::new(),
+            verify_oidc: false,
+        };
+        assert!(
+            run_probe_cycle(
+                &[],
+                &[target],
+                ProbePlan::new(true, true),
+                &[],
+                Duration::from_secs(1),
+                2,
+                SystemTime::now(),
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]
     fn results_are_deterministically_sorted_by_candidate_and_domain() {
         let targets = vec![
-            ProbeTarget { domain: "z.example".into(), qtypes: Vec::new(), required: false, http_url: None, expected_status: Vec::new(), verify_oidc: false },
-            ProbeTarget { domain: "a.example".into(), qtypes: Vec::new(), required: true, http_url: None, expected_status: Vec::new(), verify_oidc: false },
+            ProbeTarget {
+                domain: "z.example".into(),
+                qtypes: Vec::new(),
+                required: false,
+                http_url: None,
+                expected_status: Vec::new(),
+                verify_oidc: false,
+            },
+            ProbeTarget {
+                domain: "a.example".into(),
+                qtypes: Vec::new(),
+                required: true,
+                http_url: None,
+                expected_status: Vec::new(),
+                verify_oidc: false,
+            },
         ];
         // Invalid network destinations fail quickly, but still produce a
         // complete result matrix without leaking worker threads.

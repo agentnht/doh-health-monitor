@@ -298,7 +298,9 @@ pub fn servfail_response(query: &[u8]) -> Vec<u8> {
 }
 
 pub fn notimp_response(query: &[u8]) -> Vec<u8> {
-    if query.len() < 12 { return Vec::new(); }
+    if query.len() < 12 {
+        return Vec::new();
+    }
     let flags = u16::from_be_bytes([query[2], query[3]]);
     let mut response = query[..12].to_vec();
     response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8084).to_be_bytes());

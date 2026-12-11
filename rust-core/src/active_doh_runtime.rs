@@ -26,9 +26,21 @@ impl Default for ProbeSchedule {
 
 impl ProbeSchedule {
     pub fn new(interval: Duration, retry_base: Duration) -> Self {
-        let interval = if interval.is_zero() { DEFAULT_PROBE_INTERVAL } else { interval };
-        let retry_base = if retry_base.is_zero() { DEFAULT_RETRY_BASE } else { retry_base.min(interval) };
-        Self { interval, retry_base, consecutive_failures: 0 }
+        let interval = if interval.is_zero() {
+            DEFAULT_PROBE_INTERVAL
+        } else {
+            interval
+        };
+        let retry_base = if retry_base.is_zero() {
+            DEFAULT_RETRY_BASE
+        } else {
+            retry_base.min(interval)
+        };
+        Self {
+            interval,
+            retry_base,
+            consecutive_failures: 0,
+        }
     }
 
     /// Record the outcome of one complete selection cycle and return the delay
@@ -46,7 +58,9 @@ impl ProbeSchedule {
             .min(self.interval)
     }
 
-    pub fn consecutive_failures(&self) -> u32 { self.consecutive_failures }
+    pub fn consecutive_failures(&self) -> u32 {
+        self.consecutive_failures
+    }
     /// Run probes on the health cadence while independently checking for
     /// configuration/source changes. A changed valid snapshot triggers an
     /// immediate selection cycle; a rejected reload leaves the last-good
@@ -57,8 +71,7 @@ impl ProbeSchedule {
         reload_interval: Duration,
         reload: F,
         cycle: R,
-    )
-    where
+    ) where
         F: FnMut() -> bool,
         R: FnMut() -> bool,
     {
@@ -81,14 +94,17 @@ impl ProbeSchedule {
         mut reload: F,
         mut current_reload_interval: I,
         mut cycle: R,
-    )
-    where
+    ) where
         F: FnMut() -> bool,
         I: FnMut() -> Duration,
         R: FnMut() -> bool,
     {
         let normalize_interval = |interval: Duration| {
-            if interval.is_zero() { Duration::from_secs(5) } else { interval }
+            if interval.is_zero() {
+                Duration::from_secs(5)
+            } else {
+                interval
+            }
         };
         let mut reload_interval = normalize_interval(initial_reload_interval);
         let mut next_probe = Instant::now();
@@ -108,26 +124,28 @@ impl ProbeSchedule {
                 next_probe = Instant::now() + delay;
             }
             let now = Instant::now();
-            let wait = next_probe.saturating_duration_since(now)
+            let wait = next_probe
+                .saturating_duration_since(now)
                 .min(next_reload.saturating_duration_since(now));
             match stop_or_wake.recv_timeout(wait) {
                 Ok(()) => next_probe = Instant::now(),
-                Err(RecvTimeoutError::Timeout) => {},
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     }
 
-
     /// Run cycles immediately, then wait according to the retry policy.
     /// Sending a message wakes the runner; dropping the sender stops it.
     pub fn run<F>(mut self, stop_or_wake: Receiver<()>, mut cycle: F)
-    where F: FnMut() -> bool {
+    where
+        F: FnMut() -> bool,
+    {
         loop {
             let delay = self.record_cycle(cycle());
             match stop_or_wake.recv_timeout(delay) {
-                Ok(()) | Err(RecvTimeoutError::Timeout) => {},
-                Err(RecvTimeoutError::Disconnected) => return
+                Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     }
@@ -136,8 +154,8 @@ impl ProbeSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
 
     #[test]
@@ -188,18 +206,15 @@ mod tests {
         });
         let observed_reloads = Arc::clone(&reloads);
         let observed_cycles = Arc::clone(&cycles);
-        ProbeSchedule::new(Duration::from_secs(60), Duration::from_secs(1))
-            .run_with_reload(
-                receiver,
-                Duration::from_millis(10),
-                move || {
-                    observed_reloads.fetch_add(1, Ordering::SeqCst) == 0
-                },
-                move || {
-                    observed_cycles.fetch_add(1, Ordering::SeqCst);
-                    true
-                },
-            );
+        ProbeSchedule::new(Duration::from_secs(60), Duration::from_secs(1)).run_with_reload(
+            receiver,
+            Duration::from_millis(10),
+            move || observed_reloads.fetch_add(1, Ordering::SeqCst) == 0,
+            move || {
+                observed_cycles.fetch_add(1, Ordering::SeqCst);
+                true
+            },
+        );
         stop.join().unwrap();
         assert!(cycles.load(Ordering::SeqCst) >= 2);
         assert!(reloads.load(Ordering::SeqCst) >= 3);

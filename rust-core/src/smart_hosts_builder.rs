@@ -14,8 +14,8 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const MODE_MULTI_SOURCE: &str = "multi-source";
 pub const MODE_RUSSIA_FANCY_LISTS: &str = "russiafancylists";
@@ -92,7 +92,10 @@ pub fn normalize_mode(raw: &str) -> String {
 }
 
 pub fn valid_mode(raw: &str) -> bool {
-    matches!(normalize_mode(raw).as_str(), MODE_MULTI_SOURCE | MODE_RUSSIA_FANCY_LISTS)
+    matches!(
+        normalize_mode(raw).as_str(),
+        MODE_MULTI_SOURCE | MODE_RUSSIA_FANCY_LISTS
+    )
 }
 
 pub fn normalize_poll_interval(minutes: u64) -> u64 {
@@ -105,7 +108,10 @@ pub fn normalize_poll_interval(minutes: u64) -> u64 {
 
 pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
     let make = |id: &str, repository: &str, path: &str, format: &str| SourceSpec {
-        id: id.into(), repository: repository.into(), path: path.into(), format: format.into(),
+        id: id.into(),
+        repository: repository.into(),
+        path: path.into(),
+        format: format.into(),
     };
     if normalize_mode(mode) == MODE_RUSSIA_FANCY_LISTS {
         return vec![make(
@@ -116,14 +122,54 @@ pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
         )];
     }
     vec![
-        make("dartraiden-hosts", "dartraiden/no-russia-hosts", "hosts.txt", "hosts"),
-        make("astracat-base-hosts", "ASTRACAT2022/host-DNS", "base_hosts.txt", "hosts"),
-        make("immalware-hosts", "ImMALWARE/dns.malw.link", "hosts", "hosts"),
-        make("immalware-domain-groups", "ImMALWARE/dns.malw.link", "hosts-generator/input_domains.json", "json"),
-        make("immalware-domains", "ImMALWARE/dns.malw.link", "lists/domains.txt", "domains"),
-        make("immalware-root-domains", "ImMALWARE/dns.malw.link", "lists/domains_with_subdomains.txt", "domains"),
-        make("geohidedns-hosts", "Internet-Helper/GeoHideDNS", "hosts/hosts", "hosts"),
-        make("geohidedns-domains", "Internet-Helper/GeoHideDNS", "lists/domains.txt", "domains"),
+        make(
+            "dartraiden-hosts",
+            "dartraiden/no-russia-hosts",
+            "hosts.txt",
+            "hosts",
+        ),
+        make(
+            "astracat-base-hosts",
+            "ASTRACAT2022/host-DNS",
+            "base_hosts.txt",
+            "hosts",
+        ),
+        make(
+            "immalware-hosts",
+            "ImMALWARE/dns.malw.link",
+            "hosts",
+            "hosts",
+        ),
+        make(
+            "immalware-domain-groups",
+            "ImMALWARE/dns.malw.link",
+            "hosts-generator/input_domains.json",
+            "json",
+        ),
+        make(
+            "immalware-domains",
+            "ImMALWARE/dns.malw.link",
+            "lists/domains.txt",
+            "domains",
+        ),
+        make(
+            "immalware-root-domains",
+            "ImMALWARE/dns.malw.link",
+            "lists/domains_with_subdomains.txt",
+            "domains",
+        ),
+        make(
+            "geohidedns-hosts",
+            "Internet-Helper/GeoHideDNS",
+            "hosts/hosts",
+            "hosts",
+        ),
+        make(
+            "geohidedns-domains",
+            "Internet-Helper/GeoHideDNS",
+            "lists/domains.txt",
+            "domains",
+        ),
     ]
 }
 
@@ -147,13 +193,19 @@ pub fn parse_imported_domains(data: &[u8], format: &str) -> Result<Vec<String>, 
     match format {
         "json" => {
             let root = config::parse_json_value(text)?;
-            let Json::Array(groups) = root else { return Err("domain-group JSON root must be an array".into()); };
+            let Json::Array(groups) = root else {
+                return Err("domain-group JSON root must be an array".into());
+            };
             for group in groups {
-                let Json::Object(mut object) = group else { continue; };
+                let Json::Object(mut object) = group else {
+                    continue;
+                };
                 match object.remove("domains") {
                     Some(Json::Array(values)) => {
                         for value in values {
-                            if let Json::String(value) = value { add(&value); }
+                            if let Json::String(value) = value {
+                                add(&value);
+                            }
                         }
                     }
                     Some(Json::String(value)) => add(&value),
@@ -167,28 +219,46 @@ pub fn parse_imported_domains(data: &[u8], format: &str) -> Result<Vec<String>, 
                     return Err(format!("source line {} exceeds 64 KiB", index + 1));
                 }
                 let mut line = raw_line.trim();
-                if index == 0 { line = line.trim_start_matches('\u{feff}'); }
-                if line.is_empty() || line.starts_with('#') || line.starts_with("//") { continue; }
-                if let Some((before, _)) = line.split_once('#') { line = before.trim(); }
+                if index == 0 {
+                    line = line.trim_start_matches('\u{feff}');
+                }
+                if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+                    continue;
+                }
+                if let Some((before, _)) = line.split_once('#') {
+                    line = before.trim();
+                }
                 let fields = line.split_whitespace().collect::<Vec<_>>();
-                if fields.is_empty() { continue; }
+                if fields.is_empty() {
+                    continue;
+                }
                 if format == "domains" {
-                    for field in fields { add(field); }
+                    for field in fields {
+                        add(field);
+                    }
                     continue;
                 }
                 let first = fields[0].trim_matches(['[', ']']);
                 if first.parse::<IpAddr>().is_ok() {
-                    for field in fields.iter().skip(1) { add(field); }
+                    for field in fields.iter().skip(1) {
+                        add(field);
+                    }
                 } else {
-                    for field in fields { add(field); }
+                    for field in fields {
+                        add(field);
+                    }
                 }
             }
         }
         _ => return Err(format!("unsupported source format {format:?}")),
     }
 
-    if domains.is_empty() { return Err("source contains no valid domains".into()); }
-    if domains.len() > MAX_DOMAINS { return Err(format!("source exceeds {MAX_DOMAINS} domains")); }
+    if domains.is_empty() {
+        return Err("source contains no valid domains".into());
+    }
+    if domains.len() > MAX_DOMAINS {
+        return Err(format!("source exceeds {MAX_DOMAINS} domains"));
+    }
     Ok(domains.into_iter().collect())
 }
 
@@ -197,14 +267,23 @@ fn normalize_domain(raw: &str) -> String {
 }
 
 fn valid_domain(domain: &str) -> bool {
-    if domain.is_empty() || domain.len() > 253 || domain.parse::<IpAddr>().is_ok()
-        || domain == "localhost" || domain.ends_with(".localhost") || domain == "broadcasthost" {
+    if domain.is_empty()
+        || domain.len() > 253
+        || domain.parse::<IpAddr>().is_ok()
+        || domain == "localhost"
+        || domain.ends_with(".localhost")
+        || domain == "broadcasthost"
+    {
         return false;
     }
     domain.split('.').all(|label| {
-        !label.is_empty() && label.len() <= 63
-            && label.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-            && !label.starts_with('-') && !label.ends_with('-')
+        !label.is_empty()
+            && label.len() <= 63
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
     })
 }
 
@@ -216,10 +295,15 @@ pub fn restore_unavailable_domains(
 ) -> BTreeMap<String, usize> {
     let mut restored = BTreeMap::new();
     for spec in specs {
-        if parsed.contains(&spec.id) { continue; }
+        if parsed.contains(&spec.id) {
+            continue;
+        }
         for (domain, source_ids) in previous {
             if source_ids.iter().any(|id| id == &spec.id) {
-                current.entry(domain.clone()).or_default().insert(spec.id.clone());
+                current
+                    .entry(domain.clone())
+                    .or_default()
+                    .insert(spec.id.clone());
                 *restored.entry(spec.id.clone()).or_insert(0) += 1;
             }
         }
@@ -231,20 +315,23 @@ pub fn catalog_candidates(
     domains: &[String],
     candidates: &BTreeMap<String, Vec<String>>,
 ) -> BTreeMap<String, Vec<String>> {
-    domains.iter().map(|domain| {
-        // discover_candidates has already ranked candidates by successful
-        // DNS+HTTPS latency. Preserve that order while filtering and
-        // deduplicating; a lexical sort here would silently discard ranking.
-        let mut seen = BTreeSet::new();
-        let mut ips = candidates.get(domain).cloned().unwrap_or_default();
-        ips.retain(|raw| {
-            raw.parse::<Ipv4Addr>()
-                .is_ok_and(|ip| crate::smart_hosts::is_public_ipv4(&ip))
-                && seen.insert(raw.clone())
-        });
-        ips.truncate(MAX_CANDIDATES_PER_DOMAIN);
-        (domain.clone(), ips)
-    }).collect()
+    domains
+        .iter()
+        .map(|domain| {
+            // discover_candidates has already ranked candidates by successful
+            // DNS+HTTPS latency. Preserve that order while filtering and
+            // deduplicating; a lexical sort here would silently discard ranking.
+            let mut seen = BTreeSet::new();
+            let mut ips = candidates.get(domain).cloned().unwrap_or_default();
+            ips.retain(|raw| {
+                raw.parse::<Ipv4Addr>()
+                    .is_ok_and(|ip| crate::smart_hosts::is_public_ipv4(&ip))
+                    && seen.insert(raw.clone())
+            });
+            ips.truncate(MAX_CANDIDATES_PER_DOMAIN);
+            (domain.clone(), ips)
+        })
+        .collect()
 }
 
 fn publish_catalog(
@@ -256,7 +343,10 @@ fn publish_catalog(
     let catalog = catalog_candidates(domains, verified);
     let raw_source = serialize_source(&catalog);
     if raw_source.is_empty() || raw_source.len() > MAX_SOURCE_FILE_BYTES {
-        return Err(format!("generated Source size invalid: {} bytes", raw_source.len()));
+        return Err(format!(
+            "generated Source size invalid: {} bytes",
+            raw_source.len()
+        ));
     }
     let source_changed = manager.publish_source(data_dir, &raw_source)?;
     Ok((source_changed, catalog))
@@ -289,9 +379,8 @@ where
         + Sync,
     V: Fn() -> Result<(), String>,
 {
-    let (verified, checked_pairs) = discover_candidates_with(
-        domains, resolvers, started, stop, lookup,
-    )?;
+    let (verified, checked_pairs) =
+        discover_candidates_with(domains, resolvers, started, stop, lookup)?;
     if stop.load(std::sync::atomic::Ordering::Acquire)
         || started.elapsed() >= Duration::from_secs(2 * 60 * 60)
     {
@@ -329,7 +418,10 @@ pub fn fingerprint(
     ids.sort();
     let mut canonical = format!("verification-version={VERIFICATION_VERSION}\n");
     for id in ids {
-        canonical.push_str(&format!("{id}={}\n", commits.get(&id).map(String::as_str).unwrap_or("")));
+        canonical.push_str(&format!(
+            "{id}={}\n",
+            commits.get(&id).map(String::as_str).unwrap_or("")
+        ));
     }
     for (id, ip) in resolver_ips {
         canonical.push_str(&format!("resolver:{id}={ip}\n"));
@@ -338,15 +430,33 @@ pub fn fingerprint(
 }
 
 pub fn resolver_ipv4(candidate: &crate::active_doh_selector::Candidate) -> Option<String> {
-    let ip = candidate.selected_endpoint_ip.as_ref()?.parse::<Ipv4Addr>().ok()?;
-    if !crate::smart_hosts::is_public_ipv4(&ip) { return None; }
-    candidate.endpoint_probes.iter().any(|probe| {
-        probe.success && probe.ip.parse::<Ipv4Addr>().is_ok_and(|tested| tested == ip)
-    }).then(|| ip.to_string())
+    let ip = candidate
+        .selected_endpoint_ip
+        .as_ref()?
+        .parse::<Ipv4Addr>()
+        .ok()?;
+    if !crate::smart_hosts::is_public_ipv4(&ip) {
+        return None;
+    }
+    candidate
+        .endpoint_probes
+        .iter()
+        .any(|probe| {
+            probe.success
+                && probe
+                    .ip
+                    .parse::<Ipv4Addr>()
+                    .is_ok_and(|tested| tested == ip)
+        })
+        .then(|| ip.to_string())
 }
 
 pub fn source_snapshot_path(data_dir: &Path, source_id: &str) -> Result<PathBuf, String> {
-    if source_id.is_empty() || !source_id.bytes().all(|value| value.is_ascii_lowercase() || value.is_ascii_digit() || value == b'-') {
+    if source_id.is_empty()
+        || !source_id
+            .bytes()
+            .all(|value| value.is_ascii_lowercase() || value.is_ascii_digit() || value == b'-')
+    {
         return Err("invalid Builder source ID".into());
     }
     Ok(data_dir.join(SOURCES_DIR).join(format!("{source_id}.txt")))
@@ -365,19 +475,41 @@ pub fn needs_build(
         || (incomplete && current_fingerprint != state.last_build_fingerprint)
 }
 
-pub fn status(data_dir: &Path, enabled: bool, mode: &str, poll_interval_minutes: u64) -> BuilderStatus {
+pub fn status(
+    data_dir: &Path,
+    enabled: bool,
+    mode: &str,
+    poll_interval_minutes: u64,
+) -> BuilderStatus {
     let state = load_state(data_dir);
     let mode = normalize_mode(mode);
-    let sources = default_sources(&mode).into_iter().map(|spec| {
-        let mut source = state.source_files.get(&spec.id).cloned().unwrap_or_default();
-        if source.source_id.is_empty() { source.source_id = spec.id.clone(); }
-        if source.repository.is_empty() { source.repository = spec.repository; }
-        if source.file_path.is_empty() { source.file_path = spec.path; }
-        if source.last_commit_sha.is_empty() {
-            source.last_commit_sha = state.source_commits.get(&spec.id).cloned().unwrap_or_default();
-        }
-        source
-    }).collect();
+    let sources = default_sources(&mode)
+        .into_iter()
+        .map(|spec| {
+            let mut source = state
+                .source_files
+                .get(&spec.id)
+                .cloned()
+                .unwrap_or_default();
+            if source.source_id.is_empty() {
+                source.source_id = spec.id.clone();
+            }
+            if source.repository.is_empty() {
+                source.repository = spec.repository;
+            }
+            if source.file_path.is_empty() {
+                source.file_path = spec.path;
+            }
+            if source.last_commit_sha.is_empty() {
+                source.last_commit_sha = state
+                    .source_commits
+                    .get(&spec.id)
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            source
+        })
+        .collect();
     BuilderStatus {
         enabled,
         mode,
@@ -398,13 +530,16 @@ pub fn load_state(data_dir: &Path) -> BuilderState {
 
 fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "Builder state is not UTF-8")?;
-    let Json::Object(mut root) = config::parse_json_value(text)? else { return Err("Builder state root must be an object".into()); };
+    let Json::Object(mut root) = config::parse_json_value(text)? else {
+        return Err("Builder state root must be an object".into());
+    };
     let source_commits = take_string_map(root.remove("source_commits"))?;
     let source_files = match root.remove("source_files") {
         None | Some(Json::Null) => BTreeMap::new(),
-        Some(Json::Object(values)) => values.into_iter().map(|(id, value)| {
-            Ok((id, parse_source_state(value)?))
-        }).collect::<Result<BTreeMap<_, _>, String>>()?,
+        Some(Json::Object(values)) => values
+            .into_iter()
+            .map(|(id, value)| Ok((id, parse_source_state(value)?)))
+            .collect::<Result<BTreeMap<_, _>, String>>()?,
         _ => return Err("source_files must be an object".into()),
     };
     let last_build_fingerprint = take_optional_string(root.remove("last_build_fingerprint"))?;
@@ -412,14 +547,22 @@ fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
     let last_build_mode = take_optional_string(root.remove("last_build_mode"))?;
     let domain_sources = match root.remove("domain_sources") {
         None | Some(Json::Null) => BTreeMap::new(),
-        Some(Json::Object(values)) => values.into_iter().map(|(domain, ids)| {
-            let Json::Array(ids) = ids else { return Err("domain_sources entries must be arrays".into()); };
-            let ids = ids.into_iter().map(|value| match value {
-                Json::String(value) => Ok::<String, String>(value),
-                _ => Err("domain_sources values must be strings".into()),
-            }).collect::<Result<Vec<_>, _>>()?;
-            Ok((domain, ids))
-        }).collect::<Result<BTreeMap<_, _>, String>>()?,
+        Some(Json::Object(values)) => values
+            .into_iter()
+            .map(|(domain, ids)| {
+                let Json::Array(ids) = ids else {
+                    return Err("domain_sources entries must be arrays".into());
+                };
+                let ids = ids
+                    .into_iter()
+                    .map(|value| match value {
+                        Json::String(value) => Ok::<String, String>(value),
+                        _ => Err("domain_sources values must be strings".into()),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((domain, ids))
+            })
+            .collect::<Result<BTreeMap<_, _>, String>>()?,
         _ => return Err("domain_sources must be an object".into()),
     };
     let cache_population_version = match root.remove("cache_population_version") {
@@ -428,20 +571,30 @@ fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
         _ => return Err("cache_population_version must be non-negative".into()),
     };
     // Unknown fields are rejected to avoid silently corrupting a future state schema.
-    if !root.is_empty() { return Err("Builder state has unknown fields".into()); }
+    if !root.is_empty() {
+        return Err("Builder state has unknown fields".into());
+    }
     Ok(BuilderState {
-        source_commits, source_files, last_build_fingerprint, last_build_at, last_build_mode,
-        domain_sources, cache_population_version,
+        source_commits,
+        source_files,
+        last_build_fingerprint,
+        last_build_at,
+        last_build_mode,
+        domain_sources,
+        cache_population_version,
     })
 }
 
 fn take_string_map(value: Option<Json>) -> Result<BTreeMap<String, String>, String> {
     match value {
         None | Some(Json::Null) => Ok(BTreeMap::new()),
-        Some(Json::Object(values)) => values.into_iter().map(|(key, value)| match value {
-            Json::String(value) => Ok((key, value)),
-            _ => Err("source_commits values must be strings".into()),
-        }).collect(),
+        Some(Json::Object(values)) => values
+            .into_iter()
+            .map(|(key, value)| match value {
+                Json::String(value) => Ok((key, value)),
+                _ => Err("source_commits values must be strings".into()),
+            })
+            .collect(),
         _ => Err("source_commits must be an object".into()),
     }
 }
@@ -455,7 +608,9 @@ fn take_optional_string(value: Option<Json>) -> Result<String, String> {
 }
 
 fn parse_source_state(value: Json) -> Result<SourceState, String> {
-    let Json::Object(mut item) = value else { return Err("source state must be an object".into()); };
+    let Json::Object(mut item) = value else {
+        return Err("source state must be an object".into());
+    };
     let state = SourceState {
         source_id: take_optional_string(item.remove("source_id"))?,
         repository: take_optional_string(item.remove("repository"))?,
@@ -466,14 +621,19 @@ fn parse_source_state(value: Json) -> Result<SourceState, String> {
         last_checked_at: take_optional_string(item.remove("last_checked_at"))?,
         last_error: take_optional_string(item.remove("last_error"))?,
     };
-    if !item.is_empty() { return Err("source state has unknown fields".into()); }
+    if !item.is_empty() {
+        return Err("source state has unknown fields".into());
+    }
     Ok(state)
 }
 
 pub fn save_state(data_dir: &Path, state: &BuilderState) -> Result<(), String> {
-    let source_commits = state.source_commits.iter().map(|(key, value)| {
-        format!("{}:{}", config::json_quote(key), config::json_quote(value))
-    }).collect::<Vec<_>>().join(",");
+    let source_commits = state
+        .source_commits
+        .iter()
+        .map(|(key, value)| format!("{}:{}", config::json_quote(key), config::json_quote(value)))
+        .collect::<Vec<_>>()
+        .join(",");
     let mut source_files = Vec::new();
     for (id, source) in &state.source_files {
         let fields = [
@@ -486,14 +646,31 @@ pub fn save_state(data_dir: &Path, state: &BuilderState) -> Result<(), String> {
             ("last_checked_at", &source.last_checked_at),
             ("last_error", &source.last_error),
         ];
-        let body = fields.iter().filter(|(_, value)| !value.is_empty())
-            .map(|(key, value)| format!("{}:{}", config::json_quote(key), config::json_quote(value)))
-            .collect::<Vec<_>>().join(",");
+        let body = fields
+            .iter()
+            .filter(|(_, value)| !value.is_empty())
+            .map(|(key, value)| {
+                format!("{}:{}", config::json_quote(key), config::json_quote(value))
+            })
+            .collect::<Vec<_>>()
+            .join(",");
         source_files.push(format!("{}:{{{body}}}", config::json_quote(id)));
     }
-    let domain_sources = state.domain_sources.iter().map(|(domain, ids)| {
-        format!("{}:[{}]", config::json_quote(domain), ids.iter().map(|id| config::json_quote(id)).collect::<Vec<_>>().join(","))
-    }).collect::<Vec<_>>().join(",");
+    let domain_sources = state
+        .domain_sources
+        .iter()
+        .map(|(domain, ids)| {
+            format!(
+                "{}:[{}]",
+                config::json_quote(domain),
+                ids.iter()
+                    .map(|id| config::json_quote(id))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     let json = format!(
         "{{\n\"source_commits\":{{{source_commits}}},\n\"source_files\":{{{}}},\n\"last_build_fingerprint\":{},\n\"last_build_at\":{},\n\"last_build_mode\":{},\n\"domain_sources\":{{{domain_sources}}},\n\"cache_population_version\":{}\n}}\n",
         source_files.join(","),
@@ -502,22 +679,31 @@ pub fn save_state(data_dir: &Path, state: &BuilderState) -> Result<(), String> {
         config::json_quote(&state.last_build_mode),
         state.cache_population_version.max(0),
     );
-    if json.len() > MAX_STATE_BYTES { return Err("Builder state exceeds 2 MiB".into()); }
+    if json.len() > MAX_STATE_BYTES {
+        return Err("Builder state exceeds 2 MiB".into());
+    }
     atomic_write(&data_dir.join(STATE_FILE), json.as_bytes(), MAX_STATE_BYTES)
 }
 
 fn read_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     ensure_safe_parent(path.parent().ok_or("Builder file has no parent")?)?;
     let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > max_bytes as u64 {
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > max_bytes as u64
+    {
         return Err("Builder file must be a regular non-symlink within its size limit".into());
     }
     let mut options = OpenOptions::new();
-    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    options
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
     let file = options.open(path).map_err(|error| error.to_string())?;
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.take(max_bytes.saturating_add(1) as u64).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
-    if bytes.len() > max_bytes { return Err("Builder file exceeds size limit".into()); }
+    file.take(max_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > max_bytes {
+        return Err("Builder file exceeds size limit".into());
+    }
     Ok(bytes)
 }
 
@@ -529,7 +715,8 @@ fn ensure_safe_parent(parent: &Path) -> Result<(), String> {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir(parent).map_err(|create_error| create_error.to_string())?;
-            let metadata = fs::symlink_metadata(parent).map_err(|meta_error| meta_error.to_string())?;
+            let metadata =
+                fs::symlink_metadata(parent).map_err(|meta_error| meta_error.to_string())?;
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
                 return Err("Builder parent changed while being created".into());
             }
@@ -540,22 +727,35 @@ fn ensure_safe_parent(parent: &Path) -> Result<(), String> {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8], max_bytes: usize) -> Result<(), String> {
-    if bytes.len() > max_bytes { return Err("Builder atomic write exceeds size limit".into()); }
+    if bytes.len() > max_bytes {
+        return Err("Builder atomic write exceeds size limit".into());
+    }
     let parent = path.parent().ok_or("Builder path has no parent")?;
     ensure_safe_parent(parent)?;
     let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => return Err("refusing to replace a non-regular Builder file".into()),
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err("refusing to replace a non-regular Builder file".into());
+        }
         Ok(metadata) => Some(metadata),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.to_string()),
     };
     let _ = metadata;
     let sequence = TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = path.file_name().and_then(|value| value.to_str()).ok_or("invalid Builder filename")?;
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or("invalid Builder filename")?;
     let temporary = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sequence));
     let mut options = OpenOptions::new();
-    options.write(true).create_new(true).mode(0o600).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let mut file = options.open(&temporary).map_err(|error| error.to_string())?;
+    options
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let mut file = options
+        .open(&temporary)
+        .map_err(|error| error.to_string())?;
     if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
         let _ = fs::remove_file(&temporary);
         return Err(error.to_string());
@@ -566,7 +766,9 @@ fn atomic_write(path: &Path, bytes: &[u8], max_bytes: usize) -> Result<(), Strin
         return Err(error.to_string());
     }
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    if let Ok(directory) = File::open(parent) { let _ = directory.sync_all(); }
+    if let Ok(directory) = File::open(parent) {
+        let _ = directory.sync_all();
+    }
     Ok(())
 }
 
@@ -582,7 +784,8 @@ fn sha256_hex(data: &[u8]) -> String {
 }
 
 fn snapshot_matches(data: &[u8], expected_hash: &str, format: &str) -> bool {
-    !data.is_empty() && !expected_hash.is_empty()
+    !data.is_empty()
+        && !expected_hash.is_empty()
         && content_hash(data) == expected_hash
         && parse_imported_domains(data, format).is_ok()
 }
@@ -600,11 +803,21 @@ fn percent_encode(value: &str) -> String {
 }
 
 fn public_bootstrap_ips(resolved: Vec<IpAddr>) -> Vec<IpAddr> {
-    let mut ips = resolved.into_iter().filter(|ip| match ip {
-        IpAddr::V4(ip) => crate::smart_hosts::is_public_ipv4(ip),
-        IpAddr::V6(ip) => !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast()
-            && !ip.is_unique_local() && !ip.is_unicast_link_local(),
-    }).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    let mut ips = resolved
+        .into_iter()
+        .filter(|ip| match ip {
+            IpAddr::V4(ip) => crate::smart_hosts::is_public_ipv4(ip),
+            IpAddr::V6(ip) => {
+                !ip.is_unspecified()
+                    && !ip.is_loopback()
+                    && !ip.is_multicast()
+                    && !ip.is_unique_local()
+                    && !ip.is_unicast_link_local()
+            }
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
     ips.sort();
     ips
 }
@@ -617,9 +830,14 @@ fn github_get(
 ) -> Result<(u16, Vec<u8>), String> {
     let resolver = BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
         .map_err(|error| format!("bootstrap resolver: {error:?}"))?;
-    let mut ips = public_bootstrap_ips(resolver.resolve(hostname)
-        .map_err(|error| format!("resolve {hostname}: {error:?}"))?);
-    if ips.is_empty() { return Err(format!("no public bootstrap IP for {hostname}")); }
+    let mut ips = public_bootstrap_ips(
+        resolver
+            .resolve(hostname)
+            .map_err(|error| format!("resolve {hostname}: {error:?}"))?,
+    );
+    if ips.is_empty() {
+        return Err(format!("no public bootstrap IP for {hostname}"));
+    }
     ips.sort();
     let url = format!("https://{hostname}{path_and_query}");
     let mut last_error = String::new();
@@ -629,9 +847,10 @@ fn github_get(
             Err(error) => last_error = format!("{error:?}"),
         }
     }
-    Err(format!("pinned HTTPS request to {hostname} failed: {last_error}"))
+    Err(format!(
+        "pinned HTTPS request to {hostname} failed: {last_error}"
+    ))
 }
-
 
 fn github_get_limited(
     hostname: &str,
@@ -642,18 +861,31 @@ fn github_get_limited(
 ) -> Result<(u16, Vec<u8>), String> {
     let resolver = BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
         .map_err(|error| format!("bootstrap resolver: {error:?}"))?;
-    let ips = public_bootstrap_ips(resolver.resolve(hostname)
-        .map_err(|error| format!("resolve {hostname}: {error:?}"))?);
-    if ips.is_empty() { return Err(format!("no public bootstrap IP for {hostname}")); }
+    let ips = public_bootstrap_ips(
+        resolver
+            .resolve(hostname)
+            .map_err(|error| format!("resolve {hostname}: {error:?}"))?,
+    );
+    if ips.is_empty() {
+        return Err(format!("no public bootstrap IP for {hostname}"));
+    }
     let url = format!("https://{hostname}{path_and_query}");
     let mut last_error = String::new();
     for ip in ips {
-        match doh_client::send_pinned_https_get_with_limit(&url, hostname, ip, timeout, max_response_bytes) {
+        match doh_client::send_pinned_https_get_with_limit(
+            &url,
+            hostname,
+            ip,
+            timeout,
+            max_response_bytes,
+        ) {
             Ok(response) => return Ok(response),
             Err(error) => last_error = format!("{error:?}"),
         }
     }
-    Err(format!("pinned HTTPS request to {hostname} failed: {last_error}"))
+    Err(format!(
+        "pinned HTTPS request to {hostname} failed: {last_error}"
+    ))
 }
 
 pub fn refresh_source(
@@ -663,52 +895,105 @@ pub fn refresh_source(
     bootstrap_resolvers: &[std::net::SocketAddr],
     timeout: Duration,
 ) -> Result<SourceSnapshot, String> {
-    if timeout.is_zero() { return Err("Builder HTTP timeout must be positive".into()); }
+    if timeout.is_zero() {
+        return Err("Builder HTTP timeout must be positive".into());
+    }
     let api_path = format!(
         "/repos/{}/commits?path={}&per_page=1",
         spec.repository,
         percent_encode(&spec.path),
     );
-    let (status, commit_body) = github_get("api.github.com", &api_path, bootstrap_resolvers, timeout.min(HTTP_TIMEOUT))?;
-    if status != 200 { return Err(format!("GitHub commit lookup returned HTTP {status}")); }
-    if commit_body.len() > (1 << 20) { return Err("GitHub commit response exceeds 1 MiB".into()); }
-    let commits = config::parse_json_value(std::str::from_utf8(&commit_body).map_err(|_| "GitHub commit response is not UTF-8")?)?;
-    let Json::Array(commits) = commits else { return Err("GitHub commit response is not an array".into()); };
-    let commit = commits.first().and_then(|value| match value {
-        Json::Object(object) => match object.get("sha") { Some(Json::String(sha)) => Some(sha.clone()), _ => None },
-        _ => None,
-    }).filter(|sha| !sha.trim().is_empty()).ok_or("GitHub commit lookup returned no usable commit")?;
+    let (status, commit_body) = github_get(
+        "api.github.com",
+        &api_path,
+        bootstrap_resolvers,
+        timeout.min(HTTP_TIMEOUT),
+    )?;
+    if status != 200 {
+        return Err(format!("GitHub commit lookup returned HTTP {status}"));
+    }
+    if commit_body.len() > (1 << 20) {
+        return Err("GitHub commit response exceeds 1 MiB".into());
+    }
+    let commits = config::parse_json_value(
+        std::str::from_utf8(&commit_body).map_err(|_| "GitHub commit response is not UTF-8")?,
+    )?;
+    let Json::Array(commits) = commits else {
+        return Err("GitHub commit response is not an array".into());
+    };
+    let commit = commits
+        .first()
+        .and_then(|value| match value {
+            Json::Object(object) => match object.get("sha") {
+                Some(Json::String(sha)) => Some(sha.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .filter(|sha| !sha.trim().is_empty())
+        .ok_or("GitHub commit lookup returned no usable commit")?;
 
     let snapshot_path = source_snapshot_path(data_dir, &spec.id)?;
     let cached = read_regular_file(&snapshot_path, MAX_SOURCE_FILE_BYTES).ok();
     if commit == previous.last_commit_sha
-        && let Some(cached) = cached.as_ref().filter(|bytes| snapshot_matches(bytes, &previous.content_hash, &spec.format))
+        && let Some(cached) = cached
+            .as_ref()
+            .filter(|bytes| snapshot_matches(bytes, &previous.content_hash, &spec.format))
     {
-            return Ok(SourceSnapshot { spec: spec.clone(), state: SourceState {
-                source_id: spec.id.clone(), repository: spec.repository.clone(), file_path: spec.path.clone(),
-                last_commit_sha: commit, content_hash: previous.content_hash.clone(),
+        return Ok(SourceSnapshot {
+            spec: spec.clone(),
+            state: SourceState {
+                source_id: spec.id.clone(),
+                repository: spec.repository.clone(),
+                file_path: spec.path.clone(),
+                last_commit_sha: commit,
+                content_hash: previous.content_hash.clone(),
                 last_successful_fetch: previous.last_successful_fetch.clone(),
-                last_checked_at: rfc3339_utc(SystemTime::now()), last_error: String::new(),
-            }, content: cached.clone(), fetched: false });
+                last_checked_at: rfc3339_utc(SystemTime::now()),
+                last_error: String::new(),
+            },
+            content: cached.clone(),
+            fetched: false,
+        });
     }
 
     let raw_path = format!("/{}/{}/{}", spec.repository, commit, spec.path);
-    let (raw_status, content) = github_get_limited("raw.githubusercontent.com", &raw_path, bootstrap_resolvers, timeout.min(HTTP_TIMEOUT), MAX_SOURCE_FILE_BYTES)?;
-    if raw_status != 200 { return Err(format!("GitHub source download returned HTTP {raw_status}")); }
-    if content.is_empty() || content.len() > MAX_SOURCE_FILE_BYTES {
-        return Err(format!("source size must be 1..{MAX_SOURCE_FILE_BYTES} bytes"));
+    let (raw_status, content) = github_get_limited(
+        "raw.githubusercontent.com",
+        &raw_path,
+        bootstrap_resolvers,
+        timeout.min(HTTP_TIMEOUT),
+        MAX_SOURCE_FILE_BYTES,
+    )?;
+    if raw_status != 200 {
+        return Err(format!("GitHub source download returned HTTP {raw_status}"));
     }
-    parse_imported_domains(&content, &spec.format).map_err(|_| "source format validation failed")?;
+    if content.is_empty() || content.len() > MAX_SOURCE_FILE_BYTES {
+        return Err(format!(
+            "source size must be 1..{MAX_SOURCE_FILE_BYTES} bytes"
+        ));
+    }
+    parse_imported_domains(&content, &spec.format)
+        .map_err(|_| "source format validation failed")?;
     atomic_write(&snapshot_path, &content, MAX_SOURCE_FILE_BYTES)
         .map_err(|error| format!("persist source snapshot: {error}"))?;
     let now = rfc3339_utc(SystemTime::now());
-    Ok(SourceSnapshot { spec: spec.clone(), state: SourceState {
-        source_id: spec.id.clone(), repository: spec.repository.clone(), file_path: spec.path.clone(),
-        last_commit_sha: commit, content_hash: content_hash(&content),
-        last_successful_fetch: now.clone(), last_checked_at: now, last_error: String::new(),
-    }, content, fetched: true })
+    Ok(SourceSnapshot {
+        spec: spec.clone(),
+        state: SourceState {
+            source_id: spec.id.clone(),
+            repository: spec.repository.clone(),
+            file_path: spec.path.clone(),
+            last_commit_sha: commit,
+            content_hash: content_hash(&content),
+            last_successful_fetch: now.clone(),
+            last_checked_at: now,
+            last_error: String::new(),
+        },
+        content,
+        fetched: true,
+    })
 }
-
 
 #[derive(Clone, Debug, Default)]
 pub struct ResolverPool {
@@ -720,23 +1005,37 @@ pub struct ResolverPool {
 
 impl ResolverPool {
     pub fn admitted_resolvers(&self) -> Vec<crate::active_doh_selector::Candidate> {
-        let Some(selected) = self.selected.as_ref() else { return Vec::new(); };
+        let Some(selected) = self.selected.as_ref() else {
+            return Vec::new();
+        };
         let mut admitted = vec![selected.clone()];
-        let mut others = self.candidates.iter().filter(|candidate| {
-            if candidate.server_id == selected.server_id
-                || candidate.config_generation != selected.config_generation {
-                return false;
-            }
-            let mut required = 0usize;
-            let mut passed = 0usize;
-            for result in self.probe_results.iter().filter(|result| result.server_id == candidate.server_id) {
-                if result.required {
-                    required += 1;
-                    if result.success { passed += 1; }
+        let mut others = self
+            .candidates
+            .iter()
+            .filter(|candidate| {
+                if candidate.server_id == selected.server_id
+                    || candidate.config_generation != selected.config_generation
+                {
+                    return false;
                 }
-            }
-            required > 0 && passed == required
-        }).cloned().collect::<Vec<_>>();
+                let mut required = 0usize;
+                let mut passed = 0usize;
+                for result in self
+                    .probe_results
+                    .iter()
+                    .filter(|result| result.server_id == candidate.server_id)
+                {
+                    if result.required {
+                        required += 1;
+                        if result.success {
+                            passed += 1;
+                        }
+                    }
+                }
+                required > 0 && passed == required
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         others.sort_by(|left, right| left.server_id.cmp(&right.server_id));
         admitted.extend(others);
         admitted.retain(|candidate| resolver_ipv4(candidate).is_some());
@@ -745,21 +1044,36 @@ impl ResolverPool {
     }
 
     pub fn resolver_ips(&self) -> BTreeMap<String, String> {
-        self.admitted_resolvers().into_iter().filter_map(|candidate| {
-            resolver_ipv4(&candidate).map(|ip| (candidate.server_id, ip))
-        }).collect()
+        self.admitted_resolvers()
+            .into_iter()
+            .filter_map(|candidate| resolver_ipv4(&candidate).map(|ip| (candidate.server_id, ip)))
+            .collect()
     }
 
     pub fn same_ready_pool(&self, other: &Self) -> bool {
         let signature = |pool: &Self| {
-            pool.admitted_resolvers().into_iter().map(|candidate| {
-                let endpoint_ip = resolver_ipv4(&candidate).unwrap_or_default();
-                (candidate.server_id, candidate.config_generation, candidate.url, endpoint_ip)
-            }).collect::<Vec<_>>()
+            pool.admitted_resolvers()
+                .into_iter()
+                .map(|candidate| {
+                    let endpoint_ip = resolver_ipv4(&candidate).unwrap_or_default();
+                    (
+                        candidate.server_id,
+                        candidate.config_generation,
+                        candidate.url,
+                        endpoint_ip,
+                    )
+                })
+                .collect::<Vec<_>>()
         };
         self.selection_generation == other.selection_generation
-            && self.selected.as_ref().map(|candidate| (&candidate.server_id, candidate.config_generation))
-                == other.selected.as_ref().map(|candidate| (&candidate.server_id, candidate.config_generation))
+            && self
+                .selected
+                .as_ref()
+                .map(|candidate| (&candidate.server_id, candidate.config_generation))
+                == other
+                    .selected
+                    .as_ref()
+                    .map(|candidate| (&candidate.server_id, candidate.config_generation))
             && signature(self) == signature(other)
     }
 }
@@ -796,30 +1110,45 @@ where
     let admitted = initial_pool.admitted_resolvers();
     let resolver_ips = initial_pool.resolver_ips();
     if admitted.is_empty() || resolver_ips.is_empty() {
-        return Err("waiting for a current ActiveDoH pool with verified public IPv4 endpoints".into());
+        return Err(
+            "waiting for a current ActiveDoH pool with verified public IPv4 endpoints".into(),
+        );
     }
     let started = std::time::Instant::now();
     const CYCLE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
     let mut state = load_state(data_dir);
     let source_directory = data_dir.join(SOURCES_DIR);
-    fs::create_dir_all(&source_directory).map_err(|error| format!("create Builder source directory: {error}"))?;
+    fs::create_dir_all(&source_directory)
+        .map_err(|error| format!("create Builder source directory: {error}"))?;
 
     let mut raw_by_id = BTreeMap::<String, Vec<u8>>::new();
     for spec in &specs {
         if stop.load(std::sync::atomic::Ordering::Acquire) || started.elapsed() >= CYCLE_TIMEOUT {
             return Err("Builder source refresh cancelled or timed out".into());
         }
-        let previous = state.source_files.get(&spec.id).cloned().unwrap_or_else(|| SourceState {
-            source_id: spec.id.clone(),
-            repository: spec.repository.clone(),
-            file_path: spec.path.clone(),
-            last_commit_sha: state.source_commits.get(&spec.id).cloned().unwrap_or_default(),
-            ..SourceState::default()
-        });
+        let previous = state
+            .source_files
+            .get(&spec.id)
+            .cloned()
+            .unwrap_or_else(|| SourceState {
+                source_id: spec.id.clone(),
+                repository: spec.repository.clone(),
+                file_path: spec.path.clone(),
+                last_commit_sha: state
+                    .source_commits
+                    .get(&spec.id)
+                    .cloned()
+                    .unwrap_or_default(),
+                ..SourceState::default()
+            });
         match refresh_source(data_dir, spec, &previous, bootstrap_resolvers, HTTP_TIMEOUT) {
             Ok(snapshot) => {
-                state.source_commits.insert(spec.id.clone(), snapshot.state.last_commit_sha.clone());
-                state.source_files.insert(spec.id.clone(), snapshot.state.clone());
+                state
+                    .source_commits
+                    .insert(spec.id.clone(), snapshot.state.last_commit_sha.clone());
+                state
+                    .source_files
+                    .insert(spec.id.clone(), snapshot.state.clone());
                 raw_by_id.insert(spec.id.clone(), snapshot.content);
             }
             Err(error) => {
@@ -848,12 +1177,17 @@ where
     let mut domain_sources = BTreeMap::<String, BTreeSet<String>>::new();
     let mut parsed_sources = BTreeSet::new();
     for spec in &specs {
-        let Some(raw) = raw_by_id.get(&spec.id) else { continue; };
+        let Some(raw) = raw_by_id.get(&spec.id) else {
+            continue;
+        };
         match parse_imported_domains(raw, &spec.format) {
             Ok(domains) => {
                 parsed_sources.insert(spec.id.clone());
                 for domain in domains {
-                    domain_sources.entry(domain).or_default().insert(spec.id.clone());
+                    domain_sources
+                        .entry(domain)
+                        .or_default()
+                        .insert(spec.id.clone());
                 }
             }
             Err(_) => {
@@ -863,22 +1197,35 @@ where
             }
         }
     }
-    let _restored = restore_unavailable_domains(&mut domain_sources, &state.domain_sources, &specs, &parsed_sources);
+    let _restored = restore_unavailable_domains(
+        &mut domain_sources,
+        &state.domain_sources,
+        &specs,
+        &parsed_sources,
+    );
     save_state(data_dir, &state)?;
     if raw_by_id.is_empty() {
-        return Err("no source files are currently available; previous Runtime Source retained".into());
+        return Err(
+            "no source files are currently available; previous Runtime Source retained".into(),
+        );
     }
     if domain_sources.is_empty() {
-        return Err("source catalogue contains no valid domains; previous Runtime Source retained".into());
+        return Err(
+            "source catalogue contains no valid domains; previous Runtime Source retained".into(),
+        );
     }
     if domain_sources.len() > MAX_DOMAINS {
-        return Err(format!("Builder domain limit exceeded: {}", domain_sources.len()));
+        return Err(format!(
+            "Builder domain limit exceeded: {}",
+            domain_sources.len()
+        ));
     }
 
     let domains = domain_sources.keys().cloned().collect::<Vec<_>>();
-    let provenance = domain_sources.iter().map(|(domain, sources)| {
-        (domain.clone(), sources.iter().cloned().collect::<Vec<_>>())
-    }).collect::<BTreeMap<_, _>>();
+    let provenance = domain_sources
+        .iter()
+        .map(|(domain, sources)| (domain.clone(), sources.iter().cloned().collect::<Vec<_>>()))
+        .collect::<BTreeMap<_, _>>();
 
     let before_preheat = current_pool();
     if !initial_pool.same_ready_pool(&before_preheat) {
@@ -886,10 +1233,17 @@ where
     }
     let fingerprint = fingerprint(&specs, &state.source_commits, &resolver_ips);
     let runtime_status = manager.status();
-    if fingerprint == state.last_build_fingerprint && runtime_status.source_domains == domains.len() {
+    if fingerprint == state.last_build_fingerprint && runtime_status.source_domains == domains.len()
+    {
         return Ok(BuildCycleResult {
-            published: false, domain_count: domains.len(), candidate_domain_count: runtime_status.source_domains.saturating_sub(manager.domains_without_candidates()),
-            checked_pairs: 0, resolver_count: admitted.len(), fingerprint,
+            published: false,
+            domain_count: domains.len(),
+            candidate_domain_count: runtime_status
+                .source_domains
+                .saturating_sub(manager.domains_without_candidates()),
+            checked_pairs: 0,
+            resolver_count: admitted.len(),
+            fingerprint,
         });
     }
 
@@ -909,7 +1263,10 @@ where
             if initial_pool.same_ready_pool(&after_preheat) {
                 Ok(())
             } else {
-                Err("ActiveDoH pool changed during domain prewarm; generated Source discarded".into())
+                Err(
+                    "ActiveDoH pool changed during domain prewarm; generated Source discarded"
+                        .into(),
+                )
             }
         },
         |domain, resolver, cycle_started, stop| {
@@ -953,11 +1310,13 @@ where
         ) -> Option<(String, Duration)>
         + Sync,
 {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     let total = domains.len().saturating_mul(resolvers.len());
-    if total == 0 { return Err("no Builder domain/resolver lookup jobs".into()); }
+    if total == 0 {
+        return Err("no Builder domain/resolver lookup jobs".into());
+    }
     let next = AtomicUsize::new(0);
     let checked = AtomicUsize::new(0);
     let found = Mutex::new(BTreeMap::<String, BTreeMap<String, Duration>>::new());
@@ -972,21 +1331,34 @@ where
         let stop_ref = stop;
         for _ in 0..workers {
             let lookup = &lookup;
-            scope.spawn(move || loop {
-                if stop_ref.load(Ordering::Acquire) || started.elapsed() >= cycle_timeout { break; }
-                let index = next_ref.fetch_add(1, Ordering::Relaxed);
-                if index >= total { break; }
-                let domain_index = index / resolvers_ref.len();
-                let resolver_index = index % resolvers_ref.len();
-                let domain = &domains_ref[domain_index];
-                let resolver = &resolvers_ref[resolver_index];
-                checked_ref.fetch_add(1, Ordering::Relaxed);
-                if let Some((endpoint_ip, latency)) = lookup(domain, resolver, started, stop_ref) {
-                    let mut guard = found_ref.lock().unwrap_or_else(|p| p.into_inner());
-                    let by_ip = guard.entry(domain.clone()).or_default();
-                    by_ip.entry(endpoint_ip).and_modify(|existing| {
-                        if latency < *existing { *existing = latency; }
-                    }).or_insert(latency);
+            scope.spawn(move || {
+                loop {
+                    if stop_ref.load(Ordering::Acquire) || started.elapsed() >= cycle_timeout {
+                        break;
+                    }
+                    let index = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if index >= total {
+                        break;
+                    }
+                    let domain_index = index / resolvers_ref.len();
+                    let resolver_index = index % resolvers_ref.len();
+                    let domain = &domains_ref[domain_index];
+                    let resolver = &resolvers_ref[resolver_index];
+                    checked_ref.fetch_add(1, Ordering::Relaxed);
+                    if let Some((endpoint_ip, latency)) =
+                        lookup(domain, resolver, started, stop_ref)
+                    {
+                        let mut guard = found_ref.lock().unwrap_or_else(|p| p.into_inner());
+                        let by_ip = guard.entry(domain.clone()).or_default();
+                        by_ip
+                            .entry(endpoint_ip)
+                            .and_modify(|existing| {
+                                if latency < *existing {
+                                    *existing = latency;
+                                }
+                            })
+                            .or_insert(latency);
+                    }
                 }
             });
         }
@@ -999,7 +1371,9 @@ where
     for (domain, endpoints) in found {
         let mut values = endpoints.into_iter().collect::<Vec<_>>();
         values.sort_by(|(left_ip, left_latency), (right_ip, right_latency)| {
-            left_latency.cmp(right_latency).then_with(|| left_ip.cmp(right_ip))
+            left_latency
+                .cmp(right_latency)
+                .then_with(|| left_ip.cmp(right_ip))
         });
         values.truncate(MAX_CANDIDATES_PER_DOMAIN);
         verified.insert(domain, values.into_iter().map(|(ip, _)| ip).collect());
@@ -1020,12 +1394,9 @@ fn lookup_domain_via_resolver(
         cycle_started,
         stop,
         |candidate, endpoint_ip, query, timeout| {
-            let response = doh_client::send_dns_query(
-                &candidate.url,
-                IpAddr::V4(endpoint_ip),
-                query,
-                timeout,
-            ).ok()?;
+            let response =
+                doh_client::send_dns_query(&candidate.url, IpAddr::V4(endpoint_ip), query, timeout)
+                    .ok()?;
             // The DoH client dials the selected endpoint IP directly. Proxy
             // use and redirects are disabled, so the socket peer is this IP.
             Some((response, IpAddr::V4(endpoint_ip)))
@@ -1037,7 +1408,8 @@ fn lookup_domain_via_resolver(
                 IpAddr::V4(target_ip),
                 timeout,
                 doh_client::MAX_HTTPS_RESPONSE,
-            ).ok()?;
+            )
+            .ok()?;
             Some((response.status, response.body, response.location))
         },
     )
@@ -1059,12 +1431,7 @@ where
         &[u8],
         Duration,
     ) -> Option<(Vec<u8>, std::net::IpAddr)>,
-    H: Fn(
-        &str,
-        &str,
-        Ipv4Addr,
-        Duration,
-    ) -> Option<(u16, Vec<u8>, Option<String>)>,
+    H: Fn(&str, &str, Ipv4Addr, Duration) -> Option<(u16, Vec<u8>, Option<String>)>,
 {
     if stop.load(std::sync::atomic::Ordering::Acquire)
         || cycle_started.elapsed() >= Duration::from_secs(2 * 60 * 60)
@@ -1075,7 +1442,9 @@ where
     let query = crate::bootstrap_resolver::build_query(domain, 1).ok()?;
     let pair_started = std::time::Instant::now();
     let dns_budget = LOOKUP_TIMEOUT.saturating_sub(pair_started.elapsed());
-    if dns_budget.is_zero() { return None; }
+    if dns_budget.is_zero() {
+        return None;
+    }
     let (response, peer_ip) = doh_query(candidate, endpoint_ip, &query, dns_budget)?;
     if peer_ip != std::net::IpAddr::V4(endpoint_ip)
         || response.len() < 12
@@ -1086,10 +1455,15 @@ where
         return None;
     }
     let records = crate::bootstrap_resolver::parse_response(&query, &response, 1).ok()?;
-    let mut website_ips = records.into_iter().filter_map(|ip| match ip {
-        std::net::IpAddr::V4(ip) if crate::smart_hosts::is_public_ipv4(&ip) => Some(ip),
-        _ => None,
-    }).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    let mut website_ips = records
+        .into_iter()
+        .filter_map(|ip| match ip {
+            std::net::IpAddr::V4(ip) if crate::smart_hosts::is_public_ipv4(&ip) => Some(ip),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
     website_ips.sort();
     website_ips.truncate(8);
     for target_ip in website_ips {
@@ -1100,15 +1474,19 @@ where
         }
         let url = format!("https://{domain}/");
         let https_budget = LOOKUP_TIMEOUT.saturating_sub(pair_started.elapsed());
-        if https_budget.is_zero() { return None; }
-        let Some((status, body, location)) = https_probe(&url, domain, target_ip, https_budget) else {
+        if https_budget.is_zero() {
+            return None;
+        }
+        let Some((status, body, location)) = https_probe(&url, domain, target_ip, https_budget)
+        else {
             continue;
         };
         let is_gemini = domain.eq_ignore_ascii_case("gemini.google.com");
         if !is_gemini && (200..400).contains(&status) {
             return Some((peer_ip.to_string(), pair_started.elapsed()));
         }
-        if is_gemini && !gemini_region_blocked(&body)
+        if is_gemini
+            && !gemini_region_blocked(&body)
             && ((200..300).contains(&status)
                 || gemini_redirect_allowed(status, location.as_deref()))
         {
@@ -1130,16 +1508,28 @@ pub(crate) fn gemini_region_blocked(body: &[u8]) -> bool {
         "isn't available in your country",
         "is not available where you are",
         "error code 1060",
-    ].iter().any(|needle| text.contains(needle))
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
 }
 
 pub(crate) fn gemini_redirect_allowed(status: u16, location: Option<&str>) -> bool {
-    if !(300..400).contains(&status) { return false; }
-    let Some(location) = location else { return false; };
-    let Some(remainder) = location.trim().strip_prefix("https://") else { return false; };
-    if remainder.contains('@') { return false; }
+    if !(300..400).contains(&status) {
+        return false;
+    }
+    let Some(location) = location else {
+        return false;
+    };
+    let Some(remainder) = location.trim().strip_prefix("https://") else {
+        return false;
+    };
+    if remainder.contains('@') {
+        return false;
+    }
     let authority = remainder.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() { return false; }
+    if authority.is_empty() {
+        return false;
+    }
     let host = if let Some((host, port)) = authority.rsplit_once(':') {
         if host.contains(':') || port.is_empty() || port.parse::<u16>().is_err() {
             return false;
@@ -1147,19 +1537,32 @@ pub(crate) fn gemini_redirect_allowed(status: u16, location: Option<&str>) -> bo
         host
     } else {
         authority
-    }.trim_end_matches('.').to_ascii_lowercase();
-    if !matches!(host.as_str(),
-        "gemini.google.com" | "accounts.google.com" | "consent.google.com" |
-        "google.com" | "www.google.com") {
+    }
+    .trim_end_matches('.')
+    .to_ascii_lowercase();
+    if !matches!(
+        host.as_str(),
+        "gemini.google.com"
+            | "accounts.google.com"
+            | "consent.google.com"
+            | "google.com"
+            | "www.google.com"
+    ) {
         return false;
     }
-    let path = remainder.find('/').map(|index| &remainder[index..]).unwrap_or("");
+    let path = remainder
+        .find('/')
+        .map(|index| &remainder[index..])
+        .unwrap_or("");
     let path = path.to_ascii_lowercase();
     !path.contains("sorry") && !path.contains("unsupported")
 }
 
 fn rfc3339_utc(value: SystemTime) -> String {
-    let seconds = value.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let seconds = value
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
     let days = seconds.div_euclid(86_400);
     let day_seconds = seconds.rem_euclid(86_400);
     let z = days + 719_468;
@@ -1171,9 +1574,15 @@ fn rfc3339_utc(value: SystemTime) -> String {
     let mp = (5 * doy + 2) / 153;
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = mp + if mp < 10 { 3 } else { -9 };
-    if month <= 2 { year += 1; }
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        day_seconds / 3_600, day_seconds % 3_600 / 60, day_seconds % 60)
+    if month <= 2 {
+        year += 1;
+    }
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        day_seconds / 3_600,
+        day_seconds % 3_600 / 60,
+        day_seconds % 60
+    )
 }
 
 #[cfg(test)]
@@ -1182,16 +1591,39 @@ mod tests {
 
     #[test]
     fn gemini_access_requires_allowed_https_redirect_or_success_without_region_block() {
-        assert!(gemini_redirect_allowed(302, Some("https://accounts.google.com/signin")));
-        assert!(gemini_redirect_allowed(307, Some("https://consent.google.com/m")));
-        assert!(!gemini_redirect_allowed(302, Some("http://accounts.google.com/")));
+        assert!(gemini_redirect_allowed(
+            302,
+            Some("https://accounts.google.com/signin")
+        ));
+        assert!(gemini_redirect_allowed(
+            307,
+            Some("https://consent.google.com/m")
+        ));
+        assert!(!gemini_redirect_allowed(
+            302,
+            Some("http://accounts.google.com/")
+        ));
         assert!(!gemini_redirect_allowed(302, Some("https://evil.example/")));
-        assert!(!gemini_redirect_allowed(302, Some("https://google.com/sorry/index")));
-        assert!(!gemini_redirect_allowed(302, Some("https://google.com/unsupported")));
-        assert!(!gemini_redirect_allowed(302, Some("https://google.com:invalid/")));
-        assert!(!gemini_redirect_allowed(302, Some("https://user:pass@google.com/")));
+        assert!(!gemini_redirect_allowed(
+            302,
+            Some("https://google.com/sorry/index")
+        ));
+        assert!(!gemini_redirect_allowed(
+            302,
+            Some("https://google.com/unsupported")
+        ));
+        assert!(!gemini_redirect_allowed(
+            302,
+            Some("https://google.com:invalid/")
+        ));
+        assert!(!gemini_redirect_allowed(
+            302,
+            Some("https://user:pass@google.com/")
+        ));
         assert!(!gemini_redirect_allowed(302, None));
-        assert!(gemini_region_blocked(b"Service not available in your location"));
+        assert!(gemini_region_blocked(
+            b"Service not available in your location"
+        ));
         assert!(gemini_region_blocked(b"Error code 1060"));
         assert!(!gemini_region_blocked(b"Welcome to Gemini"));
     }
@@ -1200,7 +1632,10 @@ mod tests {
     fn default_modes_have_exact_upstream_specs_and_poll_bounds() {
         assert_eq!(default_sources(MODE_MULTI_SOURCE).len(), 8);
         assert_eq!(default_sources(MODE_RUSSIA_FANCY_LISTS).len(), 1);
-        assert_eq!(default_sources(MODE_RUSSIA_FANCY_LISTS)[0].repository, "Noktomezo/RussiaFancyLists");
+        assert_eq!(
+            default_sources(MODE_RUSSIA_FANCY_LISTS)[0].repository,
+            "Noktomezo/RussiaFancyLists"
+        );
         assert_eq!(normalize_poll_interval(0), 60);
         assert_eq!(normalize_poll_interval(1), 60);
         assert_eq!(normalize_poll_interval(30), 30);
@@ -1214,21 +1649,37 @@ mod tests {
     fn hosts_importer_uses_domains_only_and_ignores_source_ip_values() {
         let input = b"# comments\n1.2.3.4 alpha.example beta.example\n0.0.0.0 sink.example\n[2001:db8::1] v6.example\nbare.example other.example\n";
         let domains = parse_imported_domains(input, "hosts").unwrap();
-        assert_eq!(domains, vec!["alpha.example", "bare.example", "beta.example", "other.example", "sink.example", "v6.example"]);
+        assert_eq!(
+            domains,
+            vec![
+                "alpha.example",
+                "bare.example",
+                "beta.example",
+                "other.example",
+                "sink.example",
+                "v6.example"
+            ]
+        );
     }
 
     #[test]
     fn domains_importer_normalizes_wildcards_comments_and_localhost_filters() {
         let input = b"*.Example.COM.\n+.sub.example.com\n.example.net\nlocalhost\nx.localhost\nbroadcasthost\n192.0.2.1\n# ignored\n// ignored too\n";
         let domains = parse_imported_domains(input, "domains").unwrap();
-        assert_eq!(domains, vec!["example.com", "example.net", "sub.example.com"]);
+        assert_eq!(
+            domains,
+            vec!["example.com", "example.net", "sub.example.com"]
+        );
     }
 
     #[test]
     fn json_importer_accepts_domain_arrays_and_single_domain_strings() {
         let input = br#"[{"name":"group-a","domains":["alpha.example","*.beta.example"]},{"domains":"gamma.example"}]"#;
         let domains = parse_imported_domains(input, "json").unwrap();
-        assert_eq!(domains, vec!["alpha.example", "beta.example", "gamma.example"]);
+        assert_eq!(
+            domains,
+            vec!["alpha.example", "beta.example", "gamma.example"]
+        );
     }
 
     #[test]
@@ -1244,7 +1695,8 @@ mod tests {
         let spec = default_sources(MODE_MULTI_SOURCE)[0].clone();
         let mut current = BTreeMap::new();
         let previous = BTreeMap::from([("alpha.example".into(), vec![spec.id.clone()])]);
-        let restored = restore_unavailable_domains(&mut current, &previous, &[spec.clone()], &BTreeSet::new());
+        let restored =
+            restore_unavailable_domains(&mut current, &previous, &[spec.clone()], &BTreeSet::new());
         assert_eq!(restored[&spec.id], 1);
         assert!(current["alpha.example"].contains(&spec.id));
         let parsed = BTreeSet::from([spec.id.clone()]);
@@ -1255,7 +1707,10 @@ mod tests {
     #[test]
     fn source_serialization_preserves_empty_membership_with_sink_sentinel() {
         let catalog = BTreeMap::from([
-            ("alpha.example".into(), vec!["1.1.1.1".into(), "8.8.8.8".into()]),
+            (
+                "alpha.example".into(),
+                vec!["1.1.1.1".into(), "8.8.8.8".into()],
+            ),
             ("empty.example".into(), Vec::new()),
         ]);
         assert_eq!(
@@ -1270,18 +1725,28 @@ mod tests {
         let commits = BTreeMap::from([("a".into(), "deadbeef".into())]);
         let first = BTreeMap::from([("resolver-a".into(), "1.1.1.1".into())]);
         let second = BTreeMap::from([("resolver-a".into(), "8.8.8.8".into())]);
-        assert_ne!(fingerprint(&specs, &commits, &first), fingerprint(&specs, &commits, &second));
+        assert_ne!(
+            fingerprint(&specs, &commits, &first),
+            fingerprint(&specs, &commits, &second)
+        );
     }
 
     #[test]
     fn resolver_ip_requires_matching_successful_endpoint_probe() {
         let mut candidate = crate::active_doh_selector::Candidate {
-            server_id: "resolver".into(), url: "https://resolver.example/dns-query".into(),
-            hostname: "resolver.example".into(), ipv4: vec!["1.1.1.1".into()],
-            ipv6: vec![], endpoint_probes: vec![
-                crate::active_doh_selector::EndpointProbe { ip: "1.1.1.1".into(), success: true, duration: Duration::from_millis(2) }
-            ], selected_endpoint_ip: Some("1.1.1.1".into()),
-            resolved_at: SystemTime::now(), config_generation: 1,
+            server_id: "resolver".into(),
+            url: "https://resolver.example/dns-query".into(),
+            hostname: "resolver.example".into(),
+            ipv4: vec!["1.1.1.1".into()],
+            ipv6: vec![],
+            endpoint_probes: vec![crate::active_doh_selector::EndpointProbe {
+                ip: "1.1.1.1".into(),
+                success: true,
+                duration: Duration::from_millis(2),
+            }],
+            selected_endpoint_ip: Some("1.1.1.1".into()),
+            resolved_at: SystemTime::now(),
+            config_generation: 1,
         };
         assert_eq!(resolver_ipv4(&candidate).as_deref(), Some("1.1.1.1"));
         candidate.endpoint_probes[0].success = false;
@@ -1299,7 +1764,9 @@ mod tests {
             ipv4: vec![ip.into()],
             ipv6: Vec::new(),
             endpoint_probes: vec![EndpointProbe {
-                ip: ip.into(), success: true, duration: Duration::from_millis(5),
+                ip: ip.into(),
+                success: true,
+                duration: Duration::from_millis(5),
             }],
             selected_endpoint_ip: Some(ip.into()),
             resolved_at: now,
@@ -1314,27 +1781,55 @@ mod tests {
             candidates: vec![healthy.clone(), failed, no_required],
             probe_results: vec![
                 ProbeResult {
-                    server_id: "healthy".into(), domain: "a.example".into(),
-                    success: true, required: true, checked_at: now,
-                    duration: Duration::from_millis(3), addresses: Vec::new(),
-                    dns_ok: true, http_checked: true, http_ok: true, http_status: Some(200), error: String::new(),
+                    server_id: "healthy".into(),
+                    domain: "a.example".into(),
+                    success: true,
+                    required: true,
+                    checked_at: now,
+                    duration: Duration::from_millis(3),
+                    addresses: Vec::new(),
+                    dns_ok: true,
+                    http_checked: true,
+                    http_ok: true,
+                    http_status: Some(200),
+                    error: String::new(),
                 },
                 ProbeResult {
-                    server_id: "failed".into(), domain: "a.example".into(),
-                    success: false, required: true, checked_at: now,
-                    duration: Duration::from_millis(4), addresses: Vec::new(),
-                    dns_ok: false, http_checked: false, http_ok: false, http_status: None, error: "probe failed".into(),
+                    server_id: "failed".into(),
+                    domain: "a.example".into(),
+                    success: false,
+                    required: true,
+                    checked_at: now,
+                    duration: Duration::from_millis(4),
+                    addresses: Vec::new(),
+                    dns_ok: false,
+                    http_checked: false,
+                    http_ok: false,
+                    http_status: None,
+                    error: "probe failed".into(),
                 },
                 ProbeResult {
-                    server_id: "no-required".into(), domain: "a.example".into(),
-                    success: true, required: false, checked_at: now,
-                    duration: Duration::from_millis(2), addresses: Vec::new(),
-                    dns_ok: true, http_checked: true, http_ok: true, http_status: Some(200), error: String::new(),
+                    server_id: "no-required".into(),
+                    domain: "a.example".into(),
+                    success: true,
+                    required: false,
+                    checked_at: now,
+                    duration: Duration::from_millis(2),
+                    addresses: Vec::new(),
+                    dns_ok: true,
+                    http_checked: true,
+                    http_ok: true,
+                    http_status: Some(200),
+                    error: String::new(),
                 },
             ],
             selection_generation: 11,
         };
-        let ids = pool.admitted_resolvers().into_iter().map(|item| item.server_id).collect::<Vec<_>>();
+        let ids = pool
+            .admitted_resolvers()
+            .into_iter()
+            .map(|item| item.server_id)
+            .collect::<Vec<_>>();
         assert_eq!(ids, vec!["selected", "healthy"]);
         let mut changed = pool.clone();
         changed.selection_generation = 12;
@@ -1351,28 +1846,46 @@ mod tests {
             ipv4: vec!["1.1.1.1".into()],
             ipv6: vec!["2606:4700:4700::1111".into()],
             endpoint_probes: vec![
-                EndpointProbe { ip: "1.1.1.1".into(), success: false, duration: Duration::from_millis(10) },
-                EndpointProbe { ip: "2606:4700:4700::1111".into(), success: true, duration: Duration::from_millis(5) },
+                EndpointProbe {
+                    ip: "1.1.1.1".into(),
+                    success: false,
+                    duration: Duration::from_millis(10),
+                },
+                EndpointProbe {
+                    ip: "2606:4700:4700::1111".into(),
+                    success: true,
+                    duration: Duration::from_millis(5),
+                },
             ],
             selected_endpoint_ip: Some("2606:4700:4700::1111".into()),
             resolved_at: SystemTime::now(),
             config_generation: 1,
         };
-        assert!(ResolverPool {
-            selected: Some(candidate.clone()), ..ResolverPool::default()
-        }.admitted_resolvers().is_empty());
+        assert!(
+            ResolverPool {
+                selected: Some(candidate.clone()),
+                ..ResolverPool::default()
+            }
+            .admitted_resolvers()
+            .is_empty()
+        );
         candidate.endpoint_probes[0].success = true;
         candidate.selected_endpoint_ip = Some("1.1.1.1".into());
         let admitted = ResolverPool {
-            selected: Some(candidate), ..ResolverPool::default()
-        }.admitted_resolvers();
+            selected: Some(candidate),
+            ..ResolverPool::default()
+        }
+        .admitted_resolvers();
         assert_eq!(admitted.len(), 1);
         assert_eq!(resolver_ipv4(&admitted[0]).as_deref(), Some("1.1.1.1"));
     }
 
     #[test]
     fn raw_github_path_encoding_and_source_file_ids_are_restricted() {
-        assert_eq!(percent_encode("lists/domains with space.txt"), "lists%2Fdomains%20with%20space.txt");
+        assert_eq!(
+            percent_encode("lists/domains with space.txt"),
+            "lists%2Fdomains%20with%20space.txt"
+        );
         let dir = Path::new("/tmp/builder-data");
         assert!(source_snapshot_path(dir, "safe-source-1").is_ok());
         assert!(source_snapshot_path(dir, "../escape").is_err());
@@ -1381,11 +1894,15 @@ mod tests {
     #[test]
     fn catalog_candidate_filter_never_serializes_private_or_duplicate_ipv4() {
         let domains = vec!["alpha.example".to_owned(), "empty.example".to_owned()];
-        let candidates = BTreeMap::from([
-            ("alpha.example".into(), vec![
-                "1.1.1.1".into(), "10.0.0.1".into(), "1.1.1.1".into(), "8.8.8.8".into(),
-            ]),
-        ]);
+        let candidates = BTreeMap::from([(
+            "alpha.example".into(),
+            vec![
+                "1.1.1.1".into(),
+                "10.0.0.1".into(),
+                "1.1.1.1".into(),
+                "8.8.8.8".into(),
+            ],
+        )]);
         let catalog = catalog_candidates(&domains, &candidates);
         assert_eq!(catalog["alpha.example"], vec!["1.1.1.1", "8.8.8.8"]);
         assert!(catalog["empty.example"].is_empty());
@@ -1469,7 +1986,10 @@ mod tests {
                 stop,
                 move |candidate, endpoint_ip, query, _timeout| {
                     let peer_ip = std::net::IpAddr::V4(endpoint_ip);
-                    peer_ips.lock().unwrap().insert((candidate.server_id.clone(), peer_ip.to_string()));
+                    peer_ips
+                        .lock()
+                        .unwrap()
+                        .insert((candidate.server_id.clone(), peer_ip.to_string()));
                     let website_ip = if candidate.server_id == "selected" {
                         "93.184.216.34"
                     } else {
@@ -1481,9 +2001,15 @@ mod tests {
                     ))
                 },
                 move |url, host, target_ip, _timeout| {
-                    https_targets.lock().unwrap().insert((host.to_owned(), target_ip.to_string()));
-                    (host == "ready.example" && url == "https://ready.example/")
-                        .then_some((200, Vec::new(), None))
+                    https_targets
+                        .lock()
+                        .unwrap()
+                        .insert((host.to_owned(), target_ip.to_string()));
+                    (host == "ready.example" && url == "https://ready.example/").then_some((
+                        200,
+                        Vec::new(),
+                        None,
+                    ))
                 },
             )
         };
@@ -1500,12 +2026,22 @@ mod tests {
             &stop,
             || Ok(()),
             lookup,
-        ).unwrap();
-        assert!(published, "positive Builder output should publish a new Source");
-        assert_eq!(checked_pairs, 4, "every domain must be checked against both admitted resolvers");
+        )
+        .unwrap();
+        assert!(
+            published,
+            "positive Builder output should publish a new Source"
+        );
+        assert_eq!(
+            checked_pairs, 4,
+            "every domain must be checked against both admitted resolvers"
+        );
         let mut discovered_ips = catalog.get("ready.example").cloned().unwrap_or_default();
         discovered_ips.sort();
-        assert_eq!(discovered_ips, vec!["1.1.1.1".to_owned(), "8.8.8.8".to_owned()]);
+        assert_eq!(
+            discovered_ips,
+            vec!["1.1.1.1".to_owned(), "8.8.8.8".to_owned()]
+        );
         assert_eq!(catalog.get("cold.example").unwrap(), &Vec::<String>::new());
         assert_eq!(
             *peer_ips.lock().unwrap(),
@@ -1532,16 +2068,26 @@ mod tests {
         assert_eq!(catalog.get("cold.example").unwrap(), &Vec::<String>::new());
         assert_eq!(manager.status().source_domains, 2);
         assert_eq!(manager.status().source_ipv4_candidates, 2);
-        assert_eq!(manager.status().cache_ipv4, 0, "Builder publication must not eagerly populate AUTO-CACHE");
-        assert_eq!(manager.domains_without_candidates(), 2, "unverified Runtime Cache is empty immediately after publication");
+        assert_eq!(
+            manager.status().cache_ipv4,
+            0,
+            "Builder publication must not eagerly populate AUTO-CACHE"
+        );
+        assert_eq!(
+            manager.domains_without_candidates(),
+            2,
+            "unverified Runtime Cache is empty immediately after publication"
+        );
 
         let source = fs::read(data_dir.join("smart-hosts-source.txt")).unwrap();
         let source = String::from_utf8(source).unwrap();
         assert!(source.contains("0.0.0.0 cold.example\n"));
         assert!(source.contains("8.8.8.8 ready.example\n"));
         assert!(source.contains("1.1.1.1 ready.example\n"));
-        assert!(!source.contains("93.184.216.34") && !source.contains("142.250.72.14"),
-            "website A records leaked into the published Source");
+        assert!(
+            !source.contains("93.184.216.34") && !source.contains("142.250.72.14"),
+            "website A records leaked into the published Source"
+        );
         fs::remove_dir_all(data_dir).unwrap();
     }
 
@@ -1576,7 +2122,11 @@ mod tests {
         // Legacy Go checkpoints do not record the source mode, so rebuild
         // once rather than assuming the old catalogue matches the active mode.
         assert!(needs_build(
-            &state, MODE_MULTI_SOURCE, false, false, "old-fingerprint"
+            &state,
+            MODE_MULTI_SOURCE,
+            false,
+            false,
+            "old-fingerprint"
         ));
     }
 
@@ -1588,22 +2138,53 @@ mod tests {
             last_build_mode: MODE_MULTI_SOURCE.into(),
             ..BuilderState::default()
         };
-        assert!(needs_build(&state, MODE_RUSSIA_FANCY_LISTS, false, false, "same-fingerprint"));
-        assert!(!needs_build(&state, MODE_MULTI_SOURCE, false, false, "same-fingerprint"));
-        assert!(needs_build(&state, MODE_MULTI_SOURCE, true, false, "same-fingerprint"));
-        assert!(needs_build(&state, MODE_MULTI_SOURCE, false, true, "new-fingerprint"));
+        assert!(needs_build(
+            &state,
+            MODE_RUSSIA_FANCY_LISTS,
+            false,
+            false,
+            "same-fingerprint"
+        ));
+        assert!(!needs_build(
+            &state,
+            MODE_MULTI_SOURCE,
+            false,
+            false,
+            "same-fingerprint"
+        ));
+        assert!(needs_build(
+            &state,
+            MODE_MULTI_SOURCE,
+            true,
+            false,
+            "same-fingerprint"
+        ));
+        assert!(needs_build(
+            &state,
+            MODE_MULTI_SOURCE,
+            false,
+            true,
+            "new-fingerprint"
+        ));
     }
 
     #[test]
     fn checkpoint_state_round_trips_go_json_fields() {
         let state = BuilderState {
             source_commits: BTreeMap::from([("source-a".into(), "abc123".into())]),
-            source_files: BTreeMap::from([("source-a".into(), SourceState {
-                source_id: "source-a".into(), repository: "owner/repo".into(), file_path: "hosts.txt".into(),
-                last_commit_sha: "abc123".into(), content_hash: "0123".into(),
-                last_successful_fetch: "2026-12-10T00:00:00Z".into(),
-                last_checked_at: "2026-12-10T00:01:00Z".into(), last_error: String::new(),
-            })]),
+            source_files: BTreeMap::from([(
+                "source-a".into(),
+                SourceState {
+                    source_id: "source-a".into(),
+                    repository: "owner/repo".into(),
+                    file_path: "hosts.txt".into(),
+                    last_commit_sha: "abc123".into(),
+                    content_hash: "0123".into(),
+                    last_successful_fetch: "2026-12-10T00:00:00Z".into(),
+                    last_checked_at: "2026-12-10T00:01:00Z".into(),
+                    last_error: String::new(),
+                },
+            )]),
             last_build_fingerprint: "fingerprint".into(),
             last_build_at: "2026-12-10T00:01:00Z".into(),
             last_build_mode: MODE_MULTI_SOURCE.into(),

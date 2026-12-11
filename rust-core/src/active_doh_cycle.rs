@@ -3,9 +3,9 @@
 //! adapter responsibility so the Go-compatible JSON contract can be wired
 //! without coupling policy code to a particular config representation.
 
-use crate::active_doh_candidates::{refresh_candidates, RefreshError, UpstreamEndpoint};
+use crate::active_doh_candidates::{RefreshError, UpstreamEndpoint, refresh_candidates};
 use crate::active_doh_probe::ProbePlan;
-use crate::active_doh_probe_runner::{run_probe_cycle, ProbeRunnerError, ProbeTarget};
+use crate::active_doh_probe_runner::{ProbeRunnerError, ProbeTarget, run_probe_cycle};
 use crate::active_doh_selector::{Candidate, ProbeResult, Selection, Selector};
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime};
@@ -17,10 +17,14 @@ pub enum SelectionCycleError {
 }
 
 impl From<RefreshError> for SelectionCycleError {
-    fn from(value: RefreshError) -> Self { Self::Bootstrap(value) }
+    fn from(value: RefreshError) -> Self {
+        Self::Bootstrap(value)
+    }
 }
 impl From<ProbeRunnerError> for SelectionCycleError {
-    fn from(value: ProbeRunnerError) -> Self { Self::Probe(value) }
+    fn from(value: ProbeRunnerError) -> Self {
+        Self::Probe(value)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -47,14 +51,31 @@ pub fn prepare_selection_cycle(
     now: SystemTime,
 ) -> Result<SelectionCycle, SelectionCycleError> {
     let candidates = refresh_candidates(
-        endpoints, bootstrap_resolvers, lookup_timeout, config_generation, now, preferred_candidate,
+        endpoints,
+        bootstrap_resolvers,
+        lookup_timeout,
+        config_generation,
+        now,
+        preferred_candidate,
     )?;
     let results = if candidates.is_empty() || targets.is_empty() {
         Vec::new()
     } else {
-        run_probe_cycle(&candidates, targets, plan, configured_qtypes, probe_timeout, max_parallel, now)?
+        run_probe_cycle(
+            &candidates,
+            targets,
+            plan,
+            configured_qtypes,
+            probe_timeout,
+            max_parallel,
+            now,
+        )?
     };
-    Ok(SelectionCycle { candidates, results, selection: None })
+    Ok(SelectionCycle {
+        candidates,
+        results,
+        selection: None,
+    })
 }
 
 /// Run a complete candidate refresh, probe and selection cycle.
@@ -74,9 +95,17 @@ pub fn run_selection_cycle(
 ) -> Result<SelectionCycle, SelectionCycleError> {
     let previous = selector.last_selection();
     let mut cycle = prepare_selection_cycle(
-        endpoints, bootstrap_resolvers, targets, plan, configured_qtypes,
-        lookup_timeout, probe_timeout, max_parallel, config_generation,
-        previous.as_ref().map(|selection| &selection.candidate), now,
+        endpoints,
+        bootstrap_resolvers,
+        targets,
+        plan,
+        configured_qtypes,
+        lookup_timeout,
+        probe_timeout,
+        max_parallel,
+        config_generation,
+        previous.as_ref().map(|selection| &selection.candidate),
+        now,
     )?;
     cycle.selection = selector.select(&cycle.candidates, &cycle.results, now);
     Ok(cycle)
@@ -129,7 +158,8 @@ mod tests {
             1,
             2,
             now,
-        ).unwrap();
+        )
+        .unwrap();
         assert!(cleared.selection.is_none());
         assert_eq!(selector.generation(), before + 1);
         assert!(selector.current(now).is_none());
@@ -142,7 +172,14 @@ mod tests {
             &mut selector,
             &[],
             &[],
-            &[ProbeTarget { domain: "health.example".into(), qtypes: Vec::new(), required: true, http_url: None, expected_status: Vec::new(), verify_oidc: false }],
+            &[ProbeTarget {
+                domain: "health.example".into(),
+                qtypes: Vec::new(),
+                required: true,
+                http_url: None,
+                expected_status: Vec::new(),
+                verify_oidc: false,
+            }],
             ProbePlan::new(true, true),
             &[],
             Duration::from_secs(1),
@@ -151,6 +188,9 @@ mod tests {
             1,
             SystemTime::now(),
         );
-        assert_eq!(result.unwrap_err(), SelectionCycleError::Bootstrap(RefreshError::NoBootstrapResolvers));
+        assert_eq!(
+            result.unwrap_err(),
+            SelectionCycleError::Bootstrap(RefreshError::NoBootstrapResolvers)
+        );
     }
 }

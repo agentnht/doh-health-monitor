@@ -4,7 +4,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,10 @@ const SECURITY_HEADERS: &[(&str, &str)] = &[
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
     ("Referrer-Policy", "no-referrer"),
-    ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+    (
+        "Content-Security-Policy",
+        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    ),
 ];
 
 pub type StatusHandler = Arc<dyn Fn() -> String + Send + Sync>;
@@ -36,8 +39,19 @@ struct HttpResponse {
 }
 
 impl HttpResponse {
-    fn new(status: u16, reason: &'static str, content_type: &'static str, body: impl Into<Vec<u8>>) -> Self {
-        Self { status, reason, content_type, body: body.into(), headers: Vec::new() }
+    fn new(
+        status: u16,
+        reason: &'static str,
+        content_type: &'static str,
+        body: impl Into<Vec<u8>>,
+    ) -> Self {
+        Self {
+            status,
+            reason,
+            content_type,
+            body: body.into(),
+            headers: Vec::new(),
+        }
     }
 
     fn header(mut self, name: &str, value: impl Into<String>) -> Self {
@@ -105,7 +119,10 @@ fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;
     }
-    left.iter().zip(right).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
+    left.iter()
+        .zip(right)
+        .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+        == 0
 }
 
 fn secure_random_hex_token() -> Result<String, String> {
@@ -135,7 +152,9 @@ fn is_loopback_host(value: &str) -> bool {
         return false;
     }
     let host = if value.starts_with('[') {
-        let Some(end) = value.find(']') else { return false };
+        let Some(end) = value.find(']') else {
+            return false;
+        };
         if !value[end + 1..].is_empty() && !value[end + 1..].starts_with(':') {
             return false;
         }
@@ -148,7 +167,8 @@ fn is_loopback_host(value: &str) -> bool {
     if host.eq_ignore_ascii_case("localhost") {
         return true;
     }
-    host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback())
+    host.parse::<IpAddr>()
+        .is_ok_and(|address| address.is_loopback())
 }
 
 fn valid_origin(origin: Option<&str>, host: &str) -> bool {
@@ -161,16 +181,22 @@ fn valid_origin(origin: Option<&str>, host: &str) -> bool {
     let authority = authority_and_path.split('/').next().unwrap_or_default();
     let path = &authority_and_path[authority.len()..];
     (path.is_empty() || path == "/")
-        && !authority.bytes().any(|byte| matches!(byte, b'?' | b'#' | b'@'))
+        && !authority
+            .bytes()
+            .any(|byte| matches!(byte, b'?' | b'#' | b'@'))
         && is_loopback_host(authority)
         && authority.eq_ignore_ascii_case(host)
 }
 
 fn session_cookie_value(header: Option<&str>) -> Result<Option<&str>, ()> {
-    let Some(header) = header else { return Ok(None) };
+    let Some(header) = header else {
+        return Ok(None);
+    };
     let mut found = None;
     for cookie in header.split(';') {
-        let Some((name, value)) = cookie.trim().split_once('=') else { continue };
+        let Some((name, value)) = cookie.trim().split_once('=') else {
+            continue;
+        };
         if name.trim() == WEB_UI_SESSION_COOKIE {
             if found.is_some() {
                 return Err(());
@@ -196,7 +222,6 @@ fn bootstrap_query_token(target: &str) -> Option<&str> {
     found
 }
 
-
 fn editable_config_json(config: &crate::config::Config) -> String {
     use crate::config::json_quote;
 
@@ -217,7 +242,9 @@ fn editable_config_json(config: &crate::config::Config) -> String {
         config.cache.max_entries,
         config.cache.max_bytes,
     );
-    let bootstrap_resolvers = config.bootstrap_resolvers.iter()
+    let bootstrap_resolvers = config
+        .bootstrap_resolvers
+        .iter()
         .map(|address| json_quote(&address.to_string()))
         .collect::<Vec<_>>()
         .join(",");
@@ -266,16 +293,23 @@ fn safe_config_data_root(data_dir: &Path) -> Result<PathBuf, String> {
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err("configuration directory must be a real directory".into());
     }
-    std::fs::canonicalize(data_dir).map_err(|_| "configuration directory is unavailable".to_string())
+    std::fs::canonicalize(data_dir)
+        .map_err(|_| "configuration directory is unavailable".to_string())
 }
 
 fn read_config_nofollow(path: &Path) -> Result<Vec<u8>, String> {
     use std::os::unix::fs::OpenOptionsExt;
 
     let mut options = OpenOptions::new();
-    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let file = options.open(path).map_err(|_| "config.json is unavailable or is a symlink".to_string())?;
-    let metadata = file.metadata().map_err(|_| "config.json metadata is unavailable".to_string())?;
+    options
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let file = options
+        .open(path)
+        .map_err(|_| "config.json is unavailable or is a symlink".to_string())?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "config.json metadata is unavailable".to_string())?;
     if !metadata.is_file() || metadata.len() > MAX_CONFIG_FILE_BYTES as u64 {
         return Err("config.json must be a regular file within the size limit".into());
     }
@@ -295,11 +329,18 @@ fn acquire_config_file_lock(root: &Path) -> Result<File, String> {
 
     let lock_path = root.join("config.json.lock");
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true)
+    options
+        .read(true)
+        .write(true)
+        .create(true)
         .mode(0o600)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let file = options.open(&lock_path).map_err(|_| "could not open config lock file".to_string())?;
-    let metadata = file.metadata().map_err(|_| "config lock metadata is unavailable".to_string())?;
+    let file = options
+        .open(&lock_path)
+        .map_err(|_| "could not open config lock file".to_string())?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "config lock metadata is unavailable".to_string())?;
     if !metadata.is_file() {
         return Err("config lock path must be a regular file".into());
     }
@@ -309,13 +350,16 @@ fn acquire_config_file_lock(root: &Path) -> Result<File, String> {
     // the returned File for the complete critical section.
     let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
     if result != 0 {
-        return Err(format!("could not lock config file: {}", std::io::Error::last_os_error()));
+        return Err(format!(
+            "could not lock config file: {}",
+            std::io::Error::last_os_error()
+        ));
     }
     Ok(file)
 }
 
 fn serialize_config_json(value: &crate::config::Json) -> String {
-    use crate::config::{json_quote, Json};
+    use crate::config::{Json, json_quote};
     match value {
         Json::Null => "null".into(),
         Json::Bool(value) => value.to_string(),
@@ -323,27 +367,40 @@ fn serialize_config_json(value: &crate::config::Json) -> String {
         Json::String(value) => json_quote(value),
         Json::Array(values) => format!(
             "[{}]",
-            values.iter().map(serialize_config_json).collect::<Vec<_>>().join(",")
+            values
+                .iter()
+                .map(serialize_config_json)
+                .collect::<Vec<_>>()
+                .join(",")
         ),
         Json::Object(values) => format!(
             "{{{}}}",
-            values.iter().map(|(key, value)| {
-                format!("{}:{}", json_quote(key), serialize_config_json(value))
-            }).collect::<Vec<_>>().join(",")
+            values
+                .iter()
+                .map(|(key, value)| {
+                    format!("{}:{}", json_quote(key), serialize_config_json(value))
+                })
+                .collect::<Vec<_>>()
+                .join(",")
         ),
     }
 }
 
-fn merge_editable_config(current: &str, request_body: &[u8]) -> Result<crate::config::Config, String> {
-    use crate::config::{parse_json_value, Config, Json};
+fn merge_editable_config(
+    current: &str,
+    request_body: &[u8],
+) -> Result<crate::config::Config, String> {
+    use crate::config::{Config, Json, parse_json_value};
     use std::collections::BTreeSet;
 
     if request_body.is_empty() || request_body.len() > MAX_HTTP_BODY_BYTES {
         return Err("request body is empty or exceeds 1 MiB".into());
     }
     let mut existing = parse_json_value(current)?;
-    let update = parse_json_value(std::str::from_utf8(request_body)
-        .map_err(|_| "request body must be UTF-8 JSON".to_string())?)?;
+    let update = parse_json_value(
+        std::str::from_utf8(request_body)
+            .map_err(|_| "request body must be UTF-8 JSON".to_string())?,
+    )?;
     let Json::Object(existing_fields) = &mut existing else {
         return Err("existing config.json must be a JSON object".into());
     };
@@ -351,11 +408,22 @@ fn merge_editable_config(current: &str, request_body: &[u8]) -> Result<crate::co
         return Err("request body must be a JSON object".into());
     };
     let allowed = BTreeSet::from([
-        "dns_listen_udp", "dns_listen_tcp", "http_listen",
-        "reload_interval_seconds", "dns_query_timeout_seconds", "doh_timeout_seconds",
-        "dns_max_concurrent", "health", "cache", "bootstrap_resolvers", "gemini_api",
-        "smartdns_enabled", "smart_hosts_enabled", "smart_hosts_source_mode",
-        "smart_hosts_source_poll_interval_minutes", "ipv6_enabled",
+        "dns_listen_udp",
+        "dns_listen_tcp",
+        "http_listen",
+        "reload_interval_seconds",
+        "dns_query_timeout_seconds",
+        "doh_timeout_seconds",
+        "dns_max_concurrent",
+        "health",
+        "cache",
+        "bootstrap_resolvers",
+        "gemini_api",
+        "smartdns_enabled",
+        "smart_hosts_enabled",
+        "smart_hosts_source_mode",
+        "smart_hosts_source_poll_interval_minutes",
+        "ipv6_enabled",
     ]);
     for (key, value) in update_fields {
         if !allowed.contains(key.as_str()) {
@@ -363,8 +431,10 @@ fn merge_editable_config(current: &str, request_body: &[u8]) -> Result<crate::co
         }
         // Go uses *bool for these fields so an omitted or null value must not
         // silently disable an existing feature.
-        if matches!(key.as_str(), "smartdns_enabled" | "smart_hosts_enabled" | "ipv6_enabled")
-            && matches!(value, Json::Null)
+        if matches!(
+            key.as_str(),
+            "smartdns_enabled" | "smart_hosts_enabled" | "ipv6_enabled"
+        ) && matches!(value, Json::Null)
         {
             continue;
         }
@@ -387,8 +457,12 @@ fn validate_changed_listener_binds(
     if requested.dns_listen_udp != current.dns_listen_udp
         && !old_udp.contains(&requested.dns_listen_udp)
     {
-        UdpSocket::bind(requested.dns_listen_udp)
-            .map_err(|error| format!("DNS UDP listener address {} cannot be bound: {error}", requested.dns_listen_udp))?;
+        UdpSocket::bind(requested.dns_listen_udp).map_err(|error| {
+            format!(
+                "DNS UDP listener address {} cannot be bound: {error}",
+                requested.dns_listen_udp
+            )
+        })?;
     }
     let old_tcp = BTreeSet::from([current.dns_listen_tcp, current.http_listen]);
     for (name, address, previous) in [
@@ -398,8 +472,9 @@ fn validate_changed_listener_binds(
         if address == previous || old_tcp.contains(&address) {
             continue;
         }
-        TcpListener::bind(address)
-            .map_err(|error| format!("{name} listener address {address} cannot be bound: {error}"))?;
+        TcpListener::bind(address).map_err(|error| {
+            format!("{name} listener address {address} cannot be bound: {error}")
+        })?;
     }
     Ok(())
 }
@@ -410,7 +485,8 @@ fn apply_source_files(
 ) -> Result<crate::config::Config, String> {
     let sources = crate::config_sources::read_sources(data_dir)
         .map_err(|error| format!("configuration sources are invalid: {error}"))?;
-    let (config, _) = config.apply_sources(&sources.providers, sources.checks, sources.local_hosts)?;
+    let (config, _) =
+        config.apply_sources(&sources.providers, sources.checks, sources.local_hosts)?;
     config.validate()?;
     Ok(config)
 }
@@ -432,7 +508,8 @@ fn write_config_backup_and_replace(
     crate::config_sources::atomic_replace_regular_file(
         &config_path,
         updated.to_json_pretty().as_bytes(),
-    ).map_err(|error| format!("atomic config.json replacement failed (backup retained): {error}"))?;
+    )
+    .map_err(|error| format!("atomic config.json replacement failed (backup retained): {error}"))?;
     Ok(())
 }
 
@@ -449,8 +526,8 @@ fn save_webui_config(data_dir: &Path, request_body: &[u8]) -> Result<String, Str
     let _lock = acquire_config_file_lock(&root)?;
     let config_path = root.join("config.json");
     let original = read_config_nofollow(&config_path)?;
-    let original_text = std::str::from_utf8(&original)
-        .map_err(|_| "config.json must be UTF-8".to_string())?;
+    let original_text =
+        std::str::from_utf8(&original).map_err(|_| "config.json must be UTF-8".to_string())?;
     let current = crate::config::Config::from_json(original_text)
         .map_err(|error| format!("existing config.json is invalid: {error}"))?;
     let requested = merge_editable_config(original_text, request_body)?;
@@ -469,7 +546,7 @@ fn save_webui_config(data_dir: &Path, request_body: &[u8]) -> Result<String, Str
 }
 
 fn reset_webui_config_section(data_dir: &Path, request_body: &[u8]) -> Result<String, String> {
-    use crate::config::{parse_json_value, Config, Json};
+    use crate::config::{Config, Json, parse_json_value};
 
     let body = std::str::from_utf8(request_body)
         .map_err(|_| "request body must be UTF-8 JSON".to_string())?;
@@ -487,8 +564,8 @@ fn reset_webui_config_section(data_dir: &Path, request_body: &[u8]) -> Result<St
     let _lock = acquire_config_file_lock(&root)?;
     let config_path = root.join("config.json");
     let original = read_config_nofollow(&config_path)?;
-    let original_text = std::str::from_utf8(&original)
-        .map_err(|_| "config.json must be UTF-8".to_string())?;
+    let original_text =
+        std::str::from_utf8(&original).map_err(|_| "config.json must be UTF-8".to_string())?;
     let mut config = Config::from_json(original_text)?;
     let defaults = Config::default_config();
     match section.as_str() {
@@ -506,41 +583,49 @@ fn reset_webui_config_section(data_dir: &Path, request_body: &[u8]) -> Result<St
     ))
 }
 
-
-
 fn source_rows_json(data: &str, field_count: usize, header: &str) -> String {
     use crate::config::json_quote;
 
-    let rows = data.lines().filter_map(|original| {
-        let trimmed = original.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let mut active = true;
-        let mut value = trimmed;
-        if let Some(comment) = value.strip_prefix('#') {
-            active = false;
-            value = comment.trim();
-            if value.is_empty()
-                || value.to_ascii_lowercase().starts_with(&header.to_ascii_lowercase())
-                || !value.contains(';')
-            {
-                return Some(format!(
-                    "{{\"active\":false,\"editable\":false,\"raw\":{}}}",
-                    json_quote(trimmed),
-                ));
+    let rows = data
+        .lines()
+        .filter_map(|original| {
+            let trimmed = original.trim();
+            if trimmed.is_empty() {
+                return None;
             }
-        }
-        let mut fields = value.splitn(field_count, ';')
-            .map(str::trim)
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        fields.resize(field_count, String::new());
-        let fields_json = fields.iter().map(|field| json_quote(field)).collect::<Vec<_>>().join(",");
-        Some(format!(
-            "{{\"active\":{active},\"editable\":true,\"fields\":[{fields_json}]}}",
-        ))
-    }).collect::<Vec<_>>();
+            let mut active = true;
+            let mut value = trimmed;
+            if let Some(comment) = value.strip_prefix('#') {
+                active = false;
+                value = comment.trim();
+                if value.is_empty()
+                    || value
+                        .to_ascii_lowercase()
+                        .starts_with(&header.to_ascii_lowercase())
+                    || !value.contains(';')
+                {
+                    return Some(format!(
+                        "{{\"active\":false,\"editable\":false,\"raw\":{}}}",
+                        json_quote(trimmed),
+                    ));
+                }
+            }
+            let mut fields = value
+                .splitn(field_count, ';')
+                .map(str::trim)
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            fields.resize(field_count, String::new());
+            let fields_json = fields
+                .iter()
+                .map(|field| json_quote(field))
+                .collect::<Vec<_>>()
+                .join(",");
+            Some(format!(
+                "{{\"active\":{active},\"editable\":true,\"fields\":[{fields_json}]}}",
+            ))
+        })
+        .collect::<Vec<_>>();
     format!("[{}]", rows.join(","))
 }
 
@@ -548,10 +633,18 @@ fn read_source_nofollow(path: &Path) -> Result<Vec<u8>, String> {
     use std::os::unix::fs::OpenOptionsExt;
 
     let mut options = OpenOptions::new();
-    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let file = options.open(path)
-        .map_err(|_| format!("{} is unavailable or is a symlink", path.file_name().unwrap_or_default().to_string_lossy()))?;
-    let metadata = file.metadata().map_err(|_| "source file metadata is unavailable".to_string())?;
+    options
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let file = options.open(path).map_err(|_| {
+        format!(
+            "{} is unavailable or is a symlink",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        )
+    })?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "source file metadata is unavailable".to_string())?;
     if !metadata.is_file() || metadata.len() > 2 * 1024 * 1024 {
         return Err("source file must be regular and within the 2 MiB size limit".into());
     }
@@ -585,12 +678,13 @@ fn read_webui_sources(data_dir: &Path) -> Result<String, String> {
 }
 
 fn parse_source_update(body: &[u8]) -> Result<(String, Vec<SourceRow>), String> {
-    use crate::config::{parse_json_value, Json};
+    use crate::config::{Json, parse_json_value};
 
     if body.is_empty() || body.len() > MAX_HTTP_BODY_BYTES {
         return Err("request body is empty or exceeds 1 MiB".into());
     }
-    let text = std::str::from_utf8(body).map_err(|_| "request body must be UTF-8 JSON".to_string())?;
+    let text =
+        std::str::from_utf8(body).map_err(|_| "request body must be UTF-8 JSON".to_string())?;
     let Json::Object(mut root) = parse_json_value(text)? else {
         return Err("source update must be a JSON object".into());
     };
@@ -603,7 +697,10 @@ fn parse_source_update(body: &[u8]) -> Result<(String, Vec<SourceRow>), String> 
         _ => return Err("rows must be an array".into()),
     };
     if !root.is_empty() {
-        return Err(format!("unknown source update field {:?}", root.keys().next().unwrap()));
+        return Err(format!(
+            "unknown source update field {:?}",
+            root.keys().next().unwrap()
+        ));
     }
     let mut parsed = Vec::with_capacity(rows.len());
     for (index, row) in rows.into_iter().enumerate() {
@@ -627,15 +724,31 @@ fn parse_source_update(body: &[u8]) -> Result<(String, Vec<SourceRow>), String> 
         };
         let values = match fields.remove("fields") {
             None => Vec::new(),
-            Some(Json::Array(values)) => values.into_iter().map(|value| {
-                if let Json::String(value) = value { Ok(value) } else { Err("row fields must be strings".to_string()) }
-            }).collect::<Result<Vec<_>, _>>()?,
+            Some(Json::Array(values)) => values
+                .into_iter()
+                .map(|value| {
+                    if let Json::String(value) = value {
+                        Ok(value)
+                    } else {
+                        Err("row fields must be strings".to_string())
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?,
             _ => return Err(format!("row {} fields must be an array", index + 1)),
         };
         if !fields.is_empty() {
-            return Err(format!("row {} has unknown field {:?}", index + 1, fields.keys().next().unwrap()));
+            return Err(format!(
+                "row {} has unknown field {:?}",
+                index + 1,
+                fields.keys().next().unwrap()
+            ));
         }
-        parsed.push(SourceRow { active, editable, raw, fields: values });
+        parsed.push(SourceRow {
+            active,
+            editable,
+            raw,
+            fields: values,
+        });
     }
     Ok((kind, parsed))
 }
@@ -652,7 +765,7 @@ fn validate_and_serialize_source_rows(
     kind: &str,
     rows: &[SourceRow],
 ) -> Result<(String, String), String> {
-    use crate::config_sources::{parse_local_hosts, LocalHost};
+    use crate::config_sources::{LocalHost, parse_local_hosts};
 
     let (field_count, file_name, max_rows) = match kind {
         "doh" => (2, "doh-servers.txt", 1000),
@@ -668,8 +781,12 @@ fn validate_and_serialize_source_rows(
     for (index, row) in rows.iter().enumerate() {
         if !row.editable {
             let raw = row.raw.trim();
-            if row.active || !raw.starts_with('#') || raw.contains(['\r', '\n']) || raw.len() > 512 {
-                return Err(format!("row {}: only read-only comment rows may use raw text", index + 1));
+            if row.active || !raw.starts_with('#') || raw.contains(['\r', '\n']) || raw.len() > 512
+            {
+                return Err(format!(
+                    "row {}: only read-only comment rows may use raw text",
+                    index + 1
+                ));
             }
             output.push_str(raw);
             output.push('\n');
@@ -678,19 +795,24 @@ fn validate_and_serialize_source_rows(
         if row.fields.len() != field_count {
             return Err(format!("row {}: expected {field_count} fields", index + 1));
         }
-        let mut fields = row.fields.iter().map(|field| field.trim().to_owned()).collect::<Vec<_>>();
+        let mut fields = row
+            .fields
+            .iter()
+            .map(|field| field.trim().to_owned())
+            .collect::<Vec<_>>();
         for (field_index, field) in fields.iter().enumerate() {
             if field.contains(['\r', '\n', ';']) || field.len() > 2048 {
                 return Err(format!(
                     "row {} field {} contains an invalid delimiter or is too long",
-                    index + 1, field_index + 1,
+                    index + 1,
+                    field_index + 1,
                 ));
             }
         }
         if kind == "hosts" {
             let one = format!("{};{};{}\n", fields[0], fields[1], fields[2]);
-            let parsed = parse_local_hosts(&one)
-                .map_err(|error| format!("row {}: {error}", index + 1))?;
+            let parsed =
+                parse_local_hosts(&one).map_err(|error| format!("row {}: {error}", index + 1))?;
             let Some((host, LocalHost { ipv4, ipv6 })) = parsed.into_iter().next() else {
                 return Err(format!("row {}: invalid hostname", index + 1));
             };
@@ -709,7 +831,9 @@ fn validate_and_serialize_source_rows(
     if output.trim().is_empty() {
         match kind {
             "doh" => output = "# id;url — provider ID; HTTPS endpoint\n".into(),
-            "checks" => return Err("tst-domen.txt must keep at least one valid health check".into()),
+            "checks" => {
+                return Err("tst-domen.txt must keep at least one valid health check".into());
+            }
             "hosts" => output = "# hostname;ipv4;ipv6\n".into(),
             _ => unreachable!(),
         }
@@ -732,9 +856,21 @@ fn validate_source_set(
         String::from_utf8(read_source_nofollow(&root.join(name))?)
             .map_err(|_| format!("{name} must be UTF-8"))
     };
-    let doh_text = if changed_kind == "doh" { changed_data.to_owned() } else { read("doh-servers.txt")? };
-    let checks_text = if changed_kind == "checks" { changed_data.to_owned() } else { read("tst-domen.txt")? };
-    let hosts_text = if changed_kind == "hosts" { changed_data.to_owned() } else { read("local-hosts.txt")? };
+    let doh_text = if changed_kind == "doh" {
+        changed_data.to_owned()
+    } else {
+        read("doh-servers.txt")?
+    };
+    let checks_text = if changed_kind == "checks" {
+        changed_data.to_owned()
+    } else {
+        read("tst-domen.txt")?
+    };
+    let hosts_text = if changed_kind == "hosts" {
+        changed_data.to_owned()
+    } else {
+        read("local-hosts.txt")?
+    };
 
     let providers = parse_doh_servers(&doh_text)
         .map_err(|error| format!("doh-servers.txt validation failed: {error}"))?;
@@ -746,11 +882,12 @@ fn validate_source_set(
     let hosts = parse_local_hosts(&hosts_text)
         .map_err(|error| format!("local-hosts.txt validation failed: {error}"))?;
     let config_bytes = read_config_nofollow(&root.join("config.json"))?;
-    let config_text = std::str::from_utf8(&config_bytes)
-        .map_err(|_| "config.json must be UTF-8".to_string())?;
+    let config_text =
+        std::str::from_utf8(&config_bytes).map_err(|_| "config.json must be UTF-8".to_string())?;
     let config = Config::from_json(config_text)
         .map_err(|error| format!("existing config.json is invalid: {error}"))?;
-    let (config, _) = config.apply_sources(&providers, checks, hosts)
+    let (config, _) = config
+        .apply_sources(&providers, checks, hosts)
         .map_err(|error| format!("generated config validation failed: {error}"))?;
     config.validate()?;
     Ok(config)
@@ -795,15 +932,14 @@ fn save_webui_sources(data_dir: &Path, request_body: &[u8]) -> Result<String, St
     ))
 }
 
-
-
 fn parse_gemini_key_request(body: &[u8]) -> Result<String, String> {
-    use crate::config::{parse_json_value, Json};
+    use crate::config::{Json, parse_json_value};
 
     if body.is_empty() || body.len() > MAX_HTTP_BODY_BYTES {
         return Err("request body is empty or exceeds 1 MiB".into());
     }
-    let text = std::str::from_utf8(body).map_err(|_| "request body must be UTF-8 JSON".to_string())?;
+    let text =
+        std::str::from_utf8(body).map_err(|_| "request body must be UTF-8 JSON".to_string())?;
     let Json::Object(mut fields) = parse_json_value(text)? else {
         return Err("Gemini key request must be a JSON object".into());
     };
@@ -812,10 +948,20 @@ fn parse_gemini_key_request(body: &[u8]) -> Result<String, String> {
         _ => return Err("key must be a string".into()),
     };
     if !fields.is_empty() {
-        return Err(format!("unknown Gemini key request field {:?}", fields.keys().next().unwrap()));
+        return Err(format!(
+            "unknown Gemini key request field {:?}",
+            fields.keys().next().unwrap()
+        ));
     }
-    if key.is_empty() || key.len() > 8192 || key.bytes().any(|byte| matches!(byte, b'\r' | b'\n' | b'\t' | b' ')) {
-        return Err("gemini API key must be a non-empty single-line value of at most 8192 bytes".into());
+    if key.is_empty()
+        || key.len() > 8192
+        || key
+            .bytes()
+            .any(|byte| matches!(byte, b'\r' | b'\n' | b'\t' | b' '))
+    {
+        return Err(
+            "gemini API key must be a non-empty single-line value of at most 8192 bytes".into(),
+        );
     }
     if !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
         return Err("gemini API key contains unsupported characters".into());
@@ -831,8 +977,8 @@ fn save_webui_gemini_key(data_dir: &Path, body: &[u8]) -> Result<(), String> {
     let root = safe_config_data_root(data_dir)?;
     let _lock = acquire_config_file_lock(&root)?;
     let config_bytes = read_config_nofollow(&root.join("config.json"))?;
-    let config_text = std::str::from_utf8(&config_bytes)
-        .map_err(|_| "config.json must be UTF-8".to_string())?;
+    let config_text =
+        std::str::from_utf8(&config_bytes).map_err(|_| "config.json must be UTF-8".to_string())?;
     let config = crate::config::Config::from_json(config_text)
         .map_err(|error| format!("config.json is invalid: {error}"))?;
 
@@ -844,7 +990,7 @@ fn save_webui_gemini_key(data_dir: &Path, body: &[u8]) -> Result<(), String> {
     for component in configured.components() {
         match component {
             std::path::Component::Normal(value) => components.push(value.to_os_string()),
-            std::path::Component::CurDir => {},
+            std::path::Component::CurDir => {}
             _ => {
                 return Err(
                     "gemini_api.key_file must stay inside the plugin data directory".into(),
@@ -857,14 +1003,23 @@ fn save_webui_gemini_key(data_dir: &Path, body: &[u8]) -> Result<(), String> {
     }
 
     let mut relative = PathBuf::new();
-    for component in &components { relative.push(component); }
+    for component in &components {
+        relative.push(component);
+    }
     const RESERVED: &[&str] = &[
-        "config.json", "config.json.bak", "config.json.lock",
-        "doh-servers.txt", "doh-servers.txt.bak",
-        "tst-domen.txt", "tst-domen.txt.bak",
-        "local-hosts.txt", "local-hosts.txt.bak",
-        "smart-hosts-cache.txt", "status-api.token",
-        "webui-admin-check.log", "plugin.log",
+        "config.json",
+        "config.json.bak",
+        "config.json.lock",
+        "doh-servers.txt",
+        "doh-servers.txt.bak",
+        "tst-domen.txt",
+        "tst-domen.txt.bak",
+        "local-hosts.txt",
+        "local-hosts.txt.bak",
+        "smart-hosts-cache.txt",
+        "status-api.token",
+        "webui-admin-check.log",
+        "plugin.log",
     ];
     if RESERVED.iter().any(|name| relative == Path::new(name)) {
         return Err("gemini_api.key_file must not target a managed plugin file".into());
@@ -877,16 +1032,20 @@ fn save_webui_gemini_key(data_dir: &Path, body: &[u8]) -> Result<(), String> {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
                 return Err("Gemini key parent path must contain only real directories".into());
             }
-            Ok(_) => {},
+            Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 match std::fs::create_dir(&parent) {
-                    Ok(()) => std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700))
-                        .map_err(|_| "could not secure Gemini key directory".to_string())?,
+                    Ok(()) => {
+                        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700))
+                            .map_err(|_| "could not secure Gemini key directory".to_string())?
+                    }
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                         let metadata = std::fs::symlink_metadata(&parent)
                             .map_err(|_| "Gemini key parent path is unavailable".to_string())?;
                         if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                            return Err("Gemini key parent path must contain only real directories".into());
+                            return Err(
+                                "Gemini key parent path must contain only real directories".into(),
+                            );
                         }
                     }
                     Err(_) => return Err("could not create Gemini key directory".into()),
@@ -901,8 +1060,8 @@ fn save_webui_gemini_key(data_dir: &Path, body: &[u8]) -> Result<(), String> {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err("Gemini key target must be a regular non-symlink file".into());
         }
-        Ok(_) => {},
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("could not inspect Gemini key target".into()),
     }
 
@@ -911,9 +1070,11 @@ fn save_webui_gemini_key(data_dir: &Path, body: &[u8]) -> Result<(), String> {
     let temp_path = parent.join(format!(".gemini-key-{}-{sequence}.tmp", std::process::id()));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true).mode(0o600);
-    let mut temp = options.open(&temp_path)
+    let mut temp = options
+        .open(&temp_path)
         .map_err(|_| "could not create temporary Gemini key file".to_string())?;
-    let write_result = temp.write_all(key.as_bytes())
+    let write_result = temp
+        .write_all(key.as_bytes())
         .and_then(|_| temp.write_all(b"\n"))
         .and_then(|_| temp.sync_all());
     drop(temp);
@@ -925,7 +1086,8 @@ fn save_webui_gemini_key(data_dir: &Path, body: &[u8]) -> Result<(), String> {
         let _ = std::fs::remove_file(&temp_path);
         return Err("could not atomically install Gemini key file".into());
     }
-    std::fs::File::open(&parent).and_then(|directory| directory.sync_all())
+    std::fs::File::open(&parent)
+        .and_then(|directory| directory.sync_all())
         .map_err(|_| "could not sync Gemini key directory".to_string())?;
     Ok(())
 }
@@ -944,14 +1106,18 @@ fn read_webui_smart_hosts_cache(data_dir: &Path) -> Result<String, String> {
         Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
         Err(_) => return Err("cache file is unavailable".into()),
         Ok(metadata) => {
-            if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 16 * 1024 * 1024 {
+            if metadata.file_type().is_symlink()
+                || !metadata.is_file()
+                || metadata.len() > 16 * 1024 * 1024
+            {
                 return Err("cache file is not a regular file within the size limit".into());
             }
             crate::config_sources::read_regular_text(&path, 16 * 1024 * 1024)?
         }
     };
     let available = path.exists();
-    let entries = content.lines()
+    let entries = content
+        .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .count();
@@ -961,7 +1127,6 @@ fn read_webui_smart_hosts_cache(data_dir: &Path) -> Result<String, String> {
         content.len(),
     ))
 }
-
 
 #[derive(Clone, Debug)]
 struct AdminTestResult {
@@ -1015,9 +1180,18 @@ fn admin_dns_test_result(
 
 fn dns_qtype_name(value: u16) -> String {
     let name = match value {
-        1 => "A", 2 => "NS", 5 => "CNAME", 6 => "SOA", 12 => "PTR",
-        15 => "MX", 16 => "TXT", 28 => "AAAA", 33 => "SRV",
-        64 => "SVCB", 65 => "HTTPS", 257 => "CAA",
+        1 => "A",
+        2 => "NS",
+        5 => "CNAME",
+        6 => "SOA",
+        12 => "PTR",
+        15 => "MX",
+        16 => "TXT",
+        28 => "AAAA",
+        33 => "SRV",
+        64 => "SVCB",
+        65 => "HTTPS",
+        257 => "CAA",
         _ => return format!("TYPE{value}"),
     };
     name.into()
@@ -1025,11 +1199,7 @@ fn dns_qtype_name(value: u16) -> String {
 
 fn build_admin_dns_query(domain: &str, qtype: u16) -> Result<Vec<u8>, String> {
     let mut packet = vec![
-        0x6a, 0x31, 0x01, 0x00,
-        0x00, 0x01,
-        0x00, 0x00,
-        0x00, 0x00,
-        0x00, 0x01,
+        0x6a, 0x31, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
     ];
     for label in domain.trim_end_matches('.').split('.') {
         let bytes = label.as_bytes();
@@ -1044,8 +1214,8 @@ fn build_admin_dns_query(domain: &str, qtype: u16) -> Result<Vec<u8>, String> {
     packet.extend_from_slice(&1u16.to_be_bytes());
     // OPT record with the loopback-only LUCX diagnostic marker.
     packet.extend_from_slice(&[
-        0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 12,
-        0xfd, 0xe9, 0, 8, b'L', b'U', b'C', b'X', b'D', b'N', b'S', b'1',
+        0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 12, 0xfd, 0xe9, 0, 8, b'L', b'U', b'C', b'X', b'D',
+        b'N', b'S', b'1',
     ]);
     Ok(packet)
 }
@@ -1061,10 +1231,18 @@ fn admin_dns_response_status(packet: &[u8], expected_id: u16) -> Result<(String,
     }
     let rcode = flags & 0x000f;
     let answers = u16::from_be_bytes([packet[6], packet[7]]);
-    let answer = format!("rcode={} answers={answers}", match rcode {
-        0 => "NOERROR", 1 => "FORMERR", 2 => "SERVFAIL", 3 => "NXDOMAIN",
-        4 => "NOTIMP", 5 => "REFUSED", _ => "OTHER",
-    });
+    let answer = format!(
+        "rcode={} answers={answers}",
+        match rcode {
+            0 => "NOERROR",
+            1 => "FORMERR",
+            2 => "SERVFAIL",
+            3 => "NXDOMAIN",
+            4 => "NOTIMP",
+            5 => "REFUSED",
+            _ => "OTHER",
+        }
+    );
     let status = match rcode {
         0 if answers == 0 => "NODATA",
         0 => "OK",
@@ -1108,16 +1286,14 @@ fn run_admin_dns_query(
         } else {
             "[::1]:0".parse().unwrap()
         };
-        match UdpSocket::bind(bind)
-            .and_then(|socket| {
-                socket.set_read_timeout(Some(timeout))?;
-                socket.connect(address)?;
-                socket.send(&packet)?;
-                let mut buffer = [0u8; 4096];
-                let size = socket.recv(&mut buffer)?;
-                Ok(buffer[..size].to_vec())
-            })
-        {
+        match UdpSocket::bind(bind).and_then(|socket| {
+            socket.set_read_timeout(Some(timeout))?;
+            socket.connect(address)?;
+            socket.send(&packet)?;
+            let mut buffer = [0u8; 4096];
+            let size = socket.recv(&mut buffer)?;
+            Ok(buffer[..size].to_vec())
+        }) {
             Ok(response) => Ok(response),
             Err(error) => Err(error.to_string()),
         }
@@ -1127,7 +1303,8 @@ fn run_admin_dns_query(
                 let _ = stream.set_read_timeout(Some(timeout));
                 let _ = stream.set_write_timeout(Some(timeout));
                 let size = packet.len() as u16;
-                let result = stream.write_all(&size.to_be_bytes())
+                let result = stream
+                    .write_all(&size.to_be_bytes())
                     .and_then(|_| stream.write_all(&packet))
                     .and_then(|_| {
                         let mut prefix = [0u8; 2];
@@ -1158,7 +1335,15 @@ fn run_admin_dns_query(
                 let (reason, answer) = detail.split_once('|').unwrap_or(("", detail.as_str()));
                 admin_dns_test_result(domain, qtype, transport, &status, reason, answer, duration)
             }
-            Err(error) => admin_dns_test_result(domain, qtype, transport, "INVALID_RESPONSE", &error, "", duration),
+            Err(error) => admin_dns_test_result(
+                domain,
+                qtype,
+                transport,
+                "INVALID_RESPONSE",
+                &error,
+                "",
+                duration,
+            ),
         },
         Err(error) => admin_dns_test_result(
             domain,
@@ -1177,8 +1362,14 @@ fn run_admin_dns_checks(
     checks: &[crate::config_sources::HealthCheck],
     transport: &str,
 ) -> Vec<AdminTestResult> {
-    let queries = checks.iter()
-        .flat_map(|check| check.qtypes.iter().map(move |qtype| (check.domain.clone(), *qtype)))
+    let queries = checks
+        .iter()
+        .flat_map(|check| {
+            check
+                .qtypes
+                .iter()
+                .map(move |qtype| (check.domain.clone(), *qtype))
+        })
         .collect::<Vec<_>>();
     if queries.is_empty() {
         return vec![admin_test(
@@ -1191,29 +1382,45 @@ fn run_admin_dns_checks(
     let mut results = Vec::new();
     for batch in queries.chunks(5) {
         let batch_results = std::thread::scope(|scope| {
-            let handles = batch.iter().map(|(domain, qtype)| {
-                scope.spawn(move || run_admin_dns_query(address, domain, *qtype, transport))
-            }).collect::<Vec<_>>();
-            handles.into_iter().map(|handle| {
-                handle.join().unwrap_or_else(|_| admin_test(
-                    format!("dig {}", transport.to_ascii_uppercase()),
-                    "TRANSPORT_ERROR",
-                    "DNS diagnostic worker panicked",
-                ))
-            }).collect::<Vec<_>>()
+            let handles = batch
+                .iter()
+                .map(|(domain, qtype)| {
+                    scope.spawn(move || run_admin_dns_query(address, domain, *qtype, transport))
+                })
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle.join().unwrap_or_else(|_| {
+                        admin_test(
+                            format!("dig {}", transport.to_ascii_uppercase()),
+                            "TRANSPORT_ERROR",
+                            "DNS diagnostic worker panicked",
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
         });
         results.extend(batch_results);
     }
     results
 }
 
-fn admin_dns_listener_summary(transport: &str, address: std::net::SocketAddr, results: &[AdminTestResult]) -> AdminTestResult {
-    let received = results.iter().filter(|result| {
-        result.transport == transport && matches!(
-            result.status.as_str(),
-            "OK" | "NODATA" | "NXDOMAIN" | "SERVFAIL" | "REFUSED" | "OTHER_RCODE"
-        )
-    }).count();
+fn admin_dns_listener_summary(
+    transport: &str,
+    address: std::net::SocketAddr,
+    results: &[AdminTestResult],
+) -> AdminTestResult {
+    let received = results
+        .iter()
+        .filter(|result| {
+            result.transport == transport
+                && matches!(
+                    result.status.as_str(),
+                    "OK" | "NODATA" | "NXDOMAIN" | "SERVFAIL" | "REFUSED" | "OTHER_RCODE"
+                )
+        })
+        .count();
     if received > 0 {
         admin_test(
             format!("DNS {} listener", transport.to_ascii_uppercase()),
@@ -1238,7 +1445,11 @@ fn admin_http_listener_test(address: std::net::SocketAddr) -> AdminTestResult {
     let mut stream = match TcpStream::connect_timeout(&address, Duration::from_millis(1500)) {
         Ok(stream) => stream,
         Err(error) => {
-            return admin_test("HTTP listener", "NotOK", format!("HTTP listener connect failed: {error}"));
+            return admin_test(
+                "HTTP listener",
+                "NotOK",
+                format!("HTTP listener connect failed: {error}"),
+            );
         }
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
@@ -1246,19 +1457,37 @@ fn admin_http_listener_test(address: std::net::SocketAddr) -> AdminTestResult {
     let host = address.to_string();
     let request = format!("GET /healthz HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     if let Err(error) = stream.write_all(request.as_bytes()) {
-        return admin_test("HTTP listener", "NotOK", format!("HTTP health request failed: {error}"));
+        return admin_test(
+            "HTTP listener",
+            "NotOK",
+            format!("HTTP health request failed: {error}"),
+        );
     }
     let mut response = [0u8; 256];
     let size = match stream.read(&mut response) {
         Ok(size) => size,
-        Err(error) => return admin_test("HTTP listener", "NotOK", format!("HTTP health response failed: {error}")),
+        Err(error) => {
+            return admin_test(
+                "HTTP listener",
+                "NotOK",
+                format!("HTTP health response failed: {error}"),
+            );
+        }
     };
     let first_line = String::from_utf8_lossy(&response[..size]);
     let elapsed = start.elapsed().as_millis();
     if first_line.starts_with("HTTP/1.1 200 ") || first_line.starts_with("HTTP/1.0 200 ") {
-        admin_test("HTTP listener", "OK", format!("{address} responds to /healthz ({elapsed} ms)"))
+        admin_test(
+            "HTTP listener",
+            "OK",
+            format!("{address} responds to /healthz ({elapsed} ms)"),
+        )
     } else {
-        admin_test("HTTP listener", "NotOK", format!("{address} did not return HTTP 200 from /healthz"))
+        admin_test(
+            "HTTP listener",
+            "NotOK",
+            format!("{address} did not return HTTP 200 from /healthz"),
+        )
     }
 }
 
@@ -1268,29 +1497,63 @@ fn admin_test_json(result: &AdminTestResult) -> String {
         format!("\"name\":{}", json_quote(&result.name)),
         format!("\"status\":{}", json_quote(&result.status)),
     ];
-    if !result.reason.is_empty() { fields.push(format!("\"reason\":{}", json_quote(&result.reason))); }
-    if !result.domain.is_empty() { fields.push(format!("\"domain\":{}", json_quote(&result.domain))); }
-    if !result.qtype.is_empty() { fields.push(format!("\"qtype\":{}", json_quote(&result.qtype))); }
-    if !result.answer.is_empty() { fields.push(format!("\"answer\":{}", json_quote(&result.answer))); }
-    if result.duration_ms > 0 { fields.push(format!("\"duration_ms\":{}", result.duration_ms)); }
-    if !result.transport.is_empty() { fields.push(format!("\"transport\":{}", json_quote(&result.transport))); }
+    if !result.reason.is_empty() {
+        fields.push(format!("\"reason\":{}", json_quote(&result.reason)));
+    }
+    if !result.domain.is_empty() {
+        fields.push(format!("\"domain\":{}", json_quote(&result.domain)));
+    }
+    if !result.qtype.is_empty() {
+        fields.push(format!("\"qtype\":{}", json_quote(&result.qtype)));
+    }
+    if !result.answer.is_empty() {
+        fields.push(format!("\"answer\":{}", json_quote(&result.answer)));
+    }
+    if result.duration_ms > 0 {
+        fields.push(format!("\"duration_ms\":{}", result.duration_ms));
+    }
+    if !result.transport.is_empty() {
+        fields.push(format!("\"transport\":{}", json_quote(&result.transport)));
+    }
     format!("{{{}}}", fields.join(","))
 }
 
 fn finalize_admin_tests(results: &[AdminTestResult]) -> String {
     use crate::config::json_quote;
 
-    let passed = results.iter().filter(|result| result.status == "OK").count();
-    let warnings = results.iter().filter(|result| matches!(result.status.as_str(), "NODATA" | "NXDOMAIN")).count();
+    let passed = results
+        .iter()
+        .filter(|result| result.status == "OK")
+        .count();
+    let warnings = results
+        .iter()
+        .filter(|result| matches!(result.status.as_str(), "NODATA" | "NXDOMAIN"))
+        .count();
     let failed = results.len().saturating_sub(passed + warnings);
-    let status = if failed > 0 { "NotOK" } else if warnings > 0 { "Warning" } else { "OK" };
+    let status = if failed > 0 {
+        "NotOK"
+    } else if warnings > 0 {
+        "Warning"
+    } else {
+        "OK"
+    };
     let run_at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default().as_millis();
-    let tests = results.iter().map(admin_test_json).collect::<Vec<_>>().join(",");
+        .unwrap_or_default()
+        .as_millis();
+    let tests = results
+        .iter()
+        .map(admin_test_json)
+        .collect::<Vec<_>>()
+        .join(",");
     format!(
         "{{\"status\":{},\"run_at\":{},\"tests\":[{}],\"passed\":{},\"failed\":{},\"warnings\":{}}}",
-        json_quote(status), run_at_ms, tests, passed, failed, warnings,
+        json_quote(status),
+        run_at_ms,
+        tests,
+        passed,
+        failed,
+        warnings,
     )
 }
 
@@ -1307,10 +1570,14 @@ fn read_trusted_xray_policy_script(root: &Path) -> Result<Vec<u8>, String> {
 
     let script_path = scripts_dir.join("check-dns-integration.sh");
     let mut options = OpenOptions::new();
-    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let file = options.open(&script_path)
-        .map_err(|error| format!("could not safely open trusted scripts/check-dns-integration.sh: {error}"))?;
-    let metadata = file.metadata()
+    options
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(&script_path).map_err(|error| {
+        format!("could not safely open trusted scripts/check-dns-integration.sh: {error}")
+    })?;
+    let metadata = file
+        .metadata()
         .map_err(|_| "trusted Xray policy script metadata is unavailable".to_string())?;
     if !metadata.is_file() {
         return Err("trusted Xray policy script must be a regular file".into());
@@ -1327,7 +1594,8 @@ fn read_trusted_xray_policy_script(root: &Path) -> Result<Vec<u8>, String> {
         return Err("trusted Xray policy script exceeds 1 MiB".into());
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.take((1 << 20) + 1).read_to_end(&mut bytes)
+    file.take((1 << 20) + 1)
+        .read_to_end(&mut bytes)
         .map_err(|_| "could not read trusted Xray policy script".to_string())?;
     if bytes.len() > 1 << 20 {
         return Err("trusted Xray policy script exceeds 1 MiB".into());
@@ -1349,21 +1617,33 @@ fn run_trusted_xray_policy_script(
         .env("LUCX_PLUGIN_DATA", root)
         .env("DOH_SKIP_PLUGIN_HEALTH_CHECK", "1")
         .env("DOH_PLUGIN_PORT", config.dns_listen_udp.port().to_string())
-        .env("DOH_STATUS_URL", format!("http://{}/status", config.http_listen))
+        .env(
+            "DOH_STATUS_URL",
+            format!("http://{}/status", config.http_listen),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "could not start trusted Xray policy script".to_string())?;
 
-    let mut stdin = child.stdin.take()
+    let mut stdin = child
+        .stdin
+        .take()
         .ok_or("trusted Xray policy script stdin is unavailable")?;
-    stdin.write_all(script)
+    stdin
+        .write_all(script)
         .map_err(|_| "could not provide trusted Xray policy script to bash".to_string())?;
     drop(stdin);
 
-    let stdout = child.stdout.take().ok_or("Xray policy stdout pipe is unavailable")?;
-    let stderr = child.stderr.take().ok_or("Xray policy stderr pipe is unavailable")?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("Xray policy stdout pipe is unavailable")?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("Xray policy stderr pipe is unavailable")?;
     let stdout_reader = thread::spawn(move || drain_command_output(stdout));
     let stderr_reader = thread::spawn(move || drain_command_output(stderr));
     let started = Instant::now();
@@ -1385,16 +1665,20 @@ fn run_trusted_xray_policy_script(
             }
         }
     };
-    let stdout = stdout_reader.join()
+    let stdout = stdout_reader
+        .join()
         .map_err(|_| "Xray policy stdout reader panicked".to_string())?
         .map_err(|_| "could not read Xray policy stdout".to_string())?;
-    let stderr = stderr_reader.join()
+    let stderr = stderr_reader
+        .join()
         .map_err(|_| "Xray policy stderr reader panicked".to_string())?
         .map_err(|_| "could not read Xray policy stderr".to_string())?;
 
     let mut output = String::from_utf8_lossy(&stdout).into_owned();
     if !stderr.is_empty() {
-        if !output.is_empty() { output.push('\n'); }
+        if !output.is_empty() {
+            output.push('\n');
+        }
         output.push_str(&String::from_utf8_lossy(&stderr));
     }
     let output = output.trim().to_owned();
@@ -1409,21 +1693,21 @@ fn run_trusted_xray_policy_script(
     };
     let output = redact_webui_log_line(&output);
     let status = status?;
-    Ok((status.success(), if output.is_empty() {
-        if status.success() {
-            "Read-only Xray policy check completed successfully".into()
+    Ok((
+        status.success(),
+        if output.is_empty() {
+            if status.success() {
+                "Read-only Xray policy check completed successfully".into()
+            } else {
+                "Read-only Xray policy check failed".into()
+            }
         } else {
-            "Read-only Xray policy check failed".into()
-        }
-    } else {
-        output
-    }))
+            output
+        },
+    ))
 }
 
-fn run_webui_xray_policy_check(
-    root: &Path,
-    config: &crate::config::Config,
-) -> AdminTestResult {
+fn run_webui_xray_policy_check(root: &Path, config: &crate::config::Config) -> AdminTestResult {
     let script = match read_trusted_xray_policy_script(root) {
         Ok(script) => script,
         Err(error) => return admin_test("Approved Xray Geosite DNS path", "NotOK", error),
@@ -1442,25 +1726,36 @@ fn run_webui_admin_tests(data_dir: &Path) -> String {
     let mut results = Vec::new();
     let root = match safe_config_data_root(data_dir) {
         Ok(root) => root,
-        Err(error) => return finalize_admin_tests(&[admin_test("Configuration directory", "NotOK", error)]),
+        Err(error) => {
+            return finalize_admin_tests(&[admin_test("Configuration directory", "NotOK", error)]);
+        }
     };
 
     match run_webui_plugin_preflight(&root) {
         Ok(output) => results.push(admin_test("Plugin service preflight", "OK", output.trim())),
         Err((output, error)) => {
-            let reason = if output.trim().is_empty() { error } else { format!("{}\n{error}", output.trim()) };
+            let reason = if output.trim().is_empty() {
+                error
+            } else {
+                format!("{}\n{error}", output.trim())
+            };
             results.push(admin_test("Plugin service preflight", "NotOK", reason));
         }
     }
 
     match read_source_nofollow(&root.join("daemon.lock")) {
         Ok(bytes) => {
-            let pid = std::str::from_utf8(&bytes).ok().and_then(|value| value.trim().parse::<u32>().ok());
+            let pid = std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|value| value.trim().parse::<u32>().ok());
             if pid == Some(std::process::id()) {
                 results.push(admin_test(
                     "Rust daemon process lock",
                     "OK",
-                    format!("data-directory lock belongs to this daemon (PID {})", std::process::id()),
+                    format!(
+                        "data-directory lock belongs to this daemon (PID {})",
+                        std::process::id()
+                    ),
                 ));
             } else {
                 results.push(admin_test(
@@ -1483,13 +1778,21 @@ fn run_webui_admin_tests(data_dir: &Path) -> String {
     let config_text = match std::str::from_utf8(&config_bytes) {
         Ok(value) => value,
         Err(_) => {
-            results.push(admin_test("Validate config.json", "NotOK", "config.json must be UTF-8"));
+            results.push(admin_test(
+                "Validate config.json",
+                "NotOK",
+                "config.json must be UTF-8",
+            ));
             return finalize_admin_tests(&results);
         }
     };
     let config = match Config::from_json(config_text) {
         Ok(config) => {
-            results.push(admin_test("Validate config.json", "OK", "JSON structure and settings are valid"));
+            results.push(admin_test(
+                "Validate config.json",
+                "OK",
+                "JSON structure and settings are valid",
+            ));
             config
         }
         Err(error) => {
@@ -1505,26 +1808,39 @@ fn run_webui_admin_tests(data_dir: &Path) -> String {
             return finalize_admin_tests(&results);
         }
     };
-    let (config, _) = match config.apply_sources(&sources.providers, sources.checks, sources.local_hosts) {
-        Ok(config) => config,
-        Err(error) => {
-            results.push(admin_test("Validate source files", "NotOK", error));
-            return finalize_admin_tests(&results);
-        }
-    };
+    let (config, _) =
+        match config.apply_sources(&sources.providers, sources.checks, sources.local_hosts) {
+            Ok(config) => config,
+            Err(error) => {
+                results.push(admin_test("Validate source files", "NotOK", error));
+                return finalize_admin_tests(&results);
+            }
+        };
     results.push(admin_test(
         "Validate source files",
         "OK",
-        format!("DoH providers: {}, DNS checks: {}", config.upstreams.len(), config.groups.first().map_or(0, |group| group.checks.len())),
+        format!(
+            "DoH providers: {}, DNS checks: {}",
+            config.upstreams.len(),
+            config.groups.first().map_or(0, |group| group.checks.len())
+        ),
     ));
 
     let udp_results = run_admin_dns_checks(config.dns_listen_udp, &config.groups[0].checks, "udp");
     results.extend(udp_results.iter().cloned());
-    results.push(admin_dns_listener_summary("udp", config.dns_listen_udp, &udp_results));
+    results.push(admin_dns_listener_summary(
+        "udp",
+        config.dns_listen_udp,
+        &udp_results,
+    ));
 
     let tcp_results = run_admin_dns_checks(config.dns_listen_tcp, &config.groups[0].checks, "tcp");
     results.extend(tcp_results.iter().cloned());
-    results.push(admin_dns_listener_summary("tcp", config.dns_listen_tcp, &tcp_results));
+    results.push(admin_dns_listener_summary(
+        "tcp",
+        config.dns_listen_tcp,
+        &tcp_results,
+    ));
 
     results.push(admin_http_listener_test(config.http_listen));
     results.push(run_webui_xray_policy_check(&root, &config));
@@ -1536,7 +1852,9 @@ fn find_preflight_executable(candidates: &[&str]) -> Result<PathBuf, String> {
 
     for candidate in candidates {
         let path = Path::new(candidate);
-        let Ok(metadata) = std::fs::metadata(path) else { continue };
+        let Ok(metadata) = std::fs::metadata(path) else {
+            continue;
+        };
         if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
             return Ok(path.to_path_buf());
         }
@@ -1550,7 +1868,9 @@ fn drain_command_output<R: Read>(mut reader: R) -> std::io::Result<Vec<u8>> {
     let mut chunk = [0u8; 8192];
     loop {
         let count = reader.read(&mut chunk)?;
-        if count == 0 { break; }
+        if count == 0 {
+            break;
+        }
         let keep = MAX_CAPTURE.saturating_sub(output.len()).min(count);
         output.extend_from_slice(&chunk[..keep]);
         // Continue draining after the cap so a verbose child cannot block on a full pipe.
@@ -1573,8 +1893,14 @@ fn run_preflight_command(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "could not start read-only preflight command".to_string())?;
-    let stdout = child.stdout.take().ok_or("preflight stdout pipe is unavailable")?;
-    let stderr = child.stderr.take().ok_or("preflight stderr pipe is unavailable")?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("preflight stdout pipe is unavailable")?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("preflight stderr pipe is unavailable")?;
     let stdout_reader = thread::spawn(move || drain_command_output(stdout));
     let stderr_reader = thread::spawn(move || drain_command_output(stderr));
     let started = Instant::now();
@@ -1595,10 +1921,12 @@ fn run_preflight_command(
             }
         }
     };
-    let stdout = stdout_reader.join()
+    let stdout = stdout_reader
+        .join()
         .map_err(|_| "preflight stdout reader panicked".to_string())?
         .map_err(|_| "could not read preflight stdout".to_string())?;
-    let _stderr = stderr_reader.join()
+    let _stderr = stderr_reader
+        .join()
         .map_err(|_| "preflight stderr reader panicked".to_string())?
         .map_err(|_| "could not read preflight stderr".to_string())?;
     let status = status?;
@@ -1609,15 +1937,28 @@ fn run_preflight_command(
 }
 
 fn listener_owned_by_pid(output: &str, port: u16, pid: u32) -> bool {
-    if port == 0 || pid <= 1 { return false; }
+    if port == 0 || pid <= 1 {
+        return false;
+    }
     for line in output.lines() {
         let fields = line.split_ascii_whitespace().collect::<Vec<_>>();
         // ss -H -ltnp/-lunp: state, queues, local address, peer, then users.
-        if fields.len() < 6 { continue; }
-        let Some((raw_host, raw_port)) = fields[3].rsplit_once(':') else { continue };
-        if raw_port.parse::<u16>().ok() != Some(port) { continue; }
+        if fields.len() < 6 {
+            continue;
+        }
+        let Some((raw_host, raw_port)) = fields[3].rsplit_once(':') else {
+            continue;
+        };
+        if raw_port.parse::<u16>().ok() != Some(port) {
+            continue;
+        }
         let host = raw_host.trim_start_matches('[').trim_end_matches(']');
-        if !host.parse::<IpAddr>().is_ok_and(|address| address.is_loopback()) { continue; }
+        if !host
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+        {
+            continue;
+        }
 
         let mut rest = line;
         while let Some(position) = rest.find("pid=") {
@@ -1627,7 +1968,9 @@ fn listener_owned_by_pid(output: &str, port: u16, pid: u32) -> bool {
                 return true;
             }
             if digits == 0 {
-                if rest.is_empty() { break; }
+                if rest.is_empty() {
+                    break;
+                }
                 rest = &rest[1..];
             } else {
                 rest = &rest[digits..];
@@ -1643,16 +1986,20 @@ fn check_minimal_http_health(address: std::net::SocketAddr) -> Result<(), String
 
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
         .map_err(|_| "DoH Health Monitor health endpoint is unavailable".to_string())?;
-    stream.set_read_timeout(Some(Duration::from_secs(3)))
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
         .map_err(|_| "could not set health endpoint timeout".to_string())?;
-    stream.set_write_timeout(Some(Duration::from_secs(3)))
+    stream
+        .set_write_timeout(Some(Duration::from_secs(3)))
         .map_err(|_| "could not set health endpoint timeout".to_string())?;
     write!(
         stream,
         "GET /healthz HTTP/1.1\r\nHost: {address}\r\nAccept: text/plain\r\nConnection: close\r\n\r\n",
     ).map_err(|_| "could not send health endpoint request".to_string())?;
     let mut response = Vec::new();
-    stream.take(1024).read_to_end(&mut response)
+    stream
+        .take(1024)
+        .read_to_end(&mut response)
         .map_err(|_| "could not read health endpoint response".to_string())?;
     check_minimal_http_health_response(&response)
 }
@@ -1682,15 +2029,18 @@ fn run_webui_plugin_preflight(data_dir: &Path) -> Result<String, (String, String
         return fail(output, "plugin preflight must run as root".into());
     }
     let root = safe_config_data_root(data_dir).map_err(|error| (output.clone(), error))?;
-    let config_bytes = read_config_nofollow(&root.join("config.json"))
-        .map_err(|error| (output.clone(), error))?;
+    let config_bytes =
+        read_config_nofollow(&root.join("config.json")).map_err(|error| (output.clone(), error))?;
     let config_text = std::str::from_utf8(&config_bytes)
         .map_err(|_| (output.clone(), "config.json must be UTF-8".into()))?;
     let config = Config::from_json(config_text)
         .map_err(|error| (output.clone(), format!("config.json is invalid: {error}")))?;
     let port = config.dns_listen_udp.port();
     if !config.dns_listen_udp.ip().is_loopback() || !config.http_listen.ip().is_loopback() {
-        return fail(output, "configured DNS and HTTP listeners must use loopback".into());
+        return fail(
+            output,
+            "configured DNS and HTTP listeners must use loopback".into(),
+        );
     }
 
     const SERVICE: &str = "lucx-plugin-doh-health-monitor";
@@ -1704,26 +2054,47 @@ fn run_webui_plugin_preflight(data_dir: &Path) -> Result<String, (String, String
         &systemctl,
         &["show", "--property=LoadState", "--value", SERVICE],
         Duration::from_secs(5),
-    ).map_err(|error| (output.clone(), error))?;
+    )
+    .map_err(|error| (output.clone(), error))?;
     if load_state.trim() != "loaded" {
-        return fail(output, format!("DoH Health Monitor service {SERVICE:?} is not installed/loaded"));
+        return fail(
+            output,
+            format!("DoH Health Monitor service {SERVICE:?} is not installed/loaded"),
+        );
     }
     let _active = run_preflight_command(
         &systemctl,
         &["is-active", "--quiet", SERVICE],
         Duration::from_secs(5),
-    ).map_err(|_| (output.clone(), format!("DoH Health Monitor service {SERVICE:?} is not active")))?;
+    )
+    .map_err(|_| {
+        (
+            output.clone(),
+            format!("DoH Health Monitor service {SERVICE:?} is not active"),
+        )
+    })?;
     let pid_output = run_preflight_command(
         &systemctl,
         &["show", "--property=MainPID", "--value", SERVICE],
         Duration::from_secs(5),
-    ).map_err(|error| (output.clone(), error))?;
-    let pid = pid_output.trim().parse::<u32>()
+    )
+    .map_err(|error| (output.clone(), error))?;
+    let pid = pid_output
+        .trim()
+        .parse::<u32>()
         .ok()
         .filter(|pid| *pid > 1)
-        .ok_or_else(|| (output.clone(), format!("DoH Health Monitor service {SERVICE:?} has no valid MainPID")))?;
+        .ok_or_else(|| {
+            (
+                output.clone(),
+                format!("DoH Health Monitor service {SERVICE:?} has no valid MainPID"),
+            )
+        })?;
     use std::fmt::Write as _;
-    let _ = writeln!(output, "PASS: DoH Health Monitor service {SERVICE:?} is active (MainPID={pid})");
+    let _ = writeln!(
+        output,
+        "PASS: DoH Health Monitor service {SERVICE:?} is active (MainPID={pid})"
+    );
 
     for (transport, flag) in [("TCP", "-ltnp"), ("UDP", "-lunp")] {
         let sockets = run_preflight_command(&ss, &["-H", flag], Duration::from_secs(5))
@@ -1731,23 +2102,28 @@ fn run_webui_plugin_preflight(data_dir: &Path) -> Result<String, (String, String
         if !listener_owned_by_pid(&sockets, port, pid) {
             return fail(
                 output,
-                format!("loopback {transport} listener {port} is not owned by service MainPID {pid}"),
+                format!(
+                    "loopback {transport} listener {port} is not owned by service MainPID {pid}"
+                ),
             );
         }
-        let _ = writeln!(output, "PASS: DoH Health Monitor loopback listener {port}/{transport} belongs to MainPID={pid}");
+        let _ = writeln!(
+            output,
+            "PASS: DoH Health Monitor loopback listener {port}/{transport} belongs to MainPID={pid}"
+        );
     }
 
-    check_minimal_http_health(config.http_listen)
-        .map_err(|error| (output.clone(), error))?;
+    check_minimal_http_health(config.http_listen).map_err(|error| (output.clone(), error))?;
     output.push_str("PASS: DoH Health Monitor minimal /healthz endpoint returns ok\n");
     output.push_str("Xray policy/plugin check completed successfully\n");
     Ok(output)
 }
 
 fn parse_integration_action(body: &[u8]) -> Result<String, String> {
-    use crate::config::{parse_json_value, Json};
+    use crate::config::{Json, parse_json_value};
 
-    let text = std::str::from_utf8(body).map_err(|_| "request body must be UTF-8 JSON".to_string())?;
+    let text =
+        std::str::from_utf8(body).map_err(|_| "request body must be UTF-8 JSON".to_string())?;
     let Json::Object(mut fields) = parse_json_value(text)? else {
         return Err("integration request must be a JSON object".into());
     };
@@ -1756,11 +2132,14 @@ fn parse_integration_action(body: &[u8]) -> Result<String, String> {
         _ => return Err("action must be a string".into()),
     };
     match fields.remove("confirmed") {
-        None | Some(Json::Bool(_)) => {},
+        None | Some(Json::Bool(_)) => {}
         _ => return Err("confirmed must be a boolean".into()),
     }
     if !fields.is_empty() {
-        return Err(format!("unknown integration request field {:?}", fields.keys().next().unwrap()));
+        return Err(format!(
+            "unknown integration request field {:?}",
+            fields.keys().next().unwrap()
+        ));
     }
     Ok(action)
 }
@@ -1769,7 +2148,10 @@ fn tail_log_lines(value: &str, count: usize) -> Vec<String> {
     let trimmed = value.trim_end_matches(['\r', '\n']);
     let lines = trimmed.split('\n').collect::<Vec<_>>();
     let start = lines.len().saturating_sub(count);
-    lines[start..].iter().map(|line| line.trim_end_matches('\r').to_owned()).collect()
+    lines[start..]
+        .iter()
+        .map(|line| line.trim_end_matches('\r').to_owned())
+        .collect()
 }
 
 fn read_safe_log_file(path: &Path, count: usize) -> Result<Vec<String>, String> {
@@ -1777,21 +2159,31 @@ fn read_safe_log_file(path: &Path, count: usize) -> Result<Vec<String>, String> 
 
     const MAX_LOG_READ: u64 = 2 * 1024 * 1024;
     let mut options = OpenOptions::new();
-    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let mut file = options.open(path).map_err(|_| "log file is unavailable".to_string())?;
-    let metadata = file.metadata().map_err(|_| "log file metadata is unavailable".to_string())?;
+    options
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let mut file = options
+        .open(path)
+        .map_err(|_| "log file is unavailable".to_string())?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "log file metadata is unavailable".to_string())?;
     if !metadata.is_file() {
         return Err("log file is not a regular file".into());
     }
     let start = metadata.len().saturating_sub(MAX_LOG_READ);
     if start > 0 {
-        file.seek(SeekFrom::Start(start)).map_err(|_| "could not seek to log tail".to_string())?;
+        file.seek(SeekFrom::Start(start))
+            .map_err(|_| "could not seek to log tail".to_string())?;
     }
     let mut bytes = Vec::with_capacity(metadata.len().min(MAX_LOG_READ) as usize);
-    file.take(MAX_LOG_READ).read_to_end(&mut bytes)
+    file.take(MAX_LOG_READ)
+        .read_to_end(&mut bytes)
         .map_err(|_| "could not read log tail".to_string())?;
     let mut value = String::from_utf8_lossy(&bytes).into_owned();
-    if start > 0 && let Some(newline) = value.find('\n') {
+    if start > 0
+        && let Some(newline) = value.find('\n')
+    {
         value.drain(..=newline);
     }
     Ok(tail_log_lines(&value, count))
@@ -1808,19 +2200,27 @@ fn redact_webui_log_line(line: &str) -> String {
         let mut offset = 0;
         loop {
             let lower = output.to_ascii_lowercase();
-            let Some(relative) = lower.get(offset..).and_then(|tail| tail.find(&needle_lower)) else {
+            let Some(relative) = lower
+                .get(offset..)
+                .and_then(|tail| tail.find(&needle_lower))
+            else {
                 break;
             };
             let marker_start = offset + relative;
             let mut value_start = marker_start + needle.len();
             if whitespace_after {
-                while output.as_bytes().get(value_start).is_some_and(u8::is_ascii_whitespace) {
+                while output
+                    .as_bytes()
+                    .get(value_start)
+                    .is_some_and(u8::is_ascii_whitespace)
+                {
                     value_start += 1;
                 }
             }
-            let value_end = output[value_start..].find(|ch: char| {
-                ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>')
-            }).map(|relative| value_start + relative).unwrap_or(output.len());
+            let value_end = output[value_start..]
+                .find(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>'))
+                .map(|relative| value_start + relative)
+                .unwrap_or(output.len());
             if value_end == value_start {
                 offset = (value_start + 1).min(output.len());
                 continue;
@@ -1842,10 +2242,13 @@ fn read_webui_logs(data_dir: &Path, count: usize) -> Result<String, String> {
     }
     let root = std::fs::canonicalize(data_dir)
         .map_err(|_| "configuration directory is unavailable".to_string())?;
-    let parent = root.parent().ok_or("configuration directory has no parent")?;
+    let parent = root
+        .parent()
+        .ok_or("configuration directory has no parent")?;
 
     let plugin_lines = read_safe_log_file(&parent.join("plugin.log"), count).unwrap_or_default();
-    let admin_lines = read_safe_log_file(&root.join("webui-admin-check.log"), count).unwrap_or_default();
+    let admin_lines =
+        read_safe_log_file(&root.join("webui-admin-check.log"), count).unwrap_or_default();
     let mut all = Vec::new();
     let mut sources = Vec::new();
 
@@ -1872,15 +2275,29 @@ fn read_webui_logs(data_dir: &Path, count: usize) -> Result<String, String> {
     }
 
     if all.is_empty() {
-        all.push("Записи журнала пока недоступны. Проверьте plugin.log и webui-admin-check.log.".into());
+        all.push(
+            "Записи журнала пока недоступны. Проверьте plugin.log и webui-admin-check.log.".into(),
+        );
     }
     let overflow = all.len().saturating_sub(count);
     if overflow > 0 {
         all.drain(..overflow);
     }
-    let all = all.iter().map(|line| json_quote(&redact_webui_log_line(line))).collect::<Vec<_>>().join(",");
-    let source = if sources.is_empty() { "no log source".to_owned() } else { sources.join(" + ") };
-    Ok(format!("{{\"source\":{},\"lines\":[{}]}}", json_quote(&source), all))
+    let all = all
+        .iter()
+        .map(|line| json_quote(&redact_webui_log_line(line)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let source = if sources.is_empty() {
+        "no log source".to_owned()
+    } else {
+        sources.join(" + ")
+    };
+    Ok(format!(
+        "{{\"source\":{},\"lines\":[{}]}}",
+        json_quote(&source),
+        all
+    ))
 }
 
 fn requested_log_line_count(target: &str) -> Result<usize, ()> {
@@ -1901,12 +2318,19 @@ fn requested_log_line_count(target: &str) -> Result<usize, ()> {
 }
 
 fn method_not_allowed(allow: &'static str) -> HttpResponse {
-    HttpResponse::new(405, "Method Not Allowed", "text/plain; charset=utf-8", "method not allowed")
-        .header("Allow", allow)
+    HttpResponse::new(
+        405,
+        "Method Not Allowed",
+        "text/plain; charset=utf-8",
+        "method not allowed",
+    )
+    .header("Allow", allow)
 }
 
 fn expected_http_request_size(request: &[u8]) -> Option<usize> {
-    let header_end = request.windows(4).position(|window| window == b"\r\n\r\n")?;
+    let header_end = request
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")?;
     if header_end > MAX_HTTP_HEADER_BYTES {
         return Some(header_end + 4);
     }
@@ -1933,7 +2357,9 @@ fn expected_http_request_size(request: &[u8]) -> Option<usize> {
 }
 
 fn request_body(request: &[u8]) -> Option<&[u8]> {
-    let header_end = request.windows(4).position(|window| window == b"\r\n\r\n")?;
+    let header_end = request
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")?;
     request.get(header_end + 4..)
 }
 
@@ -1952,7 +2378,14 @@ fn response_for(
     session: &mut WebUiSession,
     status: &dyn Fn() -> String,
 ) -> HttpResponse {
-    let bad = || HttpResponse::new(400, "Bad Request", "text/plain; charset=utf-8", "bad request");
+    let bad = || {
+        HttpResponse::new(
+            400,
+            "Bad Request",
+            "text/plain; charset=utf-8",
+            "bad request",
+        )
+    };
     let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
         return bad();
     };
@@ -1963,9 +2396,12 @@ fn response_for(
         return bad();
     };
     let mut lines = headers.split("\r\n");
-    let Some(request_line) = lines.next() else { return bad() };
+    let Some(request_line) = lines.next() else {
+        return bad();
+    };
     let mut parts = request_line.split_ascii_whitespace();
-    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next()) else {
+    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next())
+    else {
         return bad();
     };
     if parts.next().is_some()
@@ -1984,9 +2420,13 @@ fn response_for(
     let mut content_length = None;
     let mut duplicate_host_or_cookie = false;
     for line in lines {
-        let Some((name, value)) = line.split_once(':') else { return bad() };
+        let Some((name, value)) = line.split_once(':') else {
+            return bad();
+        };
         if name.is_empty()
-            || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         {
             return bad();
         }
@@ -2025,16 +2465,31 @@ fn response_for(
         return bad();
     }
     let Some(host) = host else {
-        return HttpResponse::new(400, "Bad Request", "text/plain; charset=utf-8", "missing host");
+        return HttpResponse::new(
+            400,
+            "Bad Request",
+            "text/plain; charset=utf-8",
+            "missing host",
+        );
     };
     if duplicate_host_or_cookie {
         return bad();
     }
     if !is_loopback_host(host) {
-        return HttpResponse::new(403, "Forbidden", "text/plain; charset=utf-8", "invalid host");
+        return HttpResponse::new(
+            403,
+            "Forbidden",
+            "text/plain; charset=utf-8",
+            "invalid host",
+        );
     }
     if !valid_origin(origin, host) {
-        return HttpResponse::new(403, "Forbidden", "text/plain; charset=utf-8", "invalid origin");
+        return HttpResponse::new(
+            403,
+            "Forbidden",
+            "text/plain; charset=utf-8",
+            "invalid origin",
+        );
     }
     let cookie = match session_cookie_value(cookie_header) {
         Ok(value) => value,
@@ -2047,7 +2502,11 @@ fn response_for(
             if !matches!(method, "GET" | "HEAD") {
                 return method_not_allowed("GET, HEAD");
             }
-            let body = if method == "HEAD" { Vec::new() } else { b"ok\n".to_vec() };
+            let body = if method == "HEAD" {
+                Vec::new()
+            } else {
+                b"ok\n".to_vec()
+            };
             HttpResponse::new(200, "OK", "text/plain; charset=utf-8", body)
         }
         "/status" => {
@@ -2061,8 +2520,13 @@ fn response_for(
                 })
             });
             if duplicate_authorization || !valid_bearer {
-                return HttpResponse::new(401, "Unauthorized", "text/plain; charset=utf-8", "unauthorized")
-                    .header("WWW-Authenticate", "Bearer");
+                return HttpResponse::new(
+                    401,
+                    "Unauthorized",
+                    "text/plain; charset=utf-8",
+                    "unauthorized",
+                )
+                .header("WWW-Authenticate", "Bearer");
             }
             HttpResponse::new(200, "OK", "application/json", status())
         }
@@ -2071,11 +2535,20 @@ fn response_for(
                 return method_not_allowed("GET, HEAD");
             }
             if authenticated {
-                let body = if method == "HEAD" { Vec::new() } else { crate::WEB_UI_INDEX.as_bytes().to_vec() };
+                let body = if method == "HEAD" {
+                    Vec::new()
+                } else {
+                    crate::WEB_UI_INDEX.as_bytes().to_vec()
+                };
                 return HttpResponse::new(200, "OK", "text/html; charset=utf-8", body);
             }
             if method != "GET" {
-                return HttpResponse::new(401, "Unauthorized", "text/plain; charset=utf-8", "authentication required");
+                return HttpResponse::new(
+                    401,
+                    "Unauthorized",
+                    "text/plain; charset=utf-8",
+                    "authentication required",
+                );
             }
             match session.exchange_bootstrap(bootstrap_query_token(target)) {
                 Ok(Some(token)) => HttpResponse::new(303, "See Other", "text/plain; charset=utf-8", "")
@@ -2092,7 +2565,11 @@ fn response_for(
             if !matches!(method, "GET" | "HEAD") {
                 return method_not_allowed("GET, HEAD");
             }
-            let body = if method == "HEAD" { Vec::new() } else { crate::WEB_UI_APP.as_bytes().to_vec() };
+            let body = if method == "HEAD" {
+                Vec::new()
+            } else {
+                crate::WEB_UI_APP.as_bytes().to_vec()
+            };
             HttpResponse::new(200, "OK", "text/javascript; charset=utf-8", body)
         }
         "/api/v1/status" => {
@@ -2100,26 +2577,44 @@ fn response_for(
                 return method_not_allowed("GET");
             }
             if !authenticated {
-                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+                return HttpResponse::new(
+                    401,
+                    "Unauthorized",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"authentication required\"}",
+                );
             }
             HttpResponse::new(200, "OK", "application/json; charset=utf-8", status())
         }
         "/api/v1/config" => {
             if !authenticated {
-                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+                return HttpResponse::new(
+                    401,
+                    "Unauthorized",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"authentication required\"}",
+                );
             }
             let Some(data_dir) = session.data_dir.as_deref() else {
                 return management_error(503, "Service Unavailable", "configuration unavailable");
             };
             match method {
                 "GET" => match read_webui_config(data_dir) {
-                    Ok(config) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", config),
-                    Err(_) => management_error(503, "Service Unavailable", "configuration unavailable"),
+                    Ok(config) => {
+                        HttpResponse::new(200, "OK", "application/json; charset=utf-8", config)
+                    }
+                    Err(_) => {
+                        management_error(503, "Service Unavailable", "configuration unavailable")
+                    }
                 },
                 "POST" => {
-                    let Some(body) = request_body(request) else { return bad() };
+                    let Some(body) = request_body(request) else {
+                        return bad();
+                    };
                     match save_webui_config(data_dir, body) {
-                        Ok(result) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", result),
+                        Ok(result) => {
+                            HttpResponse::new(200, "OK", "application/json; charset=utf-8", result)
+                        }
                         Err(error) => management_error(400, "Bad Request", &error),
                     }
                 }
@@ -2128,7 +2623,12 @@ fn response_for(
         }
         "/api/v1/config/defaults" => {
             if !authenticated {
-                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+                return HttpResponse::new(
+                    401,
+                    "Unauthorized",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"authentication required\"}",
+                );
             }
             if method != "POST" {
                 return method_not_allowed("POST");
@@ -2136,28 +2636,43 @@ fn response_for(
             let Some(data_dir) = session.data_dir.as_deref() else {
                 return management_error(503, "Service Unavailable", "configuration unavailable");
             };
-            let Some(body) = request_body(request) else { return bad() };
+            let Some(body) = request_body(request) else {
+                return bad();
+            };
             match reset_webui_config_section(data_dir, body) {
-                Ok(result) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", result),
+                Ok(result) => {
+                    HttpResponse::new(200, "OK", "application/json; charset=utf-8", result)
+                }
                 Err(error) => management_error(400, "Bad Request", &error),
             }
         }
         "/api/v1/sources" => {
             if !authenticated {
-                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+                return HttpResponse::new(
+                    401,
+                    "Unauthorized",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"authentication required\"}",
+                );
             }
             let Some(data_dir) = session.data_dir.as_deref() else {
                 return management_error(503, "Service Unavailable", "sources unavailable");
             };
             match method {
                 "GET" => match read_webui_sources(data_dir) {
-                    Ok(sources) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", sources),
+                    Ok(sources) => {
+                        HttpResponse::new(200, "OK", "application/json; charset=utf-8", sources)
+                    }
                     Err(_) => management_error(503, "Service Unavailable", "sources unavailable"),
                 },
                 "POST" => {
-                    let Some(body) = request_body(request) else { return bad() };
+                    let Some(body) = request_body(request) else {
+                        return bad();
+                    };
                     match save_webui_sources(data_dir, body) {
-                        Ok(result) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", result),
+                        Ok(result) => {
+                            HttpResponse::new(200, "OK", "application/json; charset=utf-8", result)
+                        }
                         Err(error) => management_error(400, "Bad Request", &error),
                     }
                 }
@@ -2166,7 +2681,12 @@ fn response_for(
         }
         "/api/v1/gemini-key" => {
             if !authenticated {
-                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+                return HttpResponse::new(
+                    401,
+                    "Unauthorized",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"authentication required\"}",
+                );
             }
             if method != "POST" {
                 return method_not_allowed("POST");
@@ -2174,7 +2694,9 @@ fn response_for(
             let Some(data_dir) = session.data_dir.as_deref() else {
                 return management_error(503, "Service Unavailable", "configuration unavailable");
             };
-            let Some(body) = request_body(request) else { return bad() };
+            let Some(body) = request_body(request) else {
+                return bad();
+            };
             match save_webui_gemini_key(data_dir, body) {
                 Ok(()) => HttpResponse::new(
                     200,
@@ -2190,14 +2712,29 @@ fn response_for(
                 return method_not_allowed("GET");
             }
             if !authenticated {
-                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+                return HttpResponse::new(
+                    401,
+                    "Unauthorized",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"authentication required\"}",
+                );
             }
             let Some(data_dir) = session.data_dir.as_deref() else {
-                return HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"cache unavailable\"}");
+                return HttpResponse::new(
+                    503,
+                    "Service Unavailable",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"cache unavailable\"}",
+                );
             };
             match read_webui_smart_hosts_cache(data_dir) {
                 Ok(cache) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", cache),
-                Err(_) => HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"cache unavailable\"}"),
+                Err(_) => HttpResponse::new(
+                    503,
+                    "Service Unavailable",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"cache unavailable\"}",
+                ),
             }
         }
         "/api/v1/logs" => {
@@ -2205,25 +2742,50 @@ fn response_for(
                 return method_not_allowed("GET");
             }
             if !authenticated {
-                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+                return HttpResponse::new(
+                    401,
+                    "Unauthorized",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"authentication required\"}",
+                );
             }
             let count = match requested_log_line_count(target) {
                 Ok(count) => count,
                 Err(()) => {
-                    return HttpResponse::new(400, "Bad Request", "application/json; charset=utf-8", "{\"error\":\"lines must be between 20 and 1000\"}");
+                    return HttpResponse::new(
+                        400,
+                        "Bad Request",
+                        "application/json; charset=utf-8",
+                        "{\"error\":\"lines must be between 20 and 1000\"}",
+                    );
                 }
             };
             let Some(data_dir) = session.data_dir.as_deref() else {
-                return HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"logs unavailable\"}");
+                return HttpResponse::new(
+                    503,
+                    "Service Unavailable",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"logs unavailable\"}",
+                );
             };
             match read_webui_logs(data_dir, count) {
                 Ok(logs) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", logs),
-                Err(_) => HttpResponse::new(503, "Service Unavailable", "application/json; charset=utf-8", "{\"error\":\"logs unavailable\"}"),
+                Err(_) => HttpResponse::new(
+                    503,
+                    "Service Unavailable",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"logs unavailable\"}",
+                ),
             }
         }
         "/api/v1/tests/run" => {
             if !authenticated {
-                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+                return HttpResponse::new(
+                    401,
+                    "Unauthorized",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"authentication required\"}",
+                );
             }
             if method != "POST" {
                 return method_not_allowed("POST");
@@ -2231,24 +2793,38 @@ fn response_for(
             let Some(data_dir) = session.data_dir.as_deref() else {
                 return management_error(503, "Service Unavailable", "configuration unavailable");
             };
-            let Some(body) = request_body(request) else { return bad() };
-            match crate::config::parse_json_value(
-                std::str::from_utf8(body).unwrap_or(""),
-            ) {
-                Ok(crate::config::Json::Object(fields)) if fields.is_empty() => {
-                    HttpResponse::new(200, "OK", "application/json; charset=utf-8", run_webui_admin_tests(data_dir))
-                }
-                _ => management_error(400, "Bad Request", "test request body must be an empty JSON object"),
+            let Some(body) = request_body(request) else {
+                return bad();
+            };
+            match crate::config::parse_json_value(std::str::from_utf8(body).unwrap_or("")) {
+                Ok(crate::config::Json::Object(fields)) if fields.is_empty() => HttpResponse::new(
+                    200,
+                    "OK",
+                    "application/json; charset=utf-8",
+                    run_webui_admin_tests(data_dir),
+                ),
+                _ => management_error(
+                    400,
+                    "Bad Request",
+                    "test request body must be an empty JSON object",
+                ),
             }
         }
         "/api/v1/integration" => {
             if !authenticated {
-                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+                return HttpResponse::new(
+                    401,
+                    "Unauthorized",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"authentication required\"}",
+                );
             }
             if method != "POST" {
                 return method_not_allowed("POST");
             }
-            let Some(body) = request_body(request) else { return bad() };
+            let Some(body) = request_body(request) else {
+                return bad();
+            };
             let action = match parse_integration_action(body) {
                 Ok(action) => action,
                 Err(error) => return management_error(400, "Bad Request", &error),
@@ -2290,7 +2866,12 @@ fn response_for(
                 return method_not_allowed("POST");
             }
             if !authenticated {
-                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+                return HttpResponse::new(
+                    401,
+                    "Unauthorized",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"authentication required\"}",
+                );
             }
             session.revoke();
             HttpResponse::new(204, "No Content", "text/plain; charset=utf-8", "")
@@ -2355,15 +2936,21 @@ fn handle_connection(
             break;
         }
     }
-    let request_line = request.split(|byte| *byte == b'\n').next().unwrap_or_default();
-    let health_request = request_line.starts_with(b"GET /healthz ") || request_line.starts_with(b"HEAD /healthz ");
+    let request_line = request
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    let health_request =
+        request_line.starts_with(b"GET /healthz ") || request_line.starts_with(b"HEAD /healthz ");
     let response = if health_request {
         // Health checks must remain independent of an authenticated admin request
         // that may be running a long test or configuration operation.
         let mut isolated_session = WebUiSession::new(String::new());
         response_for(&request, status_token, &mut isolated_session, status)
     } else {
-        let mut guard = session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         response_for(&request, status_token, &mut guard, status)
     };
     write_response(&mut stream, response)
@@ -2382,7 +2969,10 @@ pub fn serve(
     const HTTP_QUEUE_CAPACITY: usize = 64;
     let (sender, receiver) = mpsc::sync_channel::<TcpStream>(HTTP_QUEUE_CAPACITY);
     let receiver = Arc::new(Mutex::new(receiver));
-    let session = Arc::new(Mutex::new(WebUiSession::with_data_dir(bootstrap_token, data_dir)));
+    let session = Arc::new(Mutex::new(WebUiSession::with_data_dir(
+        bootstrap_token,
+        data_dir,
+    )));
     let status_token = Arc::new(status_token);
     let mut workers = Vec::with_capacity(HTTP_WORKERS);
     for index in 0..HTTP_WORKERS {
@@ -2390,21 +2980,32 @@ pub fn serve(
         let session = Arc::clone(&session);
         let status_token = Arc::clone(&status_token);
         let status = Arc::clone(&status);
-        workers.push(thread::Builder::new().name(format!("plugin-http-{index}")).spawn(move || {
-            loop {
-                let stream = {
-                    let guard = receiver.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    guard.recv_timeout(Duration::from_millis(100))
-                };
-                match stream {
-                    Ok(stream) => {
-                        let _ = handle_connection(stream, status_token.as_str(), &session, status.as_ref());
+        workers.push(
+            thread::Builder::new()
+                .name(format!("plugin-http-{index}"))
+                .spawn(move || {
+                    loop {
+                        let stream = {
+                            let guard = receiver
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            guard.recv_timeout(Duration::from_millis(100))
+                        };
+                        match stream {
+                            Ok(stream) => {
+                                let _ = handle_connection(
+                                    stream,
+                                    status_token.as_str(),
+                                    &session,
+                                    status.as_ref(),
+                                );
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-        })?);
+                })?,
+        );
     }
 
     while !stop.load(Ordering::Acquire) {
@@ -2434,7 +3035,8 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn request(method: &str, target: &str, extra_headers: &[(&str, &str)]) -> Vec<u8> {
-        let mut request = format!("{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:18765\r\n").into_bytes();
+        let mut request =
+            format!("{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:18765\r\n").into_bytes();
         for (name, value) in extra_headers {
             request.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
         }
@@ -2443,9 +3045,16 @@ mod tests {
     }
 
     fn cookie_from(response: &HttpResponse) -> String {
-        response.headers.iter()
+        response
+            .headers
+            .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
-            .unwrap().1.split(';').next().unwrap().to_string()
+            .unwrap()
+            .1
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string()
     }
 
     fn cookie_value(response: &HttpResponse) -> String {
@@ -2472,8 +3081,14 @@ mod tests {
 
     fn fresh_config_data_dir() -> PathBuf {
         use std::time::{SystemTime, UNIX_EPOCH};
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("rust-webui-config-save-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "rust-webui-config-save-{}-{nonce}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&path).unwrap();
         crate::config_sources::initialize_files(&path).unwrap();
         crate::config::Config::load_directory(&path).unwrap();
@@ -2496,14 +3111,25 @@ mod tests {
     #[test]
     fn status_token_is_256_bit_hex_and_written_private() {
         let nonce = Instant::now().elapsed().as_nanos();
-        let dir = std::env::temp_dir().join(format!("rust-status-token-{}-{nonce}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rust-status-token-{}-{nonce}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let token = write_status_token(&dir).unwrap();
         assert_eq!(token.len(), 64);
-        assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+        assert!(
+            token
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        );
         let path = dir.join("status-api.token");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{token}\n"));
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{token}\n")
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2517,12 +3143,26 @@ mod tests {
             &|| "{\"ok\":true}".into(),
         );
         assert_eq!(response.status, 303);
-        assert_eq!(response.headers.iter().find(|(name, _)| name == "Location").unwrap().1, "/");
+        assert_eq!(
+            response
+                .headers
+                .iter()
+                .find(|(name, _)| name == "Location")
+                .unwrap()
+                .1,
+            "/"
+        );
         let cookie = cookie_from(&response);
         assert!(cookie.starts_with(&format!("{WEB_UI_SESSION_COOKIE}=")));
-        assert!(response.headers.iter().any(|(name, value)| name == "Set-Cookie"
-            && value.contains("HttpOnly") && value.contains("SameSite=Strict")
-            && value.contains("Max-Age=28800")));
+        assert!(
+            response
+                .headers
+                .iter()
+                .any(|(name, value)| name == "Set-Cookie"
+                    && value.contains("HttpOnly")
+                    && value.contains("SameSite=Strict")
+                    && value.contains("Max-Age=28800"))
+        );
         let session_token = cookie_value(&response);
         assert_eq!(session_token.len(), 64);
         assert_ne!(session_token, "bootstrap-secret");
@@ -2572,8 +3212,15 @@ mod tests {
             &|| "{}".into(),
         );
         assert_eq!(logout.status, 204);
-        assert!(logout.headers.iter().any(|(name, value)| name == "Set-Cookie"
-            && value.contains("Max-Age=0") && value.contains("HttpOnly") && value.contains("SameSite=Strict")));
+        assert!(
+            logout
+                .headers
+                .iter()
+                .any(|(name, value)| name == "Set-Cookie"
+                    && value.contains("Max-Age=0")
+                    && value.contains("HttpOnly")
+                    && value.contains("SameSite=Strict"))
+        );
 
         let replay = response_for(
             &request("GET", "/api/v1/status", &[("Cookie", &cookie)]),
@@ -2602,7 +3249,8 @@ mod tests {
                 "status-secret",
                 &mut session,
                 &|| "{}".into(),
-            ).status,
+            )
+            .status,
             401
         );
     }
@@ -2611,31 +3259,42 @@ mod tests {
     fn loopback_host_and_same_origin_are_required() {
         let mut session = WebUiSession::new("bootstrap".into());
         let public_host = b"GET /healthz HTTP/1.1\r\nHost: example.com\r\n\r\n";
-        assert_eq!(response_for(public_host, "status", &mut session, &|| "{}".into()).status, 403);
-
-        let mismatched_origin = request(
-            "GET",
-            "/healthz",
-            &[("Origin", "http://localhost:18765")],
+        assert_eq!(
+            response_for(public_host, "status", &mut session, &|| "{}".into()).status,
+            403
         );
-        assert_eq!(response_for(&mismatched_origin, "status", &mut session, &|| "{}".into()).status, 403);
 
-        let matching_origin = request(
-            "GET",
-            "/healthz",
-            &[("Origin", "http://127.0.0.1:18765")],
+        let mismatched_origin = request("GET", "/healthz", &[("Origin", "http://localhost:18765")]);
+        assert_eq!(
+            response_for(&mismatched_origin, "status", &mut session, &|| "{}".into()).status,
+            403
         );
-        assert_eq!(response_for(&matching_origin, "status", &mut session, &|| "{}".into()).status, 200);
+
+        let matching_origin = request("GET", "/healthz", &[("Origin", "http://127.0.0.1:18765")]);
+        assert_eq!(
+            response_for(&matching_origin, "status", &mut session, &|| "{}".into()).status,
+            200
+        );
     }
 
     #[test]
     fn health_and_bearer_status_routes_remain_compatible() {
         let mut session = WebUiSession::new("bootstrap".into());
-        let health = response_for(&request("GET", "/healthz", &[]), "secret", &mut session, &|| "{}".into());
+        let health = response_for(
+            &request("GET", "/healthz", &[]),
+            "secret",
+            &mut session,
+            &|| "{}".into(),
+        );
         assert_eq!(health.status, 200);
         assert_eq!(health.body, b"ok");
 
-        let unauthorized = response_for(&request("GET", "/status", &[]), "secret", &mut session, &|| "{}".into());
+        let unauthorized = response_for(
+            &request("GET", "/status", &[]),
+            "secret",
+            &mut session,
+            &|| "{}".into(),
+        );
         assert_eq!(unauthorized.status, 401);
         let accepted = response_for(
             &request("GET", "/status", &[("Authorization", "Bearer secret")]),
@@ -2645,7 +3304,12 @@ mod tests {
         );
         assert_eq!(accepted.status, 200);
         assert_eq!(accepted.body, b"{\"ok\":true}");
-        assert!(!accepted.headers.iter().any(|(name, value)| name == "WWW-Authenticate" && value == "Bearer"));
+        assert!(
+            !accepted
+                .headers
+                .iter()
+                .any(|(name, value)| name == "WWW-Authenticate" && value == "Bearer")
+        );
     }
 
     #[test]
@@ -2654,16 +3318,28 @@ mod tests {
         let duplicate_auth = request(
             "GET",
             "/status",
-            &[("Authorization", "Bearer secret"), ("Authorization", "Bearer secret")],
+            &[
+                ("Authorization", "Bearer secret"),
+                ("Authorization", "Bearer secret"),
+            ],
         );
-        assert_eq!(response_for(&duplicate_auth, "secret", &mut session, &|| "{}".into()).status, 401);
+        assert_eq!(
+            response_for(&duplicate_auth, "secret", &mut session, &|| "{}".into()).status,
+            401
+        );
 
         let duplicate_cookie = request(
             "GET",
             "/api/v1/status",
-            &[("Cookie", "doh_web_session=a"), ("Cookie", "doh_web_session=b")],
+            &[
+                ("Cookie", "doh_web_session=a"),
+                ("Cookie", "doh_web_session=b"),
+            ],
         );
-        assert_eq!(response_for(&duplicate_cookie, "secret", &mut session, &|| "{}".into()).status, 400);
+        assert_eq!(
+            response_for(&duplicate_cookie, "secret", &mut session, &|| "{}".into()).status,
+            400
+        );
     }
 
     #[test]
@@ -2677,7 +3353,12 @@ mod tests {
             &mut session,
             &|| "{}".into(),
         );
-        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        assert_eq!(
+            response.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&response.body)
+        );
         let body = String::from_utf8(response.body).unwrap();
         assert!(body.starts_with("{\"status\":\"NotOK\""));
         assert!(body.contains("\"tests\":["));
@@ -2698,10 +3379,17 @@ mod tests {
         let script = scripts.join("check-dns-integration.sh");
         std::fs::write(&script, b"printf 'safe\\n'\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(read_trusted_xray_policy_script(&data_dir).unwrap(), b"printf 'safe\\n'\n");
+        assert_eq!(
+            read_trusted_xray_policy_script(&data_dir).unwrap(),
+            b"printf 'safe\\n'\n"
+        );
 
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o666)).unwrap();
-        assert!(read_trusted_xray_policy_script(&data_dir).unwrap_err().contains("group/world writable"));
+        assert!(
+            read_trusted_xray_policy_script(&data_dir)
+                .unwrap_err()
+                .contains("group/world writable")
+        );
 
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o600)).unwrap();
         let target = parent.join("outside-script");
@@ -2722,7 +3410,8 @@ mod tests {
             b"printf 'port=%s\\n' \"$DOH_PLUGIN_PORT\"; exit 0\n",
             &data_dir,
             &config,
-        ).unwrap();
+        )
+        .unwrap();
         assert!(ok);
         assert_eq!(output, format!("port={}", config.dns_listen_udp.port()));
 
@@ -2730,13 +3419,15 @@ mod tests {
             b"printf 'expected failure\\n'; exit 7\n",
             &data_dir,
             &config,
-        ).unwrap();
+        )
+        .unwrap();
         assert!(!ok);
         assert!(output.contains("expected failure"));
 
         let unicode = "Проверка-".repeat(1000);
         let script = format!("printf '%s' '{}'; exit 0\n", unicode);
-        let (ok, output) = run_trusted_xray_policy_script(script.as_bytes(), &data_dir, &config).unwrap();
+        let (ok, output) =
+            run_trusted_xray_policy_script(script.as_bytes(), &data_dir, &config).unwrap();
         assert!(ok);
         assert!(output.len() <= 4096);
         assert!(output.is_char_boundary(output.len()));
@@ -2842,8 +3533,12 @@ mod tests {
     fn config_api_returns_only_the_authenticated_editable_config_view() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("rust-webui-config-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir =
+            std::env::temp_dir().join(format!("rust-webui-config-{}-{nonce}", std::process::id()));
         std::fs::create_dir_all(&data_dir).unwrap();
         let config = crate::config::Config::default_config();
         std::fs::write(data_dir.join("config.json"), config.to_json_pretty()).unwrap();
@@ -2913,11 +3608,21 @@ mod tests {
     fn config_api_rejects_symlinked_config_files() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("rust-webui-config-link-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!(
+            "rust-webui-config-link-{}-{nonce}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&data_dir).unwrap();
         let outside = data_dir.with_extension("outside");
-        std::fs::write(&outside, crate::config::Config::default_config().to_json_pretty()).unwrap();
+        std::fs::write(
+            &outside,
+            crate::config::Config::default_config().to_json_pretty(),
+        )
+        .unwrap();
         std::os::unix::fs::symlink(&outside, data_dir.join("config.json")).unwrap();
 
         let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
@@ -2944,12 +3649,24 @@ mod tests {
     fn sources_api_preserves_read_only_comment_rows_and_editable_fields() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("rust-webui-sources-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir =
+            std::env::temp_dir().join(format!("rust-webui-sources-{}-{nonce}", std::process::id()));
         std::fs::create_dir_all(&data_dir).unwrap();
-        std::fs::write(data_dir.join("doh-servers.txt"), "# id;url\n# This is a comment\nprovider;https://dns.example/dns-query\n").unwrap();
+        std::fs::write(
+            data_dir.join("doh-servers.txt"),
+            "# id;url\n# This is a comment\nprovider;https://dns.example/dns-query\n",
+        )
+        .unwrap();
         std::fs::write(data_dir.join("tst-domen.txt"), "# domain;qtypes;required;http_url;expected_status;verify_oidc\nexample.com;A,AAAA;1;;;0\n").unwrap();
-        std::fs::write(data_dir.join("local-hosts.txt"), "# hostname;ipv4;ipv6\n# preserved comment\nexample.com;192.0.2.1;\n").unwrap();
+        std::fs::write(
+            data_dir.join("local-hosts.txt"),
+            "# hostname;ipv4;ipv6\n# preserved comment\nexample.com;192.0.2.1;\n",
+        )
+        .unwrap();
 
         let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
         let exchange = response_for(
@@ -2967,7 +3684,9 @@ mod tests {
         );
         assert_eq!(response.status, 200);
         let body = String::from_utf8(response.body).unwrap();
-        assert!(body.contains("\"doh\":[{\"active\":false,\"editable\":false,\"raw\":\"# id;url\"}"));
+        assert!(
+            body.contains("\"doh\":[{\"active\":false,\"editable\":false,\"raw\":\"# id;url\"}")
+        );
         assert!(body.contains("\"raw\":\"# This is a comment\""));
         assert!(body.contains("\"fields\":[\"provider\",\"https://dns.example/dns-query\"]"));
         assert!(body.contains("\"checks\":[{\"active\":false,\"editable\":false"));
@@ -3029,7 +3748,12 @@ mod tests {
             &mut session,
             &|| "{}".into(),
         );
-        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        assert_eq!(
+            response.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&response.body)
+        );
         let saved = std::fs::read_to_string(&path).unwrap();
         assert!(saved.contains("# hostname;ipv4;ipv6"));
         assert!(saved.contains("home.example;192.0.2.40,192.0.2.41;2001:db8::40"));
@@ -3037,7 +3761,11 @@ mod tests {
         let backup = std::fs::read(path.with_file_name("local-hosts.txt.bak")).unwrap();
         assert_eq!(backup, original);
         assert_eq!(
-            std::fs::metadata(path.with_file_name("local-hosts.txt.bak")).unwrap().permissions().mode() & 0o777,
+            std::fs::metadata(path.with_file_name("local-hosts.txt.bak"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o600,
         );
 
@@ -3051,7 +3779,10 @@ mod tests {
         );
         assert_eq!(response.status, 400);
         assert_eq!(std::fs::read(&path).unwrap(), before_invalid);
-        assert_eq!(std::fs::read(path.with_file_name("local-hosts.txt.bak")).unwrap(), original);
+        assert_eq!(
+            std::fs::read(path.with_file_name("local-hosts.txt.bak")).unwrap(),
+            original
+        );
         std::fs::remove_dir_all(data_dir).unwrap();
     }
 
@@ -3064,7 +3795,12 @@ mod tests {
 
         let disable_all = br#"{"kind":"doh","rows":[{"active":false,"editable":true,"fields":["provider","https://dns.example/dns-query"]}]}"#;
         let response = response_for(
-            &request_with_body("POST", "/api/v1/sources", &[("Cookie", &cookie)], disable_all),
+            &request_with_body(
+                "POST",
+                "/api/v1/sources",
+                &[("Cookie", &cookie)],
+                disable_all,
+            ),
             "status-secret",
             &mut session,
             &|| "{}".into(),
@@ -3072,14 +3808,21 @@ mod tests {
         assert_eq!(response.status, 400);
         assert_eq!(std::fs::read(&doh_path).unwrap(), doh_original);
 
-        let mut config = crate::config::Config::load_directory_unpersisted(&data_dir).unwrap().0;
+        let mut config = crate::config::Config::load_directory_unpersisted(&data_dir)
+            .unwrap()
+            .0;
         config.smartdns_enabled = true;
         crate::config::Config::persist_snapshot(&data_dir, &config).unwrap();
         let checks_path = data_dir.join("tst-domen.txt");
         let checks_original = std::fs::read(&checks_path).unwrap();
         let no_required = br#"{"kind":"checks","rows":[{"active":true,"editable":true,"fields":["example.com","A,AAAA","0","","","0"]}]}"#;
         let response = response_for(
-            &request_with_body("POST", "/api/v1/sources", &[("Cookie", &cookie)], no_required),
+            &request_with_body(
+                "POST",
+                "/api/v1/sources",
+                &[("Cookie", &cookie)],
+                no_required,
+            ),
             "status-secret",
             &mut session,
             &|| "{}".into(),
@@ -3099,17 +3842,30 @@ mod tests {
         let body = format!("{{\"key\":{}}}", crate::config::json_quote(key));
         let (mut session, cookie) = exchanged_session(&data_dir);
         let response = response_for(
-            &request_with_body("POST", "/api/v1/gemini-key", &[("Cookie", &cookie)], body.as_bytes()),
+            &request_with_body(
+                "POST",
+                "/api/v1/gemini-key",
+                &[("Cookie", &cookie)],
+                body.as_bytes(),
+            ),
             "status-secret",
             &mut session,
             &|| "{}".into(),
         );
-        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        assert_eq!(
+            response.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&response.body)
+        );
         let response_body = String::from_utf8(response.body).unwrap();
         assert!(response_body.contains("\"ok\":true"));
         assert!(!response_body.contains(key));
         let key_path = data_dir.join("gemini_api_key");
-        assert_eq!(std::fs::read_to_string(&key_path).unwrap(), format!("{key}\n"));
+        assert_eq!(
+            std::fs::read_to_string(&key_path).unwrap(),
+            format!("{key}\n")
+        );
         assert_eq!(
             std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777,
             0o600,
@@ -3128,7 +3884,12 @@ mod tests {
             br#"{"key":"secret","extra":true}"#.as_slice(),
         ] {
             let response = response_for(
-                &request_with_body("POST", "/api/v1/gemini-key", &[("Cookie", &cookie)], bad_body),
+                &request_with_body(
+                    "POST",
+                    "/api/v1/gemini-key",
+                    &[("Cookie", &cookie)],
+                    bad_body,
+                ),
                 "status-secret",
                 &mut session,
                 &|| "{}".into(),
@@ -3137,11 +3898,18 @@ mod tests {
         }
         assert!(!data_dir.join("gemini_api_key").exists());
 
-        let mut config = crate::config::Config::load_directory_unpersisted(&data_dir).unwrap().0;
+        let mut config = crate::config::Config::load_directory_unpersisted(&data_dir)
+            .unwrap()
+            .0;
         config.gemini_api.key_file = "../outside-secret".into();
         crate::config::Config::persist_snapshot(&data_dir, &config).unwrap();
         let response = response_for(
-            &request_with_body("POST", "/api/v1/gemini-key", &[("Cookie", &cookie)], br#"{"key":"secret"}"#),
+            &request_with_body(
+                "POST",
+                "/api/v1/gemini-key",
+                &[("Cookie", &cookie)],
+                br#"{"key":"secret"}"#,
+            ),
             "status-secret",
             &mut session,
             &|| "{}".into(),
@@ -3156,14 +3924,21 @@ mod tests {
         let data_dir = fresh_config_data_dir();
         let outside = data_dir.with_extension("gemini-outside");
         std::fs::create_dir_all(&outside).unwrap();
-        let mut config = crate::config::Config::load_directory_unpersisted(&data_dir).unwrap().0;
+        let mut config = crate::config::Config::load_directory_unpersisted(&data_dir)
+            .unwrap()
+            .0;
         config.gemini_api.key_file = "nested/key".into();
         crate::config::Config::persist_snapshot(&data_dir, &config).unwrap();
         std::os::unix::fs::symlink(&outside, data_dir.join("nested")).unwrap();
 
         let (mut session, cookie) = exchanged_session(&data_dir);
         let response = response_for(
-            &request_with_body("POST", "/api/v1/gemini-key", &[("Cookie", &cookie)], br#"{"key":"secret"}"#),
+            &request_with_body(
+                "POST",
+                "/api/v1/gemini-key",
+                &[("Cookie", &cookie)],
+                br#"{"key":"secret"}"#,
+            ),
             "status-secret",
             &mut session,
             &|| "{}".into(),
@@ -3203,11 +3978,21 @@ mod tests {
     fn sources_api_rejects_invalid_local_hosts_and_symlinked_sources() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("rust-webui-sources-link-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!(
+            "rust-webui-sources-link-{}-{nonce}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&data_dir).unwrap();
         std::fs::write(data_dir.join("doh-servers.txt"), "# id;url\n").unwrap();
-        std::fs::write(data_dir.join("tst-domen.txt"), "# domain;qtypes;required;http_url;expected_status;verify_oidc\n").unwrap();
+        std::fs::write(
+            data_dir.join("tst-domen.txt"),
+            "# domain;qtypes;required;http_url;expected_status;verify_oidc\n",
+        )
+        .unwrap();
         std::fs::write(data_dir.join("local-hosts.txt"), "bad host;192.0.2.1;\n").unwrap();
 
         let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
@@ -3241,10 +4026,18 @@ mod tests {
     fn smart_hosts_cache_api_returns_bounded_content_and_entry_count() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("rust-webui-cache-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir =
+            std::env::temp_dir().join(format!("rust-webui-cache-{}-{nonce}", std::process::id()));
         std::fs::create_dir_all(&data_dir).unwrap();
-        std::fs::write(data_dir.join("smart-hosts-cache.txt"), "# generated snapshot\nexample.com;192.0.2.1\n\nother.example;192.0.2.2\n").unwrap();
+        std::fs::write(
+            data_dir.join("smart-hosts-cache.txt"),
+            "# generated snapshot\nexample.com;192.0.2.1\n\nother.example;192.0.2.2\n",
+        )
+        .unwrap();
 
         let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
         let exchange = response_for(
@@ -3274,8 +4067,14 @@ mod tests {
     fn smart_hosts_cache_api_reports_missing_cache_without_creating_it() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("rust-webui-cache-empty-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!(
+            "rust-webui-cache-empty-{}-{nonce}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&data_dir).unwrap();
         let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
         let exchange = response_for(
@@ -3305,8 +4104,14 @@ mod tests {
     fn smart_hosts_cache_api_requires_session_and_rejects_symlinks() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("rust-webui-cache-link-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!(
+            "rust-webui-cache-link-{}-{nonce}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&data_dir).unwrap();
         let outside = data_dir.with_extension("outside");
         std::fs::write(&outside, "example.com;192.0.2.1\n").unwrap();
@@ -3351,12 +4156,24 @@ mod tests {
     fn logs_api_reads_local_files_and_redacts_bearer_secrets() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("rust-webui-logs-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("rust-webui-logs-{}-{nonce}", std::process::id()));
         let data_dir = root.join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
-        std::fs::write(root.join("plugin.log"), "plugin startup\nAuthorization: Bearer hidden-plugin-secret\n").unwrap();
-        std::fs::write(data_dir.join("webui-admin-check.log"), "admin check\napiToken: hidden-admin-secret\n").unwrap();
+        std::fs::write(
+            root.join("plugin.log"),
+            "plugin startup\nAuthorization: Bearer hidden-plugin-secret\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data_dir.join("webui-admin-check.log"),
+            "admin check\napiToken: hidden-admin-secret\n",
+        )
+        .unwrap();
 
         let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
         let exchange = response_for(
@@ -3388,8 +4205,14 @@ mod tests {
     fn logs_api_enforces_authentication_method_and_line_bounds() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("rust-webui-logs-auth-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!(
+            "rust-webui-logs-auth-{}-{nonce}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&data_dir).unwrap();
         let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
         let unauthenticated = response_for(
@@ -3406,9 +4229,19 @@ mod tests {
             &|| "{}".into(),
         );
         let cookie = cookie_from(&exchange);
-        for path in ["/api/v1/logs?lines=19", "/api/v1/logs?lines=1001", "/api/v1/logs?lines=bad"] {
+        for path in [
+            "/api/v1/logs?lines=19",
+            "/api/v1/logs?lines=1001",
+            "/api/v1/logs?lines=bad",
+        ] {
             assert_eq!(
-                response_for(&request("GET", path, &[("Cookie", &cookie)]), "status-secret", &mut session, &|| "{}".into()).status,
+                response_for(
+                    &request("GET", path, &[("Cookie", &cookie)]),
+                    "status-secret",
+                    &mut session,
+                    &|| "{}".into()
+                )
+                .status,
                 400
             );
         }
@@ -3426,8 +4259,14 @@ mod tests {
     fn logs_api_reports_missing_log_sources_without_external_commands() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("rust-webui-logs-empty-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!(
+            "rust-webui-logs-empty-{}-{nonce}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&data_dir).unwrap();
         let mut session = WebUiSession::with_data_dir("bootstrap".into(), data_dir.clone());
         let exchange = response_for(
@@ -3458,10 +4297,8 @@ mod tests {
         let config_path = data_dir.join("config.json");
         let original = std::fs::read(&config_path).unwrap();
         let current = crate::config::Config::load_directory(&data_dir).unwrap().0;
-        let body = editable_config_json(&current).replace(
-            "\"timeout_seconds\":5",
-            "\"timeout_seconds\":9",
-        );
+        let body = editable_config_json(&current)
+            .replace("\"timeout_seconds\":5", "\"timeout_seconds\":9");
         assert!(body.contains("\"timeout_seconds\":9"));
 
         let (mut session, cookie) = exchanged_session(&data_dir);
@@ -3476,17 +4313,27 @@ mod tests {
             &mut session,
             &|| "{}".into(),
         );
-        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        assert_eq!(
+            response.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&response.body)
+        );
         let result = String::from_utf8(response.body).unwrap();
         assert!(result.contains("\"ok\":true"));
         assert!(result.contains("\"restart_required\":false"));
         assert!(result.contains("\"timeout_seconds\":9"));
 
-        let saved = crate::config::Config::load_directory_unpersisted(&data_dir).unwrap().0;
+        let saved = crate::config::Config::load_directory_unpersisted(&data_dir)
+            .unwrap()
+            .0;
         assert_eq!(saved.health.timeout_seconds, 9);
         let backup = std::fs::read(data_dir.join("config.json.bak")).unwrap();
         assert_eq!(backup, original);
-        assert_eq!(std::fs::metadata(config_path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(config_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         std::fs::remove_dir_all(data_dir).unwrap();
     }
 
@@ -3512,10 +4359,17 @@ mod tests {
             &mut session,
             &|| "{}".into(),
         );
-        assert_eq!(response.status, 200, "{}", String::from_utf8_lossy(&response.body));
+        assert_eq!(
+            response.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&response.body)
+        );
         let result = String::from_utf8(response.body).unwrap();
         assert!(result.contains("\"restart_required\":false"));
-        let saved = crate::config::Config::load_directory_unpersisted(&data_dir).unwrap().0;
+        let saved = crate::config::Config::load_directory_unpersisted(&data_dir)
+            .unwrap()
+            .0;
         assert_eq!(saved.health, current.health);
         assert_eq!(saved.cache, modified.cache);
         assert_eq!(saved.bootstrap_resolvers, modified.bootstrap_resolvers);
@@ -3535,7 +4389,12 @@ mod tests {
         );
         let (mut session, cookie) = exchanged_session(&data_dir);
         let response = response_for(
-            &request_with_body("POST", "/api/v1/config", &[("Cookie", &cookie)], body.as_bytes()),
+            &request_with_body(
+                "POST",
+                "/api/v1/config",
+                &[("Cookie", &cookie)],
+                body.as_bytes(),
+            ),
             "status-secret",
             &mut session,
             &|| "{}".into(),
@@ -3562,7 +4421,12 @@ mod tests {
         );
         let (mut session, cookie) = exchanged_session(&data_dir);
         let response = response_for(
-            &request_with_body("POST", "/api/v1/config", &[("Cookie", &cookie)], body.as_bytes()),
+            &request_with_body(
+                "POST",
+                "/api/v1/config",
+                &[("Cookie", &cookie)],
+                body.as_bytes(),
+            ),
             "status-secret",
             &mut session,
             &|| "{}".into(),
@@ -3584,13 +4448,16 @@ mod tests {
         std::fs::write(&target, b"keep me").unwrap();
         std::os::unix::fs::symlink(&target, data_dir.join("config.json.bak")).unwrap();
         let current = crate::config::Config::load_directory(&data_dir).unwrap().0;
-        let body = editable_config_json(&current).replace(
-            "\"timeout_seconds\":5",
-            "\"timeout_seconds\":9",
-        );
+        let body = editable_config_json(&current)
+            .replace("\"timeout_seconds\":5", "\"timeout_seconds\":9");
         let (mut session, cookie) = exchanged_session(&data_dir);
         let response = response_for(
-            &request_with_body("POST", "/api/v1/config", &[("Cookie", &cookie)], body.as_bytes()),
+            &request_with_body(
+                "POST",
+                "/api/v1/config",
+                &[("Cookie", &cookie)],
+                body.as_bytes(),
+            ),
             "status-secret",
             &mut session,
             &|| "{}".into(),
@@ -3611,7 +4478,13 @@ mod tests {
 
         let missing_length = b"POST /api/v1/config HTTP/1.1\r\nHost: localhost\r\n\r\n{}";
         assert_eq!(
-            response_for(missing_length, "secret", &mut WebUiSession::new("bootstrap".into()), &|| "{}".into()).status,
+            response_for(
+                missing_length,
+                "secret",
+                &mut WebUiSession::new("bootstrap".into()),
+                &|| "{}".into()
+            )
+            .status,
             400
         );
         let duplicate_length = b"POST /api/v1/config HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}";
@@ -3628,15 +4501,32 @@ mod tests {
     #[test]
     fn static_script_is_available_without_a_session_but_unknown_paths_are_not() {
         let mut session = WebUiSession::new("bootstrap".into());
-        let script = response_for(&request("GET", "/app.js", &[]), "secret", &mut session, &|| "{}".into());
+        let script = response_for(
+            &request("GET", "/app.js", &[]),
+            "secret",
+            &mut session,
+            &|| "{}".into(),
+        );
         assert_eq!(script.status, 200);
         assert!(String::from_utf8_lossy(&script.body).contains("api("));
         assert_eq!(
-            response_for(&request("GET", "/missing", &[]), "secret", &mut session, &|| "{}".into()).status,
+            response_for(
+                &request("GET", "/missing", &[]),
+                "secret",
+                &mut session,
+                &|| "{}".into()
+            )
+            .status,
             404
         );
         assert_eq!(
-            response_for(&request("GET", "/api/v1/status", &[]), "secret", &mut session, &|| "{}".into()).status,
+            response_for(
+                &request("GET", "/api/v1/status", &[]),
+                "secret",
+                &mut session,
+                &|| "{}".into()
+            )
+            .status,
             401
         );
     }
@@ -3644,14 +4534,25 @@ mod tests {
     #[test]
     fn method_and_origin_checks_reject_mutation_from_another_origin() {
         let mut session = WebUiSession::new("bootstrap".into());
-        let wrong_method = response_for(&request("POST", "/healthz", &[]), "secret", &mut session, &|| "{}".into());
+        let wrong_method = response_for(
+            &request("POST", "/healthz", &[]),
+            "secret",
+            &mut session,
+            &|| "{}".into(),
+        );
         assert_eq!(wrong_method.status, 405);
 
         let wrong_origin = request(
             "POST",
             "/api/v1/logout",
-            &[("Origin", "http://127.0.0.2:18765"), ("Cookie", "doh_web_session=any")],
+            &[
+                ("Origin", "http://127.0.0.2:18765"),
+                ("Cookie", "doh_web_session=any"),
+            ],
         );
-        assert_eq!(response_for(&wrong_origin, "secret", &mut session, &|| "{}".into()).status, 403);
+        assert_eq!(
+            response_for(&wrong_origin, "secret", &mut session, &|| "{}".into()).status,
+            403
+        );
     }
 }

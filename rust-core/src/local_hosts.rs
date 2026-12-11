@@ -75,7 +75,13 @@ fn append_soa(packet: &mut Vec<u8>) {
     let mut rdata = Vec::with_capacity(64);
     append_dns_name(&mut rdata, "ns.local-hosts.invalid");
     append_dns_name(&mut rdata, "hostmaster.local-hosts.invalid");
-    for value in [1u32, LOCAL_HOSTS_TTL, LOCAL_HOSTS_TTL, LOCAL_HOSTS_TTL, LOCAL_HOSTS_TTL] {
+    for value in [
+        1u32,
+        LOCAL_HOSTS_TTL,
+        LOCAL_HOSTS_TTL,
+        LOCAL_HOSTS_TTL,
+        LOCAL_HOSTS_TTL,
+    ] {
         rdata.extend_from_slice(&value.to_be_bytes());
     }
     packet.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
@@ -122,14 +128,20 @@ mod tests {
         assert_eq!(&a[a.len() - 4..], &[192, 0, 2, 10]);
         let aaaa = response(&query("local.example", 28, false), &hosts).unwrap();
         assert_eq!(u16::from_be_bytes(aaaa[6..8].try_into().unwrap()), 1);
-        assert_eq!(&aaaa[aaaa.len() - 16..], &"2001:4860:4860::8888".parse::<Ipv6Addr>().unwrap().octets());
+        assert_eq!(
+            &aaaa[aaaa.len() - 16..],
+            &"2001:4860:4860::8888".parse::<Ipv6Addr>().unwrap().octets()
+        );
     }
 
     #[test]
     fn returns_nodata_with_soa_for_empty_family_and_svcb_https() {
         let hosts = BTreeMap::from([(
             "empty.example".into(),
-            LocalHost { ipv4: Vec::new(), ipv6: Vec::new() },
+            LocalHost {
+                ipv4: Vec::new(),
+                ipv6: Vec::new(),
+            },
         )]);
         for qtype in [1, 28, 64, 65] {
             let packet = response(&query("empty.example", qtype, false), &hosts).unwrap();
@@ -142,7 +154,10 @@ mod tests {
     fn preserves_edns_opt_and_does_not_intercept_other_types_or_unknown_hosts() {
         let hosts = BTreeMap::from([(
             "local.example".into(),
-            LocalHost { ipv4: vec!["192.0.2.10".into()], ipv6: Vec::new() },
+            LocalHost {
+                ipv4: vec!["192.0.2.10".into()],
+                ipv6: Vec::new(),
+            },
         )]);
         let packet = response(&query("local.example", 1, true), &hosts).unwrap();
         assert_eq!(u16::from_be_bytes(packet[10..12].try_into().unwrap()), 1);

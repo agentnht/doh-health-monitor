@@ -236,7 +236,9 @@ impl Selector {
         if current_candidate.is_none() || current_score == 0 {
             self.required_failure_streak = 0;
             return match best {
-                Some((candidate, score, _)) => Some(self.set_current(candidate, score, check_count, now)),
+                Some((candidate, score, _)) => {
+                    Some(self.set_current(candidate, score, check_count, now))
+                }
                 None => {
                     self.clear_current();
                     None
@@ -460,7 +462,11 @@ mod tests {
             http_checked: success,
             http_ok: success,
             http_status: success.then_some(200),
-            error: if success { String::new() } else { "probe failed".into() },
+            error: if success {
+                String::new()
+            } else {
+                "probe failed".into()
+            },
         }
     }
 
@@ -532,7 +538,11 @@ mod tests {
         let now = SystemTime::now();
         let mut selector = Selector::new(Policy::default());
         let active = candidate("active", now);
-        selector.select(&[active.clone()], &[probe("active", "health.example", true, true, now, 10)], now);
+        selector.select(
+            &[active.clone()],
+            &[probe("active", "health.example", true, true, now, 10)],
+            now,
+        );
         let before = selector.generation();
         assert!(selector.select(&[], &[], now).is_none());
         assert_eq!(selector.generation(), before + 1);

@@ -18,7 +18,10 @@ fn install_shutdown_handlers() -> Result<(), String> {
     unsafe {
         for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
             if libc::signal(signal, handler) == libc::SIG_ERR {
-                return Err(format!("install signal handler for {signal}: {}", std::io::Error::last_os_error()));
+                return Err(format!(
+                    "install signal handler for {signal}: {}",
+                    std::io::Error::last_os_error()
+                ));
             }
         }
     }
@@ -28,10 +31,14 @@ fn install_shutdown_handlers() -> Result<(), String> {
 fn acquire_process_lock(data_dir: &std::path::Path) -> Result<File, String> {
     let path = data_dir.join("daemon.lock");
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true)
+    options
+        .read(true)
+        .write(true)
+        .create(true)
         .mode(0o600)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let mut file = options.open(&path)
+    let mut file = options
+        .open(&path)
         .map_err(|error| format!("open daemon lock {}: {error}", path.display()))?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600))
         .map_err(|error| format!("secure daemon lock {}: {error}", path.display()))?;
@@ -40,22 +47,21 @@ fn acquire_process_lock(data_dir: &std::path::Path) -> Result<File, String> {
     if locked != 0 {
         let error = std::io::Error::last_os_error();
         if error.kind() == std::io::ErrorKind::WouldBlock {
-            return Err("another doh-health-monitor daemon already holds the data-directory lock".into());
+            return Err(
+                "another doh-health-monitor daemon already holds the data-directory lock".into(),
+            );
         }
         return Err(format!("lock daemon data directory: {error}"));
     }
-    file.set_len(0).map_err(|error| format!("truncate daemon lock: {error}"))?;
-    writeln!(file, "{}", std::process::id()).map_err(|error| format!("write daemon lock PID: {error}"))?;
-    file.sync_data().map_err(|error| format!("sync daemon lock: {error}"))?;
+    file.set_len(0)
+        .map_err(|error| format!("truncate daemon lock: {error}"))?;
+    writeln!(file, "{}", std::process::id())
+        .map_err(|error| format!("write daemon lock PID: {error}"))?;
+    file.sync_data()
+        .map_err(|error| format!("sync daemon lock: {error}"))?;
     Ok(file)
 }
 
-#[allow(dead_code)]
-mod dns_diagnostic;
-#[allow(dead_code)]
-mod smart_hosts_builder;
-#[allow(dead_code)]
-mod smart_hosts;
 #[allow(dead_code)]
 mod active_doh_candidates;
 #[allow(dead_code)]
@@ -67,28 +73,34 @@ mod active_doh_probe_runner;
 #[allow(dead_code)]
 mod active_doh_runtime;
 #[allow(dead_code)]
-mod active_doh_service;
-#[allow(dead_code)]
 mod active_doh_selector;
 #[allow(dead_code)]
+mod active_doh_service;
+#[allow(dead_code)]
 mod bootstrap_resolver;
+#[allow(dead_code)]
+mod config;
+#[allow(dead_code)]
+mod config_sources;
 #[allow(dead_code)] // The module is wired into the runtime in a later migration slice.
 mod dns_cache;
 #[allow(dead_code)]
 mod dns_cache_store;
 #[allow(dead_code)]
-mod local_hosts;
-mod http_server;
-mod gemini;
+mod dns_diagnostic;
 #[allow(dead_code)]
 mod dns_server;
-mod lucx_events;
 #[allow(dead_code)]
 mod doh_client;
+mod gemini;
+mod http_server;
 #[allow(dead_code)]
-mod config_sources;
+mod local_hosts;
+mod lucx_events;
 #[allow(dead_code)]
-mod config;
+mod smart_hosts;
+#[allow(dead_code)]
+mod smart_hosts_builder;
 
 // Keep the existing UI inside the eventual single executable. These constants
 // intentionally compile the current, unchanged UI into this binary already.
@@ -153,12 +165,8 @@ fn main() {
             eprintln!("unknown argument: {other}; supported: --version, --self-check, --run");
             std::process::exit(2);
         }
-
     }
 }
-
-
-
 
 fn plugin_data_dir() -> Result<std::path::PathBuf, String> {
     std::env::var_os("LUCX_PLUGIN_DATA")
@@ -228,22 +236,41 @@ fn run_check(args: &[String]) -> Result<(), String> {
     let mut stream = std::net::TcpStream::connect_timeout(
         &config.http_listen,
         std::time::Duration::from_secs(2),
-    ).map_err(|error| format!("connect to HTTP health listener {}: {error}", config.http_listen))?;
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+    )
+    .map_err(|error| {
+        format!(
+            "connect to HTTP health listener {}: {error}",
+            config.http_listen
+        )
+    })?;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .map_err(|error| format!("set health read timeout: {error}"))?;
-    stream.write_all(format!(
-        "GET /healthz HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-        config.http_listen,
-    ).as_bytes()).map_err(|error| format!("send HTTP health request: {error}"))?;
+    stream
+        .write_all(
+            format!(
+                "GET /healthz HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                config.http_listen,
+            )
+            .as_bytes(),
+        )
+        .map_err(|error| format!("send HTTP health request: {error}"))?;
     let mut response = [0u8; 256];
-    let length = stream.read(&mut response)
+    let length = stream
+        .read(&mut response)
         .map_err(|error| format!("read HTTP health response: {error}"))?;
     let first_line = String::from_utf8_lossy(&response[..length]);
     if first_line.starts_with("HTTP/1.1 200 ") || first_line.starts_with("HTTP/1.0 200 ") {
-        println!("OK: DoH Health Monitor HTTP listener {} is healthy", config.http_listen);
+        println!(
+            "OK: DoH Health Monitor HTTP listener {} is healthy",
+            config.http_listen
+        );
         Ok(())
     } else {
-        Err(format!("HTTP health listener returned an unexpected response: {}", first_line.lines().next().unwrap_or_default()))
+        Err(format!(
+            "HTTP health listener returned an unexpected response: {}",
+            first_line.lines().next().unwrap_or_default()
+        ))
     }
 }
 
@@ -262,11 +289,16 @@ fn run_web_ui() -> Result<(), String> {
 
     let token_path = data_path.join("status-api.token");
     let mut options = OpenOptions::new();
-    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let token_file = options.open(&token_path)
+    options
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let token_file = options
+        .open(&token_path)
         .map_err(|error| format!("open status API token {}: {error}", token_path.display()))?;
     let mut status_token = String::new();
-    token_file.take(4096).read_to_string(&mut status_token)
+    token_file
+        .take(4096)
+        .read_to_string(&mut status_token)
         .map_err(|error| format!("read status API token: {error}"))?;
     let status_token = status_token.trim().to_owned();
     if status_token.len() != 64 || !status_token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -275,7 +307,10 @@ fn run_web_ui() -> Result<(), String> {
 
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|error| format!("bind temporary Web UI listener: {error}"))?;
-    let port = listener.local_addr().map_err(|error| format!("read Web UI listener address: {error}"))?.port();
+    let port = listener
+        .local_addr()
+        .map_err(|error| format!("read Web UI listener address: {error}"))?
+        .port();
     let bootstrap_token = create_webui_bootstrap_token()?;
     println!("WEB_UI_READY port={port} token={bootstrap_token}");
 
@@ -288,16 +323,27 @@ fn run_web_ui() -> Result<(), String> {
         let _ = input.read_to_end(&mut discarded);
         stop_on_eof.store(true, Ordering::Release);
     });
-    serve_http(listener, status_token, bootstrap_token, data_path.to_path_buf(), status_handler, stop)
-        .map_err(|error| format!("serve temporary Web UI: {error}"))
+    serve_http(
+        listener,
+        status_token,
+        bootstrap_token,
+        data_path.to_path_buf(),
+        status_handler,
+        stop,
+    )
+    .map_err(|error| format!("serve temporary Web UI: {error}"))
 }
 
 fn run_daemon() -> Result<(), String> {
     use crate::active_doh_service::ActiveDohService;
-    use crate::dns_server::{serve_tcp_with_peer, serve_udp_with_peer, DnsServerConfig, DnsServerCounters};
-    use crate::http_server::{create_webui_bootstrap_token, serve as serve_http, write_status_token};
+    use crate::dns_server::{
+        DnsServerConfig, DnsServerCounters, serve_tcp_with_peer, serve_udp_with_peer,
+    };
+    use crate::http_server::{
+        create_webui_bootstrap_token, serve as serve_http, write_status_token,
+    };
     use std::net::{TcpListener, UdpSocket};
-    use std::sync::{mpsc, Arc};
+    use std::sync::{Arc, mpsc};
     use std::thread;
 
     let data_dir = std::env::var("LUCX_PLUGIN_DATA")
@@ -328,14 +374,21 @@ fn run_daemon() -> Result<(), String> {
     // only its loopback health/status listener and never logs an admin token.
 
     let stop = Arc::new(AtomicBool::new(false));
-    let event_thread = std::env::var_os("LUCX_PLUGIN_SOCKET").map(|raw_path| {
-        let event_stop = Arc::clone(&stop);
-        thread::Builder::new().name("lucx-event-socket".into()).spawn(move || {
-            if let Err(error) = lucx_events::serve(std::path::PathBuf::from(raw_path), event_stop) {
-                eprintln!("[ERROR] LucX event socket: {error}");
-            }
+    let event_thread = std::env::var_os("LUCX_PLUGIN_SOCKET")
+        .map(|raw_path| {
+            let event_stop = Arc::clone(&stop);
+            thread::Builder::new()
+                .name("lucx-event-socket".into())
+                .spawn(move || {
+                    if let Err(error) =
+                        lucx_events::serve(std::path::PathBuf::from(raw_path), event_stop)
+                    {
+                        eprintln!("[ERROR] LucX event socket: {error}");
+                    }
+                })
         })
-    }).transpose().map_err(|error| format!("start LucX event listener: {error}"))?;
+        .transpose()
+        .map_err(|error| format!("start LucX event listener: {error}"))?;
     let counters = Arc::new(DnsServerCounters::default());
     let dns_config = DnsServerConfig::default();
     let (_wake_tx, wake_rx) = mpsc::channel();
@@ -346,7 +399,13 @@ fn run_daemon() -> Result<(), String> {
     let udp_counters = Arc::clone(&counters);
     let udp_handler = Arc::clone(&handler);
     let udp_thread = thread::spawn(move || {
-        let result = serve_udp_with_peer(udp, udp_handler, Arc::clone(&udp_stop), dns_config, udp_counters);
+        let result = serve_udp_with_peer(
+            udp,
+            udp_handler,
+            Arc::clone(&udp_stop),
+            dns_config,
+            udp_counters,
+        );
         udp_stop.store(true, Ordering::Release);
         result
     });
@@ -354,7 +413,14 @@ fn run_daemon() -> Result<(), String> {
     let http_stop = Arc::clone(&stop);
     let http_data_dir = data_path.to_path_buf();
     let http_thread = thread::spawn(move || {
-        let result = serve_http(http, status_token, webui_bootstrap_token, http_data_dir, status_handler, Arc::clone(&http_stop));
+        let result = serve_http(
+            http,
+            status_token,
+            webui_bootstrap_token,
+            http_data_dir,
+            status_handler,
+            Arc::clone(&http_stop),
+        );
         http_stop.store(true, Ordering::Release);
         result
     });
@@ -362,7 +428,13 @@ fn run_daemon() -> Result<(), String> {
     let tcp_stop = Arc::clone(&stop);
     let tcp_counters = Arc::clone(&counters);
     let tcp_thread = thread::spawn(move || {
-        let result = serve_tcp_with_peer(tcp, handler, Arc::clone(&tcp_stop), dns_config, tcp_counters);
+        let result = serve_tcp_with_peer(
+            tcp,
+            handler,
+            Arc::clone(&tcp_stop),
+            dns_config,
+            tcp_counters,
+        );
         tcp_stop.store(true, Ordering::Release);
         result
     });
@@ -373,19 +445,31 @@ fn run_daemon() -> Result<(), String> {
         && !tcp_thread.is_finished()
         && !http_thread.is_finished()
         && !service_thread.is_finished()
-        && event_thread.as_ref().is_none_or(|handle| !handle.is_finished())
+        && event_thread
+            .as_ref()
+            .is_none_or(|handle| !handle.is_finished())
     {
         thread::sleep(std::time::Duration::from_millis(50));
     }
     // Stop the DNS/HTTP loops and disconnect the recurring scheduler together.
     stop.store(true, Ordering::Release);
     drop(_wake_tx);
-    let udp_result = udp_thread.join().map_err(|_| "DNS/UDP listener panicked".to_string())?;
-    let tcp_result = tcp_thread.join().map_err(|_| "DNS/TCP listener panicked".to_string())?;
-    let http_result = http_thread.join().map_err(|_| "status HTTP listener panicked".to_string())?;
-    service_thread.join().map_err(|_| "ActiveDoH scheduler panicked".to_string())?;
+    let udp_result = udp_thread
+        .join()
+        .map_err(|_| "DNS/UDP listener panicked".to_string())?;
+    let tcp_result = tcp_thread
+        .join()
+        .map_err(|_| "DNS/TCP listener panicked".to_string())?;
+    let http_result = http_thread
+        .join()
+        .map_err(|_| "status HTTP listener panicked".to_string())?;
+    service_thread
+        .join()
+        .map_err(|_| "ActiveDoH scheduler panicked".to_string())?;
     if let Some(handle) = event_thread {
-        handle.join().map_err(|_| "LucX event listener panicked".to_string())?;
+        handle
+            .join()
+            .map_err(|_| "LucX event listener panicked".to_string())?;
     }
 
     udp_result.map_err(|error| format!("DNS/UDP listener: {error}"))?;
@@ -426,8 +510,18 @@ mod process_lifecycle_tests {
         let directory = temporary_directory();
         let first = acquire_process_lock(&directory).unwrap();
         assert!(acquire_process_lock(&directory).is_err());
-        assert_eq!(std::fs::read_to_string(directory.join("daemon.lock")).unwrap(), format!("{}\n", std::process::id()));
-        assert_eq!(std::fs::metadata(directory.join("daemon.lock")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::read_to_string(directory.join("daemon.lock")).unwrap(),
+            format!("{}\n", std::process::id())
+        );
+        assert_eq!(
+            std::fs::metadata(directory.join("daemon.lock"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
         drop(first);
         let mut second = None;
         for _ in 0..50 {

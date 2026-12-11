@@ -71,15 +71,28 @@ impl BootstrapResolver {
     }
 
     fn exchange(&self, resolver: SocketAddr, query: &[u8]) -> Result<Vec<u8>, BootstrapError> {
-        let bind = if resolver.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+        let bind = if resolver.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
         let socket = UdpSocket::bind(bind).map_err(|_| BootstrapError::Transport)?;
-        socket.connect(resolver).map_err(|_| BootstrapError::Transport)?;
-        socket.set_read_timeout(Some(self.timeout)).map_err(|_| BootstrapError::Transport)?;
-        socket.set_write_timeout(Some(self.timeout)).map_err(|_| BootstrapError::Transport)?;
+        socket
+            .connect(resolver)
+            .map_err(|_| BootstrapError::Transport)?;
+        socket
+            .set_read_timeout(Some(self.timeout))
+            .map_err(|_| BootstrapError::Transport)?;
+        socket
+            .set_write_timeout(Some(self.timeout))
+            .map_err(|_| BootstrapError::Transport)?;
         socket.send(query).map_err(|_| BootstrapError::Transport)?;
         let mut buffer = vec![0u8; MAX_DNS_PACKET];
         let length = socket.recv(&mut buffer).map_err(|error| {
-            if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) {
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
                 BootstrapError::Timeout
             } else {
                 BootstrapError::Transport
@@ -95,19 +108,31 @@ impl BootstrapResolver {
     fn exchange_tcp(&self, resolver: SocketAddr, query: &[u8]) -> Result<Vec<u8>, BootstrapError> {
         let mut stream = TcpStream::connect_timeout(&resolver, self.timeout)
             .map_err(|_| BootstrapError::Transport)?;
-        stream.set_read_timeout(Some(self.timeout)).map_err(|_| BootstrapError::Transport)?;
-        stream.set_write_timeout(Some(self.timeout)).map_err(|_| BootstrapError::Transport)?;
+        stream
+            .set_read_timeout(Some(self.timeout))
+            .map_err(|_| BootstrapError::Transport)?;
+        stream
+            .set_write_timeout(Some(self.timeout))
+            .map_err(|_| BootstrapError::Transport)?;
         let length = u16::try_from(query.len()).map_err(|_| BootstrapError::InvalidName)?;
-        stream.write_all(&length.to_be_bytes()).map_err(|_| BootstrapError::Transport)?;
-        stream.write_all(query).map_err(|_| BootstrapError::Transport)?;
+        stream
+            .write_all(&length.to_be_bytes())
+            .map_err(|_| BootstrapError::Transport)?;
+        stream
+            .write_all(query)
+            .map_err(|_| BootstrapError::Transport)?;
         let mut prefix = [0u8; 2];
-        stream.read_exact(&mut prefix).map_err(|_| BootstrapError::Transport)?;
+        stream
+            .read_exact(&mut prefix)
+            .map_err(|_| BootstrapError::Transport)?;
         let response_length = u16::from_be_bytes(prefix) as usize;
         if !(12..=MAX_DNS_PACKET).contains(&response_length) {
             return Err(BootstrapError::InvalidResponse);
         }
         let mut response = vec![0u8; response_length];
-        stream.read_exact(&mut response).map_err(|_| BootstrapError::Transport)?;
+        stream
+            .read_exact(&mut response)
+            .map_err(|_| BootstrapError::Transport)?;
         Ok(response)
     }
 }
@@ -126,9 +151,15 @@ pub fn build_query(hostname: &str, qtype: u16) -> Result<Vec<u8>, BootstrapError
     packet[2..4].copy_from_slice(&0x0100u16.to_be_bytes());
     packet[4..6].copy_from_slice(&1u16.to_be_bytes());
     for label in name.split('.') {
-        if label.is_empty() || label.len() > 63 || !label.is_ascii()
-            || label.bytes().any(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
-            || label.starts_with('-') || label.ends_with('-') {
+        if label.is_empty()
+            || label.len() > 63
+            || !label.is_ascii()
+            || label
+                .bytes()
+                .any(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+            || label.starts_with('-')
+            || label.ends_with('-')
+        {
             return Err(BootstrapError::InvalidName);
         }
         packet.push(label.len() as u8);
@@ -141,7 +172,9 @@ pub fn build_query(hostname: &str, qtype: u16) -> Result<Vec<u8>, BootstrapError
 }
 
 fn read_u16(packet: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(packet.get(offset..offset + 2)?.try_into().ok()?))
+    Some(u16::from_be_bytes(
+        packet.get(offset..offset + 2)?.try_into().ok()?,
+    ))
 }
 
 fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
@@ -222,10 +255,18 @@ fn skip_name(packet: &[u8], start: usize) -> Option<usize> {
     }
 }
 
-pub fn parse_response(query: &[u8], response: &[u8], qtype: u16) -> Result<Vec<IpAddr>, BootstrapError> {
-    if query.len() < 12 || response.len() < 12 || query[..2] != response[..2]
-        || response[2] & 0x80 == 0 || response[2] & 0x78 != query[2] & 0x78
-        || read_u16(response, 4) != Some(1) {
+pub fn parse_response(
+    query: &[u8],
+    response: &[u8],
+    qtype: u16,
+) -> Result<Vec<IpAddr>, BootstrapError> {
+    if query.len() < 12
+        || response.len() < 12
+        || query[..2] != response[..2]
+        || response[2] & 0x80 == 0
+        || response[2] & 0x78 != query[2] & 0x78
+        || read_u16(response, 4) != Some(1)
+    {
         return Err(BootstrapError::InvalidResponse);
     }
     let rcode = response[3] & 0x0f;
@@ -240,24 +281,36 @@ pub fn parse_response(query: &[u8], response: &[u8], qtype: u16) -> Result<Vec<I
         || read_u16(query, query_name_end) != Some(qtype)
         || read_u16(query, query_name_end + 2) != Some(1)
         || read_u16(response, question_end) != Some(qtype)
-        || read_u16(response, question_end + 2) != Some(1) {
+        || read_u16(response, question_end + 2) != Some(1)
+    {
         return Err(BootstrapError::InvalidResponse);
     }
     let answer_count = read_u16(response, 6).ok_or(BootstrapError::InvalidResponse)? as usize;
-    let mut cursor = question_end.checked_add(4).ok_or(BootstrapError::InvalidResponse)?;
+    let mut cursor = question_end
+        .checked_add(4)
+        .ok_or(BootstrapError::InvalidResponse)?;
     let mut accepted_names = BTreeSet::from([query_name]);
     let mut addresses = BTreeSet::new();
     for _ in 0..answer_count {
-        let (owner, owner_end) = decode_name(response, cursor).ok_or(BootstrapError::InvalidResponse)?;
+        let (owner, owner_end) =
+            decode_name(response, cursor).ok_or(BootstrapError::InvalidResponse)?;
         cursor = owner_end;
         let rr_type = read_u16(response, cursor).ok_or(BootstrapError::InvalidResponse)?;
         let rr_class = read_u16(response, cursor + 2).ok_or(BootstrapError::InvalidResponse)?;
-        let data_len = read_u16(response, cursor + 8).ok_or(BootstrapError::InvalidResponse)? as usize;
-        let data_start = cursor.checked_add(10).ok_or(BootstrapError::InvalidResponse)?;
-        let data_end = data_start.checked_add(data_len).ok_or(BootstrapError::InvalidResponse)?;
-        let data = response.get(data_start..data_end).ok_or(BootstrapError::InvalidResponse)?;
+        let data_len =
+            read_u16(response, cursor + 8).ok_or(BootstrapError::InvalidResponse)? as usize;
+        let data_start = cursor
+            .checked_add(10)
+            .ok_or(BootstrapError::InvalidResponse)?;
+        let data_end = data_start
+            .checked_add(data_len)
+            .ok_or(BootstrapError::InvalidResponse)?;
+        let data = response
+            .get(data_start..data_end)
+            .ok_or(BootstrapError::InvalidResponse)?;
         if rr_class == 1 && rr_type == 5 && accepted_names.contains(&owner) {
-            let (target, target_end) = decode_name(response, data_start).ok_or(BootstrapError::InvalidResponse)?;
+            let (target, target_end) =
+                decode_name(response, data_start).ok_or(BootstrapError::InvalidResponse)?;
             if target_end > data_end {
                 return Err(BootstrapError::InvalidResponse);
             }
@@ -267,9 +320,13 @@ pub fn parse_response(query: &[u8], response: &[u8], qtype: u16) -> Result<Vec<I
                 return Err(BootstrapError::InvalidResponse);
             }
             match (qtype, data.len()) {
-                (1, 4) => { addresses.insert(IpAddr::from([data[0], data[1], data[2], data[3]])); }
+                (1, 4) => {
+                    addresses.insert(IpAddr::from([data[0], data[1], data[2], data[3]]));
+                }
                 (28, 16) => {
-                    let octets: [u8; 16] = data.try_into().map_err(|_| BootstrapError::InvalidResponse)?;
+                    let octets: [u8; 16] = data
+                        .try_into()
+                        .map_err(|_| BootstrapError::InvalidResponse)?;
                     addresses.insert(IpAddr::from(octets));
                 }
                 _ => return Err(BootstrapError::InvalidResponse),
@@ -303,7 +360,12 @@ mod tests {
         let aaaa = build_query("dns.example.", 28).unwrap();
         assert_eq!(read_u16(&a, a.len() - 4), Some(1));
         assert_eq!(read_u16(&aaaa, aaaa.len() - 4), Some(28));
-        assert_eq!(&a[12..], &[3,b'd',b'n',b's',7,b'e',b'x',b'a',b'm',b'p',b'l',b'e',0,0,1,0,1]);
+        assert_eq!(
+            &a[12..],
+            &[
+                3, b'd', b'n', b's', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1
+            ]
+        );
     }
 
     #[test]
@@ -315,18 +377,34 @@ mod tests {
     #[test]
     fn rejects_invalid_hostnames_and_qtypes() {
         assert_eq!(build_query("", 1), Err(BootstrapError::InvalidName));
-        assert_eq!(build_query("bad..example", 1), Err(BootstrapError::InvalidName));
-        assert_eq!(build_query("dns.example", 15), Err(BootstrapError::InvalidName));
+        assert_eq!(
+            build_query("bad..example", 1),
+            Err(BootstrapError::InvalidName)
+        );
+        assert_eq!(
+            build_query("dns.example", 15),
+            Err(BootstrapError::InvalidName)
+        );
     }
 
     #[test]
     fn extracts_ipv4_and_ipv6_answers() {
         let a = build_query("dns.example", 1).unwrap();
         let a_response = answer(&a, 1, &[192, 0, 2, 10]);
-        assert_eq!(parse_response(&a, &a_response, 1).unwrap(), vec!["192.0.2.10".parse::<IpAddr>().unwrap()]);
+        assert_eq!(
+            parse_response(&a, &a_response, 1).unwrap(),
+            vec!["192.0.2.10".parse::<IpAddr>().unwrap()]
+        );
         let aaaa = build_query("dns.example", 28).unwrap();
-        let aaaa_response = answer(&aaaa, 28, &[0x20,1,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,1]);
-        assert_eq!(parse_response(&aaaa, &aaaa_response, 28).unwrap(), vec!["2001:db8::1".parse::<IpAddr>().unwrap()]);
+        let aaaa_response = answer(
+            &aaaa,
+            28,
+            &[0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+        );
+        assert_eq!(
+            parse_response(&aaaa, &aaaa_response, 28).unwrap(),
+            vec!["2001:db8::1".parse::<IpAddr>().unwrap()]
+        );
     }
 
     #[test]
@@ -338,25 +416,40 @@ mod tests {
         response.extend_from_slice(&[3, b'b', b'a', b'd', 0]);
         response[owner_offset] = 0xc0 | ((unrelated_offset >> 8) as u8 & 0x3f);
         response[owner_offset + 1] = unrelated_offset as u8;
-        assert_eq!(parse_response(&query, &response, 1), Err(BootstrapError::InvalidResponse));
+        assert_eq!(
+            parse_response(&query, &response, 1),
+            Err(BootstrapError::InvalidResponse)
+        );
     }
 
     #[test]
     fn rejects_wrong_id_question_and_malformed_answer() {
         let query = build_query("dns.example", 1).unwrap();
-        let mut wrong_id = answer(&query, 1, &[192,0,2,1]);
+        let mut wrong_id = answer(&query, 1, &[192, 0, 2, 1]);
         wrong_id[0] ^= 1;
-        assert_eq!(parse_response(&query, &wrong_id, 1), Err(BootstrapError::InvalidResponse));
-        let mut malformed = answer(&query, 1, &[192,0,2,1]);
+        assert_eq!(
+            parse_response(&query, &wrong_id, 1),
+            Err(BootstrapError::InvalidResponse)
+        );
+        let mut malformed = answer(&query, 1, &[192, 0, 2, 1]);
         let last = malformed.len() - 1;
         malformed[last] = 1;
-        malformed.truncate(malformed.len()-1);
-        assert_eq!(parse_response(&query, &malformed, 1), Err(BootstrapError::InvalidResponse));
+        malformed.truncate(malformed.len() - 1);
+        assert_eq!(
+            parse_response(&query, &malformed, 1),
+            Err(BootstrapError::InvalidResponse)
+        );
     }
 
     #[test]
     fn resolver_requires_literal_bootstrap_servers() {
-        assert_eq!(BootstrapResolver::new(vec![], Duration::from_secs(1)).err(), Some(BootstrapError::NoResolvers));
-        assert_eq!(BootstrapResolver::new(vec!["1.1.1.1:53".parse().unwrap()], Duration::ZERO).err(), Some(BootstrapError::Timeout));
+        assert_eq!(
+            BootstrapResolver::new(vec![], Duration::from_secs(1)).err(),
+            Some(BootstrapError::NoResolvers)
+        );
+        assert_eq!(
+            BootstrapResolver::new(vec!["1.1.1.1:53".parse().unwrap()], Duration::ZERO).err(),
+            Some(BootstrapError::Timeout)
+        );
     }
 }

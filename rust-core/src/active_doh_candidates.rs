@@ -8,8 +8,8 @@ use crate::active_doh_selector::{Candidate, EndpointProbe};
 use crate::bootstrap_resolver::BootstrapResolver;
 use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const MAX_CANDIDATES: usize = 64;
@@ -36,7 +36,12 @@ pub fn refresh_candidates(
     previous_active: Option<&Candidate>,
 ) -> Result<Vec<Candidate>, RefreshError> {
     refresh_candidates_with_probe(
-        endpoints, bootstrap_resolvers, timeout, config_generation, now, previous_active,
+        endpoints,
+        bootstrap_resolvers,
+        timeout,
+        config_generation,
+        now,
+        previous_active,
         &|url, ip, probe_timeout| {
             crate::doh_client::probe_endpoint_ip(url, ip, probe_timeout).map_err(|_| ())
         },
@@ -77,60 +82,78 @@ where
 
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some(endpoint) = ordered.get(index) else { break };
-                let Some(hostname) = https_hostname(&endpoint.url) else { continue };
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(endpoint) = ordered.get(index) else {
+                        break;
+                    };
+                    let Some(hostname) = https_hostname(&endpoint.url) else {
+                        continue;
+                    };
 
-                let resolved = match hostname.parse::<IpAddr>() {
-                    Ok(ip) => vec![ip],
-                    Err(_) => BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
-                        .and_then(|resolver| resolver.resolve(&hostname))
-                        .unwrap_or_default(),
-                };
-                let mut ipv4 = BTreeSet::new();
-                let mut ipv6 = BTreeSet::new();
-                for ip in resolved.into_iter().filter(|ip| is_public_ip(*ip)) {
-                    match ip {
-                        IpAddr::V4(value) => { ipv4.insert(value.to_string()); }
-                        IpAddr::V6(value) => { ipv6.insert(value.to_string()); }
+                    let resolved = match hostname.parse::<IpAddr>() {
+                        Ok(ip) => vec![ip],
+                        Err(_) => BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
+                            .and_then(|resolver| resolver.resolve(&hostname))
+                            .unwrap_or_default(),
+                    };
+                    let mut ipv4 = BTreeSet::new();
+                    let mut ipv6 = BTreeSet::new();
+                    for ip in resolved.into_iter().filter(|ip| is_public_ip(*ip)) {
+                        match ip {
+                            IpAddr::V4(value) => {
+                                ipv4.insert(value.to_string());
+                            }
+                            IpAddr::V6(value) => {
+                                ipv6.insert(value.to_string());
+                            }
+                        }
                     }
-                }
 
-                // Revalidate the last pinned IPs of the selected endpoint if
-                // DNS refresh temporarily failed.
-                let mut resolved_at = now;
-                if ipv4.is_empty() && ipv6.is_empty()
-                    && let Some(previous) = previous_active
-                    && previous.server_id == endpoint.server_id
-                    && (!previous.ipv4.is_empty() || !previous.ipv6.is_empty())
-                {
-                    ipv4.extend(previous.ipv4.iter().cloned());
-                    ipv6.extend(previous.ipv6.iter().cloned());
-                    resolved_at = now;
-                }
-                if ipv4.is_empty() && ipv6.is_empty() { continue; }
+                    // Revalidate the last pinned IPs of the selected endpoint if
+                    // DNS refresh temporarily failed.
+                    let mut resolved_at = now;
+                    if ipv4.is_empty()
+                        && ipv6.is_empty()
+                        && let Some(previous) = previous_active
+                        && previous.server_id == endpoint.server_id
+                        && (!previous.ipv4.is_empty() || !previous.ipv6.is_empty())
+                    {
+                        ipv4.extend(previous.ipv4.iter().cloned());
+                        ipv6.extend(previous.ipv6.iter().cloned());
+                        resolved_at = now;
+                    }
+                    if ipv4.is_empty() && ipv6.is_empty() {
+                        continue;
+                    }
 
-                let probe_ips = ipv4.iter().chain(ipv6.iter())
-                    .filter_map(|value| value.parse::<IpAddr>().ok())
-                    .collect::<Vec<_>>();
-                let (endpoint_probes, selected_endpoint_ip) =
-                    probe_endpoint_ips(&endpoint.url, &probe_ips, timeout, probe);
-                // Keep failed endpoint-probe results so the selector can
-                // apply required-check hysteresis and SmartDNS can retain a
-                // same-generation Last Known Good answer.
-                let candidate = Candidate {
-                    server_id: endpoint.server_id.clone(),
-                    url: endpoint.url.clone(),
-                    hostname,
-                    ipv4: ipv4.into_iter().collect(),
-                    ipv6: ipv6.into_iter().collect(),
-                    endpoint_probes,
-                    selected_endpoint_ip,
-                    resolved_at,
-                    config_generation,
-                };
-                output.lock().unwrap_or_else(|p| p.into_inner()).push(candidate);
+                    let probe_ips = ipv4
+                        .iter()
+                        .chain(ipv6.iter())
+                        .filter_map(|value| value.parse::<IpAddr>().ok())
+                        .collect::<Vec<_>>();
+                    let (endpoint_probes, selected_endpoint_ip) =
+                        probe_endpoint_ips(&endpoint.url, &probe_ips, timeout, probe);
+                    // Keep failed endpoint-probe results so the selector can
+                    // apply required-check hysteresis and SmartDNS can retain a
+                    // same-generation Last Known Good answer.
+                    let candidate = Candidate {
+                        server_id: endpoint.server_id.clone(),
+                        url: endpoint.url.clone(),
+                        hostname,
+                        ipv4: ipv4.into_iter().collect(),
+                        ipv6: ipv6.into_iter().collect(),
+                        endpoint_probes,
+                        selected_endpoint_ip,
+                        resolved_at,
+                        config_generation,
+                    };
+                    output
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(candidate);
+                }
             });
         }
     });
@@ -149,34 +172,49 @@ fn probe_endpoint_ips<F>(
 where
     F: Fn(&str, IpAddr, Duration) -> Result<Duration, ()> + Sync,
 {
-    if ips.is_empty() { return (Vec::new(), None); }
+    if ips.is_empty() {
+        return (Vec::new(), None);
+    }
     let next = AtomicUsize::new(0);
     let output = Mutex::new(Vec::with_capacity(ips.len()));
     let workers = MAX_PARALLEL_LOOKUPS.min(ips.len());
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some(ip) = ips.get(index).copied() else { break };
-                let started = Instant::now();
-                let result = probe(endpoint_url, ip, timeout.min(Duration::from_secs(5)));
-                let (success, duration) = match result {
-                    Ok(duration) => (true, duration),
-                    Err(()) => (false, started.elapsed()),
-                };
-                output.lock().unwrap_or_else(|p| p.into_inner()).push(EndpointProbe {
-                    ip: ip.to_string(), success, duration,
-                });
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(ip) = ips.get(index).copied() else {
+                        break;
+                    };
+                    let started = Instant::now();
+                    let result = probe(endpoint_url, ip, timeout.min(Duration::from_secs(5)));
+                    let (success, duration) = match result {
+                        Ok(duration) => (true, duration),
+                        Err(()) => (false, started.elapsed()),
+                    };
+                    output
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(EndpointProbe {
+                            ip: ip.to_string(),
+                            success,
+                            duration,
+                        });
+                }
             });
         }
     });
     let mut probes = output.into_inner().unwrap_or_else(|p| p.into_inner());
     probes.sort_by(|a, b| {
-        (!a.success).cmp(&(!b.success))
+        (!a.success)
+            .cmp(&(!b.success))
             .then_with(|| a.duration.cmp(&b.duration))
             .then_with(|| a.ip.cmp(&b.ip))
     });
-    let selected = probes.iter().find(|item| item.success).map(|item| item.ip.clone());
+    let selected = probes
+        .iter()
+        .find(|item| item.success)
+        .map(|item| item.ip.clone());
     (probes, selected)
 }
 fn https_hostname(url: &str) -> Option<String> {
@@ -191,14 +229,18 @@ fn https_hostname(url: &str) -> Option<String> {
         let suffix = &bracketed[end + 1..];
         if !suffix.is_empty() {
             let port = suffix.strip_prefix(':')?.parse::<u16>().ok()?;
-            if port == 0 { return None; }
+            if port == 0 {
+                return None;
+            }
         }
         host
     } else if let Some((host, raw_port)) = authority.rsplit_once(':') {
         if raw_port.is_empty() || !raw_port.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        if raw_port.parse::<u16>().ok()? == 0 { return None; }
+        if raw_port.parse::<u16>().ok()? == 0 {
+            return None;
+        }
         host
     } else {
         authority
@@ -243,8 +285,14 @@ mod tests {
 
     #[test]
     fn extracts_hostname_from_https_urls_and_handles_ip_literals() {
-        assert_eq!(https_hostname("https://Dns.Example:8443/dns-query").as_deref(), Some("dns.example"));
-        assert_eq!(https_hostname("https://[2606:4700:4700::1111]/dns-query").as_deref(), Some("2606:4700:4700::1111"));
+        assert_eq!(
+            https_hostname("https://Dns.Example:8443/dns-query").as_deref(),
+            Some("dns.example")
+        );
+        assert_eq!(
+            https_hostname("https://[2606:4700:4700::1111]/dns-query").as_deref(),
+            Some("2606:4700:4700::1111")
+        );
         assert_eq!(https_hostname("http://dns.example/dns-query"), None);
         assert_eq!(https_hostname("https://user@dns.example/dns-query"), None);
         assert_eq!(https_hostname("https://dns.example:0/dns-query"), None);
@@ -259,20 +307,39 @@ mod tests {
             Err(RefreshError::NoBootstrapResolvers)
         );
         assert_eq!(
-            refresh_candidates(&[], &["1.1.1.1:53".parse().unwrap()], Duration::ZERO, 1, now, None),
+            refresh_candidates(
+                &[],
+                &["1.1.1.1:53".parse().unwrap()],
+                Duration::ZERO,
+                1,
+                now,
+                None
+            ),
             Err(RefreshError::InvalidTimeout)
         );
-        assert!(refresh_candidates(
-            &[], &["1.1.1.1:53".parse().unwrap()], Duration::from_secs(1), 1, now, None
-        ).unwrap().is_empty());
+        assert!(
+            refresh_candidates(
+                &[],
+                &["1.1.1.1:53".parse().unwrap()],
+                Duration::from_secs(1),
+                1,
+                now,
+                None
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]
     fn endpoint_limit_is_applied_deterministically_before_resolution() {
-        let endpoints = (0..70).rev().map(|n| UpstreamEndpoint {
-            server_id: format!("server-{n:02}"),
-            url: "https://1.1.1.1/dns-query".into(),
-        }).collect::<Vec<_>>();
+        let endpoints = (0..70)
+            .rev()
+            .map(|n| UpstreamEndpoint {
+                server_id: format!("server-{n:02}"),
+                url: "https://1.1.1.1/dns-query".into(),
+            })
+            .collect::<Vec<_>>();
         let candidates = refresh_candidates_with_probe(
             &endpoints,
             &["1.1.1.1:53".parse().unwrap()],
@@ -281,7 +348,8 @@ mod tests {
             SystemTime::now(),
             None,
             &|_, _, _| Ok(Duration::from_millis(5)),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(candidates.len(), MAX_CANDIDATES);
         assert_eq!(candidates.first().unwrap().server_id, "server-00");
         assert_eq!(candidates.last().unwrap().server_id, "server-63");
@@ -312,11 +380,15 @@ mod tests {
             now,
             Some(&previous),
             &|_, _, _| Ok(Duration::from_millis(3)),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].ipv4, vec!["1.1.1.1"]);
         assert_eq!(candidates[0].config_generation, 2);
-        assert_eq!(candidates[0].selected_endpoint_ip.as_deref(), Some("1.1.1.1"));
+        assert_eq!(
+            candidates[0].selected_endpoint_ip.as_deref(),
+            Some("1.1.1.1")
+        );
     }
 
     #[test]
