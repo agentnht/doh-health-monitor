@@ -67,8 +67,14 @@ printf 'smoke.test;A;0;;;0\n' > "$DATA/tst-domen.txt"
 
 PID=""
 WEB_PID=""
+WEB_READ_FD=""
+WEB_WRITE_FD=""
 cleanup() {
     local status=$?
+    if [[ -n "$WEB_WRITE_FD" ]]; then
+        eval "exec ${WEB_WRITE_FD}>&-" || true
+        WEB_WRITE_FD=""
+    fi
     if [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null; then
         kill -TERM "$PID" 2>/dev/null || true
         for _ in $(seq 1 100); do
@@ -114,6 +120,27 @@ if [[ "$HEALTH_OK" != "1" ]]; then
     exit 1
 fi
 
+# The daemon listener must not expose any interactive Web UI route.
+for endpoint in / /app.js /api/v1/status /api/v1/config; do
+    CODE="$(curl --connect-timeout 1 --max-time 2 -sS -o /dev/null -w '%{http_code}' \\
+        "http://127.0.0.1:$HTTP_PORT$endpoint" 2>/dev/null || true)"
+    [[ "$CODE" == "404" ]] || {
+        echo "daemon unexpectedly exposed Web UI route $endpoint (HTTP $CODE)" >&2
+        exit 1
+    }
+done
+! grep -q 'WEB_UI_READY' "$LOG" || {
+    echo "daemon unexpectedly logged a Web UI readiness token" >&2
+    exit 1
+}
+STATUS_TOKEN="$(cat "$DATA/status-api.token")"
+NO_TOKEN_CODE="$(curl --connect-timeout 1 --max-time 2 -sS -o /dev/null -w '%{http_code}' \\
+    "http://127.0.0.1:$HTTP_PORT/status" 2>/dev/null || true)"
+[[ "$NO_TOKEN_CODE" == "401" ]] || { echo "daemon /status without bearer token returned $NO_TOKEN_CODE" >&2; exit 1; }
+STATUS_CODE="$(curl --connect-timeout 1 --max-time 2 -sS -H "Authorization: Bearer $STATUS_TOKEN" \\
+    -o "$TMP/daemon-status.json" -w '%{http_code}' "http://127.0.0.1:$HTTP_PORT/status" 2>/dev/null || true)"
+[[ "$STATUS_CODE" == "200" ]] || { echo "daemon /status with bearer token returned $STATUS_CODE" >&2; exit 1; }
+
 for _ in $(seq 1 100); do
     [[ -S "$TMP/events.sock" ]] && break
     sleep 0.05
@@ -145,6 +172,7 @@ PY
 coproc WEB_UI { LUCX_PLUGIN_DATA="$DATA" "$BIN" web 2>"$TMP/web.log"; }
 WEB_PID=$WEB_UI_PID
 WEB_READ_FD="${WEB_UI[0]}"
+WEB_WRITE_FD="${WEB_UI[1]}"
 if ! IFS= read -r -t 10 READY <&"$WEB_READ_FD"; then
     cat "$LOG" >&2
     echo "temporary Web UI did not report readiness" >&2
@@ -267,16 +295,29 @@ BOOTSTRAP_REPLAY_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -o /dev/null 
     "http://127.0.0.1:$REMOTE_PORT/?token=$TOKEN")"
 [[ "$BOOTSTRAP_REPLAY_CODE" == "401" ]] || { echo "bootstrap token was reusable after logout: $BOOTSTRAP_REPLAY_CODE" >&2; exit 1; }
 
-kill -TERM "$WEB_PID"
+# Closing the Plugin Manager control pipe is the documented stop protocol.
+eval "exec ${WEB_WRITE_FD}>&-"
+WEB_WRITE_FD=""
+for _ in $(seq 1 100); do
+    kill -0 "$WEB_PID" 2>/dev/null || break
+    sleep 0.05
+done
+if kill -0 "$WEB_PID" 2>/dev/null; then
+    cat "$TMP/web.log" >&2
+    echo "temporary Web UI did not stop after supervisor pipe EOF" >&2
+    exit 1
+fi
 if ! wait "$WEB_PID"; then
     cat "$TMP/web.log" >&2
-    echo "temporary Web UI did not exit cleanly after SIGTERM" >&2
+    echo "temporary Web UI exited unsuccessfully after supervisor pipe EOF" >&2
     exit 1
 fi
 WEB_PID=""
-grep -q 'WEB_UI shutdown signal received' "$TMP/web.log" || {
+eval "exec ${WEB_READ_FD}<&-"
+WEB_READ_FD=""
+grep -q 'WEB_UI supervisor control pipe closed' "$TMP/web.log" || {
     cat "$TMP/web.log" >&2
-    echo "temporary Web UI did not handle SIGTERM through graceful shutdown" >&2
+    echo "temporary Web UI did not handle supervisor pipe EOF" >&2
     exit 1
 }
 kill -TERM "$PID"
