@@ -382,6 +382,14 @@ mod tests {
     }
 
     #[test]
+    fn zero_minimum_ttl_is_valid_and_does_not_raise_upstream_ttl() {
+        let mut packet = base_packet(0x8180, 1, 1, 0);
+        append_a(&mut packet, 2);
+        assert!(prepare_dns_response_for_cache_with_policy(&mut packet, 0, 120, 15));
+        assert_eq!(read_u32(&packet, 25).unwrap(), 2);
+    }
+
+    #[test]
     fn zero_ttl_remains_uncacheable_even_with_minimum_ttl() {
         let mut packet = base_packet(0x8180, 1, 1, 0);
         append_a(&mut packet, 0);
