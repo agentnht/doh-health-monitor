@@ -3757,6 +3757,7 @@ mod tests {
             b"printf 'port=%s\\n' \"$DOH_PLUGIN_PORT\"; exit 0\n",
             &data_dir,
             &config,
+            &NEVER_SHUTDOWN,
         )
         .unwrap();
         assert!(ok);
@@ -3766,6 +3767,7 @@ mod tests {
             b"printf 'expected failure\\n'; exit 7\n",
             &data_dir,
             &config,
+            &NEVER_SHUTDOWN,
         )
         .unwrap();
         assert!(!ok);
@@ -3774,7 +3776,13 @@ mod tests {
         let unicode = "Проверка-".repeat(1000);
         let script = format!("printf '%s' '{}'; exit 0\n", unicode);
         let (ok, output) =
-            run_trusted_xray_policy_script(script.as_bytes(), &data_dir, &config).unwrap();
+            run_trusted_xray_policy_script(
+                script.as_bytes(),
+                &data_dir,
+                &config,
+                &NEVER_SHUTDOWN,
+            )
+            .unwrap();
         assert!(ok);
         assert!(output.len() <= 4096);
         assert!(output.is_char_boundary(output.len()));
