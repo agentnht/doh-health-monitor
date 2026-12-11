@@ -256,11 +256,32 @@ fn run_check(args: &[String]) -> Result<(), String> {
             .as_bytes(),
         )
         .map_err(|error| format!("send HTTP health request: {error}"))?;
-    let mut response = [0u8; 256];
-    let length = stream
-        .read(&mut response)
-        .map_err(|error| format!("read HTTP health response: {error}"))?;
-    let first_line = String::from_utf8_lossy(&response[..length]);
+    // TCP is a byte stream: a single read may return only "HTTP/1.1 " even
+    // when the peer is about to send the status code. Read through the complete
+    // header terminator with a strict bound before interpreting the status line.
+    const MAX_HEALTH_RESPONSE_BYTES: usize = 16 * 1024;
+    let mut response = Vec::with_capacity(512);
+    let mut chunk = [0u8; 512];
+    loop {
+        let read = stream
+            .read(&mut chunk)
+            .map_err(|error| format!("read HTTP health response: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        response.extend_from_slice(&chunk[..read]);
+        if response.len() > MAX_HEALTH_RESPONSE_BYTES {
+            return Err("HTTP health response headers exceed 16 KiB".into());
+        }
+        if response.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
+            break;
+        }
+    }
+    let first_line = String::from_utf8_lossy(&response)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
     if first_line.starts_with("HTTP/1.1 200 ") || first_line.starts_with("HTTP/1.0 200 ") {
         println!(
             "OK: DoH Health Monitor HTTP listener {} is healthy",
@@ -270,7 +291,7 @@ fn run_check(args: &[String]) -> Result<(), String> {
     } else {
         Err(format!(
             "HTTP health listener returned an unexpected response: {}",
-            first_line.lines().next().unwrap_or_default()
+            first_line
         ))
     }
 }
