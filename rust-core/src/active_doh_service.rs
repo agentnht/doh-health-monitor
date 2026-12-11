@@ -529,7 +529,7 @@ pub struct ActiveDohService {
 }
 
 fn doh_bootstrap_status_json(snapshot: &ResolverSnapshot) -> String {
-    use crate::config::{json_number_array, json_quote};
+    use crate::config::json_quote;
 
     let entries = snapshot
         .candidates
@@ -802,6 +802,8 @@ impl ActiveDohService {
     }
 
     pub fn status_handler(&self) -> StatusHandler {
+        use crate::config::json_quote;
+
         let resolver = Arc::clone(&self.resolver);
         let builder_data_dir = self.data_dir.clone();
         let dns_counters = self.dns_counters.clone();
