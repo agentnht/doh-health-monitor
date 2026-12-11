@@ -236,13 +236,17 @@ fn probe_candidate(
                     continue;
                 };
                 for bootstrap_ip in &bootstrap_ips {
-                    let Some(request_timeout) = bounded_request_timeout(timeout, cycle_deadline) else {
+                    let Some(request_timeout) = bounded_request_timeout(timeout, cycle_deadline)
+                    else {
                         last_error = "probe cycle deadline exceeded".into();
                         break;
                     };
-                    let Ok(response) =
-                        doh_client::send_dns_query(&candidate.url, *bootstrap_ip, &query, request_timeout)
-                    else {
+                    let Ok(response) = doh_client::send_dns_query(
+                        &candidate.url,
+                        *bootstrap_ip,
+                        &query,
+                        request_timeout,
+                    ) else {
                         continue;
                     };
                     if response.get(3).is_none_or(|rcode| rcode & 0x0f != 0)
@@ -279,7 +283,8 @@ fn probe_candidate(
                     "OIDC discovery URL must be exact and contain no query or fragment".into();
             } else {
                 for ip in &website_ips {
-                    let Some(request_timeout) = bounded_request_timeout(timeout, cycle_deadline) else {
+                    let Some(request_timeout) = bounded_request_timeout(timeout, cycle_deadline)
+                    else {
                         last_error = "probe cycle deadline exceeded".into();
                         break;
                     };

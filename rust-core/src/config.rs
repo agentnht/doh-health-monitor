@@ -899,7 +899,9 @@ impl Config {
             || (!self.smart_hosts_source_url.is_empty()
                 && !crate::config_sources::valid_https_url(&self.smart_hosts_source_url, true))
         {
-            return Err("smart_hosts_source_url must be empty or a valid HTTPS URL without fragment".into());
+            return Err(
+                "smart_hosts_source_url must be empty or a valid HTTPS URL without fragment".into(),
+            );
         }
         if !matches!(
             self.smart_hosts_source_mode.as_str(),
@@ -1243,7 +1245,9 @@ mod tests {
     #[test]
     fn explicitly_empty_smart_hosts_source_url_is_preserved() {
         let default_url = "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts";
-        let raw = Config::default_config().to_json_pretty().replace(default_url, "");
+        let raw = Config::default_config()
+            .to_json_pretty()
+            .replace(default_url, "");
         let parsed = Config::from_json(&raw).unwrap();
         assert!(parsed.smart_hosts_source_url.is_empty());
     }

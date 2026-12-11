@@ -212,7 +212,10 @@ struct DnsFlightGuard<'a> {
 
 impl Drop for DnsFlightGuard<'_> {
     fn drop(&mut self) {
-        let mut active = self.resolver.inflight.lock()
+        let mut active = self
+            .resolver
+            .inflight
+            .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         active.remove(&self.key);
         self.resolver.inflight_changed.notify_all();
@@ -221,17 +224,24 @@ impl Drop for DnsFlightGuard<'_> {
 
 impl SharedResolver {
     fn acquire_dns_flight(&self, key: &str, deadline: Instant) -> Option<DnsFlightGuard<'_>> {
-        let mut active = self.inflight.lock()
+        let mut active = self
+            .inflight
+            .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
             if active.insert(key.to_owned()) {
-                return Some(DnsFlightGuard { resolver: self, key: key.to_owned() });
+                return Some(DnsFlightGuard {
+                    resolver: self,
+                    key: key.to_owned(),
+                });
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return None;
             }
-            let (next, wait) = self.inflight_changed.wait_timeout(active, remaining)
+            let (next, wait) = self
+                .inflight_changed
+                .wait_timeout(active, remaining)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             active = next;
             if wait.timed_out() && active.contains(key) {
@@ -242,7 +252,9 @@ impl SharedResolver {
 
     fn cached_failure(&self, key: &str, request_id: u16) -> Option<Vec<u8>> {
         let now = Instant::now();
-        let mut failures = self.failure_cache.lock()
+        let mut failures = self
+            .failure_cache
+            .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         failures.retain(|_, entry| entry.expires > now);
         let mut response = failures.get(key)?.response.clone();
@@ -253,21 +265,27 @@ impl SharedResolver {
     }
 
     fn store_failure(&self, key: &str, response: &[u8]) {
-        let mut failures = self.failure_cache.lock()
+        let mut failures = self
+            .failure_cache
+            .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if failures.len() >= 1024 && !failures.contains_key(key) {
             if let Some(oldest_key) = failures.keys().next().cloned() {
                 failures.remove(&oldest_key);
             }
         }
-        failures.insert(key.to_owned(), FailureCacheEntry {
-            expires: Instant::now() + Duration::from_secs(1),
-            response: response.to_vec(),
-        });
+        failures.insert(
+            key.to_owned(),
+            FailureCacheEntry {
+                expires: Instant::now() + Duration::from_secs(1),
+                response: response.to_vec(),
+            },
+        );
     }
 
     fn clear_failure(&self, key: &str) {
-        self.failure_cache.lock()
+        self.failure_cache
+            .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(key);
     }
@@ -1265,7 +1283,8 @@ fn handle_dns_query(
     }
     let query_deadline = Instant::now() + settings.dns_query_timeout;
     let _flight = if !diagnostic && settings.cache_limits.enabled {
-        key.as_deref().and_then(|cache_key| resolver.acquire_dns_flight(cache_key, query_deadline))
+        key.as_deref()
+            .and_then(|cache_key| resolver.acquire_dns_flight(cache_key, query_deadline))
     } else {
         None
     };
@@ -1328,7 +1347,8 @@ fn handle_dns_query(
         return stale;
     }
     let failure = dns_server::servfail_response(query);
-    if !diagnostic && settings.cache_limits.enabled
+    if !diagnostic
+        && settings.cache_limits.enabled
         && let Some(cache_key) = key.as_deref()
     {
         resolver.store_failure(cache_key, &failure);

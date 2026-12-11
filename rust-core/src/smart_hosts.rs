@@ -1603,7 +1603,11 @@ fn rfc3339_utc(value: SystemTime) -> String {
 // Small dependency-free SHA-256 used for stable Source identity.
 pub(crate) fn sha256_hex(data: &[u8]) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, data);
-    digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+    digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[cfg(test)]

@@ -106,7 +106,11 @@ struct AgentKey {
 
 static PINNED_AGENTS: OnceLock<Mutex<HashMap<AgentKey, Arc<ureq::Agent>>>> = OnceLock::new();
 
-fn pinned_agent(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr, timeout: Duration) -> Arc<ureq::Agent> {
+fn pinned_agent(
+    endpoint: &HttpsEndpoint,
+    bootstrap_ip: IpAddr,
+    timeout: Duration,
+) -> Arc<ureq::Agent> {
     let key = AgentKey {
         host: endpoint.host.to_ascii_lowercase(),
         port: endpoint.port,
@@ -114,7 +118,9 @@ fn pinned_agent(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr, timeout: Duratio
         timeout,
     };
     let agents = PINNED_AGENTS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut agents = agents.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut agents = agents
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(agent) = agents.get(&key) {
         return Arc::clone(agent);
     }
