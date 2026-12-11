@@ -928,7 +928,7 @@ go test -race ./...
 go vet ./...
 ```
 
-**Статус миграции:** Rust release builder и tag-based Release workflow подготовлены в ветке `experiment/rust-core`. До завершения более широких Go/Rust parity-тестов и проверки установки на реальном LucX-UI production-версия на `main` остаётся Go. Существующий тег `v3.2.0` не переиспользуется; будущий Rust-релиз потребует новой согласованной версии и нового тега.
+**Статус миграции:** Rust release builder и экспериментальный Actions workflow в `experiment/rust-core` собирают candidate ZIP для проверки, но не публикуют GitHub Release. Production tag-based Release workflow остаётся Go и совпадает с версией в `main`. До завершения Go/Rust parity-аудита и проверки на реальном LucX-UI production-версия остаётся Go. Существующий тег `v3.2.0` не переиспользуется; будущий Rust-релиз потребует новой согласованной версии и нового тега.
 
 **CI-проверки legacy Go-контракта** дополнительно включают module tidy, gofmt, shell/JavaScript syntax, management helper tests, DNS integration checker, coverage gate, race detector, fuzz-smoke, resilience benchmark, staticcheck и govulncheck. Экспериментальный Rust workflow отдельно проверяет 185 unit-тестов, Clippy, статическую musl-сборку, реальный runtime smoke и sidecar ZIP artifact.
 
