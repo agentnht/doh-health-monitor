@@ -172,7 +172,9 @@ fn main() {
             );
         }
         Some(other) => {
-            eprintln!("unknown argument: {other}; supported: web, check, healthcheck, features, --version, --self-check, --run");
+            eprintln!(
+                "unknown argument: {other}; supported: web, check, healthcheck, features, --version, --self-check, --run"
+            );
             std::process::exit(2);
         }
     }
@@ -228,10 +230,7 @@ fn run_healthcheck() -> Result<(), String> {
     let data_dir = plugin_data_dir()?;
     let config = load_runtime_config(&data_dir)?;
     let status_url = format!("http://{}/healthz", config.http_listen);
-    plugin_check::check_health_endpoint(
-        &status_url,
-        std::time::Duration::from_secs(3),
-    )?;
+    plugin_check::check_health_endpoint(&status_url, std::time::Duration::from_secs(3))?;
     println!(
         "OK: DoH Health Monitor HTTP listener {} is healthy",
         config.http_listen
