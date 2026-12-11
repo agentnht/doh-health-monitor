@@ -83,6 +83,7 @@ impl ProbeSchedule {
         );
     }
 
+    #[cfg(test)]
     /// Like run_with_reload, but re-reads the configured reload interval after
     /// every reload attempt. This lets a hot-reloaded config change its own
     /// polling cadence without restarting the scheduler.
