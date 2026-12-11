@@ -25,7 +25,7 @@ use crate::smart_hosts::{SmartDnsFallbackIdentity, SmartHostsRuntime};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 use std::thread;
@@ -200,6 +200,9 @@ struct SharedResolver {
     snapshot: RwLock<ResolverSnapshot>,
     settings: RwLock<ResolverSettings>,
     cache: DnsCache,
+    queries: AtomicU64,
+    dns_coalesced: AtomicU64,
+    failures: AtomicU64,
     dns_gate: DnsRequestGate,
     inflight: Mutex<HashSet<String>>,
     inflight_changed: Condvar,
@@ -230,6 +233,7 @@ impl SharedResolver {
             .inflight
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut counted_coalesced = false;
         loop {
             if active.insert(key.to_owned()) {
                 return Some(DnsFlightGuard {
@@ -238,6 +242,10 @@ impl SharedResolver {
                 });
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
+            if !counted_coalesced {
+                self.dns_coalesced.fetch_add(1, Ordering::Relaxed);
+                counted_coalesced = true;
+            }
             if remaining.is_zero() {
                 return None;
             }
@@ -391,6 +399,7 @@ pub struct ActiveDohService {
     targets: Vec<ProbeTarget>,
     selector: Selector,
     config_generation: u64,
+    started_at: SystemTime,
     resolver: Arc<SharedResolver>,
     dns_counters: Option<Arc<dns_server::DnsServerCounters>>,
     data_dir: Option<PathBuf>,
@@ -476,6 +485,9 @@ impl ActiveDohService {
                 snapshot: RwLock::new(ResolverSnapshot::default()),
                 settings: RwLock::new(settings),
                 cache: DnsCache::default(),
+                queries: AtomicU64::new(0),
+                dns_coalesced: AtomicU64::new(0),
+                failures: AtomicU64::new(0),
                 dns_gate,
                 inflight: Mutex::new(HashSet::new()),
                 inflight_changed: Condvar::new(),
@@ -491,6 +503,7 @@ impl ActiveDohService {
             targets,
             selector: Selector::new(Policy::default()),
             config_generation: 1,
+            started_at: SystemTime::now(),
             resolver,
             dns_counters: None,
             data_dir: None,
@@ -508,13 +521,13 @@ impl ActiveDohService {
     #[cfg(test)]
     pub fn dns_handler(&self) -> Arc<DnsHandler> {
         let resolver = Arc::clone(&self.resolver);
-        Arc::new(move |query: &[u8]| handle_dns_query(&resolver, query, None))
+Arc::new(move |query: &[u8]| handle_dns_query_counted(&resolver, query, None))
     }
 
     pub fn peer_dns_handler(&self) -> Arc<PeerDnsHandler> {
         let resolver = Arc::clone(&self.resolver);
         Arc::new(move |query: &[u8], peer: SocketAddr| {
-            handle_dns_query(&resolver, query, Some(peer))
+            handle_dns_query_counted(&resolver, query, Some(peer))
         })
     }
 
@@ -616,6 +629,11 @@ impl ActiveDohService {
         let resolver = Arc::clone(&self.resolver);
         let builder_data_dir = self.data_dir.clone();
         let dns_counters = self.dns_counters.clone();
+        let started_at = self.started_at;
+        let plugin_id = std::env::var("LUCX_PLUGIN_ID")
+            .unwrap_or_else(|_| "doh-health-monitor".to_string());
+        let plugin_version = std::env::var("LUCX_PLUGIN_VERSION")
+            .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
         Arc::new(move || {
             let snapshot = resolver
                 .snapshot
@@ -628,6 +646,7 @@ impl ActiveDohService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone();
             let cache = resolver.cache.stats();
+            let updated_at = SystemTime::now();
             let dns_stats = dns_counters
                 .as_ref()
                 .map(|counters| counters.snapshot())
@@ -704,18 +723,20 @@ impl ActiveDohService {
             );
             format!(
                 concat!(
-                    "{{\"id\":\"doh-health-monitor\",\"version\":{},",
+                    "{{\"id\":{},\"version\":{},\"started_at\":{},\"updated_at\":{},",
                     "\"dns_udp\":{},\"dns_tcp\":{},\"dns_mode\":{},\"http\":{},\"config\":\"ok\",",
                     "\"cache\":{},{}",
                     "\"dns_server\":{},",
                     "\"groups\":{},",
                     "\"smartdns\":{},",
                     "\"smart_hosts\":{},\"smart_hosts_builder\":{},",
-                    "\"gemini_api\":{},\"queries\":0,\"cache_hits\":0,\"dns_coalesced\":0,\"stale_cache_hits\":{},",
-                    "\"bootstrap_extra_attempts\":0,\"hedge_wins\":0,\"dns_quality_rejections\":0,\"failures\":0,",
-                    "\"active_udp\":0,\"udp_queue_depth\":0,\"udp_dropped\":0,\"active_tcp\":0,\"tcp_rejected\":0}}"
+                    "\"gemini_api\":{},\"queries\":{},\"cache_hits\":{},\"dns_coalesced\":{},\"stale_cache_hits\":{},",
+                    "\"failures\":{},\"udp_dropped\":{},\"tcp_rejected\":{}}}"
                 ),
-                json_quote(env!("CARGO_PKG_VERSION")),
+                json_quote(&plugin_id),
+                json_quote(&plugin_version),
+                json_quote(&rfc3339_utc(started_at)),
+                json_quote(&rfc3339_utc(updated_at)),
                 json_quote(&settings.dns_listen_udp),
                 json_quote(&settings.dns_listen_tcp),
                 json_quote(dns_mode),
@@ -732,7 +753,13 @@ impl ActiveDohService {
                 } else {
                     "disabled"
                 }),
+                resolver.queries.load(Ordering::Relaxed),
+                cache.hits,
+                resolver.dns_coalesced.load(Ordering::Relaxed),
                 cache.stale_hits,
+                resolver.failures.load(Ordering::Relaxed),
+                dns_stats.udp_dropped,
+                dns_stats.tcp_rejected,
             )
         })
     }
@@ -1251,6 +1278,18 @@ fn restore_question_wire_case(response: &mut [u8], query: &[u8]) {
     }
 }
 
+fn handle_dns_query_counted(
+    resolver: &Arc<SharedResolver>,
+    query: &[u8],
+    peer: Option<SocketAddr>,
+) -> Vec<u8> {
+    let response = handle_dns_query(resolver, query, peer);
+    if response.get(3).is_some_and(|flags| flags & 0x0f == 2) {
+        resolver.failures.fetch_add(1, Ordering::Relaxed);
+    }
+    response
+}
+
 fn handle_dns_query(
     resolver: &Arc<SharedResolver>,
     query: &[u8],
@@ -1270,6 +1309,7 @@ fn handle_dns_query(
     let Some(_permit) = resolver.dns_gate.try_acquire() else {
         return dns_server::servfail_response(query);
     };
+    resolver.queries.fetch_add(1, Ordering::Relaxed);
     let settings = resolver
         .settings
         .read()
@@ -2024,6 +2064,13 @@ mod tests {
         assert_eq!(response.len(), 12);
         assert_eq!(response[2] & 0x80, 0x80);
         assert_eq!(response[3] & 0x0f, 2);
+        let status = (service.status_handler())();
+        assert!(status.contains("\"queries\":1"));
+        assert!(status.contains("\"failures\":1"));
+        assert!(status.contains("\"started_at\":\"20"));
+        assert!(status.contains("\"updated_at\":\"20"));
+        assert!(!status.contains("\"hedge_wins\""));
+        assert!(!status.contains("\"active_udp\""));
     }
 
     #[test]
