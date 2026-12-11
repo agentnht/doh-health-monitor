@@ -1348,10 +1348,17 @@ impl ActiveDohService {
             reload_interval,
             || match service.borrow_mut().reload_from_disk() {
                 Ok(changed) => {
-                    *service.borrow().resolver.last_reload
+                    *service
+                        .borrow()
+                        .resolver
+                        .last_reload
                         .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(SystemTime::now());
-                    *service.borrow().resolver.last_error
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                        Some(SystemTime::now());
+                    *service
+                        .borrow()
+                        .resolver
+                        .last_error
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                     if changed {
@@ -1360,7 +1367,10 @@ impl ActiveDohService {
                     changed
                 }
                 Err(error) => {
-                    *service.borrow().resolver.last_error
+                    *service
+                        .borrow()
+                        .resolver
+                        .last_error
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.clone());
                     crate::logging::emit(
