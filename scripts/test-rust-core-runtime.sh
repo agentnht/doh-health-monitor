@@ -90,7 +90,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # No arguments is the real Plugin Manager entrypoint contract (same as Go main()).
-LUCX_PLUGIN_DATA="$DATA" "$BIN" >"$LOG" 2>&1 &
+LUCX_PLUGIN_DATA="$DATA" LUCX_PLUGIN_SOCKET="$TMP/events.sock" "$BIN" >"$LOG" 2>&1 &
 PID=$!
 
 HEALTH_OK=0
@@ -113,6 +113,29 @@ if [[ "$HEALTH_OK" != "1" ]]; then
     echo "Rust daemon did not return HTTP 200 /healthz" >&2
     exit 1
 fi
+
+[[ -S "$TMP/events.sock" ]] || { cat "$LOG" >&2; echo "LucX event socket was not created" >&2; exit 1; }
+python3 - "$TMP/events.sock" <<'PY'
+import socket
+import sys
+
+path = sys.argv[1]
+body = b'{"id":"smoke-event","type":"xray.crash","source":"runtime-smoke"}'
+request = (
+    b"POST /_lucx/events HTTP/1.1\\r\\n"
+    b"Host: localhost\\r\\n"
+    + f"Content-Length: {len(body)}\\r\\n".encode()
+    + b"Connection: close\\r\\n\\r\\n"
+    + body
+)
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.settimeout(3)
+sock.connect(path)
+sock.sendall(request)
+response = sock.recv(512)
+sock.close()
+assert response.startswith(b"HTTP/1.1 204 "), response
+PY
 
 # The Web UI is a temporary process, separate from the DNS daemon.
 coproc WEB_UI { LUCX_PLUGIN_DATA="$DATA" "$BIN" web; }
