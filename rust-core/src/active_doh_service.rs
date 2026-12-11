@@ -1887,9 +1887,11 @@ fn handle_dns_query(
             query_deadline,
             settings.timeout.min(remaining),
         );
-        let extra_attempts = outcome
-            .attempts
-            .saturating_sub(u64::from(forward_attempts == 0));
+        let extra_attempts = if forward_attempts == 0 {
+            outcome.attempts.saturating_sub(1)
+        } else {
+            outcome.attempts
+        };
         if extra_attempts > 0 {
             resolver
                 .bootstrap_extra_attempts
