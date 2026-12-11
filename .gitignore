@@ -1,4 +1,7 @@
-﻿dist/
+dist/
 *.exe
 *.test
 *.out
+
+# Rust build artifacts
+/rust-core/target/
