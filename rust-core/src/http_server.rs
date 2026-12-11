@@ -67,6 +67,7 @@ struct WebUiSession {
     session_token: Option<String>,
     expires_at: Option<Instant>,
     data_dir: Option<PathBuf>,
+    web_ui_enabled: bool,
 }
 
 impl WebUiSession {
@@ -77,6 +78,7 @@ impl WebUiSession {
             session_token: None,
             expires_at: None,
             data_dir: None,
+            web_ui_enabled: true,
         }
     }
 
@@ -2560,8 +2562,12 @@ fn response_for(
         Err(()) => return bad(),
     };
     let authenticated = session.authorized(cookie);
+    let route = target.split('?').next().unwrap_or(target);
+    if !session.web_ui_enabled && !matches!(route, "/healthz" | "/status") {
+        return HttpResponse::new(404, "Not Found", "text/plain; charset=utf-8", "not found");
+    }
 
-    match target.split('?').next().unwrap_or(target) {
+    match route {
         "/healthz" => {
             if !matches!(method, "GET" | "HEAD") {
                 return method_not_allowed("GET, HEAD");
@@ -3045,6 +3051,7 @@ pub fn serve(
         status,
         stop,
         false,
+        true,
     )
 }
 
@@ -3064,6 +3071,28 @@ pub fn serve_gracefully(
         status,
         stop,
         true,
+        true,
+    )
+}
+
+/// Serve only LucX health and bearer-protected daemon status routes.
+/// The temporary `web` process is the only server that enables UI routes.
+pub fn serve_status_only(
+    listener: TcpListener,
+    status_token: String,
+    data_dir: PathBuf,
+    status: StatusHandler,
+    stop: Arc<AtomicBool>,
+) -> std::io::Result<()> {
+    serve_inner(
+        listener,
+        status_token,
+        String::new(),
+        data_dir,
+        status,
+        stop,
+        false,
+        false,
     )
 }
 
@@ -3075,16 +3104,16 @@ fn serve_inner(
     status: StatusHandler,
     stop: Arc<AtomicBool>,
     graceful_shutdown: bool,
+    web_ui_enabled: bool,
 ) -> std::io::Result<()> {
     listener.set_nonblocking(true)?;
     const HTTP_WORKERS: usize = 16;
     const HTTP_QUEUE_CAPACITY: usize = 64;
     let (sender, receiver) = mpsc::sync_channel::<TcpStream>(HTTP_QUEUE_CAPACITY);
     let receiver = Arc::new(Mutex::new(receiver));
-    let session = Arc::new(Mutex::new(WebUiSession::with_data_dir(
-        bootstrap_token,
-        data_dir,
-    )));
+    let mut web_ui_session = WebUiSession::with_data_dir(bootstrap_token, data_dir);
+    web_ui_session.web_ui_enabled = web_ui_enabled;
+    let session = Arc::new(Mutex::new(web_ui_session));
     let status_token = Arc::new(status_token);
     let (worker_done_tx, worker_done_rx) = mpsc::channel();
     let mut workers = Vec::with_capacity(HTTP_WORKERS);
@@ -3187,6 +3216,46 @@ mod tests {
 
     fn cookie_value(response: &HttpResponse) -> String {
         cookie_from(response).split_once('=').unwrap().1.to_string()
+    }
+
+    #[test]
+    fn daemon_status_mode_exposes_only_health_and_bearer_status_routes() {
+        let mut session = WebUiSession::with_data_dir(String::new(), PathBuf::new());
+        session.web_ui_enabled = false;
+        let status = || "{\"ok\":true}".to_string();
+
+        let health = response_for(
+            &request("GET", "/healthz", &[]),
+            "status-secret",
+            &mut session,
+            &status,
+        );
+        assert_eq!(health.status, 200);
+        assert_eq!(health.body, b"ok\\n");
+
+        let daemon_status = response_for(
+            &request("GET", "/status", &[("Authorization", "Bearer status-secret")]),
+            "status-secret",
+            &mut session,
+            &status,
+        );
+        assert_eq!(daemon_status.status, 200);
+        assert_eq!(daemon_status.body, br#"{\"ok\":true}"#);
+
+        for (method, target) in [
+            ("GET", "/"),
+            ("GET", "/app.js"),
+            ("GET", "/api/v1/status"),
+            ("POST", "/api/v1/logout"),
+        ] {
+            let response = response_for(
+                &request(method, target, &[]),
+                "status-secret",
+                &mut session,
+                &status,
+            );
+            assert_eq!(response.status, 404, "{method} {target}");
+        }
     }
 
     fn request_with_body(
