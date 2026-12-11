@@ -4826,7 +4826,9 @@ mod tests {
 
         let status_client = thread::spawn(move || {
             let mut stream = TcpStream::connect(address).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
             write!(
                 stream,
                 "GET /status HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer status-secret\r\nConnection: close\r\n\r\n"
@@ -4857,7 +4859,10 @@ mod tests {
         stop.store(true, Ordering::Release);
         server.join().unwrap().unwrap();
 
-        assert!(status_handler_entered, "the authenticated /status handler did not block");
+        assert!(
+            status_handler_entered,
+            "the authenticated /status handler did not block"
+        );
         let health_response = health_response.expect("health check was blocked by /status");
         assert!(
             String::from_utf8_lossy(&health_response).starts_with("HTTP/1.1 200 "),
@@ -4874,5 +4879,4 @@ mod tests {
             String::from_utf8_lossy(&status_response)
         );
     }
-
 }
