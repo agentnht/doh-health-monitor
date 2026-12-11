@@ -422,9 +422,7 @@ fn run_daemon() -> Result<(), String> {
     use crate::dns_server::{
         DnsServerConfig, DnsServerCounters, serve_tcp_with_peer, serve_udp_with_peer,
     };
-    use crate::http_server::{
-        create_webui_bootstrap_token, serve as serve_http, write_status_token,
-    };
+    use crate::http_server::{serve_status_only as serve_http, write_status_token};
     use std::net::{TcpListener, UdpSocket};
     use std::sync::{Arc, mpsc};
     use std::thread;
@@ -451,10 +449,8 @@ fn run_daemon() -> Result<(), String> {
     }
     let http = TcpListener::bind(config.http_listen)
         .map_err(|error| format!("bind status/Web UI HTTP {}: {error}", config.http_listen))?;
-    // Keep the daemon's embedded UI endpoint unguessable and never log its token.
-    let webui_bootstrap_token = create_webui_bootstrap_token()?;
-    // The Web UI is a separate, temporary `web` process. The daemon keeps
-    // only its loopback health/status listener and never logs an admin token.
+    // The Web UI is served only by the separate temporary `web` process.
+    // The daemon listener exposes /healthz and bearer-protected /status only.
 
     let stop = Arc::new(AtomicBool::new(false));
     let event_thread = std::env::var_os("LUCX_PLUGIN_SOCKET")
@@ -499,7 +495,6 @@ fn run_daemon() -> Result<(), String> {
         let result = serve_http(
             http,
             status_token,
-            webui_bootstrap_token,
             http_data_dir,
             status_handler,
             Arc::clone(&http_stop),
