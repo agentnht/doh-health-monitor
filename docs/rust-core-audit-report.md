@@ -119,10 +119,11 @@
 - `MAX_DOH_RESPONSE = 4096` (`doh_client.rs`), Go `maxDNSMessage = 65535`.
 - Крупные ответы (TXT, DNSKEY, длинные RRset) отбрасываются как `ResponseTooLarge`, воспринимаются как сбой апстрима, затем перебор кандидатов и SERVFAIL.
 
-### H3. Другое хранилище доверенных корней TLS
+### H3. Другое хранилище доверенных корней TLS — устранено в текущей ветке
 
-- `ureq 2.12.1` + `rustls 0.23` + `webpki-roots` (корни Mozilla, зашиты в бинарник). Go использует системное хранилище.
-- Корпоративные/самоподписанные CA не заработают; обновление корней привязано к пересборке. Затрагивает требование «штатной проверки сертификата».
+- В `rust-core/Cargo.toml` `ureq 2.12.1` включён с `features = ["tls", "native-certs"]`; `rust-core/Cargo.lock` подтверждает включение `rustls-native-certs`.
+- Для ureq 2.12.1 feature `native-certs` переключает TLS implementation на системное хранилище сертификатов ОС; см. [ureq 2.12.1 README, features and Trusted Roots](https://docs.rs/crate/ureq/2.12.1/source/README.md#features). Это соответствует использованию Go `x509.SystemCertPool`; статический `webpki-roots` больше не является выбранным runtime trust store.
+- Остаточный acceptance: проверить CA корпоративного/локального доверенного хранилища на целевом LucX VPS. Само использование OS trust store задано manifest feature и подтверждено сборкой Rust CI.
 
 ### H4. Нет переиспользования соединений, только HTTP/1.1
 
@@ -289,7 +290,7 @@
 4. **C5.** Пул потоков HTTP, дедлайн на запрос целиком, вынос `tests/run` из потока `/healthz`.
 5. **C6.** Слушатель `LUCX_PLUGIN_SOCKET`.
 6. **H1.** Исправить семантику `min_ttl_seconds` (порог допуска, без повышения TTL).
-7. **H2, H3, H4.** Лимит DoH-ответа 65535; системные корни TLS (или явно задокументировать выбор); переиспользование соединений.
+7. **H2, H3, H4.** Лимит DoH-ответа 65535; H3 теперь использует `ureq/native-certs` (остался LucX VPS CA acceptance); требуется переиспользование HTTP-соединений.
 8. **H5, H6, H7, H8.** Общий дедлайн запроса по `dns_query_timeout_seconds`; single-flight; интервал `min(health.interval, 5 мин)`; сужение набора полей, сбрасывающих выбор; проверка флага остановки внутри цикла.
 9. **H9, H10.** Журналирование уровня Go; криптографически случайный ID и проверка owner-name в bootstrap.
 10. **M1–M14.** Согласовать `active_upstream` между документами; привести lock/PID, `/healthz`, регистр вопроса, ключ кэша, UDP-усечение; закоммитить результат `cargo fmt`, убрать автоформатирование из CI, снять `allow(dead_code)`; обновить `PLUGIN-MANAGEMENT-UI.md` и `RUST_CORE_MIGRATION.md`.
@@ -318,6 +319,6 @@
 | Максимум DoH-ответа | 65535 | **4096** | **расходится** |
 | Максимум DNS-запроса (TCP/UDP) | 65535 | 4096 | расходится |
 | `min_ttl_seconds` | порог допуска | нижняя граница | **расходится** |
-| TLS-корни | системные | `webpki-roots` | **расходится** |
+| TLS-корни | системные | `native-certs` / OS trust store | совпадает по конфигурации; VPS CA acceptance pending |
 | ID bootstrap-запроса | `crypto/rand` | счётчик с 1 | **расходится** |
 | Gemini model по умолчанию | `gemini-3.8-flash` | `gemini-3.8-flash` | совпадает |
