@@ -1241,6 +1241,14 @@ mod tests {
         );
     }
     #[test]
+    fn explicitly_empty_smart_hosts_source_url_is_preserved() {
+        let default_url = "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts";
+        let raw = Config::default().to_json_pretty().replace(default_url, "");
+        let parsed = Config::from_json(&raw).unwrap();
+        assert!(parsed.smart_hosts_source_url.is_empty());
+    }
+
+    #[test]
     fn accepts_null_collection_fields_as_go_zero_values() {
         let raw = config(r#""local_hosts":null,"bootstrap_resolvers":null"#);
         let c = Config::from_json(&raw).unwrap();
