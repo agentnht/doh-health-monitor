@@ -217,6 +217,7 @@ fn qtypes_for_target(target: &ProbeTarget, plan: ProbePlan, configured_qtypes: &
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn probe_candidate(
     candidate: &Candidate,
     targets: &[ProbeTarget],
