@@ -1350,35 +1350,37 @@ impl ActiveDohService {
                 let reload_result = service.borrow_mut().reload_from_disk();
                 match reload_result {
                     Ok(changed) => {
-                    *service
-                        .borrow()
-                        .resolver
-                        .last_reload
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(SystemTime::now());
-                    *service
-                        .borrow()
-                        .resolver
-                        .last_error
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-                    if changed {
-                        let _ = builder_wake_tx.try_send(());
+                        *service
+                            .borrow()
+                            .resolver
+                            .last_reload
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                            Some(SystemTime::now());
+                        *service
+                            .borrow()
+                            .resolver
+                            .last_error
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                        if changed {
+                            let _ = builder_wake_tx.try_send(());
+                        }
+                        changed
                     }
-                    changed
-                }
-                Err(error) => {
-                    *service
-                        .borrow()
-                        .resolver
-                        .last_error
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.clone());
-                    crate::logging::emit(
-                        "WARN",
-                        format_args!("configuration reload rejected: {error}"),
-                    );
-                    false
+                    Err(error) => {
+                        *service
+                            .borrow()
+                            .resolver
+                            .last_error
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                            Some(error.clone());
+                        crate::logging::emit(
+                            "WARN",
+                            format_args!("configuration reload rejected: {error}"),
+                        );
+                        false
                     }
                 }
             },
