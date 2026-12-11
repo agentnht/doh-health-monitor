@@ -74,3 +74,14 @@ This matrix separates Go behavior, Rust behavior, and the normative target archi
 7. Проверка фактического candidate ZIP/manifest на целевой платформе.
 
 **Итог:** Rust core проходит текущий CI, но это ещё не эквивалент production acceptance. PR #52 должен оставаться Draft; Go production и `main` не затрагиваются.
+
+
+## Уточнение актуального `/status` после доработки Rust
+
+Rust `/status` теперь также публикует:
+
+- `doh_bootstrap` — ограниченный снимок endpoint bootstrap IP и endpoint probe outcomes по upstream;
+- `last_reload` и `last_error` — время последнего успешного reload callback и последнюю ошибку reload;
+- `hedge_wins: 0` — поле схемы есть, но hedging не реализован и счётчик остаётся нулевым.
+
+В `process` Rust сообщает Linux `threads`, RSS, virtual memory и CPU time. Go-specific allocator heap и goroutine metrics не подменяются приблизительными значениями. Поэтому паритет status — **частичный**, хотя ранее отсутствовавшие top-level поля bootstrap/reload теперь присутствуют. Точный CI acceptance ожидается для нового code HEAD.
