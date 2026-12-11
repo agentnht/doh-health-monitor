@@ -1102,6 +1102,17 @@ fn resolver_pool_snapshot(resolver: &SharedResolver) -> crate::smart_hosts_build
     }
 }
 
+fn restore_question_wire_case(response: &mut [u8], query: &[u8]) {
+    let (Some((_, _, _, query_end)), Some((_, _, _, response_end))) =
+        (question_info(query), question_info(response))
+    else {
+        return;
+    };
+    if query_end == response_end && query_end <= response.len() && query_end <= query.len() {
+        response[12..query_end].copy_from_slice(&query[12..query_end]);
+    }
+}
+
 fn handle_dns_query(
     resolver: &Arc<SharedResolver>,
     query: &[u8],
@@ -1159,8 +1170,9 @@ fn handle_dns_query(
         .map(u16::from_be_bytes)
         .unwrap_or_default();
     if !diagnostic
-        && let Some(cached) = cached_response(resolver, &settings, key.as_deref(), request_id)
+        && let Some(mut cached) = cached_response(resolver, &settings, key.as_deref(), request_id)
     {
+        restore_question_wire_case(&mut cached, query);
         return cached;
     }
     let mut candidates = Vec::new();
@@ -1178,7 +1190,7 @@ fn handle_dns_query(
             let Ok(ip) = raw_ip.parse::<IpAddr>() else {
                 continue;
             };
-            let Ok(response) =
+            let Ok(mut response) =
                 doh_client::send_dns_query(&candidate.url, ip, query, settings.timeout)
             else {
                 continue;
@@ -1186,6 +1198,7 @@ fn handle_dns_query(
             if response.get(3).is_some_and(|flags| flags & 0x0f == 2) {
                 continue;
             }
+            restore_question_wire_case(&mut response, query);
             if !diagnostic {
                 store_response(resolver, &settings, key.as_deref(), &response);
             }
@@ -1193,8 +1206,9 @@ fn handle_dns_query(
         }
     }
     if !diagnostic
-        && let Some(stale) = stale_response(resolver, &settings, key.as_deref(), request_id)
+        && let Some(mut stale) = stale_response(resolver, &settings, key.as_deref(), request_id)
     {
+        restore_question_wire_case(&mut stale, query);
         return stale;
     }
     dns_server::servfail_response(query)
