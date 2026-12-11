@@ -13,6 +13,7 @@ const MAX_HTTP_BODY_BYTES: usize = 1 << 20;
 const MAX_CONFIG_FILE_BYTES: usize = 2 << 20;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const HTTP_REQUEST_DEADLINE: Duration = Duration::from_secs(5);
+static NEVER_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 const WEB_UI_SESSION_COOKIE: &str = "doh_web_session";
 const WEB_UI_SESSION_LIFETIME: Duration = Duration::from_secs(8 * 60 * 60);
 const WEB_UI_SESSION_MAX_AGE: u64 = 8 * 60 * 60;
@@ -1668,14 +1669,72 @@ fn read_trusted_xray_policy_script(root: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn spawn_in_own_process_group(
+    command: &mut std::process::Command,
+) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+
+    // Every preflight child owns a process group, so shutdown can terminate the
+    // entire command tree instead of orphaning a shell-launched helper process.
+    command.process_group(0);
+    command.spawn()
+}
+
+fn terminate_child_process_group(child: &mut std::process::Child) {
+    let process_group = child.id() as libc::pid_t;
+    if process_group > 1 {
+        // SAFETY: a negative PID targets only the process group assigned to this child.
+        unsafe {
+            libc::kill(-process_group, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn wait_for_child_or_shutdown(
+    child: &mut std::process::Child,
+    timeout: Duration,
+    shutdown: &AtomicBool,
+    timeout_error: &str,
+    shutdown_error: &str,
+    wait_error: &str,
+) -> Result<std::process::ExitStatus, String> {
+    let started = Instant::now();
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            terminate_child_process_group(child);
+            return Err(shutdown_error.to_owned());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if started.elapsed() < timeout => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                terminate_child_process_group(child);
+                return Err(timeout_error.to_owned());
+            }
+            Err(_) => {
+                terminate_child_process_group(child);
+                return Err(wait_error.to_owned());
+            }
+        }
+    }
+}
+
 fn run_trusted_xray_policy_script(
     script: &[u8],
     root: &Path,
     config: &crate::config::Config,
+    shutdown: &AtomicBool,
 ) -> Result<(bool, String), String> {
     use std::process::{Command, Stdio};
     use std::thread;
 
+    if shutdown.load(Ordering::Acquire) {
+        return Err("server shutdown requested before Xray policy check".into());
+    }
     let bash = find_preflight_executable(&["/usr/bin/bash", "/bin/bash"])?;
     let mut command = Command::new(bash);
     command.env_clear();
@@ -1684,20 +1743,21 @@ fn run_trusted_xray_policy_script(
             command.env(key, value);
         }
     }
-    let mut child = command
-        .arg("/dev/stdin")
-        .env("LUCX_PLUGIN_DATA", root)
-        .env("DOH_SKIP_PLUGIN_HEALTH_CHECK", "1")
-        .env("DOH_PLUGIN_PORT", config.dns_listen_udp.port().to_string())
-        .env(
-            "DOH_STATUS_URL",
-            format!("http://{}/status", config.http_listen),
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "could not start trusted Xray policy script".to_string())?;
+    let mut child = spawn_in_own_process_group(
+        command
+            .arg("/dev/stdin")
+            .env("LUCX_PLUGIN_DATA", root)
+            .env("DOH_SKIP_PLUGIN_HEALTH_CHECK", "1")
+            .env("DOH_PLUGIN_PORT", config.dns_listen_udp.port().to_string())
+            .env(
+                "DOH_STATUS_URL",
+                format!("http://{}/status", config.http_listen),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .map_err(|_| "could not start trusted Xray policy script".to_string())?;
 
     let mut stdin = child
         .stdin
@@ -1718,25 +1778,14 @@ fn run_trusted_xray_policy_script(
         .ok_or("Xray policy stderr pipe is unavailable")?;
     let stdout_reader = thread::spawn(move || drain_command_output(stdout));
     let stderr_reader = thread::spawn(move || drain_command_output(stderr));
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if started.elapsed() < Duration::from_secs(35) => {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err("Xray policy check exceeded the 35 second timeout".to_string());
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err("could not wait for Xray policy script".to_string());
-            }
-        }
-    };
+    let status = wait_for_child_or_shutdown(
+        &mut child,
+        Duration::from_secs(35),
+        shutdown,
+        "Xray policy check exceeded the 35 second timeout",
+        "Xray policy check cancelled because the server is shutting down",
+        "could not wait for Xray policy script",
+    );
     let stdout = stdout_reader
         .join()
         .map_err(|_| "Xray policy stdout reader panicked".to_string())?
@@ -1779,19 +1828,23 @@ fn run_trusted_xray_policy_script(
     ))
 }
 
-fn run_webui_xray_policy_check(root: &Path, config: &crate::config::Config) -> AdminTestResult {
+fn run_webui_xray_policy_check(
+    root: &Path,
+    config: &crate::config::Config,
+    shutdown: &AtomicBool,
+) -> AdminTestResult {
     let script = match read_trusted_xray_policy_script(root) {
         Ok(script) => script,
         Err(error) => return admin_test("Approved Xray Geosite DNS path", "NotOK", error),
     };
-    match run_trusted_xray_policy_script(&script, root, config) {
+    match run_trusted_xray_policy_script(&script, root, config, shutdown) {
         Ok((true, output)) => admin_test("Approved Xray Geosite DNS path", "OK", output),
         Ok((false, output)) => admin_test("Approved Xray Geosite DNS path", "NotOK", output),
         Err(error) => admin_test("Approved Xray Geosite DNS path", "NotOK", error),
     }
 }
 
-fn run_webui_admin_tests(data_dir: &Path) -> String {
+fn run_webui_admin_tests(data_dir: &Path, shutdown: &AtomicBool) -> String {
     use crate::config::Config;
     use crate::config_sources::read_sources;
 
@@ -1803,7 +1856,7 @@ fn run_webui_admin_tests(data_dir: &Path) -> String {
         }
     };
 
-    match run_webui_plugin_preflight(&root) {
+    match run_webui_plugin_preflight(&root, shutdown) {
         Ok(output) => results.push(admin_test("Plugin service preflight", "OK", output.trim())),
         Err((output, error)) => {
             let reason = if output.trim().is_empty() {
@@ -1915,7 +1968,7 @@ fn run_webui_admin_tests(data_dir: &Path) -> String {
     ));
 
     results.push(admin_http_listener_test(config.http_listen));
-    results.push(run_webui_xray_policy_check(&root, &config));
+    results.push(run_webui_xray_policy_check(&root, &config, shutdown));
     finalize_admin_tests(&results)
 }
 
@@ -1954,16 +2007,21 @@ fn run_preflight_command(
     executable: &Path,
     arguments: &[&str],
     timeout: Duration,
+    shutdown: &AtomicBool,
 ) -> Result<String, String> {
     use std::process::{Command, Stdio};
     use std::thread;
 
-    let mut child = Command::new(executable)
+    if shutdown.load(Ordering::Acquire) {
+        return Err("server shutdown requested before preflight command".into());
+    }
+    let mut command = Command::new(executable);
+    command
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = spawn_in_own_process_group(&mut command)
         .map_err(|_| "could not start read-only preflight command".to_string())?;
     let stdout = child
         .stdout
@@ -1975,24 +2033,14 @@ fn run_preflight_command(
         .ok_or("preflight stderr pipe is unavailable")?;
     let stdout_reader = thread::spawn(move || drain_command_output(stdout));
     let stderr_reader = thread::spawn(move || drain_command_output(stderr));
-    let started = Instant::now();
-
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(10)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err("read-only preflight command timed out".to_string());
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err("could not wait for read-only preflight command".to_string());
-            }
-        }
-    };
+    let status = wait_for_child_or_shutdown(
+        &mut child,
+        timeout,
+        shutdown,
+        "read-only preflight command timed out",
+        "read-only preflight command cancelled because the server is shutting down",
+        "could not wait for read-only preflight command",
+    );
     let stdout = stdout_reader
         .join()
         .map_err(|_| "preflight stdout reader panicked".to_string())?
@@ -2091,11 +2139,17 @@ fn check_minimal_http_health_response(response: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn run_webui_plugin_preflight(data_dir: &Path) -> Result<String, (String, String)> {
+fn run_webui_plugin_preflight(
+    data_dir: &Path,
+    shutdown: &AtomicBool,
+) -> Result<String, (String, String)> {
     use crate::config::Config;
 
     let mut output = String::new();
     let fail = |output: String, message: String| Err((output, message));
+    if shutdown.load(Ordering::Acquire) {
+        return fail(output, "server shutdown requested".into());
+    }
     // SAFETY: geteuid has no preconditions and reads the effective UID.
     if unsafe { libc::geteuid() } != 0 {
         return fail(output, "plugin preflight must run as root".into());
@@ -2126,6 +2180,7 @@ fn run_webui_plugin_preflight(data_dir: &Path) -> Result<String, (String, String
         &systemctl,
         &["show", "--property=LoadState", "--value", SERVICE],
         Duration::from_secs(5),
+        shutdown,
     )
     .map_err(|error| (output.clone(), error))?;
     if load_state.trim() != "loaded" {
@@ -2138,6 +2193,7 @@ fn run_webui_plugin_preflight(data_dir: &Path) -> Result<String, (String, String
         &systemctl,
         &["is-active", "--quiet", SERVICE],
         Duration::from_secs(5),
+        shutdown,
     )
     .map_err(|_| {
         (
@@ -2149,6 +2205,7 @@ fn run_webui_plugin_preflight(data_dir: &Path) -> Result<String, (String, String
         &systemctl,
         &["show", "--property=MainPID", "--value", SERVICE],
         Duration::from_secs(5),
+        shutdown,
     )
     .map_err(|error| (output.clone(), error))?;
     let pid = pid_output
@@ -2169,7 +2226,7 @@ fn run_webui_plugin_preflight(data_dir: &Path) -> Result<String, (String, String
     );
 
     for (transport, flag) in [("TCP", "-ltnp"), ("UDP", "-lunp")] {
-        let sockets = run_preflight_command(&ss, &["-H", flag], Duration::from_secs(5))
+        let sockets = run_preflight_command(&ss, &["-H", flag], Duration::from_secs(5), shutdown)
             .map_err(|error| (output.clone(), error))?;
         if !listener_owned_by_pid(&sockets, port, pid) {
             return fail(
@@ -2449,6 +2506,16 @@ fn response_for(
     status_token: &str,
     session: &mut WebUiSession,
     status: &dyn Fn() -> String,
+) -> HttpResponse {
+    response_for_with_shutdown(request, status_token, session, status, &NEVER_SHUTDOWN)
+}
+
+fn response_for_with_shutdown(
+    request: &[u8],
+    status_token: &str,
+    session: &mut WebUiSession,
+    status: &dyn Fn() -> String,
+    shutdown: &AtomicBool,
 ) -> HttpResponse {
     let bad = || {
         HttpResponse::new(
@@ -2877,7 +2944,7 @@ fn response_for(
                     200,
                     "OK",
                     "application/json; charset=utf-8",
-                    run_webui_admin_tests(data_dir),
+                    run_webui_admin_tests(data_dir, shutdown),
                 ),
                 _ => management_error(
                     400,
@@ -2915,7 +2982,7 @@ fn response_for(
             let Some(data_dir) = session.data_dir.as_deref() else {
                 return management_error(503, "Service Unavailable", "configuration unavailable");
             };
-            match run_webui_plugin_preflight(data_dir) {
+            match run_webui_plugin_preflight(data_dir, shutdown) {
                 Ok(output) => HttpResponse::new(
                     200,
                     "OK",
@@ -2984,6 +3051,7 @@ fn handle_connection(
     status_token: &str,
     session: &Arc<Mutex<WebUiSession>>,
     status: &dyn Fn() -> String,
+    shutdown: &AtomicBool,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
@@ -3023,7 +3091,7 @@ fn handle_connection(
         // Health checks must remain independent of an authenticated admin request
         // that may be running a long test or configuration operation.
         let mut isolated_session = WebUiSession::new(String::new());
-        response_for(&request, status_token, &mut isolated_session, status)
+        response_for_with_shutdown(&request, status_token, &mut isolated_session, status, shutdown)
     } else if long_test_request {
         // Diagnostic execution can take tens of seconds. Snapshot auth state so
         // it does not hold the shared session mutex during the blocking work.
@@ -3031,12 +3099,12 @@ fn handle_connection(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
-        response_for(&request, status_token, &mut session_snapshot, status)
+        response_for_with_shutdown(&request, status_token, &mut session_snapshot, status, shutdown)
     } else {
         let mut guard = session
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        response_for(&request, status_token, &mut guard, status)
+        response_for_with_shutdown(&request, status_token, &mut guard, status, shutdown)
     };
     write_response(&mut stream, response)
 }
@@ -3111,6 +3179,7 @@ fn serve_inner(
         let session = Arc::clone(&session);
         let status_token = Arc::clone(&status_token);
         let status = Arc::clone(&status);
+        let worker_shutdown = Arc::clone(&stop);
         let worker_done = worker_done_tx.clone();
         workers.push(
             thread::Builder::new()
@@ -3130,6 +3199,7 @@ fn serve_inner(
                                     status_token.as_str(),
                                     &session,
                                     status.as_ref(),
+                                    worker_shutdown.as_ref(),
                                 );
                             }
                             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -3579,6 +3649,44 @@ mod tests {
             response_for(&duplicate_cookie, "secret", &mut session, &|| "{}".into()).status,
             400
         );
+    }
+
+    #[test]
+    fn preflight_child_process_group_is_terminated_on_server_shutdown() {
+        let data_dir = fresh_config_data_dir();
+        let marker = data_dir.join("child-finished-after-shutdown");
+        let marker_arg = marker.to_string_lossy().into_owned();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let worker_shutdown = Arc::clone(&shutdown);
+        let command = thread::spawn(move || {
+            run_preflight_command(
+                Path::new("/bin/sh"),
+                &[
+                    "-c",
+                    "sleep 30; printf done > \"$1\"",
+                    "sh",
+                    &marker_arg,
+                ],
+                Duration::from_secs(30),
+                worker_shutdown.as_ref(),
+            )
+        });
+
+        thread::sleep(Duration::from_millis(100));
+        let shutdown_started = Instant::now();
+        shutdown.store(true, Ordering::Release);
+        let result = command.join().unwrap();
+
+        assert!(result.is_err(), "shutdown must cancel the active child command");
+        assert!(
+            shutdown_started.elapsed() < Duration::from_secs(2),
+            "child process group should terminate promptly on shutdown"
+        );
+        assert!(
+            !marker.exists(),
+            "a shell descendant must not survive shutdown and complete later"
+        );
+        std::fs::remove_dir_all(data_dir).unwrap();
     }
 
     #[test]
