@@ -142,7 +142,7 @@ assert response.startswith(b"HTTP/1.1 204 "), response
 PY
 
 # The Web UI is a temporary process, separate from the DNS daemon.
-coproc WEB_UI { LUCX_PLUGIN_DATA="$DATA" "$BIN" web; }
+coproc WEB_UI { LUCX_PLUGIN_DATA="$DATA" "$BIN" web 2>"$TMP/web.log"; }
 WEB_PID=$WEB_UI_PID
 WEB_READ_FD="${WEB_UI[0]}"
 if ! IFS= read -r -t 10 READY <&"$WEB_READ_FD"; then
@@ -261,12 +261,24 @@ LOGOUT_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -X POST -H "Cookie: $CO
     "http://127.0.0.1:$REMOTE_PORT/api/v1/logout")"
 [[ "$LOGOUT_CODE" == "204" ]] || { echo "logout returned $LOGOUT_CODE" >&2; exit 1; }
 REVOKED_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -H "Cookie: $COOKIE" -o /dev/null -w '%{http_code}' \
-    "http://127.0.0.1:$HTTP_PORT/api/v1/status")"
+    "http://127.0.0.1:$REMOTE_PORT/api/v1/status")"
 [[ "$REVOKED_CODE" == "401" ]] || { echo "revoked session still returned $REVOKED_CODE" >&2; exit 1; }
+BOOTSTRAP_REPLAY_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -o /dev/null -w '%{http_code}' \
+    "http://127.0.0.1:$REMOTE_PORT/?token=$TOKEN")"
+[[ "$BOOTSTRAP_REPLAY_CODE" == "401" ]] || { echo "bootstrap token was reusable after logout: $BOOTSTRAP_REPLAY_CODE" >&2; exit 1; }
 
 kill -TERM "$WEB_PID"
-wait "$WEB_PID" || true
+if ! wait "$WEB_PID"; then
+    cat "$TMP/web.log" >&2
+    echo "temporary Web UI did not exit cleanly after SIGTERM" >&2
+    exit 1
+fi
 WEB_PID=""
+grep -q 'WEB_UI shutdown signal received' "$TMP/web.log" || {
+    cat "$TMP/web.log" >&2
+    echo "temporary Web UI did not handle SIGTERM through graceful shutdown" >&2
+    exit 1
+}
 kill -TERM "$PID"
 wait "$PID"
 PID=""
