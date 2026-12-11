@@ -231,7 +231,7 @@ fn run_check(args: &[String]) -> Result<(), String> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .map_err(|error| format!("set health read timeout: {error}"))?;
     stream.write_all(format!(
-        "GET /healthz HTTP/1.1\\r\\nHost: {}\\r\\nConnection: close\\r\\n\\r\\n",
+        "GET /healthz HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
         config.http_listen,
     ).as_bytes()).map_err(|error| format!("send HTTP health request: {error}"))?;
     let mut response = [0u8; 256];
