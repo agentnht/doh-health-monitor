@@ -122,7 +122,7 @@ fi
 
 # The daemon listener must not expose any interactive Web UI route.
 for endpoint in / /app.js /api/v1/status /api/v1/config; do
-    CODE="$(curl --connect-timeout 1 --max-time 2 -sS -o /dev/null -w '%{http_code}' \\
+    CODE="$(curl --connect-timeout 1 --max-time 2 -sS -o /dev/null -w '%{http_code}' \
         "http://127.0.0.1:$HTTP_PORT$endpoint" 2>/dev/null || true)"
     [[ "$CODE" == "404" ]] || {
         echo "daemon unexpectedly exposed Web UI route $endpoint (HTTP $CODE)" >&2
@@ -134,10 +134,10 @@ done
     exit 1
 }
 STATUS_TOKEN="$(cat "$DATA/status-api.token")"
-NO_TOKEN_CODE="$(curl --connect-timeout 1 --max-time 2 -sS -o /dev/null -w '%{http_code}' \\
+NO_TOKEN_CODE="$(curl --connect-timeout 1 --max-time 2 -sS -o /dev/null -w '%{http_code}' \
     "http://127.0.0.1:$HTTP_PORT/status" 2>/dev/null || true)"
 [[ "$NO_TOKEN_CODE" == "401" ]] || { echo "daemon /status without bearer token returned $NO_TOKEN_CODE" >&2; exit 1; }
-STATUS_CODE="$(curl --connect-timeout 1 --max-time 2 -sS -H "Authorization: Bearer $STATUS_TOKEN" \\
+STATUS_CODE="$(curl --connect-timeout 1 --max-time 2 -sS -H "Authorization: Bearer $STATUS_TOKEN" \
     -o "$TMP/daemon-status.json" -w '%{http_code}' "http://127.0.0.1:$HTTP_PORT/status" 2>/dev/null || true)"
 [[ "$STATUS_CODE" == "200" ]] || { echo "daemon /status with bearer token returned $STATUS_CODE" >&2; exit 1; }
 
