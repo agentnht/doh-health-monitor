@@ -275,7 +275,6 @@ fn run_check(args: &[String]) -> Result<(), String> {
     }
 }
 
-
 fn proxy_daemon_status(address: std::net::SocketAddr, token: &str) -> String {
     use std::net::TcpStream;
     use std::time::Duration;
@@ -292,14 +291,22 @@ fn proxy_daemon_status(address: std::net::SocketAddr, token: &str) -> String {
         return "{\"error\":\"daemon status request failed\"}".into();
     }
     let mut response = Vec::new();
-    if stream.take(2 * 1024 * 1024).read_to_end(&mut response).is_err() {
+    if stream
+        .take(2 * 1024 * 1024)
+        .read_to_end(&mut response)
+        .is_err()
+    {
         return "{\"error\":\"daemon status response failed\"}".into();
     }
     let Some(header_end) = response.windows(4).position(|window| window == b"\r\n\r\n") else {
         return "{\"error\":\"invalid daemon status response\"}".into();
     };
     let headers = String::from_utf8_lossy(&response[..header_end]);
-    if !headers.lines().next().is_some_and(|line| line.starts_with("HTTP/1.1 200 ") || line.starts_with("HTTP/1.0 200 ")) {
+    if !headers
+        .lines()
+        .next()
+        .is_some_and(|line| line.starts_with("HTTP/1.1 200 ") || line.starts_with("HTTP/1.0 200 "))
+    {
         return "{\"error\":\"daemon status request unauthorized or unavailable\"}".into();
     }
     String::from_utf8_lossy(&response[header_end + 4..]).into_owned()
@@ -344,7 +351,8 @@ fn run_web_ui() -> Result<(), String> {
     let bootstrap_token = create_webui_bootstrap_token()?;
     println!("WEB_UI_READY port={port} token={bootstrap_token}");
     let proxy_token = status_token.clone();
-    let status_handler = std::sync::Arc::new(move || proxy_daemon_status(status_address, &proxy_token));
+    let status_handler =
+        std::sync::Arc::new(move || proxy_daemon_status(status_address, &proxy_token));
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_on_eof = Arc::clone(&stop);
