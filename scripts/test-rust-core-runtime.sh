@@ -122,10 +122,10 @@ import sys
 path = sys.argv[1]
 body = b'{"id":"smoke-event","type":"xray.crash","source":"runtime-smoke"}'
 request = (
-    b"POST /_lucx/events HTTP/1.1\\r\\n"
-    b"Host: localhost\\r\\n"
-    + f"Content-Length: {len(body)}\\r\\n".encode()
-    + b"Connection: close\\r\\n\\r\\n"
+    b"POST /_lucx/events HTTP/1.1\r\n"
+    b"Host: localhost\r\n"
+    + f"Content-Length: {len(body)}\r\n".encode()
+    + b"Connection: close\r\n\r\n"
     + body
 )
 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
