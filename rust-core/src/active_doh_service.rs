@@ -20,14 +20,14 @@ use crate::doh_client;
 use crate::http_server::StatusHandler;
 use crate::local_hosts;
 use crate::smart_hosts::{SmartDnsFallbackIdentity, SmartHostsRuntime};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(9);
@@ -189,12 +189,88 @@ impl Drop for DnsRequestPermit<'_> {
     }
 }
 
+struct FailureCacheEntry {
+    expires: Instant,
+    response: Vec<u8>,
+}
+
 struct SharedResolver {
     snapshot: RwLock<ResolverSnapshot>,
     settings: RwLock<ResolverSettings>,
     cache: DnsCache,
     dns_gate: DnsRequestGate,
+    inflight: Mutex<HashSet<String>>,
+    inflight_changed: Condvar,
+    failure_cache: Mutex<HashMap<String, FailureCacheEntry>>,
     smart_hosts: Arc<SmartHostsRuntime>,
+}
+
+struct DnsFlightGuard<'a> {
+    resolver: &'a SharedResolver,
+    key: String,
+}
+
+impl Drop for DnsFlightGuard<'_> {
+    fn drop(&mut self) {
+        let mut active = self.resolver.inflight.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        active.remove(&self.key);
+        self.resolver.inflight_changed.notify_all();
+    }
+}
+
+impl SharedResolver {
+    fn acquire_dns_flight(&self, key: &str, deadline: Instant) -> Option<DnsFlightGuard<'_>> {
+        let mut active = self.inflight.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if active.insert(key.to_owned()) {
+                return Some(DnsFlightGuard { resolver: self, key: key.to_owned() });
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let (next, wait) = self.inflight_changed.wait_timeout(active, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            active = next;
+            if wait.timed_out() && active.contains(key) {
+                return None;
+            }
+        }
+    }
+
+    fn cached_failure(&self, key: &str, request_id: u16) -> Option<Vec<u8>> {
+        let now = Instant::now();
+        let mut failures = self.failure_cache.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        failures.retain(|_, entry| entry.expires > now);
+        let mut response = failures.get(key)?.response.clone();
+        if response.len() >= 2 {
+            response[..2].copy_from_slice(&request_id.to_be_bytes());
+        }
+        Some(response)
+    }
+
+    fn store_failure(&self, key: &str, response: &[u8]) {
+        let mut failures = self.failure_cache.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if failures.len() >= 1024 && !failures.contains_key(key) {
+            if let Some(oldest_key) = failures.keys().next().cloned() {
+                failures.remove(&oldest_key);
+            }
+        }
+        failures.insert(key.to_owned(), FailureCacheEntry {
+            expires: Instant::now() + Duration::from_secs(1),
+            response: response.to_vec(),
+        });
+    }
+
+    fn clear_failure(&self, key: &str) {
+        self.failure_cache.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(key);
+    }
 }
 
 fn cached_response(
@@ -379,6 +455,9 @@ impl ActiveDohService {
                 settings: RwLock::new(settings),
                 cache: DnsCache::default(),
                 dns_gate,
+                inflight: Mutex::new(HashSet::new()),
+                inflight_changed: Condvar::new(),
+                failure_cache: Mutex::new(HashMap::new()),
                 smart_hosts: SmartHostsRuntime::new(probe),
             }
         });
@@ -1177,12 +1256,35 @@ fn handle_dns_query(
         restore_question_wire_case(&mut cached, query);
         return cached;
     }
+    if !diagnostic
+        && settings.cache_limits.enabled
+        && let Some(cache_key) = key.as_deref()
+        && let Some(failure) = resolver.cached_failure(cache_key, request_id)
+    {
+        return failure;
+    }
+    let query_deadline = Instant::now() + settings.dns_query_timeout;
+    let _flight = if !diagnostic && settings.cache_limits.enabled {
+        key.as_deref().and_then(|cache_key| resolver.acquire_dns_flight(cache_key, query_deadline))
+    } else {
+        None
+    };
+    if !diagnostic && settings.cache_limits.enabled {
+        if let Some(mut cached) = cached_response(resolver, &settings, key.as_deref(), request_id) {
+            restore_question_wire_case(&mut cached, query);
+            return cached;
+        }
+        if let Some(cache_key) = key.as_deref()
+            && let Some(failure) = resolver.cached_failure(cache_key, request_id)
+        {
+            return failure;
+        }
+    }
     let mut candidates = Vec::new();
     if let Some(selected) = snapshot.selected {
         candidates.push(selected);
     }
     candidates.extend(snapshot.fallbacks);
-    let query_deadline = std::time::Instant::now() + settings.dns_query_timeout;
     for candidate in candidates {
         for raw_ip in candidate
             .endpoint_probes
@@ -1190,7 +1292,7 @@ fn handle_dns_query(
             .filter(|probe| probe.success)
             .map(|probe| probe.ip.as_str())
         {
-            let remaining = query_deadline.saturating_duration_since(std::time::Instant::now());
+            let remaining = query_deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
             }
@@ -1208,11 +1310,14 @@ fn handle_dns_query(
             }
             restore_question_wire_case(&mut response, query);
             if !diagnostic {
+                if let Some(cache_key) = key.as_deref() {
+                    resolver.clear_failure(cache_key);
+                }
                 store_response(resolver, &settings, key.as_deref(), &response);
             }
             return response;
         }
-        if query_deadline <= std::time::Instant::now() {
+        if query_deadline <= Instant::now() {
             break;
         }
     }
@@ -1222,7 +1327,13 @@ fn handle_dns_query(
         restore_question_wire_case(&mut stale, query);
         return stale;
     }
-    dns_server::servfail_response(query)
+    let failure = dns_server::servfail_response(query);
+    if !diagnostic && settings.cache_limits.enabled
+        && let Some(cache_key) = key.as_deref()
+    {
+        resolver.store_failure(cache_key, &failure);
+    }
+    failure
 }
 
 fn smart_hosts_nodata_response(query: &[u8]) -> Vec<u8> {
