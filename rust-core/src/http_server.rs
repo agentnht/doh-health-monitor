@@ -3319,11 +3319,10 @@ mod tests {
         assert!(!changed_again);
         assert!(unchanged.smart_hosts_enabled);
         assert_eq!(std::fs::read(&config_path).unwrap(), saved);
-        assert_eq!(
+        assert!(
             read_managed_feature_config(&data_dir)
                 .unwrap()
-                .smart_hosts_enabled,
-            true
+                .smart_hosts_enabled
         );
 
         std::fs::remove_dir_all(data_dir).unwrap();
