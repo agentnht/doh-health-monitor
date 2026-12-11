@@ -2046,7 +2046,7 @@ fn response_for(
             if !matches!(method, "GET" | "HEAD") {
                 return method_not_allowed("GET, HEAD");
             }
-            let body = if method == "HEAD" { Vec::new() } else { b"ok\\n".to_vec() };
+            let body = if method == "HEAD" { Vec::new() } else { b"ok\n".to_vec() };
             HttpResponse::new(200, "OK", "text/plain; charset=utf-8", body)
         }
         "/status" => {
