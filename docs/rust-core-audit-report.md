@@ -132,12 +132,12 @@
 - Документация ureq 2.12.1 подтверждает, что `Agent` держит connection pool для reuse ([README](https://docs.rs/crate/ureq/2.12.1/source/README.md#usage)).
 - Остающееся отличие от Go: `ForceAttemptHTTP2` не реализован; транспорт остаётся HTTP/1.1. Кэш полностью очищается при достижении 256 записей, чтобы ограничить число pools.
 
-### H5. DNS-путь проще и без дедлайна
+### H5. Общий deadline и single-flight реализованы; hedging пока отсутствует
 
-- Апстримы опрашиваются последовательно, по одному IP и запросу, каждый до `doh_timeout` (10 с). Общего дедлайна нет.
-- `dns_query_timeout_seconds` читается и валидируется, но нигде не применяется.
-- Нет single-flight (`dns_flight.go` в Go), hedging, пула соединений, кратковременного SERVFAIL-кэша (`TestActiveDoHProviderSERVFAILCacheIsShortAndSelectionScoped`).
-- Число воркеров (32) и лимит TCP (128) зашиты константами; `dns_max_concurrent` влияет только на gate.
+- В `handle_dns_query` создаётся один `query_deadline = now + dns_query_timeout` до входа в single-flight. Ожидание совпадающего DNS-запроса использует оставшийся deadline через `Condvar::wait_timeout`; отдельная попытка получает `min(doh_timeout, remaining)`. После истечения deadline перебор прекращается.
+- Добавлен regression `dns_single_flight_wait_respects_query_deadline`: пока первый запрос удерживает flight, duplicate waiter завершается в пределах собственного 40 ms deadline и учитывается как coalesced.
+- Оставшееся отличие от Go: Rust опрашивает fallback candidate/IP последовательно и не использует hedge delay/concurrent IP attempts; Go запускает следующий pinned IP по таймеру и допускает параллельные попытки. Это влияет на tail latency, но не отменяет общий Rust deadline.
+- SERVFAIL failure cache реализован с коротким TTL; число HTTP workers и TCP queue ограничены конфигурацией сервера, а `dns_max_concurrent` управляет DNS gate.
 
 ### H6. `health.interval_seconds` игнорируется
 
@@ -293,7 +293,7 @@
 5. **C6.** Слушатель `LUCX_PLUGIN_SOCKET`.
 6. **H1.** Исправить семантику `min_ttl_seconds` (порог допуска, без повышения TTL).
 7. **H2, H3, H4.** Лимит DoH-ответа 65535; H3 использует `ureq/native-certs` (остался LucX VPS CA acceptance); H4 переиспользует `ureq::Agent` connection pools, но HTTP/2 всё ещё отсутствует.
-8. **H5, H6, H7, H8.** Общий дедлайн запроса по `dns_query_timeout_seconds`; single-flight; интервал `min(health.interval, 5 мин)`; сужение набора полей, сбрасывающих выбор; проверка флага остановки внутри цикла.
+8. **H5, H6, H7, H8.** H5 now has the overall `dns_query_timeout_seconds` deadline and single-flight; remaining gap is parallel IP hedging. Also check health interval `min(health.interval, 5 min)`, narrow fields that invalidate selection, and observe stop flag within loops.
 9. **H9, H10.** Журналирование уровня Go; криптографически случайный ID и проверка owner-name в bootstrap.
 10. **M1–M14.** Согласовать `active_upstream` между документами; привести lock/PID, `/healthz`, регистр вопроса, ключ кэша, UDP-усечение; закоммитить результат `cargo fmt`, убрать автоформатирование из CI, снять `allow(dead_code)`; обновить `PLUGIN-MANAGEMENT-UI.md` и `RUST_CORE_MIGRATION.md`.
 11. **Тесты.** Закрыть пробелы из раздела 8 тестами внешнего инварианта.
