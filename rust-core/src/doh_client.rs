@@ -500,6 +500,28 @@ mod tests {
     }
 
     #[test]
+    fn pinned_agent_reuses_connection_pool_for_same_endpoint_and_pin() {
+        let host = format!("reuse-{}.example", std::process::id());
+        let endpoint = HttpsEndpoint {
+            host,
+            port: 443,
+        };
+        let timeout = Duration::from_secs(2);
+        let bootstrap_ip = "192.0.2.10".parse::<IpAddr>().unwrap();
+
+        let first = pinned_agent(&endpoint, bootstrap_ip, timeout);
+        let second = pinned_agent(&endpoint, bootstrap_ip, timeout);
+        assert!(Arc::ptr_eq(&first, &second));
+
+        let other_pin = pinned_agent(
+            &endpoint,
+            "192.0.2.11".parse::<IpAddr>().unwrap(),
+            timeout,
+        );
+        assert!(!Arc::ptr_eq(&first, &other_pin));
+    }
+
+    #[test]
     fn parses_https_authority_and_default_port() {
         assert_eq!(
             parse_https_endpoint("https://dns.example/dns-query").unwrap(),
