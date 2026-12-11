@@ -16,6 +16,50 @@ use std::time::{Duration, Instant, SystemTime};
 static NEXT_QUERY_ID: AtomicU32 = AtomicU32::new(1);
 const MAX_PROBE_CYCLE_DURATION: Duration = Duration::from_secs(60);
 
+trait ProbeTransport: Sync {
+    fn send_dns_query(
+        &self,
+        endpoint_url: &str,
+        bootstrap_ip: IpAddr,
+        query: &[u8],
+        timeout: Duration,
+    ) -> Result<Vec<u8>, String>;
+
+    fn send_pinned_https_get(
+        &self,
+        url: &str,
+        expected_host: &str,
+        bootstrap_ip: IpAddr,
+        timeout: Duration,
+    ) -> Result<(u16, Vec<u8>), String>;
+}
+
+struct DohProbeTransport;
+
+impl ProbeTransport for DohProbeTransport {
+    fn send_dns_query(
+        &self,
+        endpoint_url: &str,
+        bootstrap_ip: IpAddr,
+        query: &[u8],
+        timeout: Duration,
+    ) -> Result<Vec<u8>, String> {
+        doh_client::send_dns_query(endpoint_url, bootstrap_ip, query, timeout)
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    fn send_pinned_https_get(
+        &self,
+        url: &str,
+        expected_host: &str,
+        bootstrap_ip: IpAddr,
+        timeout: Duration,
+    ) -> Result<(u16, Vec<u8>), String> {
+        doh_client::send_pinned_https_get(url, expected_host, bootstrap_ip, timeout)
+            .map_err(|error| format!("{error:?}"))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeTarget {
     pub domain: String,
@@ -52,6 +96,29 @@ pub fn run_probe_cycle(
     timeout: Duration,
     max_parallel: usize,
     checked_at: SystemTime,
+) -> Result<Vec<ProbeResult>, ProbeRunnerError> {
+    run_probe_cycle_with_transport(
+        candidates,
+        targets,
+        plan,
+        configured_qtypes,
+        timeout,
+        max_parallel,
+        checked_at,
+        &DohProbeTransport,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_probe_cycle_with_transport(
+    candidates: &[Candidate],
+    targets: &[ProbeTarget],
+    plan: ProbePlan,
+    configured_qtypes: &[u16],
+    timeout: Duration,
+    max_parallel: usize,
+    checked_at: SystemTime,
+    transport: &dyn ProbeTransport,
 ) -> Result<Vec<ProbeResult>, ProbeRunnerError> {
     if targets.is_empty() {
         return Err(ProbeRunnerError::EmptyTargets);
@@ -91,6 +158,7 @@ pub fn run_probe_cycle(
                         timeout,
                         cycle_deadline,
                         checked_at,
+                        transport,
                     );
                     results
                         .lock()
@@ -157,6 +225,7 @@ fn probe_candidate(
     timeout: Duration,
     cycle_deadline: Instant,
     checked_at: SystemTime,
+    transport: &dyn ProbeTransport,
 ) -> Vec<ProbeResult> {
     let bootstrap_ips = candidate
         .endpoint_probes
@@ -186,7 +255,7 @@ fn probe_candidate(
                     last_error = "probe cycle deadline exceeded".into();
                     break;
                 };
-                let response = match doh_client::send_dns_query(
+                let response = match transport.send_dns_query(
                     &candidate.url,
                     *bootstrap_ip,
                     &query,
@@ -194,7 +263,7 @@ fn probe_candidate(
                 ) {
                     Ok(response) => response,
                     Err(error) => {
-                        last_error = format!("DNS QType {qtype}: {error:?}");
+                        last_error = format!("DNS QType {qtype}: {error}");
                         continue;
                     }
                 };
@@ -241,7 +310,7 @@ fn probe_candidate(
                         last_error = "probe cycle deadline exceeded".into();
                         break;
                     };
-                    let Ok(response) = doh_client::send_dns_query(
+                    let Ok(response) = transport.send_dns_query(
                         &candidate.url,
                         *bootstrap_ip,
                         &query,
@@ -289,7 +358,7 @@ fn probe_candidate(
                         break;
                     };
                     http_checked = true;
-                    let (status, body) = match doh_client::send_pinned_https_get(
+                    let (status, body) = match transport.send_pinned_https_get(
                         probe_url,
                         &target.domain,
                         *ip,
@@ -297,7 +366,7 @@ fn probe_candidate(
                     ) {
                         Ok(response) => response,
                         Err(error) => {
-                            last_error = format!("HTTPS probe {ip}: {error:?}");
+                            last_error = format!("HTTPS probe {ip}: {error}");
                             continue;
                         }
                     };
@@ -683,6 +752,146 @@ mod tests {
             .unwrap()
             .is_empty()
         );
+    }
+
+    #[derive(Default)]
+    struct RecordingSuccessTransport {
+        dns_domains: Mutex<Vec<String>>,
+        https_domains: Mutex<Vec<String>>,
+    }
+
+    impl ProbeTransport for RecordingSuccessTransport {
+        fn send_dns_query(
+            &self,
+            _endpoint_url: &str,
+            _bootstrap_ip: IpAddr,
+            query: &[u8],
+            _timeout: Duration,
+        ) -> Result<Vec<u8>, String> {
+            let mut labels = Vec::new();
+            let mut offset = 12;
+            loop {
+                let length = *query
+                    .get(offset)
+                    .ok_or_else(|| "truncated DNS question".to_string())?
+                    as usize;
+                offset += 1;
+                if length == 0 {
+                    break;
+                }
+                let end = offset + length;
+                let label = query
+                    .get(offset..end)
+                    .ok_or_else(|| "truncated DNS label".to_string())?;
+                labels.push(
+                    std::str::from_utf8(label)
+                        .map_err(|_| "non-UTF8 DNS label".to_string())?
+                        .to_string(),
+                );
+                offset = end;
+            }
+            self.dns_domains
+                .lock()
+                .unwrap()
+                .push(labels.join("."));
+
+            let qtype = u16::from_be_bytes([
+                *query.get(query.len() - 4).ok_or("missing QType")?,
+                *query.get(query.len() - 3).ok_or("missing QType")?,
+            ]);
+            if qtype != 1 {
+                return Err("test transport only supports A records".into());
+            }
+            let mut response = query.to_vec();
+            response[2] |= 0x80;
+            response[6..8].copy_from_slice(&1u16.to_be_bytes());
+            response.extend_from_slice(&[0xc0, 0x0c]);
+            response.extend_from_slice(&1u16.to_be_bytes());
+            response.extend_from_slice(&1u16.to_be_bytes());
+            response.extend_from_slice(&300u32.to_be_bytes());
+            response.extend_from_slice(&4u16.to_be_bytes());
+            response.extend_from_slice(&[1, 1, 1, 1]);
+            Ok(response)
+        }
+
+        fn send_pinned_https_get(
+            &self,
+            _url: &str,
+            expected_host: &str,
+            _bootstrap_ip: IpAddr,
+            _timeout: Duration,
+        ) -> Result<(u16, Vec<u8>), String> {
+            self.https_domains
+                .lock()
+                .unwrap()
+                .push(expected_host.to_string());
+            Ok((200, b"ok".to_vec()))
+        }
+    }
+
+    #[test]
+    fn smartdns_disabled_still_probes_every_target_after_first_success() {
+        let candidate = candidate("one");
+        let now = SystemTime::now();
+        let targets = vec![
+            ProbeTarget {
+                domain: "first.example".into(),
+                qtypes: vec![1],
+                required: true,
+                http_url: None,
+                expected_status: Vec::new(),
+                verify_oidc: false,
+            },
+            ProbeTarget {
+                domain: "second.example".into(),
+                qtypes: vec![1],
+                required: true,
+                http_url: None,
+                expected_status: Vec::new(),
+                verify_oidc: false,
+            },
+        ];
+        let transport = RecordingSuccessTransport::default();
+
+        let results = run_probe_cycle_with_transport(
+            std::slice::from_ref(&candidate),
+            &targets,
+            ProbePlan::new(false, true),
+            &[1],
+            Duration::from_secs(1),
+            1,
+            now,
+            &transport,
+        )
+        .unwrap();
+
+        let mut dns_domains = transport.dns_domains.lock().unwrap().clone();
+        let mut https_domains = transport.https_domains.lock().unwrap().clone();
+        dns_domains.sort();
+        https_domains.sort();
+        assert_eq!(
+            dns_domains,
+            vec!["first.example".to_string(), "second.example".to_string()]
+        );
+        assert_eq!(
+            https_domains,
+            vec!["first.example".to_string(), "second.example".to_string()]
+        );
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|result| {
+            result.success && result.required && result.dns_ok && result.http_ok
+        }));
+
+        let mut selector = Selector::new(Default::default());
+        let selection = selector
+            .select(
+                std::slice::from_ref(&candidate),
+                &results,
+                now + Duration::from_millis(1),
+            )
+            .expect("all required target probes should qualify the candidate");
+        assert_eq!(selection.score, 2);
+        assert_eq!(selection.check_count, 2);
     }
 
     #[test]
