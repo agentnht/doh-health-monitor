@@ -105,7 +105,7 @@ impl ResolverSettings {
                 max_bytes: config.cache.max_bytes,
             },
             cache_stale_window: Duration::from_secs(config.cache.stale_ttl_seconds),
-            cache_min_ttl: config.cache.min_ttl_seconds.max(1).min(u32::MAX as u64) as u32,
+            cache_min_ttl: config.cache.min_ttl_seconds.min(u32::MAX as u64) as u32,
             cache_max_ttl: config.cache.max_ttl_seconds.min(u32::MAX as u64) as u32,
             cache_negative_ttl: config.cache.negative_ttl_seconds.min(u32::MAX as u64) as u32,
             local_hosts: config.local_hosts.clone(),
