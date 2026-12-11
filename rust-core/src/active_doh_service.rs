@@ -52,6 +52,8 @@ struct ResolverSnapshot {
     selected: Option<Candidate>,
     fallbacks: Vec<Candidate>,
     selection_generation: u64,
+    selected_at: Option<SystemTime>,
+    fresh_until: Option<SystemTime>,
     smartdns: Option<SmartDnsAddress>,
     score: usize,
     check_count: usize,
@@ -540,7 +542,8 @@ fn groups_status_json(snapshot: &ResolverSnapshot, settings: &ResolverSettings) 
         let last_check = if state.last_check_ms == 0 {
             "null".into()
         } else {
-            state.last_check_ms.to_string()
+            let millis = state.last_check_ms.min(u64::MAX as u128) as u64;
+            json_quote(&rfc3339_utc(UNIX_EPOCH + Duration::from_millis(millis)))
         };
         let last_http_status = state.last_http_status
             .map(|status| format!(",\"last_http_status\":{status}"))
@@ -811,9 +814,12 @@ impl ActiveDohService {
                 builder_sources,
             );
             let active = snapshot.selected.as_ref().map(|candidate| format!(
-                "\"active_doh\":{{\"type\":\"https\",\"server_id\":{},\"hostname\":{},\"ipv4\":{},\"ipv6\":{},\"generation\":{},\"score\":{},\"check_count\":{},\"latency_ms\":{}}},",
+                "\"active_doh\":{{\"type\":\"https\",\"server_id\":{},\"hostname\":{},\"ipv4\":{},\"ipv6\":{},\"resolved_at\":{},\"selected_at\":{},\"fresh_until\":{},\"generation\":{},\"score\":{},\"check_count\":{},\"latency_ms\":{}}},",
                 json_quote(&candidate.server_id), json_quote(&endpoint_hostname(&candidate.url)),
                 json_string_array(&candidate.ipv4), json_string_array(&candidate.ipv6),
+                json_quote(&rfc3339_utc(candidate.resolved_at)),
+                json_quote(&snapshot.selected_at.map(rfc3339_utc).unwrap_or_default()),
+                json_quote(&snapshot.fresh_until.map(rfc3339_utc).unwrap_or_default()),
                 snapshot.selection_generation, snapshot.score, snapshot.check_count, snapshot.latency_ms,
             )).unwrap_or_default();
             let dns_mode = if snapshot.selected.is_none() {
@@ -1207,6 +1213,8 @@ impl ActiveDohService {
                 })
                 .unwrap_or_default(),
             selection_generation: selected.map_or(0, |selection| selection.generation),
+            selected_at: selected.map(|selection| selection.selected_at),
+            fresh_until: selected.map(|selection| selection.fresh_until),
             smartdns,
             score: selected.map_or(0, |selection| selection.score),
             check_count: selected.map_or(0, |selection| selection.check_count),
@@ -2593,6 +2601,7 @@ mod tests {
         let service = ActiveDohService::from_snapshot(config, urls).unwrap();
         let status = (service.status_handler())();
         assert!(status.contains("\"dns_mode\":\"unavailable\""));
+        assert!(status.contains("\"last_check\":null") || status.contains("\"last_check\":\""));
         assert!(status.contains("\"groups\":{\"google\":"));
         assert!(status.contains("\"upstreams\""));
         assert!(!status.contains("\"active_doh\""));
