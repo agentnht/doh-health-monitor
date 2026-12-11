@@ -2177,6 +2177,47 @@ mod tests {
     }
 
     #[test]
+    fn dns_single_flight_wait_respects_query_deadline() {
+        let config = Config::default_config();
+        let urls = config
+            .upstreams
+            .iter()
+            .map(|upstream| {
+                (
+                    upstream.id.clone(),
+                    format!("https://{}.example/dns-query", upstream.id),
+                )
+            })
+            .collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let key = "single-flight-deadline.example A";
+        let owner_deadline = Instant::now() + Duration::from_secs(1);
+        let owner = service
+            .resolver
+            .acquire_dns_flight(key, owner_deadline)
+            .expect("first request must become the flight owner");
+
+        let started = Instant::now();
+        let waiter_deadline = Instant::now() + Duration::from_millis(40);
+        let waiter = service
+            .resolver
+            .acquire_dns_flight(key, waiter_deadline);
+        let elapsed = started.elapsed();
+
+        assert!(waiter.is_none(), "duplicate request must time out while owner is active");
+        assert!(
+            elapsed >= Duration::from_millis(35),
+            "single-flight wait returned too early: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "single-flight wait exceeded the query deadline: {elapsed:?}"
+        );
+        assert_eq!(service.resolver.dns_coalesced.load(Ordering::Relaxed), 1);
+        drop(owner);
+    }
+
+    #[test]
     fn process_status_parser_converts_memory_and_thread_metrics() {
         let status = "Name:\ttest\nVmSize:\t2048 kB\nVmRSS:\t512 kB\nThreads:\t7\n";
         assert_eq!(
