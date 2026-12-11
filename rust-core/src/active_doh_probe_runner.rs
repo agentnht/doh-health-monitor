@@ -38,8 +38,8 @@ enum QueryBuildError { InvalidDomain, UnsupportedQType }
 /// Run one health cycle with at most `max_parallel` candidate workers.
 ///
 /// A domain succeeds when any configured QType succeeds against any pinned
-/// bootstrap address. With SmartDNS disabled, the plan stops after the first
-/// successful target; otherwise all targets are measured for selector scoring.
+/// bootstrap address. Every configured target is measured for selector scoring;
+/// `stop_at_first_success` only short-circuits address attempts within one target.
 pub fn run_probe_cycle(
     candidates: &[Candidate],
     targets: &[ProbeTarget],
@@ -265,9 +265,6 @@ fn probe_candidate(
             http_status,
             error: if success { String::new() } else { last_error },
         });
-        if output.last().is_some_and(|result| result.success) && plan.stop_at_first_success {
-            break;
-        }
     }
     output
 }
