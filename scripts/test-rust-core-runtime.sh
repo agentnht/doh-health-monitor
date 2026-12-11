@@ -170,10 +170,29 @@ CONFIG_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -H "Cookie: $COOKIE" -o
 [[ "$CONFIG_CODE" == "200" ]] || { cat "$TMP/config.json" >&2; echo "authenticated config returned $CONFIG_CODE" >&2; exit 1; }
 grep -q '"dns_listen_udp"' "$TMP/config.json"
 
+cp "$DATA/config.json" "$TMP/config.before-features.json"
 FEATURE_STATUS="$(LUCX_PLUGIN_DATA="$DATA" "$BIN" features status)"
-python3 -c 'import json,sys; json.loads(sys.stdin.read())' <<<"$FEATURE_STATUS"
+grep -q 'Конфигурация config.json:' <<<"$FEATURE_STATUS"
+grep -q 'Фактическое состояние демона:' <<<"$FEATURE_STATUS"
+grep -q '"smartdns"' <<<"$FEATURE_STATUS"
+
+# SmartDNS must not be enabled without at least one required health check.
+if LUCX_PLUGIN_DATA="$DATA" "$BIN" features smartdns enable >"$TMP/smartdns-enable.out" 2>&1; then
+    echo "features smartdns enable unexpectedly accepted a config without required checks" >&2
+    exit 1
+fi
+grep -q 'requires at least one required health check' "$TMP/smartdns-enable.out"
+cmp "$DATA/config.json" "$TMP/config.before-features.json"
+[[ ! -e "$DATA/config.json.bak" ]]
+
 LUCX_PLUGIN_DATA="$DATA" "$BIN" features smart-hosts enable
+cmp "$DATA/config.json.bak" "$TMP/config.before-features.json"
+cp "$DATA/config.json" "$TMP/config.smart-hosts-enabled.json"
+LUCX_PLUGIN_DATA="$DATA" "$BIN" features smart-hosts enable >"$TMP/smart-hosts-idempotent.out"
+grep -q 'already' "$TMP/smart-hosts-idempotent.out" || grep -q 'уже включён' "$TMP/smart-hosts-idempotent.out"
+cmp "$DATA/config.json" "$TMP/config.smart-hosts-enabled.json"
 LUCX_PLUGIN_DATA="$DATA" "$BIN" features smart-hosts disable
+cmp "$DATA/config.json.bak" "$TMP/config.smart-hosts-enabled.json"
 # The full read-only Plugin Manager preflight requires root plus a real
 # systemd unit and PID-owned TCP/UDP sockets. Exercise the exact entrypoint's
 # privilege guard here; parser, unit, listener and HTTP contract cases are
@@ -185,6 +204,12 @@ if [[ "$(id -u)" -ne 0 ]]; then
     fi
     grep -q 'Run check as root on the LucX-UI VPS' "$TMP/check.out"
 fi
+if "$BIN" web unexpected >"$TMP/web-extra.out" 2>&1; then
+    echo "web unexpectedly accepted an extra argument" >&2
+    exit 1
+fi
+grep -q 'WEB_UI does not accept additional arguments' "$TMP/web-extra.out"
+
 LUCX_PLUGIN_DATA="$DATA" "$BIN" healthcheck
 if LUCX_PLUGIN_DATA="$DATA" "$BIN" healthcheck unexpected >"$TMP/healthcheck.out" 2>&1; then
     echo "healthcheck unexpectedly accepted an extra argument" >&2
