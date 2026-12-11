@@ -8,7 +8,7 @@ use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-pub const MAX_DOH_RESPONSE: usize = 4096;
+pub const MAX_DOH_RESPONSE: usize = 65_535;
 pub const MAX_HTTPS_RESPONSE: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,8 +262,9 @@ pub fn send_pinned_https_post(
             }
         })
         .build();
+    let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
     let mut request = agent.post(url)
-        .set("User-Agent", "LucX-DoH-HealthMonitor/3.2.0")
+        .set("User-Agent", &user_agent)
         .set("Content-Type", "application/json")
         .set("Accept", "application/json");
     for (name, value) in headers {
@@ -322,7 +323,8 @@ pub fn send_pinned_https_get_detailed(
             }
         })
         .build();
-    let response = match agent.get(url).set("User-Agent", "LucX-DoH-HealthMonitor/3.2.0").call() {
+    let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
+    let response = match agent.get(url).set("User-Agent", &user_agent).call() {
         Ok(response) => response,
         Err(ureq::Error::Status(_, response)) => response,
         Err(_) => return Err(DohError::Transport),
