@@ -34,7 +34,7 @@ impl ProbeSchedule {
         let retry_base = if retry_base.is_zero() {
             DEFAULT_RETRY_BASE
         } else {
-            retry_base.min(interval)
+            retry_base
         };
         Self {
             interval,
@@ -87,25 +87,60 @@ impl ProbeSchedule {
     /// every reload attempt. This lets a hot-reloaded config change its own
     /// polling cadence without restarting the scheduler.
     pub fn run_with_dynamic_reload<F, I, R>(
-        mut self,
+        self,
         stop_or_wake: Receiver<()>,
         initial_reload_interval: Duration,
-        mut reload: F,
-        mut current_reload_interval: I,
-        mut cycle: R,
+        reload: F,
+        current_reload_interval: I,
+        cycle: R,
     ) where
         F: FnMut() -> bool,
         I: FnMut() -> Duration,
         R: FnMut() -> bool,
     {
-        let normalize_interval = |interval: Duration| {
+        let probe_interval = self.interval;
+        self.run_with_dynamic_intervals(
+            stop_or_wake,
+            initial_reload_interval,
+            reload,
+            current_reload_interval,
+            move || probe_interval,
+            cycle,
+        );
+    }
+
+    /// Also re-reads the configured health interval before every probe cycle.
+    /// A successful hot reload wakes the next cycle immediately, and subsequent
+    /// cycles use the latest configured interval without restarting the daemon.
+    pub fn run_with_dynamic_intervals<F, I, P, R>(
+        mut self,
+        stop_or_wake: Receiver<()>,
+        initial_reload_interval: Duration,
+        mut reload: F,
+        mut current_reload_interval: I,
+        mut current_probe_interval: P,
+        mut cycle: R,
+    ) where
+        F: FnMut() -> bool,
+        I: FnMut() -> Duration,
+        P: FnMut() -> Duration,
+        R: FnMut() -> bool,
+    {
+        let normalize_reload_interval = |interval: Duration| {
             if interval.is_zero() {
                 Duration::from_secs(5)
             } else {
                 interval
             }
         };
-        let mut reload_interval = normalize_interval(initial_reload_interval);
+        let normalize_probe_interval = |interval: Duration| {
+            if interval.is_zero() {
+                DEFAULT_PROBE_INTERVAL
+            } else {
+                interval
+            }
+        };
+        let mut reload_interval = normalize_reload_interval(initial_reload_interval);
         let mut next_probe = Instant::now();
         let mut next_reload = Instant::now() + reload_interval;
         loop {
@@ -114,11 +149,12 @@ impl ProbeSchedule {
                 if reload() {
                     next_probe = Instant::now();
                 }
-                reload_interval = normalize_interval(current_reload_interval());
+                reload_interval = normalize_reload_interval(current_reload_interval());
                 next_reload = Instant::now() + reload_interval;
             }
             let now = Instant::now();
             if now >= next_probe {
+                self.interval = normalize_probe_interval(current_probe_interval());
                 let delay = self.record_cycle(cycle());
                 next_probe = Instant::now() + delay;
             }
@@ -256,6 +292,52 @@ mod tests {
         stop.join().unwrap();
         assert!(reloads.load(Ordering::SeqCst) >= 7);
         assert!(cycles.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn dynamic_probe_interval_uses_hot_reloaded_health_setting() {
+        let (sender, receiver) = mpsc::channel();
+        let interval_ms = Arc::new(AtomicUsize::new(200));
+        let reloads = Arc::new(AtomicUsize::new(0));
+        let cycles = Arc::new(AtomicUsize::new(0));
+        let stop = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(125));
+            drop(sender);
+        });
+        let interval_for_reload = Arc::clone(&interval_ms);
+        let reload_count = Arc::clone(&reloads);
+        let interval_for_scheduler = Arc::clone(&interval_ms);
+        let cycle_count = Arc::clone(&cycles);
+
+        ProbeSchedule::new(Duration::from_millis(200), DEFAULT_RETRY_BASE)
+            .run_with_dynamic_intervals(
+                receiver,
+                Duration::from_millis(25),
+                move || {
+                    let call = reload_count.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        interval_for_reload.store(20, Ordering::SeqCst);
+                        true
+                    } else {
+                        false
+                    }
+                },
+                || Duration::from_secs(10),
+                move || {
+                    Duration::from_millis(interval_for_scheduler.load(Ordering::SeqCst) as u64)
+                },
+                move || {
+                    cycle_count.fetch_add(1, Ordering::SeqCst);
+                    true
+                },
+            );
+
+        stop.join().unwrap();
+        assert!(reloads.load(Ordering::SeqCst) >= 1);
+        assert!(
+            cycles.load(Ordering::SeqCst) >= 5,
+            "the updated 20 ms interval should schedule repeated cycles before shutdown"
+        );
     }
 
     #[test]
