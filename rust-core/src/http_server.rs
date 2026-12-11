@@ -3234,7 +3234,11 @@ mod tests {
         assert_eq!(health.body, b"ok\n");
 
         let daemon_status = response_for(
-            &request("GET", "/status", &[("Authorization", "Bearer status-secret")]),
+            &request(
+                "GET",
+                "/status",
+                &[("Authorization", "Bearer status-secret")],
+            ),
             "status-secret",
             &mut session,
             &status,
