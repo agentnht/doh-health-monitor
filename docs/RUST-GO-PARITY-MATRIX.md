@@ -85,3 +85,14 @@ Rust `/status` теперь также публикует:
 - `hedge_wins: 0` — поле схемы есть, но hedging не реализован и счётчик остаётся нулевым.
 
 В `process` Rust сообщает Linux `threads`, RSS, virtual memory и CPU time. Go-specific allocator heap и goroutine metrics не подменяются приблизительными значениями. Поэтому паритет status — **частичный**, хотя ранее отсутствовавшие top-level поля bootstrap/reload теперь присутствуют. Точный CI acceptance ожидается для нового code HEAD.
+
+
+## Результат финальной проверки status parity и M11 — HEAD `a8d05a0`
+
+- Rust `/status` публикует `doh_bootstrap`, `last_reload`, `last_error`; `hedge_wins` присутствует как 0 без имитации hedging.
+- `process` публикует `threads`, RSS, virtual memory и CPU time. Go allocator heap и goroutine metrics не подменяются неточными значениями; это остаётся различием схемы.
+- `doh_bootstrap` основан на Rust endpoint candidates/probes и не полностью повторяет Go resolver telemetry (`resolved_by`, `candidate_source`, `last_probe_at`, probe source/error пока отсутствуют).
+- M11 закрыт: во всех 24 Rust source files отсутствует `#[allow(dead_code)]`; строгий Clippy `-D warnings` прошёл.
+- Rust workflow [48821291862](https://github.com/agentnht/doh-health-monitor/actions/runs/48821291862) и Go CI [48821291928](https://github.com/agentnht/doh-health-monitor/actions/runs/48821291928) — success. В Rust workflow прошли 229 unit tests, статическая сборка, runtime smoke и release-layout archive smoke.
+
+Итог по `/status`: **частичный паритет**, но отсутствие `doh_bootstrap`, `last_reload` и `last_error` больше не является открытой проблемой.
