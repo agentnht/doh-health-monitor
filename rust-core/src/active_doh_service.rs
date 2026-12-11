@@ -844,7 +844,9 @@ impl ActiveDohService {
                     "\"smartdns\":{},",
                     "\"smart_hosts\":{},\"smart_hosts_builder\":{},",
                     "\"gemini_api\":{},\"queries\":{},\"cache_hits\":{},\"dns_coalesced\":{},\"stale_cache_hits\":{},",
-                    "\"failures\":{},\"active_udp\":{},\"udp_queue_depth\":{},\"udp_dropped\":{},\"active_tcp\":{},\"tcp_rejected\":{}}}"
+                    "\"failures\":{},\"bootstrap_extra_attempts\":{},\"dns_quality_rejections\":{},",
+                    "\"doh_forward_p50_ms\":{},\"doh_forward_p95_ms\":{},\"doh_forward_samples\":{},\"process\":{},",
+                    "\"active_udp\":{},\"udp_queue_depth\":{},\"udp_dropped\":{},\"active_tcp\":{},\"tcp_rejected\":{}}}"
                 ),
                 json_quote(&plugin_id),
                 json_quote(&plugin_version),
@@ -871,6 +873,12 @@ impl ActiveDohService {
                 resolver.dns_coalesced.load(Ordering::Relaxed),
                 cache.stale_hits,
                 resolver.failures.load(Ordering::Relaxed),
+                resolver.bootstrap_extra_attempts.load(Ordering::Relaxed),
+                resolver.dns_quality_rejections.load(Ordering::Relaxed),
+                resolver.forward_latency.percentile_ms(50),
+                resolver.forward_latency.percentile_ms(95),
+                resolver.forward_latency.sample_count(),
+                process_metrics_json(),
                 dns_stats.active_udp,
                 dns_stats.udp_queue_depth,
                 dns_stats.udp_dropped,
@@ -1514,14 +1522,21 @@ fn handle_dns_query(
             let Ok(ip) = raw_ip.parse::<IpAddr>() else {
                 continue;
             };
+            if forward_attempts > 0 {
+                resolver.bootstrap_extra_attempts.fetch_add(1, Ordering::Relaxed);
+            }
+            forward_attempts = forward_attempts.saturating_add(1);
+            let attempt_started = Instant::now();
             let Ok(mut response) =
                 doh_client::send_dns_query(&candidate.url, ip, query, request_timeout)
             else {
                 continue;
             };
             if response.get(3).is_some_and(|flags| flags & 0x0f == 2) {
+                resolver.dns_quality_rejections.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
+            resolver.forward_latency.record(attempt_started.elapsed());
             restore_question_wire_case(&mut response, query);
             if !diagnostic {
                 if let Some(cache_key) = key.as_deref() {
@@ -2133,6 +2148,41 @@ mod tests {
 
     static TEMP_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
+    #[test]
+    fn doh_forward_latency_histogram_reports_bounded_percentiles() {
+        let histogram = FixedLatencyHistogram::default();
+        for sample in [
+            Duration::from_millis(20),
+            Duration::from_millis(40),
+            Duration::from_millis(90),
+            Duration::from_millis(150),
+            Duration::from_millis(300),
+            Duration::from_millis(900),
+            Duration::from_secs(2),
+            Duration::from_secs(5),
+        ] {
+            histogram.record(sample);
+        }
+        assert_eq!(histogram.percentile_ms(50), 200);
+        assert_eq!(histogram.percentile_ms(95), 60_000);
+        assert_eq!(histogram.sample_count(), 8);
+    }
+
+    #[test]
+    fn process_status_parser_converts_memory_and_thread_metrics() {
+        let status = "Name:\\ttest\\nVmSize:\\t2048 kB\\nVmRSS:\\t512 kB\\nThreads:\\t7\\n";
+        assert_eq!(
+            parse_process_status(status),
+            Some(ParsedProcessStatus {
+                threads: 7,
+                rss_bytes: 512 * 1024,
+                virtual_bytes: 2048 * 1024,
+            })
+        );
+        assert_eq!(parse_process_status("Name:\\ttest\\n"), None);
+    }
+
+
     fn temp_dir() -> std::path::PathBuf {
         std::env::temp_dir().join(format!(
             "doh-rust-active-service-{}-{}",
@@ -2183,6 +2233,14 @@ mod tests {
         let status = (service.status_handler())();
         assert!(status.contains("\"queries\":1"));
         assert!(status.contains("\"failures\":1"));
+        assert!(status.contains("\"bootstrap_extra_attempts\":0"));
+        assert!(status.contains("\"dns_quality_rejections\":0"));
+        assert!(status.contains("\"doh_forward_p50_ms\":0"));
+        assert!(status.contains("\"doh_forward_p95_ms\":0"));
+        assert!(status.contains("\"doh_forward_samples\":0"));
+        assert!(status.contains("\"process\":"));
+        assert!(!status.contains("\"heap_alloc_bytes\""));
+        assert!(!status.contains("\"goroutines\""));
         assert!(status.contains("\"started_at\":\"20"));
         assert!(status.contains("\"updated_at\":\"20"));
         assert!(!status.contains("\"hedge_wins\""));
