@@ -75,7 +75,7 @@ fn acquire_process_lock(data_dir: &std::path::Path) -> Result<ProcessLock, Strin
         .create(true)
         .mode(0o600)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let mut file = options
+    let file = options
         .open(&lock_path)
         .map_err(|error| format!("open daemon lock {}: {error}", lock_path.display()))?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600))
