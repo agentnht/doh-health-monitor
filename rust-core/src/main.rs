@@ -353,10 +353,15 @@ fn proxy_daemon_status(address: std::net::SocketAddr, token: &str) -> String {
 }
 
 fn run_web_ui() -> Result<(), String> {
-    use crate::http_server::{create_webui_bootstrap_token, serve as serve_http};
+    use crate::http_server::{
+        create_webui_bootstrap_token,
+        serve_gracefully as serve_http,
+    };
     use std::net::TcpListener;
     use std::sync::Arc;
     use std::thread;
+
+    install_shutdown_handlers()?;
 
     let data_dir = std::env::var("LUCX_PLUGIN_DATA")
         .map_err(|_| "LUCX_PLUGIN_DATA is required".to_string())?;
@@ -381,21 +386,38 @@ fn run_web_ui() -> Result<(), String> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_on_eof = Arc::clone(&stop);
     // Plugin Manager closes the coprocess pipe when the operator exits the UI.
+    // Stream to the sink so an unexpectedly long-lived pipe cannot grow memory.
     let _stdin_thread = thread::spawn(move || {
         let mut input = std::io::stdin().lock();
-        let mut discarded = Vec::new();
-        let _ = input.read_to_end(&mut discarded);
+        let mut sink = std::io::sink();
+        let _ = std::io::copy(&mut input, &mut sink);
+        eprintln!("[INFO] WEB_UI supervisor control pipe closed");
         stop_on_eof.store(true, Ordering::Release);
     });
-    serve_http(
+
+    let stop_on_signal = Arc::clone(&stop);
+    let signal_thread = thread::spawn(move || {
+        while !stop_on_signal.load(Ordering::Acquire) {
+            if SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
+                eprintln!("[INFO] WEB_UI shutdown signal received");
+                stop_on_signal.store(true, Ordering::Release);
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+
+    let result = serve_http(
         listener,
         status_token,
         bootstrap_token,
         data_path.to_path_buf(),
         status_handler,
-        stop,
-    )
-    .map_err(|error| format!("serve temporary Web UI: {error}"))
+        Arc::clone(&stop),
+    );
+    stop.store(true, Ordering::Release);
+    let _ = signal_thread.join();
+    result.map_err(|error| format!("serve temporary Web UI: {error}"))
 }
 
 fn run_daemon() -> Result<(), String> {
