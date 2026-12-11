@@ -696,12 +696,7 @@ impl ActiveDohService {
             return Ok(smart_hosts_changed);
         }
 
-        if same_active_doh_generation_inputs(
-            &config,
-            &doh_urls,
-            &self.config,
-            &self.doh_urls,
-        ) {
+        if same_active_doh_generation_inputs(&config, &doh_urls, &self.config, &self.doh_urls) {
             Config::persist_snapshot(&data_dir, &persisted_config)?;
             *self
                 .resolver
