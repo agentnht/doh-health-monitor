@@ -979,7 +979,12 @@ impl ActiveDohService {
                         if !result.addresses.is_empty() {
                             let addresses = format!(
                                 "[{}]",
-                                result.addresses.iter().map(|address| json_quote(address)).collect::<Vec<_>>().join(",")
+                                result
+                                    .addresses
+                                    .iter()
+                                    .map(|address| json_quote(address))
+                                    .collect::<Vec<_>>()
+                                    .join(",")
                             );
                             fields.push(format!("\"addresses\":{addresses}"));
                         }
