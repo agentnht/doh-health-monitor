@@ -129,11 +129,6 @@ impl DomainOperation {
         }
     }
 
-    fn snapshot(&self) -> (Vec<String>, bool) {
-        let result = self.result.lock().unwrap_or_else(|p| p.into_inner());
-        (result.successes.clone(), result.finished)
-    }
-
     fn publish_success(&self, ip: &str) {
         let mut result = self.result.lock().unwrap_or_else(|p| p.into_inner());
         if !result.successes.iter().any(|value| value == ip) {
@@ -1057,29 +1052,6 @@ fn append_minimal_opt(response: &mut Vec<u8>, query: &[u8]) {
     response.extend_from_slice(&[0, 0, 41, opt[3], opt[4], 0, opt[6], 0, opt[8] & 0x80, 0, 0]);
     let count = u16::from_be_bytes([response[10], response[11]]).saturating_add(1);
     response[10..12].copy_from_slice(&count.to_be_bytes());
-}
-
-fn ready_addresses(state: &RuntimeState, host: &str, now: SystemTime) -> Vec<String> {
-    let Some(candidates) = state.source.domains.get(host) else {
-        return Vec::new();
-    };
-    let cached = state.cache.get(host).cloned().unwrap_or_default();
-    let mut ready = Vec::new();
-    for ip in candidates {
-        let key = PairKey {
-            host: host.to_owned(),
-            ip: ip.clone(),
-        };
-        let fresh = state
-            .probe_states
-            .get(&key)
-            .is_some_and(|pair| pair.verified && pair.next_probe_at.is_some_and(|next| next > now));
-        if fresh && cached.iter().any(|value| value == ip) {
-            ready.push(ip.clone());
-        }
-    }
-    ready.sort();
-    ready
 }
 
 fn remember_negative(negative: &mut BTreeMap<String, SystemTime>, host: &str, now: SystemTime) {

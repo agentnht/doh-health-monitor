@@ -1085,7 +1085,6 @@ pub struct BuildCycleResult {
     pub candidate_domain_count: usize,
     pub checked_pairs: usize,
     pub resolver_count: usize,
-    pub fingerprint: String,
 }
 
 pub fn run_cycle<F>(
@@ -1243,7 +1242,6 @@ where
                 .saturating_sub(manager.domains_without_candidates()),
             checked_pairs: 0,
             resolver_count: admitted.len(),
-            fingerprint,
         });
     }
 
@@ -1290,7 +1288,6 @@ where
         candidate_domain_count: catalog.values().filter(|ips| !ips.is_empty()).count(),
         checked_pairs,
         resolver_count: admitted.len(),
-        fingerprint,
     })
 }
 

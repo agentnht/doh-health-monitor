@@ -16,7 +16,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const MAX_LOCAL_HOST_ENTRIES: usize = 1_000;
 pub const MAX_LOCAL_HOST_IPS_PER_FAMILY: usize = 16;
 pub const MAX_SOURCE_FILE_BYTES: usize = 2 * 1024 * 1024;
-pub const LOCAL_HOSTS_HEADER: &str = "# hostname;ipv4[,ipv4...];ipv6[,ipv6...]";
 
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 

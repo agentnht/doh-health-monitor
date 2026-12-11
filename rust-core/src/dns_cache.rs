@@ -309,8 +309,9 @@ pub fn decrement_ttls(packet: &mut [u8], elapsed_seconds: u32) -> bool {
     true
 }
 
-/// Validate and normalize a DNS response in-place before caching it.
+/// Test-only default-policy helper for the cache normalization unit tests.
 /// Returns false for malformed, incomplete, unsupported, or zero-TTL answers.
+#[cfg(test)]
 pub fn prepare_dns_response_for_cache(response: &mut [u8], max_ttl: u32) -> bool {
     prepare_dns_response_for_cache_with_policy(response, 1, max_ttl, max_ttl)
 }

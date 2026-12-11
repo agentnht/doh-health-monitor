@@ -15,7 +15,9 @@ use crate::dns_cache::{
     question_info,
 };
 use crate::dns_cache_store::{CacheLimits, DnsCache};
-use crate::dns_server::{self, DnsHandler, PeerDnsHandler};
+use crate::dns_server::{self, PeerDnsHandler};
+#[cfg(test)]
+use crate::dns_server::DnsHandler;
 use crate::doh_client;
 use crate::http_server::StatusHandler;
 use crate::local_hosts;
@@ -390,6 +392,7 @@ pub struct ActiveDohService {
     selector: Selector,
     config_generation: u64,
     resolver: Arc<SharedResolver>,
+    dns_counters: Option<Arc<dns_server::DnsServerCounters>>,
     data_dir: Option<PathBuf>,
     doh_urls: BTreeMap<String, String>,
     last_gemini: BTreeMap<String, SystemTime>,
@@ -489,6 +492,7 @@ impl ActiveDohService {
             selector: Selector::new(Policy::default()),
             config_generation: 1,
             resolver,
+            dns_counters: None,
             data_dir: None,
             doh_urls,
             last_gemini: BTreeMap::new(),
@@ -501,6 +505,7 @@ impl ActiveDohService {
 
     /// Build a thread-safe DNS handler. It reads a published selection snapshot
     /// and never holds the selector lock while performing network I/O.
+    #[cfg(test)]
     pub fn dns_handler(&self) -> Arc<DnsHandler> {
         let resolver = Arc::clone(&self.resolver);
         Arc::new(move |query: &[u8]| handle_dns_query(&resolver, query, None))
@@ -603,9 +608,14 @@ impl ActiveDohService {
         Ok(true)
     }
 
+    pub fn attach_dns_counters(&mut self, counters: Arc<dns_server::DnsServerCounters>) {
+        self.dns_counters = Some(counters);
+    }
+
     pub fn status_handler(&self) -> StatusHandler {
         let resolver = Arc::clone(&self.resolver);
         let builder_data_dir = self.data_dir.clone();
+        let dns_counters = self.dns_counters.clone();
         Arc::new(move || {
             let snapshot = resolver
                 .snapshot
@@ -618,6 +628,17 @@ impl ActiveDohService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone();
             let cache = resolver.cache.stats();
+            let dns_stats = dns_counters
+                .as_ref()
+                .map(|counters| counters.snapshot())
+                .unwrap_or_default();
+            let dns_stats_json = format!(
+                "{{\"udp_received\":{},\"udp_dropped\":{},\"tcp_accepted\":{},\"tcp_rejected\":{}}}",
+                dns_stats.udp_received,
+                dns_stats.udp_dropped,
+                dns_stats.tcp_accepted,
+                dns_stats.tcp_rejected,
+            );
             let groups_json = groups_status_json(&snapshot, &settings);
             let builder_status = builder_data_dir
                 .as_deref()
@@ -700,6 +721,7 @@ impl ActiveDohService {
                 json_quote(&settings.http_listen),
                 cache_json,
                 active,
+                dns_stats_json,
                 groups_json,
                 smartdns,
                 smart_hosts_json,
@@ -714,12 +736,15 @@ impl ActiveDohService {
         })
     }
 
+    #[cfg(test)]
     pub fn targets(&self) -> &[ProbeTarget] {
         &self.targets
     }
+    #[cfg(test)]
     pub fn endpoints(&self) -> &[UpstreamEndpoint] {
         &self.endpoints
     }
+    #[cfg(test)]
     pub fn selector(&self) -> &Selector {
         &self.selector
     }
@@ -949,6 +974,13 @@ impl ActiveDohService {
                         ];
                         if let Some(status) = result.http_status {
                             fields.push(format!("\"http_status\":{status}"));
+                        }
+                        if !result.addresses.is_empty() {
+                            let addresses = format!(
+                                "[{}]",
+                                result.addresses.iter().map(|address| json_quote(address)).collect::<Vec<_>>().join(",")
+                            );
+                            fields.push(format!("\"addresses\":{addresses}"));
                         }
                         if !result.error.is_empty() {
                             fields.push(format!("\"error\":{}", json_quote(&result.error)));

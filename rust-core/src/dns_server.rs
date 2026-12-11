@@ -18,6 +18,7 @@ const UDP_QUEUE_CAPACITY: usize = 256;
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[cfg(test)]
 pub type DnsHandler = dyn Fn(&[u8]) -> Vec<u8> + Send + Sync + 'static;
 pub type PeerDnsHandler = dyn Fn(&[u8], SocketAddr) -> Vec<u8> + Send + Sync + 'static;
 
@@ -36,6 +37,7 @@ impl Default for DnsServerConfig {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DnsServerStats {
     pub udp_received: usize,
@@ -53,6 +55,7 @@ pub struct DnsServerCounters {
 }
 
 impl DnsServerCounters {
+    #[cfg(test)]
     pub fn snapshot(&self) -> DnsServerStats {
         DnsServerStats {
             udp_received: self.udp_received.load(Ordering::Relaxed),
@@ -70,6 +73,7 @@ struct UdpJob {
 
 /// Serve DNS/UDP on an already-bound socket. The caller owns lifecycle and
 /// supplies an atomic shutdown flag shared with the TCP listener.
+#[cfg(test)]
 pub fn serve_udp(
     socket: UdpSocket,
     handler: Arc<DnsHandler>,
@@ -163,6 +167,7 @@ pub fn serve_udp_with_peer(
 }
 
 /// Serve DNS/TCP with a hard connection cap and DNS-over-TCP length framing.
+#[cfg(test)]
 pub fn serve_tcp(
     listener: TcpListener,
     handler: Arc<DnsHandler>,

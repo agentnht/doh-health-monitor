@@ -903,10 +903,8 @@ impl Config {
                 "smart_hosts_source_url must be empty or a valid HTTPS URL without fragment".into(),
             );
         }
-        if !matches!(
-            self.smart_hosts_source_mode.as_str(),
-            "multi-source" | "russiafancylists"
-        ) || !range(self.smart_hosts_source_poll_interval_minutes, 30, 60)
+        if !crate::smart_hosts_builder::valid_mode(&self.smart_hosts_source_mode)
+            || !range(self.smart_hosts_source_poll_interval_minutes, 30, 60)
         {
             return Err("invalid smart hosts source settings".into());
         }

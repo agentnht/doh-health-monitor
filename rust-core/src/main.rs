@@ -414,9 +414,11 @@ fn run_daemon() -> Result<(), String> {
         .map_err(|error| format!("create data directory {}: {error}", data_path.display()))?;
     let _process_lock = acquire_process_lock(data_path)?;
     install_shutdown_handlers()?;
-    let service = ActiveDohService::load(data_path)?;
+    let mut service = ActiveDohService::load(data_path)?;
     let config = service.config().clone();
     let handler = service.peer_dns_handler();
+    let counters = Arc::new(DnsServerCounters::default());
+    service.attach_dns_counters(Arc::clone(&counters));
     let status_handler = service.status_handler();
     let status_token = write_status_token(std::path::Path::new(&data_dir))?;
 
@@ -448,7 +450,6 @@ fn run_daemon() -> Result<(), String> {
         })
         .transpose()
         .map_err(|error| format!("start LucX event listener: {error}"))?;
-    let counters = Arc::new(DnsServerCounters::default());
     let dns_config = DnsServerConfig::default();
     let (_wake_tx, wake_rx) = mpsc::channel();
 
