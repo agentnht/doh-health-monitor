@@ -514,12 +514,13 @@ fn write_config_backup_and_replace(
     Ok(())
 }
 
-pub(crate) fn read_managed_feature_config(data_dir: &Path) -> Result<crate::config::Config, String> {
+pub(crate) fn read_managed_feature_config(
+    data_dir: &Path,
+) -> Result<crate::config::Config, String> {
     let root = safe_config_data_root(data_dir)?;
     let _lock = acquire_config_file_lock(&root)?;
     let raw = read_config_nofollow(&root.join("config.json"))?;
-    let text = std::str::from_utf8(&raw)
-        .map_err(|_| "config.json must be UTF-8".to_string())?;
+    let text = std::str::from_utf8(&raw).map_err(|_| "config.json must be UTF-8".to_string())?;
     crate::config::Config::from_json(text)
 }
 
@@ -532,15 +533,19 @@ pub(crate) fn update_managed_feature_config(
     let _lock = acquire_config_file_lock(&root)?;
     let config_path = root.join("config.json");
     let original = read_config_nofollow(&config_path)?;
-    let original_text = std::str::from_utf8(&original)
-        .map_err(|_| "config.json must be UTF-8".to_string())?;
+    let original_text =
+        std::str::from_utf8(&original).map_err(|_| "config.json must be UTF-8".to_string())?;
     let mut config = crate::config::Config::from_json(original_text)
         .map_err(|error| format!("config.json is invalid: {error}"))?;
 
     let current = match feature {
         "smart-hosts" => config.smart_hosts_enabled,
         "smartdns" => config.smartdns_enabled,
-        _ => return Err(format!("unknown feature {feature:?} (use smart-hosts or smartdns)")),
+        _ => {
+            return Err(format!(
+                "unknown feature {feature:?} (use smart-hosts or smartdns)"
+            ));
+        }
     };
     if current == enabled {
         return Ok((false, config));
