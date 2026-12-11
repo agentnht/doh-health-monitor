@@ -186,7 +186,7 @@ fn run_web_ui() -> Result<(), String> {
 fn run_daemon() -> Result<(), String> {
     use crate::active_doh_service::ActiveDohService;
     use crate::dns_server::{serve_tcp_with_peer, serve_udp_with_peer, DnsServerConfig, DnsServerCounters};
-    use crate::http_server::{serve as serve_http, write_status_token};
+    use crate::http_server::{create_webui_bootstrap_token, serve as serve_http, write_status_token};
     use std::net::{TcpListener, UdpSocket};
     use std::sync::{mpsc, Arc};
     use std::thread;
@@ -213,6 +213,8 @@ fn run_daemon() -> Result<(), String> {
     }
     let http = TcpListener::bind(config.http_listen)
         .map_err(|error| format!("bind status/Web UI HTTP {}: {error}", config.http_listen))?;
+    // Keep the daemon's embedded UI endpoint unguessable and never log its token.
+    let webui_bootstrap_token = create_webui_bootstrap_token()?;
     // The Web UI is a separate, temporary `web` process. The daemon keeps
     // only its loopback health/status listener and never logs an admin token.
 
@@ -235,7 +237,7 @@ fn run_daemon() -> Result<(), String> {
     let http_stop = Arc::clone(&stop);
     let http_data_dir = data_path.to_path_buf();
     let http_thread = thread::spawn(move || {
-        let result = serve_http(http, status_token, String::new(), http_data_dir, status_handler, Arc::clone(&http_stop));
+        let result = serve_http(http, status_token, webui_bootstrap_token, http_data_dir, status_handler, Arc::clone(&http_stop));
         http_stop.store(true, Ordering::Release);
         result
     });
