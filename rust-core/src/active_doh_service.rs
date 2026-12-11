@@ -2418,6 +2418,37 @@ mod tests {
     }
 
     #[test]
+    fn doh_bootstrap_status_reports_endpoint_resolution_and_probe_state() {
+        let candidate = Candidate {
+            server_id: "resolver-a".into(),
+            url: "https://dns.example/dns-query".into(),
+            hostname: "dns.example".into(),
+            ipv4: vec!["1.1.1.1".into()],
+            ipv6: vec!["2606:4700:4700::1111".into()],
+            endpoint_probes: vec![crate::active_doh_selector::EndpointProbe {
+                ip: "1.1.1.1".into(),
+                success: true,
+                duration: Duration::from_millis(23),
+            }],
+            selected_endpoint_ip: Some("1.1.1.1".into()),
+            resolved_at: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+            config_generation: 7,
+        };
+        let snapshot = ResolverSnapshot {
+            candidates: vec![candidate],
+            ..ResolverSnapshot::default()
+        };
+
+        let status = doh_bootstrap_status_json(&snapshot);
+        assert!(status.contains("\"resolver-a\":"));
+        assert!(status.contains("\"hostname\":\"dns.example\""));
+        assert!(status.contains("\"resolved_ips\":[\"1.1.1.1\",\"2606:4700:4700::1111\"]"));
+        assert!(status.contains("\"selected_ip\":\"1.1.1.1\""));
+        assert!(status.contains("\"result\":\"ok\""));
+        assert!(status.contains("\"response_ms\":23"));
+    }
+
+    #[test]
     fn fresh_dns_cache_hit_restores_transaction_id_without_an_active_endpoint() {
         let config = Config::default_config();
         let urls = config
