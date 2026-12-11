@@ -275,12 +275,22 @@ fn find_executable(name: &str, candidates: &[&str]) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("Required absolute-path preflight tool {name} was not found"))
 }
 
+fn remaining_timeout(deadline: Instant) -> Result<Duration, String> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|remaining| !remaining.is_zero())
+        .ok_or_else(|| "Plugin Manager preflight timed out".to_string())
+}
+
 fn run_preflight(options: &CheckOptions, tools: &ToolPaths) -> Result<(), String> {
+    let deadline = Instant::now() + options.timeout;
     let service = options.service.as_str();
+    let command_timeout = || remaining_timeout(deadline).map(|left| left.min(COMMAND_TIMEOUT));
+
     let load_state = run_checked(
         &tools.systemctl,
         &["show", "--property=LoadState", "--value", service],
-        options.timeout.min(COMMAND_TIMEOUT),
+        command_timeout()?,
     )?;
     if String::from_utf8_lossy(&load_state).trim() != "loaded" {
         return Err(format!(
@@ -290,7 +300,7 @@ fn run_preflight(options: &CheckOptions, tools: &ToolPaths) -> Result<(), String
     run_checked(
         &tools.systemctl,
         &["is-active", "--quiet", service],
-        options.timeout.min(COMMAND_TIMEOUT),
+        command_timeout()?,
     )
     .map_err(|_| {
         format!(
@@ -301,7 +311,7 @@ fn run_preflight(options: &CheckOptions, tools: &ToolPaths) -> Result<(), String
     let pid_output = run_checked(
         &tools.systemctl,
         &["show", "--property=MainPID", "--value", service],
-        options.timeout.min(COMMAND_TIMEOUT),
+        command_timeout()?,
     )?;
     let main_pid = String::from_utf8_lossy(&pid_output)
         .trim()
@@ -318,7 +328,7 @@ fn run_preflight(options: &CheckOptions, tools: &ToolPaths) -> Result<(), String
         let output = run_checked(
             &tools.ss,
             &["-H", flag],
-            options.timeout.min(COMMAND_TIMEOUT),
+            command_timeout()?,
         )
         .map_err(|_| {
             format!(
@@ -337,7 +347,7 @@ fn run_preflight(options: &CheckOptions, tools: &ToolPaths) -> Result<(), String
         }
     }
 
-    check_health_endpoint(&options.status_url, HEALTH_TIMEOUT)?;
+    check_health_endpoint(&options.status_url, remaining_timeout(deadline)?.min(HEALTH_TIMEOUT))?;
     println!(
         "OK: DoH Health Monitor service {service} is active; TCP/UDP listener {} and /healthz are healthy",
         options.plugin_port
@@ -346,6 +356,8 @@ fn run_preflight(options: &CheckOptions, tools: &ToolPaths) -> Result<(), String
 }
 
 fn run_checked(executable: &Path, args: &[&str], timeout: Duration) -> Result<Vec<u8>, String> {
+    const MAX_TOOL_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+
     let mut child = Command::new(executable)
         .args(args)
         .stdin(Stdio::null())
@@ -353,36 +365,75 @@ fn run_checked(executable: &Path, args: &[&str], timeout: Duration) -> Result<Ve
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("run {}: {error}", executable.display()))?;
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| format!("capture stdout from {}", executable.display()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| format!("capture stderr from {}", executable.display()))?;
+
+    let stdout_reader = thread::spawn(move || -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        stdout
+            .take((MAX_TOOL_OUTPUT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("read command stdout: {error}"))?;
+        if bytes.len() > MAX_TOOL_OUTPUT_BYTES {
+            return Err("command stdout exceeds 4 MiB".into());
+        }
+        Ok(bytes)
+    });
+    let stderr_reader = thread::spawn(move || -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        stderr
+            .take((MAX_TOOL_OUTPUT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("read command stderr: {error}"))?;
+        if bytes.len() > MAX_TOOL_OUTPUT_BYTES {
+            return Err("command stderr exceeds 4 MiB".into());
+        }
+        Ok(bytes)
+    });
+
     let started = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(10)),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
                 return Err(format!("{} timed out", executable.display()));
             }
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
                 return Err(format!("wait for {}: {error}", executable.display()));
             }
         }
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| format!("collect {} output: {error}", executable.display()))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    };
+    let stdout = stdout_reader
+        .join()
+        .map_err(|_| "command stdout reader panicked".to_string())??;
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| "command stderr reader panicked".to_string())??;
+    if !status.success() {
         return Err(format!(
             "{} {} failed: {}",
             executable.display(),
             args.join(" "),
-            stderr.trim()
+            String::from_utf8_lossy(&stderr).trim()
         ));
     }
-    Ok(output.stdout)
+    Ok(stdout)
 }
 
 fn listener_owned_by_pid(output: &str, port: u16, pid: u32) -> bool {
