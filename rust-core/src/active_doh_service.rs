@@ -269,10 +269,11 @@ impl SharedResolver {
             .failure_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if failures.len() >= 1024 && !failures.contains_key(key) {
-            if let Some(oldest_key) = failures.keys().next().cloned() {
-                failures.remove(&oldest_key);
-            }
+        if failures.len() >= 1024
+            && !failures.contains_key(key)
+            && let Some(oldest_key) = failures.keys().next().cloned()
+        {
+            failures.remove(&oldest_key);
         }
         failures.insert(
             key.to_owned(),
