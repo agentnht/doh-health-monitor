@@ -208,6 +208,8 @@ struct SharedResolver {
     bootstrap_extra_attempts: AtomicU64,
     dns_quality_rejections: AtomicU64,
     forward_latency: FixedLatencyHistogram,
+    last_reload: Mutex<Option<SystemTime>>,
+    last_error: Mutex<Option<String>>,
     dns_gate: DnsRequestGate,
     inflight: Mutex<HashSet<String>>,
     inflight_changed: Condvar,
@@ -526,6 +528,50 @@ pub struct ActiveDohService {
     last_gemini: BTreeMap<String, SystemTime>,
 }
 
+fn doh_bootstrap_status_json(snapshot: &ResolverSnapshot) -> String {
+    use crate::config::{json_number_array, json_quote};
+
+    let entries = snapshot
+        .candidates
+        .iter()
+        .map(|candidate| {
+            let mut resolved_ips = candidate.ipv4.clone();
+            resolved_ips.extend(candidate.ipv6.iter().cloned());
+            resolved_ips.sort();
+            resolved_ips.dedup();
+            let probes = candidate
+                .endpoint_probes
+                .iter()
+                .map(|probe| {
+                    format!(
+                        "{{\"ip\":{},\"result\":{},\"response_ms\":{}}}",
+                        json_quote(&probe.ip),
+                        json_quote(if probe.success { "ok" } else { "failed" }),
+                        probe.duration.as_millis().min(u64::MAX as u128) as u64,
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                "{}:{{\"hostname\":{},\"resolved_ips\":{},\"resolved_at\":{},\"candidate_ips\":{},\"selected_ip\":{},\"last_probe\":[{}]}}",
+                json_quote(&candidate.server_id),
+                json_quote(&candidate.hostname),
+                json_string_array(&resolved_ips),
+                json_quote(&rfc3339_utc(candidate.resolved_at)),
+                json_string_array(&resolved_ips),
+                candidate
+                    .selected_endpoint_ip
+                    .as_deref()
+                    .map(json_quote)
+                    .unwrap_or_else(|| "null".into()),
+                probes,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{{entries}}}")
+}
+
 fn groups_status_json(snapshot: &ResolverSnapshot, settings: &ResolverSettings) -> String {
     use crate::config::json_quote;
 
@@ -611,6 +657,8 @@ impl ActiveDohService {
                 bootstrap_extra_attempts: AtomicU64::new(0),
                 dns_quality_rejections: AtomicU64::new(0),
                 forward_latency: FixedLatencyHistogram::default(),
+                last_reload: Mutex::new(None),
+                last_error: Mutex::new(None),
                 dns_gate,
                 inflight: Mutex::new(HashSet::new()),
                 inflight_changed: Condvar::new(),
@@ -790,6 +838,20 @@ impl ActiveDohService {
                 dns_stats.active_tcp,
             );
             let groups_json = groups_status_json(&snapshot, &settings);
+            let doh_bootstrap_json = doh_bootstrap_status_json(&snapshot);
+            let last_reload = resolver
+                .last_reload
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .map(|time| json_quote(&rfc3339_utc(time)))
+                .unwrap_or_else(|| "null".into());
+            let last_error = resolver
+                .last_error
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_deref()
+                .map(json_quote)
+                .unwrap_or_else(|| "null".into());
             let builder_status = builder_data_dir
                 .as_deref()
                 .map(|data_dir| {
@@ -861,12 +923,12 @@ impl ActiveDohService {
                     "\"dns_udp\":{},\"dns_tcp\":{},\"dns_mode\":{},\"http\":{},\"config\":\"ok\",",
                     "\"cache\":{},{}",
                     "\"dns_server\":{},",
-                    "\"groups\":{},",
-                    "\"smartdns\":{},",
+                    "\"groups\":{},\"doh_bootstrap\":{},",
+                    "\"smartdns\":{},
                     "\"smart_hosts\":{},\"smart_hosts_builder\":{},",
                     "\"gemini_api\":{},\"queries\":{},\"cache_hits\":{},\"dns_coalesced\":{},\"stale_cache_hits\":{},",
-                    "\"failures\":{},\"bootstrap_extra_attempts\":{},\"dns_quality_rejections\":{},",
-                    "\"doh_forward_p50_ms\":{},\"doh_forward_p95_ms\":{},\"doh_forward_samples\":{},\"process\":{},",
+                    "\"failures\":{},\"bootstrap_extra_attempts\":{},\"hedge_wins\":0,\"dns_quality_rejections\":{},",
+                    "\"doh_forward_p50_ms\":{},\"doh_forward_p95_ms\":{},\"doh_forward_samples\":{},\"process\":{},\"last_reload\":{},\"last_error\":{},",
                     "\"active_udp\":{},\"udp_queue_depth\":{},\"udp_dropped\":{},\"active_tcp\":{},\"tcp_rejected\":{}}}"
                 ),
                 json_quote(&plugin_id),
@@ -881,6 +943,7 @@ impl ActiveDohService {
                 active,
                 dns_stats_json,
                 groups_json,
+                doh_bootstrap_json,
                 smartdns,
                 smart_hosts_json,
                 builder_json,
@@ -900,6 +963,8 @@ impl ActiveDohService {
                 resolver.forward_latency.percentile_ms(95),
                 resolver.forward_latency.sample_count(),
                 process_metrics_json(),
+                last_reload,
+                last_error,
                 dns_stats.active_udp,
                 dns_stats.udp_queue_depth,
                 dns_stats.udp_dropped,
@@ -1281,12 +1346,21 @@ impl ActiveDohService {
             reload_interval,
             || match service.borrow_mut().reload_from_disk() {
                 Ok(changed) => {
+                    *service.borrow().resolver.last_reload
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(SystemTime::now());
+                    *service.borrow().resolver.last_error
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                     if changed {
                         let _ = builder_wake_tx.try_send(());
                     }
                     changed
                 }
                 Err(error) => {
+                    *service.borrow().resolver.last_error
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.clone());
                     crate::logging::emit(
                         "WARN",
                         format_args!("configuration reload rejected: {error}"),
@@ -2323,7 +2397,10 @@ mod tests {
         assert!(!status.contains("\"goroutines\""));
         assert!(status.contains("\"started_at\":\"20"));
         assert!(status.contains("\"updated_at\":\"20"));
-        assert!(!status.contains("\"hedge_wins\""));
+        assert!(status.contains("\"hedge_wins\":0"));
+        assert!(status.contains("\"doh_bootstrap\":{}"));
+        assert!(status.contains("\"last_reload\":null"));
+        assert!(status.contains("\"last_error\":null"));
         assert!(status.contains("\"active_udp\":0"));
         assert!(status.contains("\"udp_queue_depth\":0"));
         assert!(status.contains("\"active_tcp\":0"));
