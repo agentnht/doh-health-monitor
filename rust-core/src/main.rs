@@ -353,10 +353,7 @@ fn proxy_daemon_status(address: std::net::SocketAddr, token: &str) -> String {
 }
 
 fn run_web_ui() -> Result<(), String> {
-    use crate::http_server::{
-        create_webui_bootstrap_token,
-        serve_gracefully as serve_http,
-    };
+    use crate::http_server::{create_webui_bootstrap_token, serve_gracefully as serve_http};
     use std::net::TcpListener;
     use std::sync::Arc;
     use std::thread;
