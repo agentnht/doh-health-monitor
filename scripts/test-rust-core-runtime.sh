@@ -174,8 +174,23 @@ FEATURE_STATUS="$(LUCX_PLUGIN_DATA="$DATA" "$BIN" features status)"
 python3 -c 'import json,sys; json.loads(sys.stdin.read())' <<<"$FEATURE_STATUS"
 LUCX_PLUGIN_DATA="$DATA" "$BIN" features smart-hosts enable
 LUCX_PLUGIN_DATA="$DATA" "$BIN" features smart-hosts disable
-LUCX_PLUGIN_DATA="$DATA" "$BIN" check
+# The full read-only Plugin Manager preflight requires root plus a real
+# systemd unit and PID-owned TCP/UDP sockets. Exercise the exact entrypoint's
+# privilege guard here; parser, unit, listener and HTTP contract cases are
+# covered by plugin_check unit tests.
+if [[ "$(id -u)" -ne 0 ]]; then
+    if "$BIN" check --plugin-service lucx-plugin-doh-health-monitor >"$TMP/check.out" 2>&1; then
+        echo "check unexpectedly bypassed its root-only preflight" >&2
+        exit 1
+    fi
+    grep -q 'Run check as root on the LucX-UI VPS' "$TMP/check.out"
+fi
 LUCX_PLUGIN_DATA="$DATA" "$BIN" healthcheck
+if LUCX_PLUGIN_DATA="$DATA" "$BIN" healthcheck unexpected >"$TMP/healthcheck.out" 2>&1; then
+    echo "healthcheck unexpectedly accepted an extra argument" >&2
+    exit 1
+fi
+grep -q 'HEALTHCHECK does not accept additional arguments' "$TMP/healthcheck.out"
 
 python3 - "$DNS_PORT" <<'PY'
 import socket
