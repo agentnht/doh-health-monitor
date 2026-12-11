@@ -46,19 +46,24 @@ jobs:
           rustup component add rustfmt clippy
           rustup target add x86_64-unknown-linux-musl
           sudo bash scripts/install-musl-tools.sh
-      - name: Verify and commit Rust formatting
+      - name: Verify and commit Rust formatting and lockfile
         run: |
-          if cargo fmt --manifest-path rust-core/Cargo.toml -- --check; then
+          # Resolve feature-gated dependencies (native TLS roots, ring) and
+          # update Cargo.lock before any --locked build/test steps.
+          cargo check --manifest-path rust-core/Cargo.toml --all-targets
+          if ! cargo fmt --manifest-path rust-core/Cargo.toml -- --check; then
+            cargo fmt --manifest-path rust-core/Cargo.toml
+          fi
+          if git diff --quiet -- rust-core; then
             exit 0
           fi
-          cargo fmt --manifest-path rust-core/Cargo.toml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add rust-core
-          git commit -m "style(rust): apply rustfmt to committed sources"
+          git commit -m "chore(rust): commit formatter and lockfile repairs"
           branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
           git push origin "HEAD:$branch"
-          echo "Committed rustfmt changes to $branch; the next CI run verifies the clean branch head."
+          echo "Committed rustfmt/Cargo.lock repairs to $branch; the next CI run verifies the clean branch head."
       - name: Check runtime smoke script syntax
         run: |
           bash -n scripts/test-rust-core-runtime.sh
