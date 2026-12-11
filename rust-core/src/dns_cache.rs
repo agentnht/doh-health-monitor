@@ -278,15 +278,16 @@ pub fn prepare_dns_response_for_cache(response: &mut [u8], max_ttl: u32) -> bool
     prepare_dns_response_for_cache_with_policy(response, 1, max_ttl, max_ttl)
 }
 
-/// Apply positive/negative TTL bounds before cache insertion. Zero-TTL
-/// authoritative records remain uncacheable even when a minimum is configured.
+/// Apply positive/negative TTL bounds before cache insertion. `min_ttl` is an
+/// admission threshold for positive answers, never a TTL floor. Zero-TTL
+/// authoritative records remain uncacheable.
 pub fn prepare_dns_response_for_cache_with_policy(
     response: &mut [u8],
     min_ttl: u32,
     max_ttl: u32,
     negative_ttl: u32,
 ) -> bool {
-    if response.len() < DNS_HEADER_LEN || max_ttl == 0 || min_ttl == 0 || min_ttl > max_ttl {
+    if response.len() < DNS_HEADER_LEN || max_ttl == 0 || min_ttl > max_ttl {
         return false;
     }
     let Some(flags) = read_u16(response, 2) else { return false; };
@@ -316,9 +317,8 @@ pub fn prepare_dns_response_for_cache_with_policy(
     let Some(positions) = rr_ttl_positions(response) else { return false; };
     for offset in positions {
         let Some(ttl) = read_u32(response, offset) else { return false; };
-        if ttl == 0 { return false; }
-        let effective_min = if negative { 1 } else { min_ttl };
-        let bounded = ttl.max(effective_min).min(max_ttl);
+        if ttl == 0 || (!negative && ttl < min_ttl) { return false; }
+        let bounded = ttl.min(max_ttl);
         response[offset..offset + 4].copy_from_slice(&bounded.to_be_bytes());
     }
     minimum_response_ttl(response).is_some_and(|ttl| ttl > 0)
@@ -365,11 +365,15 @@ mod tests {
     }
 
     #[test]
-    fn policy_applies_minimum_positive_ttl_and_negative_ttl_cap() {
+    fn minimum_positive_ttl_is_an_admission_threshold_and_negative_ttl_is_capped() {
+        let mut below_minimum = base_packet(0x8180, 1, 1, 0);
+        append_a(&mut below_minimum, 2);
+        assert!(!prepare_dns_response_for_cache_with_policy(&mut below_minimum, 5, 120, 15));
+
         let mut positive = base_packet(0x8180, 1, 1, 0);
-        append_a(&mut positive, 2);
+        append_a(&mut positive, 10);
         assert!(prepare_dns_response_for_cache_with_policy(&mut positive, 5, 120, 15));
-        assert_eq!(read_u32(&positive, 25).unwrap(), 5);
+        assert_eq!(read_u32(&positive, 25).unwrap(), 10);
 
         let mut negative = base_packet(0x8183, 1, 0, 1);
         append_soa(&mut negative, 300, 180);
