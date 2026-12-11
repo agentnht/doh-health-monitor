@@ -652,11 +652,14 @@ impl ActiveDohService {
                 .map(|counters| counters.snapshot())
                 .unwrap_or_default();
             let dns_stats_json = format!(
-                "{{\"udp_received\":{},\"udp_dropped\":{},\"tcp_accepted\":{},\"tcp_rejected\":{}}}",
+                "{{\"udp_received\":{},\"udp_dropped\":{},\"tcp_accepted\":{},\"tcp_rejected\":{},\"active_udp\":{},\"udp_queue_depth\":{},\"active_tcp\":{}}}",
                 dns_stats.udp_received,
                 dns_stats.udp_dropped,
                 dns_stats.tcp_accepted,
                 dns_stats.tcp_rejected,
+                dns_stats.active_udp,
+                dns_stats.udp_queue_depth,
+                dns_stats.active_tcp,
             );
             let groups_json = groups_status_json(&snapshot, &settings);
             let builder_status = builder_data_dir
@@ -731,7 +734,7 @@ impl ActiveDohService {
                     "\"smartdns\":{},",
                     "\"smart_hosts\":{},\"smart_hosts_builder\":{},",
                     "\"gemini_api\":{},\"queries\":{},\"cache_hits\":{},\"dns_coalesced\":{},\"stale_cache_hits\":{},",
-                    "\"failures\":{},\"udp_dropped\":{},\"tcp_rejected\":{}}}"
+                    "\"failures\":{},\"active_udp\":{},\"udp_queue_depth\":{},\"udp_dropped\":{},\"active_tcp\":{},\"tcp_rejected\":{}}}"
                 ),
                 json_quote(&plugin_id),
                 json_quote(&plugin_version),
@@ -758,7 +761,10 @@ impl ActiveDohService {
                 resolver.dns_coalesced.load(Ordering::Relaxed),
                 cache.stale_hits,
                 resolver.failures.load(Ordering::Relaxed),
+                dns_stats.active_udp,
+                dns_stats.udp_queue_depth,
                 dns_stats.udp_dropped,
+                dns_stats.active_tcp,
                 dns_stats.tcp_rejected,
             )
         })
@@ -2070,7 +2076,9 @@ mod tests {
         assert!(status.contains("\"started_at\":\"20"));
         assert!(status.contains("\"updated_at\":\"20"));
         assert!(!status.contains("\"hedge_wins\""));
-        assert!(!status.contains("\"active_udp\""));
+        assert!(status.contains("\"active_udp\":0"));
+        assert!(status.contains("\"udp_queue_depth\":0"));
+        assert!(status.contains("\"active_tcp\":0"));
     }
 
     #[test]
