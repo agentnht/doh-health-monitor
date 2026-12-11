@@ -274,8 +274,37 @@ fn run_check(args: &[String]) -> Result<(), String> {
     }
 }
 
+
+fn proxy_daemon_status(address: std::net::SocketAddr, token: &str) -> String {
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_secs(2)) else {
+        return "{\"error\":\"daemon status endpoint unavailable\"}".into();
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let request = format!(
+        "GET /status HTTP/1.1\\r\\nHost: {address}\\r\\nAuthorization: Bearer {token}\\r\\nConnection: close\\r\\n\\r\\n"
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return "{\"error\":\"daemon status request failed\"}".into();
+    }
+    let mut response = Vec::new();
+    if stream.take(2 * 1024 * 1024).read_to_end(&mut response).is_err() {
+        return "{\"error\":\"daemon status response failed\"}".into();
+    }
+    let Some(header_end) = response.windows(4).position(|window| window == b"\\r\\n\\r\\n") else {
+        return "{\"error\":\"invalid daemon status response\"}".into();
+    };
+    let headers = String::from_utf8_lossy(&response[..header_end]);
+    if !headers.lines().next().is_some_and(|line| line.starts_with("HTTP/1.1 200 ") || line.starts_with("HTTP/1.0 200 ")) {
+        return "{\"error\":\"daemon status request unauthorized or unavailable\"}".into();
+    }
+    String::from_utf8_lossy(&response[header_end + 4..]).into_owned()
+}
+
 fn run_web_ui() -> Result<(), String> {
-    use crate::active_doh_service::ActiveDohService;
     use crate::http_server::{create_webui_bootstrap_token, serve as serve_http};
     use std::net::TcpListener;
     use std::sync::Arc;
@@ -284,8 +313,8 @@ fn run_web_ui() -> Result<(), String> {
     let data_dir = std::env::var("LUCX_PLUGIN_DATA")
         .map_err(|_| "LUCX_PLUGIN_DATA is required".to_string())?;
     let data_path = std::path::Path::new(&data_dir);
-    let service = ActiveDohService::load(data_path)?;
-    let status_handler = service.status_handler();
+    let config = load_runtime_config(data_path)?;
+    let status_address = config.http_listen;
 
     let token_path = data_path.join("status-api.token");
     let mut options = OpenOptions::new();
@@ -313,6 +342,8 @@ fn run_web_ui() -> Result<(), String> {
         .port();
     let bootstrap_token = create_webui_bootstrap_token()?;
     println!("WEB_UI_READY port={port} token={bootstrap_token}");
+    let proxy_token = status_token.clone();
+    let status_handler = std::sync::Arc::new(move || proxy_daemon_status(status_address, &proxy_token));
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_on_eof = Arc::clone(&stop);
