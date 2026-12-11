@@ -34,6 +34,7 @@ pub enum DohError {
     InvalidContentType,
     ResponseTooLarge,
     InvalidDnsResponse,
+    PeerMismatch,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,16 +100,6 @@ fn validate_bootstrap_ip(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr) -> Resu
     Ok(())
 }
 
-/// ureq 2.x passes the resolver authority as "hostname:port", not only
-/// the hostname. IPv6 authorities must retain their brackets.
-fn pinned_resolver_netloc(host: &str, port: u16) -> String {
-    if host.parse::<std::net::Ipv6Addr>().is_ok() {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct AgentKey {
     host: String,
@@ -117,52 +108,52 @@ struct AgentKey {
     timeout: Duration,
 }
 
-static PINNED_AGENTS: OnceLock<Mutex<HashMap<AgentKey, Arc<ureq::Agent>>>> = OnceLock::new();
+static PINNED_CLIENTS: OnceLock<Mutex<HashMap<AgentKey, Arc<reqwest::blocking::Client>>>> =
+    OnceLock::new();
 
-fn pinned_agent(
+fn pinned_client(
     endpoint: &HttpsEndpoint,
     bootstrap_ip: IpAddr,
     timeout: Duration,
-) -> Arc<ureq::Agent> {
+) -> Result<Arc<reqwest::blocking::Client>, DohError> {
     let key = AgentKey {
         host: endpoint.host.to_ascii_lowercase(),
         port: endpoint.port,
         bootstrap_ip,
         timeout,
     };
-    let agents = PINNED_AGENTS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut agents = agents
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(agent) = agents.get(&key) {
-        return Arc::clone(agent);
+    let clients = PINNED_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut clients = clients.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = clients.get(&key) {
+        return Ok(Arc::clone(client));
     }
-    // Keep the connection pool bounded when the endpoint catalog rotates.
-    if agents.len() >= 256 {
-        agents.clear();
+    if clients.len() >= 256 {
+        clients.clear();
     }
-    let resolver_netloc = pinned_resolver_netloc(&endpoint.host, endpoint.port);
-    let resolver_address = SocketAddr::new(bootstrap_ip, endpoint.port);
-    let agent = Arc::new(
-        ureq::AgentBuilder::new()
-            .https_only(true)
-            .redirects(0)
-            .try_proxy_from_env(false)
-            .timeout(timeout)
-            .resolver(move |requested: &str| {
-                if requested.eq_ignore_ascii_case(&resolver_netloc) {
-                    Ok(vec![resolver_address])
-                } else {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "pinned HTTPS agent only permits its configured endpoint",
-                    ))
-                }
-            })
-            .build(),
-    );
-    agents.insert(key, Arc::clone(&agent));
-    agent
+    let resolver_address = SocketAddr::new(bootstrap_ip, 0);
+    let client = reqwest::blocking::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(timeout)
+        .connect_timeout(timeout)
+        .resolve_to_addrs(&endpoint.host, &[resolver_address])
+        .build()
+        .map_err(|_| DohError::Transport)?;
+    let client = Arc::new(client);
+    clients.insert(key, Arc::clone(&client));
+    Ok(client)
+}
+
+fn validate_remote_peer(
+    remote_addr: Option<SocketAddr>,
+    expected_ip: IpAddr,
+) -> Result<(), DohError> {
+    match remote_addr {
+        Some(address) if address.ip() == expected_ip => Ok(()),
+        Some(_) => Err(DohError::PeerMismatch),
+        None => Err(DohError::Transport),
+    }
 }
 
 /// Send one DNS wire query to a DoH endpoint, pinning the TCP destination to
@@ -183,23 +174,24 @@ pub fn send_dns_query(
     }
     let endpoint = parse_https_endpoint(endpoint_url)?;
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
-    let agent = pinned_agent(&endpoint, bootstrap_ip, timeout);
-
-    let response = match agent
+    let client = pinned_client(&endpoint, bootstrap_ip, timeout)?;
+    let response = client
         .post(endpoint_url)
-        .set("Accept", "application/dns-message")
-        .set("Content-Type", "application/dns-message")
-        .send_bytes(query)
-    {
-        Ok(response) => response,
-        Err(ureq::Error::Status(status, _)) => return Err(DohError::HttpStatus(status)),
-        Err(_) => return Err(DohError::Transport),
-    };
-
-    if response.status() != 200 {
-        return Err(DohError::HttpStatus(response.status()));
+        .header(reqwest::header::ACCEPT, "application/dns-message")
+        .header(reqwest::header::CONTENT_TYPE, "application/dns-message")
+        .body(query.to_vec())
+        .send()
+        .map_err(|_| DohError::Transport)?;
+    validate_remote_peer(response.remote_addr(), bootstrap_ip)?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(DohError::HttpStatus(status));
     }
-    let content_type = response.header("Content-Type").unwrap_or_default();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
     if !content_type
         .split(';')
         .next()
@@ -209,8 +201,7 @@ pub fn send_dns_query(
     {
         return Err(DohError::InvalidContentType);
     }
-
-    let body = read_limited_body(response.into_reader(), MAX_DOH_RESPONSE)?;
+    let body = read_limited_body(response, MAX_DOH_RESPONSE)?;
     if !validate_dns_response(query, &body) {
         return Err(DohError::InvalidDnsResponse);
     }
@@ -298,26 +289,29 @@ pub fn send_pinned_https_post(
         return Err(DohError::InvalidEndpoint);
     }
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
-    let agent = pinned_agent(&endpoint, bootstrap_ip, timeout);
+    let client = pinned_client(&endpoint, bootstrap_ip, timeout)?;
     let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
-    let mut request = agent
+    let mut request = client
         .post(url)
-        .set("User-Agent", &user_agent)
-        .set("Content-Type", "application/json")
-        .set("Accept", "application/json");
+        .header(reqwest::header::USER_AGENT, &user_agent)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(reqwest::header::ACCEPT, "application/json");
     for (name, value) in headers {
-        request = request.set(name, value);
+        request = request.header(*name, *value);
     }
-    let response = match request.send_bytes(request_body) {
-        Ok(response) => response,
-        Err(ureq::Error::Status(_, response)) => response,
-        Err(_) => return Err(DohError::Transport),
-    };
-    let status = response.status();
-    let location = response.header("Location").map(str::to_owned);
+    let response = request
+        .body(request_body.to_vec())
+        .send()
+        .map_err(|_| DohError::Transport)?;
+    validate_remote_peer(response.remote_addr(), bootstrap_ip)?;
+    let status = response.status().as_u16();
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let mut body = Vec::new();
     response
-        .into_reader()
         .take(max_response_bytes.saturating_add(1) as u64)
         .read_to_end(&mut body)
         .map_err(|_| DohError::Transport)?;
@@ -348,18 +342,22 @@ pub fn send_pinned_https_get_detailed(
         return Err(DohError::InvalidEndpoint);
     }
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
-    let agent = pinned_agent(&endpoint, bootstrap_ip, timeout);
+    let client = pinned_client(&endpoint, bootstrap_ip, timeout)?;
     let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
-    let response = match agent.get(url).set("User-Agent", &user_agent).call() {
-        Ok(response) => response,
-        Err(ureq::Error::Status(_, response)) => response,
-        Err(_) => return Err(DohError::Transport),
-    };
-    let status = response.status();
-    let location = response.header("Location").map(str::to_owned);
+    let response = client
+        .get(url)
+        .header(reqwest::header::USER_AGENT, &user_agent)
+        .send()
+        .map_err(|_| DohError::Transport)?;
+    validate_remote_peer(response.remote_addr(), bootstrap_ip)?;
+    let status = response.status().as_u16();
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let mut body = Vec::new();
     response
-        .into_reader()
         .take(max_response_bytes.saturating_add(1) as u64)
         .read_to_end(&mut body)
         .map_err(|_| DohError::Transport)?;
@@ -488,29 +486,33 @@ mod tests {
     }
 
     #[test]
-    fn ureq_resolver_authority_includes_port_for_ipv4_domain_and_ipv6_hosts() {
-        let domain = pinned_resolver_netloc("eu.geohide.ru", 443);
-        assert_eq!(domain, "eu.geohide.ru:443");
-        assert!("EU.GEOHIDE.RU:443".eq_ignore_ascii_case(&domain));
-        assert!(!"eu.geohide.ru".eq_ignore_ascii_case(&domain));
-
-        let ipv6 = pinned_resolver_netloc("2001:db8::1", 443);
-        assert_eq!(ipv6, "[2001:db8::1]:443");
-        assert!("[2001:DB8::1]:443".eq_ignore_ascii_case(&ipv6));
+    fn pinned_peer_validation_accepts_only_the_bootstrap_ip() {
+        let expected = "192.0.2.10".parse::<IpAddr>().unwrap();
+        let correct = SocketAddr::new(expected, 443);
+        let wrong = SocketAddr::new("192.0.2.11".parse().unwrap(), 443);
+        assert_eq!(validate_remote_peer(Some(correct), expected), Ok(()));
+        assert_eq!(
+            validate_remote_peer(Some(wrong), expected),
+            Err(DohError::PeerMismatch)
+        );
+        assert_eq!(
+            validate_remote_peer(None, expected),
+            Err(DohError::Transport)
+        );
     }
 
     #[test]
-    fn pinned_agent_reuses_connection_pool_for_same_endpoint_and_pin() {
+    fn pinned_client_reuses_connection_pool_for_same_endpoint_and_pin() {
         let host = format!("reuse-{}.example", std::process::id());
         let endpoint = HttpsEndpoint { host, port: 443 };
         let timeout = Duration::from_secs(2);
         let bootstrap_ip = "192.0.2.10".parse::<IpAddr>().unwrap();
 
-        let first = pinned_agent(&endpoint, bootstrap_ip, timeout);
-        let second = pinned_agent(&endpoint, bootstrap_ip, timeout);
+        let first = pinned_client(&endpoint, bootstrap_ip, timeout).unwrap();
+        let second = pinned_client(&endpoint, bootstrap_ip, timeout).unwrap();
         assert!(Arc::ptr_eq(&first, &second));
 
-        let other_pin = pinned_agent(&endpoint, "192.0.2.11".parse::<IpAddr>().unwrap(), timeout);
+        let other_pin = pinned_client(&endpoint, "192.0.2.11".parse::<IpAddr>().unwrap(), timeout).unwrap();
         assert!(!Arc::ptr_eq(&first, &other_pin));
     }
 
