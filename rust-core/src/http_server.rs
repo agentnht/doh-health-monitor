@@ -29,6 +29,12 @@ const SECURITY_HEADERS: &[(&str, &str)] = &[
 
 pub type StatusHandler = Arc<dyn Fn() -> String + Send + Sync>;
 
+#[derive(Clone, Copy)]
+struct HttpServerOptions {
+    graceful_shutdown: bool,
+    web_ui_enabled: bool,
+}
+
 #[derive(Debug)]
 struct HttpResponse {
     status: u16,
@@ -3035,26 +3041,6 @@ fn handle_connection(
     write_response(&mut stream, response)
 }
 
-pub fn serve(
-    listener: TcpListener,
-    status_token: String,
-    bootstrap_token: String,
-    data_dir: PathBuf,
-    status: StatusHandler,
-    stop: Arc<AtomicBool>,
-) -> std::io::Result<()> {
-    serve_inner(
-        listener,
-        status_token,
-        bootstrap_token,
-        data_dir,
-        status,
-        stop,
-        false,
-        true,
-    )
-}
-
 pub fn serve_gracefully(
     listener: TcpListener,
     status_token: String,
@@ -3070,8 +3056,10 @@ pub fn serve_gracefully(
         data_dir,
         status,
         stop,
-        true,
-        true,
+        HttpServerOptions {
+            graceful_shutdown: true,
+            web_ui_enabled: true,
+        },
     )
 }
 
@@ -3091,8 +3079,10 @@ pub fn serve_status_only(
         data_dir,
         status,
         stop,
-        false,
-        false,
+        HttpServerOptions {
+            graceful_shutdown: false,
+            web_ui_enabled: false,
+        },
     )
 }
 
@@ -3103,8 +3093,7 @@ fn serve_inner(
     data_dir: PathBuf,
     status: StatusHandler,
     stop: Arc<AtomicBool>,
-    graceful_shutdown: bool,
-    web_ui_enabled: bool,
+    options: HttpServerOptions,
 ) -> std::io::Result<()> {
     listener.set_nonblocking(true)?;
     const HTTP_WORKERS: usize = 16;
@@ -3112,7 +3101,7 @@ fn serve_inner(
     let (sender, receiver) = mpsc::sync_channel::<TcpStream>(HTTP_QUEUE_CAPACITY);
     let receiver = Arc::new(Mutex::new(receiver));
     let mut web_ui_session = WebUiSession::with_data_dir(bootstrap_token, data_dir);
-    web_ui_session.web_ui_enabled = web_ui_enabled;
+    web_ui_session.web_ui_enabled = options.web_ui_enabled;
     let session = Arc::new(Mutex::new(web_ui_session));
     let status_token = Arc::new(status_token);
     let (worker_done_tx, worker_done_rx) = mpsc::channel();
@@ -3168,7 +3157,7 @@ fn serve_inner(
         }
     }
     drop(sender);
-    if graceful_shutdown {
+    if options.graceful_shutdown {
         // Match the temporary Go Web UI's bounded graceful shutdown. Workers
         // finish queued requests where possible, but a long diagnostic cannot
         // hold the Web UI process beyond this deadline.
