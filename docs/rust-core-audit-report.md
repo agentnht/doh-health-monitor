@@ -1,0 +1,323 @@
+# Аудит Rust-кода ветки `experiment/rust-core` (doh-health-monitor)
+
+**Репозиторий:** `agentnht/doh-health-monitor`
+**Ветка:** `experiment/rust-core` (не слита в `main`)
+**Проверенный коммит:** `13a351a` («docs(rust): record resolver regression coverage», 2026-12-10)
+**Дата аудита:** 2026-12-11
+**Объём:** ~14,3 тыс. строк Rust в 21 модуле (`rust-core/src`)
+**Сверялось с:** Go-реализацией (`main`-код ветки), `docs/PLUGIN-ARCHITECTURE-AND-CODE-CONFORMANCE.md`, `DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md`, `SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md`, `SMART-HOSTS-AUTO-CACHE-PLAN.md`, `SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md`, `PLUGIN-MANAGEMENT-UI.md`, `RUST_CORE_MIGRATION.md`, `DEVELOPMENT-PR-MERGE-RELEASE-CONTRACT.md`, `manifest.json`, `scripts/plugin-management.sh`.
+
+---
+
+## 1. Итоговое заключение
+
+Ветка **не готова** заменить Go-реализацию. Ядро Smart Hosts, SmartDNS и политика выбора ActiveDoH портированы близко к спецификациям и Go. Проблемы сосредоточены в трёх местах:
+
+1. **Пробер ActiveDoH** останавливается после первой успешной цели и не проверяет обязательные проверки (в режиме по умолчанию). Это ломает основную функцию плагина: выбор DoH-сервера, через который доступны нужные сервисы.
+2. **Оболочка вокруг ядра** (CLI, Web UI, `/status`, `/healthz`, события LucX, логи) не совпадает с контрактом, на который опираются неизменённый `plugin-management.sh` и документация.
+3. **DNS-путь и транспорт** проще и местами семантически отличаются от Go (TTL-политика кэша, лимит размера ответа, TLS-корни, пулы соединений, дедлайны).
+
+Положительный вывод: код написан аккуратно (строгий JSON-разбор, ограничения размеров, `O_NOFOLLOW`, константное сравнение токенов, атомарная запись, TOCTOU-безопасный запуск скрипта). `unsafe` ограничен пятью обоснованными местами.
+
+### Сводка по серьёзности
+
+| Уровень | Количество | Идентификаторы |
+|---|---|---|
+| Критические (блокируют релиз) | 6 | C1–C6 |
+| Высокие | 10 | H1–H10 |
+| Средние | 14 | M1–M14 |
+| Низкие | 7 | L1–L7 |
+
+> **Оговорка о методе.** Все выводы получены чтением кода, тестов и документации, плюс сборкой и запуском тестов. Поведение на живой сети и внутри LucX-UI не воспроизводилось. Там, где вывод зависит от среды, это указано.
+
+---
+
+## 2. Что было запущено и измерено
+
+| Проверка | Результат |
+|---|---|
+| Клонирование ветки | Успешно, HEAD `13a351a` |
+| Тулчейн | Rust 1.100 (conda-forge), `cargo --locked` |
+| `cargo test --locked` | **196 тестов пройдено, 0 упало** |
+| `cargo fmt -- --check` | **738 различий** в закоммиченном коде (211 в `http_server.rs`) |
+| `cargo clippy -D warnings` на закоммиченном коде | Падает (4 ошибки); после `cargo fmt` проходит |
+| `cargo clippy --all-targets` после fmt | 7 замечаний новой версии clippy (только тесты) |
+| Снятие `#[allow(dead_code)]` (20 мест) | 18 предупреждений о мёртвом коде |
+| Самописный SHA-256 против `hashlib` | 204 длины (0…1 МиБ), **0 расхождений** |
+| `unsafe` | 5 мест (`flock`, `getuid`/`geteuid`, `signal`), обоснованы |
+| `unwrap`/`expect`/`panic` вне тестов | Единичные, на заведомо корректных константах |
+
+---
+
+## 3. Критические находки
+
+### C1. Пробер останавливается после первой успешной цели
+
+- **Где:** `rust-core/src/active_doh_probe_runner.rs:268` (`probe_candidate`).
+- **Код:** внутри цикла по целям `if output.last().is_some_and(|r| r.success) && plan.stop_at_first_success { break; }`. План: `stop_at_first_success = !smartdns_enabled` (`active_doh_probe.rs`), то есть включён в режиме по умолчанию.
+- **Go:** флаг `stopAtFirstSuccess` (`active_doh.go:49-55, 581, 699-719`) прекращает перебор только **IP-адресов одного домена** внутри `verifyActiveDoHWebsiteIPsDetailed`. Все цели из `tst-domen.txt` проверяются.
+- **Эффект при умолчательном `tst-domen.txt`** (9 целей, первая `chatgpt.com` необязательная, три обязательные: `gemini.google.com`, `notebook.google.com`, `accounts.google.com`):
+  - Остальные 8 целей не проверяются, если первая прошла.
+  - **Селектор:** `required_failed` считается только по имеющимся результатам (`active_doh_selector.rs:177`) и всегда `false`; `score` у всех кандидатов равен 1; ранжирование только по EWMA. Обязательные проверки не влияют на выбор.
+  - **Health:** в `run_cycle` (`active_doh_service.rs`, блок `required_failed`) отсутствующий результат обязательной цели считается провалом → все апстримы получают `down`.
+  - **Smart Hosts Builder:** кандидаты без результатов обязательных проверок пропускаются при допуске в пул (`required.is_empty()` → `continue`) → пул Builder сжимается до выбранного резолвера.
+- **Тесты:** все тесты пробера используют `ProbePlan::new(true, …)` (SmartDNS ВКЛ, `stop_at_first_success = false`). Режим по умолчанию с несколькими целями не покрыт ни одним тестом.
+- **Нарушенные требования:** терминология §5.4 («один и тот же набор Checks для каждого Upstream») и §11 п. 4.
+- **Исправление:** убрать `break` по целям; остановку оставить только по IP внутри цели; добавить тест `ProbePlan::new(false, …)` с несколькими целями, где обязательная проверка падает у одного кандидата.
+
+### C2. CLI-контракт сломан
+
+- Go принимает подкоманды `web`, `check`, `healthcheck`, `features` (`main.go:360-412`, `features_cli.go`, `healthcheck.go`).
+- `scripts/plugin-management.sh` вызывает `$PLUGIN_BIN web` (стр. ~883), `check --plugin-service` (~260), `features` (~947).
+- Rust понимает только `--version`, `--run`, `--help`, `--self-check`; всё прочее → `unknown argument`, код выхода 2.
+- Итог: пункты меню «Web UI», «Проверка состояния», «Smart Hosts / SmartDNS» перестают работать. Скрипт `test-rust-core-runtime.sh` эти подкоманды не вызывает.
+- `RUST_CORE_MIGRATION.md` заявляет `plugin-management.sh` «неизменным», а значит рабочим.
+
+### C3. Модель доступа к Web UI изменена и противоречит документации
+
+- **Документация (`PLUGIN-MANAGEMENT-UI.md`):** Web UI запускается как отдельный временный процесс по выбору в SSH-меню; порт назначается ОС; закрытие пайпа гасит UI, не трогая DNS; после выхода или истечения сессии оператор запускает новую сессию через меню.
+- **Rust:** UI вшит в демон и всегда слушает порт 18765 вместе с `/healthz`. При каждом старте в stdout демона печатается `WEB_UI_READY port=… token=…`. Stdout принадлежит менеджеру плагинов, значит **токен попадает в его логи**.
+- **Токен и сессия:** одноразовый bootstrap-токен один на процесс, без срока жизни до первого использования. Сессия одна глобальная. После `logout` или истечения 8 часов `bootstrap_used` остаётся `true`; новый токен выдаётся **только при рестарте демона** (с обрывом DNS).
+- **Риск безопасности (зависит от среды):** если файл лога плагина читаем другими локальными пользователями (права задаёт LucX, не проверялось), чтение лога даёт админ-сессию: изменение конфига, ключа Gemini, запуск `tests/run` от пользователя демона.
+
+### C4. `/status` содержит захардкоженные нули и не содержит полей Go
+
+- **Где:** `status_handler`, `active_doh_service.rs` (~стр. 395-470).
+- **Нулями записаны:** `queries`, `cache_hits`, `dns_coalesced`, `bootstrap_extra_attempts`, `hedge_wins`, `dns_quality_rejections`, `failures`, `active_udp`, `udp_queue_depth`, `udp_dropped`, `active_tcp`, `tcp_rejected`.
+- `DnsServerCounters::snapshot()` реализован (реально считает `udp_dropped`, `tcp_rejected`), но **нигде не вызывается** (подтверждено снятием `allow(dead_code)`).
+- **Отсутствуют поля Go:** `started_at`, `updated_at`, `doh_forward_p50_ms`, `doh_forward_p95_ms`, `doh_forward_samples`, `heap_*`, `cpu_*`, `goroutines`, `last_reload`, `last_error`, `doh_bootstrap`.
+- `active_doh` не содержит `selected_at`, `fresh_until`, `resolved_at` (а документ требует показывать время выбора и срок свежести).
+- `last_check` отдаётся как миллисекунды, в Go это RFC 3339.
+- `id` и `version` берутся из константы и `CARGO_PKG_VERSION`, а не из `LUCX_PLUGIN_ID`/`LUCX_PLUGIN_VERSION`.
+- Web UI читает `started_at`, `updated_at`, `queries`, `failures`, `cache_hits`, поэтому показывает «—» или нули.
+
+### C5. Однопоточный HTTP-сервер блокирует `/healthz`
+
+- `serve()` (`http_server.rs`) обрабатывает соединения последовательно в одном потоке.
+- `POST /api/v1/tests/run` выполняется inline: скрипт до 35 с плюс DNS-пробы. Манифест требует ответ `/healthz` за 3 с с интервалом 30 с. Во время обычной админ-операции хост может счесть плагин нездоровым.
+- Таймаут 2 с применяется к каждому `read`, а не ко всему запросу: медленный локальный клиент может занимать сервер долго.
+- Go обслуживает каждое соединение в своей горутине.
+
+### C6. Нет слушателя событий LucX
+
+- Манифест декларирует события `xray.crash`, `outbound.down`, `outbound.up`.
+- Go поднимает unix-сокет `LUCX_PLUGIN_SOCKET` (0600, `/_lucx/events`, лимит 64 КиБ, защита от подмены сокета) и логирует события (`main.go:~505-560, 3020-3290`).
+- В Rust нет ни `LUCX_PLUGIN_SOCKET`, ни обработчика. Функционально Go лишь логирует, но контракт с хостом не выполнен.
+
+---
+
+## 4. Высокие находки
+
+### H1. `min_ttl_seconds` работает наоборот
+
+- **Go** (`main.go:~2104`, комментарий в коде): «MinTTL is an admission threshold, not a TTL floor: a response below it is deliberately not cached and its upstream TTL is never increased». Закреплено `TestActiveDoHCacheHonorsMinTTLAdmissionThreshold`.
+- **Rust** (`dns_cache.rs`, `prepare_dns_response_for_cache_with_policy`): `bounded = ttl.max(effective_min).min(max_ttl)`, то есть TTL **поднимается** до минимума.
+- Итог: ответы живут в кэше дольше, чем разрешает апстрим.
+
+### H2. Лимит DoH-ответа 4096 байт против 65535 в Go
+
+- `MAX_DOH_RESPONSE = 4096` (`doh_client.rs`), Go `maxDNSMessage = 65535`.
+- Крупные ответы (TXT, DNSKEY, длинные RRset) отбрасываются как `ResponseTooLarge`, воспринимаются как сбой апстрима, затем перебор кандидатов и SERVFAIL.
+
+### H3. Другое хранилище доверенных корней TLS
+
+- `ureq 2.12.1` + `rustls 0.23` + `webpki-roots` (корни Mozilla, зашиты в бинарник). Go использует системное хранилище.
+- Корпоративные/самоподписанные CA не заработают; обновление корней привязано к пересборке. Затрагивает требование «штатной проверки сертификата».
+
+### H4. Нет переиспользования соединений, только HTTP/1.1
+
+- На каждый DoH-запрос создаётся новый `ureq::Agent` (`doh_client.rs:118, 249, 309`): новый TCP+TLS handshake на запрос.
+- Go: `ForceAttemptHTTP2`, `MaxIdleConns 16`, `MaxIdleConnsPerHost 8` (`main.go:987-988`).
+
+### H5. DNS-путь проще и без дедлайна
+
+- Апстримы опрашиваются последовательно, по одному IP и запросу, каждый до `doh_timeout` (10 с). Общего дедлайна нет.
+- `dns_query_timeout_seconds` читается и валидируется, но нигде не применяется.
+- Нет single-flight (`dns_flight.go` в Go), hedging, пула соединений, кратковременного SERVFAIL-кэша (`TestActiveDoHProviderSERVFAILCacheIsShortAndSelectionScoped`).
+- Число воркеров (32) и лимит TCP (128) зашиты константами; `dns_max_concurrent` влияет только на gate.
+
+### H6. `health.interval_seconds` игнорируется
+
+- Документ (§11.1, §15.4.1.4) и Go: интервал общего цикла = `min(Health.IntervalSeconds, 5 мин)` (`sharedCheckCycleInterval`, тест `TestSharedCheckCycleIntervalUsesHealthIntervalWithFiveMinuteUpperBound`).
+- Rust: `ProbeSchedule::default()` = 5 минут, `health.interval_seconds` нигде не читается (кроме сериализации и валидации). Также зашиты `DEFAULT_PROBE_TIMEOUT` 9 с и `DEFAULT_PROBE_WORKERS` 6.
+
+### H7. Любое изменение конфига сбрасывает выбор и кэш
+
+- `reload_from_disk` при любом отличии `Config` очищает кэш и ставит `ResolverSnapshot::default()`; до завершения нового цикла DNS отвечает SERVFAIL.
+- В Go поколение (`buildSnapshot`/`configGeneration`) считается по узкому набору: upstreams, DoH URL, bootstrap, cache, local-hosts, groups, SmartDNS, IPv6. Поля Smart Hosts, health, таймаутов, Gemini в него не входят.
+- В Rust, например, переключение `smart_hosts_enabled` из UI вызывает такой сброс.
+
+### H8. Остановка процесса может быть долгой
+
+- После `SIGTERM` основной поток делает `join` всех потоков. Внутри `run_cycle` нет проверки флага остановки; ожидание конца цикла проб (DoH-проба до 9 с, Gemini до `doh_timeout+5` с).
+- HTTP-поток может быть занят `tests/run` до 35 с; TCP-соединения держатся до 10 с (`TCP_IDLE_TIMEOUT`).
+- Фактическое время остановки может достигать десятков секунд; выдержит ли это менеджер LucX без `SIGKILL`, не проверялось.
+
+### H9. Журналирование почти отсутствует
+
+- Rust: 13 вызовов `eprintln!` (7 в `active_doh_service.rs`, 6 в `main.rs`), без уровней и временных меток.
+- Go: ~107 вызовов `logLine` (main 41, active_doh 10, smart_hosts 28, builder 28).
+- Нет записей о смене выбора, публикации Source, событиях Smart Hosts, ошибках DNS. Страница «Логи» будет практически пустой. Нет `journalctl`-fallback, описанного в `PLUGIN-MANAGEMENT-UI.md`.
+
+### H10. Bootstrap-резолвер: предсказуемый ID и слабая валидация
+
+- `NEXT_ID: AtomicU16` начинается с 1 и растёт последовательно (`bootstrap_resolver.rs`). В Go ID из `crypto/rand` (`main.go:3291`).
+- Владелец A/AAAA-записей в ответе не сверяется с запрошенным именем и CNAME-цепочкой.
+- Подмена ограничена TLS-проверкой DoH (максимум отказ или перенаправление), но защита слабее, чем в Go.
+
+---
+
+## 5. Средние находки
+
+| № | Описание |
+|---|---|
+| M1 | **`groups.<g>.active_upstream`**: в Rust равно выбранному `server_id`. Conformance §3.2 запрещает считать его псевдонимом; терминология §12 (целевое состояние) требует именно этого; Go (as-built) выбирает «первый up». **Документы противоречат друг другу**, нужно зафиксировать решение (conformance §6.4). |
+| M2 | **RemoteAddr не наблюдается, а подразумевается.** Спецификации (Builder 6.4, AUTO-CACHE 6.2–6.3) требуют снимать peer через `httptrace.GotConn`. В Rust сокет привязан к IP, проверка `peer_ip != endpoint_ip` (`lookup_domain_via_resolver_with`) тавтологична. Rust продолжает подтверждать IP, который bootstrap-резолвер уже не отдаёт. |
+| M3 | **Lock-файл**: Rust `daemon.lock` без PID-файла; Go `doh-health-monitor.lock` + `.pid`. При апгрейде Go↔Rust взаимного исключения нет. |
+| M4 | **`/healthz`**: Rust отдаёт `ok` без перевода строки и 405 на `HEAD`; Go `ok\n`, `GET, HEAD`. |
+| M5 | **`/status`**: Rust принимает только точную схему `Bearer …`, Go регистронезависимо. |
+| M6 | **Нет восстановления регистра вопроса (0x20)** (`rewriteDNSQuestionCase` в Go). Кэш-хит отдаёт регистр первого запрашивавшего. |
+| M7 | **Ключ кэша беднее Go**: имя, qtype, qclass, opcode, CD, DO. Go хэширует весь пакет без ID и EDNS-padding (учитывает RD, AD, ECS и прочие опции). |
+| M8 | **UDP-усечение**: фиксированный лимит 1232 (`UDP_RESPONSE_LIMIT`), EDNS клиента игнорируется; при усечении теряется OPT; клиент без EDNS (лимит 512) получает больший пакет. |
+| M9 | **Пустой `smart_hosts_source_url`**: Go допускает, Rust отклоняет (`valid_https_url` требует непустой HTTPS-URL). Старый конфиг может не загрузиться. |
+| M10 | **CI-гейт форматирования фиктивен**: workflow сначала выполняет `cargo fmt`, затем проверку. Закоммиченный код не отформатирован (738 различий). |
+| M11 | **20 × `#[allow(dead_code)]`** маскируют неподключённый код: 18 предупреждений (в том числе `DnsServerStats`, `run_selection_cycle`, `run_and_select`, `serve_udp`, `ready_addresses`, `prepare_dns_response_for_cache`). |
+| M12 | **Устаревшая документация**: `PLUGIN-MANAGEMENT-UI.md` помечен «версия 2.5.0» и ссылается на несуществующий `GEOSITE-DNS-ROUTING-DESIGN.md`; не обновлён под Rust (conformance §6.3). |
+| M13 | **`RUST_CORE_MIGRATION.md`** называет `/status` и Web UI «implemented», хотя C2 и C4 это опровергают. Критерий статуса «реализовано» (conformance §2.4) не выполнен. |
+| M14 | **Пробер без общего дедлайна цикла**: цели × qtypes × IP × 9 с выполняются последовательно внутри кандидата; худший случай растёт линейно. |
+
+---
+
+## 6. Низкие находки
+
+| № | Описание |
+|---|---|
+| L1 | User-Agent `LucX-DoH-HealthMonitor/3.2.0` зашит строкой в трёх местах, не из `CARGO_PKG_VERSION`. |
+| L2 | `bootstrap_resolver`: при первом `Ok(пусто)` второй резолвер для того же qtype не опрашивается. |
+| L3 | `build_query` допускает метки только `[A-Za-z0-9-]`; домены с `_` в Smart Hosts не пройдут (в Go ограничения нет). |
+| L4 | `tests/run` наследует окружение демона целиком (нет `env_clear`). |
+| L5 | `min_ttl` принудительно ≥ 1 (`.max(1)`), в Go допустим 0. |
+| L6 | Самописный SHA-256 (`smart_hosts.rs:1182`) корректен, но в коде всего один тест-вектор (`abc`); при том, что `ring` уже есть как транзитивная зависимость. |
+| L7 | Диагностический EDNS-маркер (65001, `LUCXDNS1`) доступен любому loopback-процессу, как и в Go (паритет, не дефект). |
+
+---
+
+## 7. Соответствие нормативным документам
+
+Статусы по шкале `PLUGIN-ARCHITECTURE-AND-CODE-CONFORMANCE.md` §2.4.
+
+| Документ / требование | Статус | Комментарий |
+|---|---|---|
+| Матрица сценариев §2.7.5 (ActiveDoH / SmartDNS / Smart Hosts) | **Реализовано** | Порядок ответа local-hosts → base_verified → smartdns_fallback → SERVFAIL; при Smart Hosts ON и SmartDNS OFF промах = SERVFAIL без QNAME-forwarding |
+| SmartDNS: глобальный A/AAAA, LKG 30 мин, только проверенный endpoint-IP | **Реализовано** | Совпадает с `smartdns.go` (NODATA для остальных типов) |
+| Runtime fallback identity (`server_id`, обе generation, IPv4) | **Реализовано** | Проверка при каждом использовании, на записи и перед отправкой |
+| Typed-кэш `version 2` (`base_verified`/`smartdns_fallback`) | **Реализовано** | Схема, дубли, атомарная запись, миграция legacy (разделы 8–9 и 14.4) |
+| Builder: источники, readiness gate, лимиты 24/8/16/20000 | **Реализовано** | Все 4 проекта + RussiaFancyLists, опрос 30–60 мин, sentinel `0.0.0.0` |
+| Builder: RemoteAddr | **Частично** | По построению, не наблюдается (M2) |
+| AUTO-CACHE: 750 мс, 10 мин, 3 ч, 2 ч, 32 воркера, negative 1 мин, singleflight | **Реализовано (по коду)** | Константы совпадают; тестов на 750 мс и cache-only refresh нет |
+| ActiveDoH selector: 6 ч, 10 мин, 10 мин, EWMA 0,7/0,3, аварийный failover | **Реализовано** | Совпадает с Go |
+| ActiveDoH пробер: полный набор Checks на кандидата | **Нарушено** | C1 |
+| Расписание цикла `min(Health.Interval, 5 мин)` | **Нарушено** | H6 |
+| Health Monitor ≠ ActiveDoH (conformance §3.2) | **Конфликт документов** | M1 |
+| Web UI как отдельный временный процесс | **Нарушено** | C2, C3 |
+| `/status` как в Go | **Нарушено** | C4 |
+| Событийный сокет LucX | **Нарушено** | C6 |
+| Логи + `journalctl`-fallback | **Нарушено** | H9 |
+| Парсеры `doh-servers.txt` / `tst-domen.txt` / `local-hosts.txt` | **Реализовано** | Паритет с Go по формату, лимитам, нормализации, OIDC-правилу |
+| Валидация `config.json` | **Реализовано** | Диапазоны и единственная группа `google` совпадают (кроме M9) |
+| Список полей `POST /api/v1/config` | **Реализовано** | Совпадает с `webUIEditableConfig` (с учётом `*bool`) |
+| Процессный контракт (положительный сквозной тест, CI на head SHA) | **Частично / не проверено** | Для Builder есть положительный тест на контролируемом seam; CI-прогон на `13a351a` проверить не удалось |
+
+### 7.1. Матрица сценариев: подтверждённое поведение клиентского A-запроса
+
+| ActiveDoH | SmartDNS | Smart Hosts | Rust-ответ |
+|---|---|---|---|
+| обязателен | OFF | OFF | A-ответ домена через выбранный DoH, ограниченная попытка через другого здорового кандидата |
+| обязателен | ON | OFF | IPv4 выбранного DoH endpoint, QNAME игнорируется |
+| обязателен | OFF | ON | base_verified, иначе SERVFAIL |
+| обязателен | ON | ON | base_verified → валидный typed `smartdns_fallback` → SERVFAIL |
+
+---
+
+## 8. Покрытие тестами против критериев приёмки
+
+196 тестов проходят, но по телам тестов не найдено проверок для следующих критериев спецификаций:
+
+- бюджет ожидания 750 мс (`WAIT_BUDGET`);
+- трёхчасовой cache-only refresh (`CACHE_REFRESH_INTERVAL`);
+- отложенный цикл Builder до готовности пула (без checkpoint и публикации);
+- запрет параллельных полных сборок и объединение нескольких изменений в одну сборку;
+- детектирование изменений по commit SHA и пропуск неизменившихся файлов (`refresh_source`);
+- режим `SmartDNS = OFF` с несколькими целями в пробере (C1);
+- подкоманды CLI `web`, `check`, `features`, `healthcheck`;
+- `/healthz` при занятом потоке; содержимое `/status` против схемы Go.
+
+Тест `builder_prewarms_positive_candidates_and_publishes_pinned_endpoint_ips` подтверждает положительный сценарий Builder на контролируемом seam, но не реальную доступность внешних сайтов (conformance §6.5).
+
+---
+
+## 9. Что подтверждено как корректное
+
+- Строгий JSON-декодер конфигурации без новых зависимостей; лимиты тела и заголовков; отказ от `Transfer-Encoding`, дубликатов `Host`/`Cookie`.
+- Константное сравнение токенов; cookie `HttpOnly; SameSite=Strict`; проверка `Origin`; заголовки безопасности и CSP идентичны Go.
+- `O_NOFOLLOW` и проверки прав/владельца при чтении логов, ключа Gemini и скрипта; ключ Gemini передаётся в заголовке.
+- Скрипт `check-dns-integration.sh` читается в память после проверок и подаётся в `bash` через stdin (TOCTOU закрыт).
+- Атомарная запись конфигов с `.bak` и `flock`; все listen-адреса принудительно loopback.
+- Привязка DoH к IP с проверкой сертификата по имени хоста; редиректы и прокси отключены.
+- `local_hosts.rs`: почти дословный порт Go (TTL 60, SOA для NODATA, типы A/AAAA/SVCB/HTTPS, сохранение OPT).
+- Диагностический EDNS-маркер: паритет с Go, обход только для loopback.
+- Самописный SHA-256 корректен (204 длины, 0 расхождений).
+- Версия `3.2.0` в `Cargo.toml` и манифесте совпадает.
+
+---
+
+## 10. Не проверено
+
+- Поведение на живой сети: реальные DoH-провайдеры, `raw.githubusercontent.com`/GitHub API при работе Builder, реальные Gemini и Google-сервисы.
+- Поведение внутри LucX-UI: права лога плагина, таймаут остановки, реакция на `/healthz` и отсутствие слушателя событий.
+- Прогон CI на точном head SHA `13a351a` (нет доступа к GitHub Actions).
+- Нагрузочное поведение (число одновременных DNS-запросов, давление на TCP-пул).
+- Поведение на не-Linux платформах (`unsafe`-вызовы и `flock` рассчитаны на Linux).
+
+---
+
+## 11. Рекомендуемый порядок исправлений
+
+1. **C1.** Убрать `break` по целям в `probe_candidate`; добавить тест `ProbePlan::new(false, …)` с несколькими целями и падающей обязательной проверкой.
+2. **C2, C3.** Реализовать `web`, `check`, `features`, `healthcheck`; вернуть режим отдельного процесса `web` с токеном только в пайп шелла; убрать токен из stdout демона; добавить подкоманды в smoke-тест.
+3. **C4.** Подключить `DnsServerCounters::snapshot()` и недостающие поля в `/status`; брать `id` и `version` из `LUCX_PLUGIN_*`.
+4. **C5.** Пул потоков HTTP, дедлайн на запрос целиком, вынос `tests/run` из потока `/healthz`.
+5. **C6.** Слушатель `LUCX_PLUGIN_SOCKET`.
+6. **H1.** Исправить семантику `min_ttl_seconds` (порог допуска, без повышения TTL).
+7. **H2, H3, H4.** Лимит DoH-ответа 65535; системные корни TLS (или явно задокументировать выбор); переиспользование соединений.
+8. **H5, H6, H7, H8.** Общий дедлайн запроса по `dns_query_timeout_seconds`; single-flight; интервал `min(health.interval, 5 мин)`; сужение набора полей, сбрасывающих выбор; проверка флага остановки внутри цикла.
+9. **H9, H10.** Журналирование уровня Go; криптографически случайный ID и проверка owner-name в bootstrap.
+10. **M1–M14.** Согласовать `active_upstream` между документами; привести lock/PID, `/healthz`, регистр вопроса, ключ кэша, UDP-усечение; закоммитить результат `cargo fmt`, убрать автоформатирование из CI, снять `allow(dead_code)`; обновить `PLUGIN-MANAGEMENT-UI.md` и `RUST_CORE_MIGRATION.md`.
+11. **Тесты.** Закрыть пробелы из раздела 8 тестами внешнего инварианта.
+
+---
+
+## 12. Приложение: ключевые константы (сверка Rust/Go)
+
+| Параметр | Go | Rust | Статус |
+|---|---|---|---|
+| `DefaultEndpointMaxAge` | 6 ч | 6 ч | совпадает |
+| `DefaultMinimumHold` | 10 мин | 10 мин | совпадает |
+| `DefaultSwitchCooldown` | 10 мин | 10 мин | совпадает |
+| EWMA | 0,7/0,3 | 0,7/0,3 | совпадает |
+| Интервал проб | `min(health, 5 мин)` | 5 мин (фикс.) | **расходится** |
+| Backoff цикла | 15 с, ×2, до 5 мин | 15 с (`DEFAULT_RETRY_BASE`) | совпадает |
+| `activeDoHProbeTimeout` | 9 с | 9 с | совпадает |
+| `activeDoHLookupTimeout` | 4 с | 4 с | совпадает |
+| SmartDNS LKG | 30 мин | 30 мин | совпадает |
+| Builder: воркеры / резолверы / кандидаты / домены | 24 / 8 / 16 / 20000 | 24 / 8 / 16 / 20000 | совпадает |
+| AUTO-CACHE ожидание | 750 мс | 750 мс | совпадает |
+| AUTO-CACHE свежесть | 10 мин | 10 мин | совпадает |
+| AUTO-CACHE refresh / таймаут | 3 ч / 2 ч | 3 ч / 2 ч | совпадает |
+| AUTO-CACHE negative TTL | 1 мин | 1 мин | совпадает |
+| Максимум DoH-ответа | 65535 | **4096** | **расходится** |
+| Максимум DNS-запроса (TCP/UDP) | 65535 | 4096 | расходится |
+| `min_ttl_seconds` | порог допуска | нижняя граница | **расходится** |
+| TLS-корни | системные | `webpki-roots` | **расходится** |
+| ID bootstrap-запроса | `crypto/rand` | счётчик с 1 | **расходится** |
+| Gemini model по умолчанию | `gemini-3.8-flash` | `gemini-3.8-flash` | совпадает |
