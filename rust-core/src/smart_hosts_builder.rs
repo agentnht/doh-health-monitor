@@ -1692,8 +1692,12 @@ mod tests {
         let spec = default_sources(MODE_MULTI_SOURCE)[0].clone();
         let mut current = BTreeMap::new();
         let previous = BTreeMap::from([("alpha.example".into(), vec![spec.id.clone()])]);
-        let restored =
-            restore_unavailable_domains(&mut current, &previous, std::slice::from_ref(&spec), &BTreeSet::new());
+        let restored = restore_unavailable_domains(
+            &mut current,
+            &previous,
+            std::slice::from_ref(&spec),
+            &BTreeSet::new(),
+        );
         assert_eq!(restored[&spec.id], 1);
         assert!(current["alpha.example"].contains(&spec.id));
         let parsed = BTreeSet::from([spec.id.clone()]);
