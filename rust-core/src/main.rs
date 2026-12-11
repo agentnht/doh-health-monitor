@@ -97,6 +97,7 @@ mod http_server;
 #[allow(dead_code)]
 mod local_hosts;
 mod lucx_events;
+mod plugin_check;
 #[allow(dead_code)]
 mod smart_hosts;
 #[allow(dead_code)]
@@ -122,6 +123,10 @@ fn main() {
             }
         }
         Some("web") => {
+            if args.next().is_some() {
+                eprintln!("WEB_UI does not accept additional arguments");
+                std::process::exit(2);
+            }
             if let Err(error) = run_web_ui() {
                 eprintln!("Web UI error: {error}");
                 std::process::exit(1);
@@ -142,14 +147,19 @@ fn main() {
             }
         }
         Some("healthcheck") => {
-            if let Err(error) = run_check(&[]) {
+            if args.next().is_some() {
+                eprintln!("HEALTHCHECK does not accept additional arguments");
+                std::process::exit(2);
+            }
+            if let Err(error) = run_healthcheck() {
                 eprintln!("healthcheck: {error}");
                 std::process::exit(1);
             }
+            println!("HEALTHCHECK ok");
         }
         Some("--help") | Some("-h") => {
             println!(
-                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor web          Start a temporary Web UI process\n  doh-health-monitor check --plugin-service NAME\n  doh-health-monitor features status|smart-hosts|smartdns\n  doh-health-monitor healthcheck\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
+                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor web          Start a temporary Web UI process\n  doh-health-monitor check [--timeout 15s] [--plugin-service NAME] [--plugin-status-url URL] [--plugin-port PORT]\n  doh-health-monitor features status|smart-hosts|smartdns enable|disable\n  doh-health-monitor healthcheck\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
                 env!("CARGO_PKG_VERSION"),
             );
         }
@@ -162,7 +172,7 @@ fn main() {
             );
         }
         Some(other) => {
-            eprintln!("unknown argument: {other}; supported: --version, --self-check, --run");
+            eprintln!("unknown argument: {other}; supported: web, check, healthcheck, features, --version, --self-check, --run");
             std::process::exit(2);
         }
     }
@@ -211,89 +221,22 @@ fn run_features(args: &[String]) -> Result<(), String> {
 }
 
 fn run_check(args: &[String]) -> Result<(), String> {
-    let mut plugin_service = None;
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--plugin-service" if index + 1 < args.len() && plugin_service.is_none() => {
-                plugin_service = Some(args[index + 1].clone());
-                index += 2;
-            }
-            other => return Err(format!("unsupported or incomplete argument {other:?}")),
-        }
-    }
-    if let Some(service) = plugin_service {
-        let status = std::process::Command::new("systemctl")
-            .args(["is-active", "--quiet", service.as_str()])
-            .status()
-            .map_err(|error| format!("run systemctl for {service}: {error}"))?;
-        if !status.success() {
-            return Err(format!("systemd service {service} is not active"));
-        }
-    }
+    plugin_check::run(args)
+}
 
+fn run_healthcheck() -> Result<(), String> {
     let data_dir = plugin_data_dir()?;
     let config = load_runtime_config(&data_dir)?;
-    let mut stream = std::net::TcpStream::connect_timeout(
-        &config.http_listen,
-        std::time::Duration::from_secs(2),
-    )
-    .map_err(|error| {
-        format!(
-            "connect to HTTP health listener {}: {error}",
-            config.http_listen
-        )
-    })?;
-    stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-        .map_err(|error| format!("set health read timeout: {error}"))?;
-    stream
-        .write_all(
-            format!(
-                "GET /healthz HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-                config.http_listen,
-            )
-            .as_bytes(),
-        )
-        .map_err(|error| format!("send HTTP health request: {error}"))?;
-    // TCP is a byte stream: a single read may return only "HTTP/1.1 " even
-    // when the peer is about to send the status code. Read through the complete
-    // header terminator with a strict bound before interpreting the status line.
-    const MAX_HEALTH_RESPONSE_BYTES: usize = 16 * 1024;
-    let mut response = Vec::with_capacity(512);
-    let mut chunk = [0u8; 512];
-    loop {
-        let read = stream
-            .read(&mut chunk)
-            .map_err(|error| format!("read HTTP health response: {error}"))?;
-        if read == 0 {
-            break;
-        }
-        response.extend_from_slice(&chunk[..read]);
-        if response.len() > MAX_HEALTH_RESPONSE_BYTES {
-            return Err("HTTP health response headers exceed 16 KiB".into());
-        }
-        if response.windows(4).any(|window| window == b"\\r\\n\\r\\n") {
-            break;
-        }
-    }
-    let first_line = String::from_utf8_lossy(&response)
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .to_owned();
-    if first_line.starts_with("HTTP/1.1 200 ") || first_line.starts_with("HTTP/1.0 200 ") {
-        println!(
-            "OK: DoH Health Monitor HTTP listener {} is healthy",
-            config.http_listen
-        );
-        Ok(())
-    } else {
-        Err(format!(
-            "HTTP health listener returned an unexpected response: {}",
-            first_line
-        ))
-    }
+    let status_url = format!("http://{}/healthz", config.http_listen);
+    plugin_check::check_health_endpoint(
+        &status_url,
+        std::time::Duration::from_secs(3),
+    )?;
+    println!(
+        "OK: DoH Health Monitor HTTP listener {} is healthy",
+        config.http_listen
+    );
+    Ok(())
 }
 
 fn proxy_daemon_status(address: std::net::SocketAddr, token: &str) -> String {
