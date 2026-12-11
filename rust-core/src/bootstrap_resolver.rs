@@ -48,11 +48,12 @@ impl BootstrapResolver {
             for resolver in &self.resolvers {
                 match self.exchange(*resolver, &query) {
                     Ok(response) => match parse_response(&query, &response, qtype) {
-                        Ok(found) => {
+                        Ok(found) if !found.is_empty() => {
                             addresses.extend(found);
                             answered = true;
                             break;
                         }
+                        Ok(_) => continue,
                         Err(error) => last_error = error,
                     },
                     Err(error) => last_error = error,
@@ -124,7 +125,7 @@ pub fn build_query(hostname: &str, qtype: u16) -> Result<Vec<u8>, BootstrapError
     packet[4..6].copy_from_slice(&1u16.to_be_bytes());
     for label in name.split('.') {
         if label.is_empty() || label.len() > 63 || !label.is_ascii()
-            || label.bytes().any(|b| !(b.is_ascii_alphanumeric() || b == b'-'))
+            || label.bytes().any(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
             || label.starts_with('-') || label.ends_with('-') {
             return Err(BootstrapError::InvalidName);
         }
