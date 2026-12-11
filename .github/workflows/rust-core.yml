@@ -40,8 +40,6 @@ jobs:
           rustup component add rustfmt clippy
           rustup target add x86_64-unknown-linux-musl
           sudo bash scripts/install-musl-tools.sh
-      - name: Format Rust sources
-        run: cargo fmt --manifest-path rust-core/Cargo.toml
       - name: Verify formatting
         run: cargo fmt --manifest-path rust-core/Cargo.toml -- --check
       - name: Check runtime smoke script syntax
