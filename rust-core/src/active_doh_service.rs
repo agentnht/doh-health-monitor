@@ -1540,7 +1540,7 @@ struct CandidateForwardOutcome {
     response: Option<Vec<u8>>,
     elapsed: Duration,
     hedge_win: bool,
-    quality_rejected: bool,
+    quality_rejections: u64,
     attempts: u64,
 }
 
@@ -1578,6 +1578,7 @@ where
     let mut quality_retry_launched = false;
     let mut hedge_deadline = Instant::now() + DOH_HEDGE_DELAY;
     let mut last_quality_response: Option<(Vec<u8>, Duration)> = None;
+    let mut quality_rejections = 0u64;
 
     let launch = |ip: IpAddr, hedged: bool, tx: mpsc::Sender<ForwardAttemptResult>, send: Arc<F>, query: Vec<u8>, request_timeout: Duration| {
         thread::spawn(move || {
@@ -1617,6 +1618,7 @@ where
                     Ok(response) => {
                         let rcode = response.get(3).map_or(0, |flags| flags & 0x0f);
                         if rcode == 2 || rcode == 5 {
+                            quality_rejections = quality_rejections.saturating_add(1);
                             last_quality_response = Some((response, result.elapsed));
                             if !quality_retry_launched && active == 0 && next_ip < ips.len() {
                                 quality_retry_launched = true;
@@ -1632,7 +1634,7 @@ where
                                     return CandidateForwardOutcome {
                                         response: Some(response),
                                         elapsed,
-                                        quality_rejected: true,
+                                        quality_rejections,
                                         attempts,
                                         ..CandidateForwardOutcome::default()
                                     };
@@ -1643,6 +1645,7 @@ where
                                 response: Some(response),
                                 elapsed: result.elapsed,
                                 hedge_win: result.hedged,
+                                quality_rejections,
                                 attempts,
                                 ..CandidateForwardOutcome::default()
                             };
@@ -1691,7 +1694,7 @@ where
         CandidateForwardOutcome {
             response: Some(response),
             elapsed,
-            quality_rejected: true,
+            quality_rejections,
             attempts,
             ..CandidateForwardOutcome::default()
         }
@@ -1850,10 +1853,10 @@ fn handle_dns_query(
         if outcome.hedge_win {
             resolver.hedge_wins.fetch_add(1, Ordering::Relaxed);
         }
-        if outcome.quality_rejected {
+        if outcome.quality_rejections > 0 {
             resolver
                 .dns_quality_rejections
-                .fetch_add(1, Ordering::Relaxed);
+                .fetch_add(outcome.quality_rejections, Ordering::Relaxed);
         }
         if let Some(mut response) = outcome.response {
             resolver.forward_latency.record(outcome.elapsed);
@@ -2467,6 +2470,99 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static TEMP_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+
+    fn forwarding_candidate() -> Candidate {
+        Candidate {
+            server_id: "resolver-a".into(),
+            url: "https://dns.example/dns-query".into(),
+            hostname: "dns.example".into(),
+            ipv4: vec!["192.0.2.1".into(), "192.0.2.2".into()],
+            ipv6: Vec::new(),
+            endpoint_probes: vec![
+                crate::active_doh_selector::EndpointProbe {
+                    ip: "192.0.2.1".into(),
+                    success: true,
+                    duration: Duration::from_millis(10),
+                },
+                crate::active_doh_selector::EndpointProbe {
+                    ip: "192.0.2.2".into(),
+                    success: true,
+                    duration: Duration::from_millis(10),
+                },
+            ],
+            selected_endpoint_ip: Some("192.0.2.1".into()),
+            resolved_at: UNIX_EPOCH,
+            config_generation: 1,
+        }
+    }
+
+    #[test]
+    fn delayed_hedge_uses_second_bootstrap_ip_when_first_is_slow() {
+        let candidate = forwarding_candidate();
+        let outcome = forward_candidate_hedged_with(
+            &candidate,
+            &[0; 12],
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(1),
+            |ip, _query, _timeout| {
+                if ip == "192.0.2.1".parse::<IpAddr>().unwrap() {
+                    thread::sleep(Duration::from_millis(450));
+                } else {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let mut response = vec![0; 12];
+                response[2] = 0x80;
+                Ok(response)
+            },
+        );
+        assert!(outcome.response.is_some());
+        assert!(outcome.hedge_win);
+        assert!(outcome.attempts >= 2);
+    }
+
+    #[test]
+    fn fast_first_bootstrap_response_does_not_launch_a_hedge() {
+        let candidate = forwarding_candidate();
+        let outcome = forward_candidate_hedged_with(
+            &candidate,
+            &[0; 12],
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(1),
+            |_ip, _query, _timeout| {
+                let mut response = vec![0; 12];
+                response[2] = 0x80;
+                Ok(response)
+            },
+        );
+        assert!(outcome.response.is_some());
+        assert!(!outcome.hedge_win);
+        assert_eq!(outcome.attempts, 1);
+    }
+
+    #[test]
+    fn servfail_uses_one_alternate_bootstrap_ip_before_returning_provider_response() {
+        let candidate = forwarding_candidate();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        let outcome = forward_candidate_hedged_with(
+            &candidate,
+            &[0; 12],
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(1),
+            move |_ip, _query, _timeout| {
+                let call = observed.fetch_add(1, Ordering::Relaxed);
+                let mut response = vec![0; 12];
+                response[2] = 0x80;
+                if call == 0 {
+                    response[3] = 2;
+                }
+                Ok(response)
+            },
+        );
+        assert!(outcome.response.is_some());
+        assert_eq!(outcome.quality_rejections, 1);
+        assert_eq!(outcome.attempts, 2);
+    }
 
     #[test]
     fn doh_forward_latency_histogram_reports_bounded_percentiles() {
