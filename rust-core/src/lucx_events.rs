@@ -33,7 +33,7 @@ fn remove_stale_socket(path: &Path) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     if !current.file_type().is_socket() || current.dev() != before.dev() || current.ino() != before.ino() {
-        return Err(io::Error::new(io::ErrorKind::Other, "LucX event socket path changed during stale-socket check"));
+        return Err(io::Error::other("LucX event socket path changed during stale-socket check"));
     }
     fs::remove_file(path)
 }
@@ -102,6 +102,9 @@ fn read_event_request(stream: &mut UnixStream) -> io::Result<(String, String, Ve
         request.extend_from_slice(&chunk[..read]);
     }
     let (method, target, total) = expected.unwrap();
+    if request.len() != total {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "extra bytes after LucX event body"));
+    }
     let header_end = request.windows(4).position(|window| window == b"\r\n\r\n").unwrap();
     Ok((method, target, request[header_end + 4..total].to_vec()))
 }
@@ -184,7 +187,7 @@ fn remove_if_same(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     if !current.file_type().is_socket() || current.dev() != expected.dev() || current.ino() != expected.ino() {
-        return Err(io::Error::new(io::ErrorKind::Other, "refusing to remove changed LucX event socket"));
+        return Err(io::Error::other("refusing to remove changed LucX event socket"));
     }
     fs::remove_file(path)
 }
