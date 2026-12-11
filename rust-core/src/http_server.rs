@@ -3219,7 +3219,7 @@ mod tests {
         let original = std::fs::read(&config_path).unwrap();
         std::fs::write(
             data_dir.join("tst-domen.txt"),
-            "# domain;qtypes;required;http_url;expected_status;verify_oidc\n",
+            "nonrequired.example;A;0;;;0\n",
         )
         .unwrap();
 
