@@ -1249,8 +1249,8 @@ impl ActiveDohService {
 
         let health_interval =
             Duration::from_secs(service.borrow().config.health.interval_seconds.min(300));
-        let retry_base = Duration::from_secs(15).min(health_interval);
-        ProbeSchedule::new(health_interval, retry_base).run_with_dynamic_reload(
+        let retry_base = Duration::from_secs(15);
+        ProbeSchedule::new(health_interval, retry_base).run_with_dynamic_intervals(
             wake_or_stop,
             reload_interval,
             || match service.borrow_mut().reload_from_disk() {
@@ -1266,6 +1266,9 @@ impl ActiveDohService {
                 }
             },
             || Duration::from_secs(service.borrow().config.reload_interval_seconds),
+            || {
+                Duration::from_secs(service.borrow().config.health.interval_seconds.min(300))
+            },
             || {
                 let cycle = service.borrow_mut().run_cycle(SystemTime::now());
                 let selected = cycle.as_ref().is_ok_and(|value| value.selection.is_some());
