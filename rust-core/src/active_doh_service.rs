@@ -216,6 +216,15 @@ fn restore_requested_listener_settings(persisted: &mut Config, requested: &Confi
     persisted.dns_max_concurrent = requested.dns_max_concurrent;
 }
 
+fn same_dns_config_except_smart_hosts(left: &Config, right: &Config) -> bool {
+    let mut left = left.clone();
+    left.smart_hosts_enabled = right.smart_hosts_enabled;
+    left.smart_hosts_source_url.clone_from(&right.smart_hosts_source_url);
+    left.smart_hosts_source_mode.clone_from(&right.smart_hosts_source_mode);
+    left.smart_hosts_source_poll_interval_minutes = right.smart_hosts_source_poll_interval_minutes;
+    left == *right
+}
+
 pub struct ActiveDohService {
     config: Config,
     persisted_config: Config,
@@ -370,6 +379,15 @@ impl ActiveDohService {
         if config == self.config && doh_urls == self.doh_urls {
             Config::persist_snapshot(&data_dir, &persisted_config)?;
             self.persisted_config = persisted_config;
+            return Ok(smart_hosts_changed);
+        }
+
+        if doh_urls == self.doh_urls && same_dns_config_except_smart_hosts(&config, &self.config) {
+            Config::persist_snapshot(&data_dir, &persisted_config)?;
+            *self.resolver.settings.write().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                ResolverSettings::from_config(&config);
+            self.persisted_config = persisted_config;
+            self.config = config;
             return Ok(smart_hosts_changed);
         }
 
