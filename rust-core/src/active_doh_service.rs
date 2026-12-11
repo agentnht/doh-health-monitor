@@ -658,6 +658,7 @@ impl ActiveDohService {
                 failures: AtomicU64::new(0),
                 bootstrap_extra_attempts: AtomicU64::new(0),
                 dns_quality_rejections: AtomicU64::new(0),
+                hedge_wins: AtomicU64::new(0),
                 forward_latency: FixedLatencyHistogram::default(),
                 last_reload: Mutex::new(None),
                 last_error: Mutex::new(None),
@@ -1558,7 +1559,11 @@ where
         + 'static,
 {
     let mut ips = Vec::new();
-    for probe in candidate.endpoint_probes.iter().filter(|probe| probe.success) {
+    for probe in candidate
+        .endpoint_probes
+        .iter()
+        .filter(|probe| probe.success)
+    {
         if let Ok(ip) = probe.ip.parse::<IpAddr>()
             && !ips.contains(&ip)
         {
@@ -1580,7 +1585,12 @@ where
     let mut last_quality_response: Option<(Vec<u8>, Duration)> = None;
     let mut quality_rejections = 0u64;
 
-    let launch = |ip: IpAddr, hedged: bool, tx: mpsc::Sender<ForwardAttemptResult>, send: Arc<F>, query: Vec<u8>, request_timeout: Duration| {
+    let launch = |ip: IpAddr,
+                  hedged: bool,
+                  tx: mpsc::Sender<ForwardAttemptResult>,
+                  send: Arc<F>,
+                  query: Vec<u8>,
+                  request_timeout: Duration| {
         thread::spawn(move || {
             let started = Instant::now();
             let response = send(ip, query, request_timeout);
@@ -1596,7 +1606,14 @@ where
     if first_timeout.is_zero() {
         return CandidateForwardOutcome::default();
     }
-    launch(ips[next_ip], false, tx.clone(), Arc::clone(&send), query.to_vec(), first_timeout);
+    launch(
+        ips[next_ip],
+        false,
+        tx.clone(),
+        Arc::clone(&send),
+        query.to_vec(),
+        first_timeout,
+    );
     next_ip += 1;
     active += 1;
     attempts += 1;
@@ -1607,7 +1624,9 @@ where
             break;
         }
         let wait = if !hedge_launched && next_ip < ips.len() {
-            hedge_deadline.saturating_duration_since(Instant::now()).min(remaining)
+            hedge_deadline
+                .saturating_duration_since(Instant::now())
+                .min(remaining)
         } else {
             remaining
         };
@@ -1622,14 +1641,24 @@ where
                             last_quality_response = Some((response, result.elapsed));
                             if !quality_retry_launched && active == 0 && next_ip < ips.len() {
                                 quality_retry_launched = true;
-                                let request_timeout = timeout.min(deadline.saturating_duration_since(Instant::now()));
+                                let request_timeout =
+                                    timeout.min(deadline.saturating_duration_since(Instant::now()));
                                 if !request_timeout.is_zero() {
-                                    launch(ips[next_ip], false, tx.clone(), Arc::clone(&send), query.to_vec(), request_timeout);
+                                    launch(
+                                        ips[next_ip],
+                                        false,
+                                        tx.clone(),
+                                        Arc::clone(&send),
+                                        query.to_vec(),
+                                        request_timeout,
+                                    );
                                     next_ip += 1;
                                     active += 1;
                                     attempts += 1;
                                 }
-                            } else if active == 0 && (quality_retry_launched || next_ip >= ips.len()) {
+                            } else if active == 0
+                                && (quality_retry_launched || next_ip >= ips.len())
+                            {
                                 if let Some((response, elapsed)) = last_quality_response.take() {
                                     return CandidateForwardOutcome {
                                         response: Some(response),
@@ -1653,10 +1682,18 @@ where
                     }
                     Err(_) => {
                         if next_ip < ips.len() {
-                            let request_timeout = timeout.min(deadline.saturating_duration_since(Instant::now()));
+                            let request_timeout =
+                                timeout.min(deadline.saturating_duration_since(Instant::now()));
                             if !request_timeout.is_zero() {
                                 let hedged = active > 0;
-                                launch(ips[next_ip], hedged, tx.clone(), Arc::clone(&send), query.to_vec(), request_timeout);
+                                launch(
+                                    ips[next_ip],
+                                    hedged,
+                                    tx.clone(),
+                                    Arc::clone(&send),
+                                    query.to_vec(),
+                                    request_timeout,
+                                );
                                 next_ip += 1;
                                 active += 1;
                                 attempts += 1;
@@ -1671,9 +1708,17 @@ where
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if !hedge_launched && next_ip < ips.len() && Instant::now() >= hedge_deadline {
-                    let request_timeout = timeout.min(deadline.saturating_duration_since(Instant::now()));
+                    let request_timeout =
+                        timeout.min(deadline.saturating_duration_since(Instant::now()));
                     if !request_timeout.is_zero() {
-                        launch(ips[next_ip], active > 0, tx.clone(), Arc::clone(&send), query.to_vec(), request_timeout);
+                        launch(
+                            ips[next_ip],
+                            active > 0,
+                            tx.clone(),
+                            Arc::clone(&send),
+                            query.to_vec(),
+                            request_timeout,
+                        );
                         next_ip += 1;
                         active += 1;
                         attempts += 1;
@@ -1701,6 +1746,7 @@ where
     } else {
         CandidateForwardOutcome {
             attempts,
+            quality_rejections,
             ..CandidateForwardOutcome::default()
         }
     }
