@@ -125,10 +125,12 @@
 - Для ureq 2.12.1 feature `native-certs` переключает TLS implementation на системное хранилище сертификатов ОС; см. [ureq 2.12.1 README, features and Trusted Roots](https://docs.rs/crate/ureq/2.12.1/source/README.md#features). Это соответствует использованию Go `x509.SystemCertPool`; статический `webpki-roots` больше не является выбранным runtime trust store.
 - Остаточный acceptance: проверить CA корпоративного/локального доверенного хранилища на целевом LucX VPS. Само использование OS trust store задано manifest feature и подтверждено сборкой Rust CI.
 
-### H4. Нет переиспользования соединений, только HTTP/1.1
+### H4. Переиспользование соединений реализовано; HTTP/2 остаётся отличием
 
-- На каждый DoH-запрос создаётся новый `ureq::Agent` (`doh_client.rs:118, 249, 309`): новый TCP+TLS handshake на запрос.
-- Go: `ForceAttemptHTTP2`, `MaxIdleConns 16`, `MaxIdleConnsPerHost 8` (`main.go:987-988`).
+- Утверждение о новом `ureq::Agent` на каждый запрос больше не соответствует коду: `PINNED_AGENTS` кэширует `Arc<ureq::Agent>` по hostname, port, pinned bootstrap IP и timeout. Повторные запросы с одинаковым ключом получают один Agent и его connection pool; кэш ограничен 256 записями.
+- Добавлен regression test `pinned_agent_reuses_connection_pool_for_same_endpoint_and_pin`: один ключ возвращает тот же Agent; другой pinned IP получает отдельный Agent. Проверка не требует сетевого доступа.
+- Документация ureq 2.12.1 подтверждает, что `Agent` держит connection pool для reuse ([README](https://docs.rs/crate/ureq/2.12.1/source/README.md#usage)).
+- Остающееся отличие от Go: `ForceAttemptHTTP2` не реализован; транспорт остаётся HTTP/1.1. Кэш полностью очищается при достижении 256 записей, чтобы ограничить число pools.
 
 ### H5. DNS-путь проще и без дедлайна
 
@@ -290,7 +292,7 @@
 4. **C5.** Пул потоков HTTP, дедлайн на запрос целиком, вынос `tests/run` из потока `/healthz`.
 5. **C6.** Слушатель `LUCX_PLUGIN_SOCKET`.
 6. **H1.** Исправить семантику `min_ttl_seconds` (порог допуска, без повышения TTL).
-7. **H2, H3, H4.** Лимит DoH-ответа 65535; H3 теперь использует `ureq/native-certs` (остался LucX VPS CA acceptance); требуется переиспользование HTTP-соединений.
+7. **H2, H3, H4.** Лимит DoH-ответа 65535; H3 использует `ureq/native-certs` (остался LucX VPS CA acceptance); H4 переиспользует `ureq::Agent` connection pools, но HTTP/2 всё ещё отсутствует.
 8. **H5, H6, H7, H8.** Общий дедлайн запроса по `dns_query_timeout_seconds`; single-flight; интервал `min(health.interval, 5 мин)`; сужение набора полей, сбрасывающих выбор; проверка флага остановки внутри цикла.
 9. **H9, H10.** Журналирование уровня Go; криптографически случайный ID и проверка owner-name в bootstrap.
 10. **M1–M14.** Согласовать `active_upstream` между документами; привести lock/PID, `/healthz`, регистр вопроса, ключ кэша, UDP-усечение; закоммитить результат `cargo fmt`, убрать автоформатирование из CI, снять `allow(dead_code)`; обновить `PLUGIN-MANAGEMENT-UI.md` и `RUST_CORE_MIGRATION.md`.
