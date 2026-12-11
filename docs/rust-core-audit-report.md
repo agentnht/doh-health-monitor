@@ -484,3 +484,16 @@
 **Отложено по решению пользователя:** все проверки на целевом VPS (custom/local CA, Plugin Manager lifecycle/timeout, реальная доставка LucX events, candidate ZIP на целевой платформе) не входят в текущий этап и не считаются локальными кодовыми дефектами.
 
 **Не исправлять без отдельного разрешения/решения:** M1 требует выбора нормативного контракта для `active_upstream`; M12/M13 относятся к другим документам, которые в текущем разрешении только читаются. M2 требует транспорта, предоставляющего подтверждённый socket peer; текущий `ureq 2.x` pinned resolver не предоставляет достоверный peer API. H4 HTTP/2 также требует замены/расширения HTTP transport и отдельной оценки TLS trust/pinning; не заявлять его исправленным.
+
+
+### 13.11. Проверка H5 и финальный локальный CI — HEAD `bf1a594` (2026-12-11)
+
+Rust workflow [48824705878](https://github.com/agentnht/doh-health-monitor/actions/runs/48824705878) завершился **success** на HEAD `bf1a594`. Подтверждены committed rustfmt, `cargo check --all-targets`, runtime script syntax, **232 unit tests** (включая три новых hedge tests), Clippy `--all-targets -- -D warnings`, статическая Linux x86_64 сборка, self-check, embedded UI check, daemon/Plugin Manager runtime smoke, candidate ZIP, canonical release-layout archive и smoke-test извлечённого архива.
+
+Go CI [48824551910](https://github.com/agentnht/doh-health-monitor/actions/runs/48824551910) также завершился **success**: go vet, tests/coverage, race detector, fuzz smoke, resilience benchmarks, staticcheck, govulncheck и Linux amd64 test package. Между проверенным Go HEAD `9aaf489` и текущим `bf1a594` изменялся только Rust formatting в `active_doh_service.rs`; Go implementation не менялась.
+
+**H5 — частично закрыт кодом и подтверждён тестами.** Delayed concurrent attempts, transport-error fast retry, SERVFAIL/REFUSED alternate retry, общий deadline и реальный `hedge_wins` работают по CI. Остаются отличия от Go: фиксированная задержка 250 мс вместо per-IP EWMA и невозможность немедленно отменить уже запущенный проигравший синхронный ureq call; такой call ограничен оставшимся query deadline.
+
+**L5 закрыт как неподтверждённая находка:** текущая политика `min_ttl_seconds` — admission threshold, исходный TTL не повышается; повторный аудит не обнаружил отдельного нарушения. **L3 остаётся низкоприоритетным условным пунктом:** расширять DNS label grammar для underscore нужно только если владелец конфигурационного контракта подтвердит такие check targets; HTTPS hostname validation отдельно остаётся ограничением.
+
+VPS acceptance остаётся отложенной по решению пользователя и не входит в эту CI оценку. Нормативный M1, HTTP/2 H4, direct peer observation M2 и документы M12/M13 не объявляются закрытыми.
