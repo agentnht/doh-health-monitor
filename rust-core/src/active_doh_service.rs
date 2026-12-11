@@ -1346,8 +1346,10 @@ impl ActiveDohService {
         ProbeSchedule::new(health_interval, retry_base).run_with_dynamic_intervals(
             wake_or_stop,
             reload_interval,
-            || match service.borrow_mut().reload_from_disk() {
-                Ok(changed) => {
+            || {
+                let reload_result = service.borrow_mut().reload_from_disk();
+                match reload_result {
+                    Ok(changed) => {
                     *service
                         .borrow()
                         .resolver
@@ -1377,6 +1379,7 @@ impl ActiveDohService {
                         format_args!("configuration reload rejected: {error}"),
                     );
                     false
+                    }
                 }
             },
             || Duration::from_secs(service.borrow().config.reload_interval_seconds),
