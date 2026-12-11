@@ -1,4 +1,36 @@
 # Аудит Rust-кода ветки `experiment/rust-core` (doh-health-monitor)
+## Актуализация повторного аудита (2026-12-11)
+
+> Исходный аудит ниже фиксирует baseline-коммит `13a351a`. Его статусы нельзя автоматически переносить на последующие коммиты. Ниже перечислены только пункты, которые повторно сверены с кодом Rust и Go. Полная проверка LucX VPS по-прежнему не выполнялась.
+
+### Подтверждено исправленным в текущей ветке
+
+- **C1:** `stop_at_first_success` ограничивает перебор адресов внутри одной цели; остальные configured checks продолжают выполняться.
+- **C2:** CLI-команды `web`, `check`, `features`, `healthcheck` реализованы и проверяются runtime smoke.
+- **C3:** daemon и временный Web UI разделены; daemon предоставляет только `/healthz` и Bearer-защищённый `/status`.
+- **C5/C6:** ограниченный HTTP worker pool и Unix event socket `LUCX_PLUGIN_SOCKET` реализованы.
+- **H1/H2/H6/H10:** повторно проверены TTL admission policy, предел DoH/DNS wire message, интервал health checks и bootstrap DNS ID/owner/CNAME validation.
+- **M3–M6, M8–M11, M14:** process lock/PID lifecycle, `/healthz` newline + HEAD, case-insensitive Bearer, восстановление QNAME case, EDNS-aware UDP truncation, пустой `smart_hosts_source_url`, строгие Rust fmt/Clippy checks и query-wide probe deadline присутствуют в коде. M3 и изменения до коммита `7782992` прошли полный Rust и Go CI.
+
+### Частично реализовано или остаётся открытым
+
+- **C4:** `/status` стал ближе к Go: ActiveDoH публикует `resolved_at`, `selected_at`, `fresh_until`, а group `last_check` — RFC3339. Но точная схема Go всё ещё не полностью совпадает: отсутствуют/отличаются `doh_bootstrap`, `last_reload`, `last_error` и часть Go-specific process metrics.
+- **H3:** native OS trust store включён; приём локального/custom CA на целевом LucX VPS не подтверждён.
+- **H4:** bounded pool pinned `ureq::Agent` реализован; HTTP/2 parity с Go отсутствует.
+- **H5:** query-wide deadline и single-flight реализованы; Go hedge-delay/concurrent IP attempts пока не портированы, fallback остаётся последовательным.
+- **H9:** добавлен общий timestamped level logger, выводящий в stderr для journalctl. Коммит `36a6914` требует повторного CI подтверждения.
+- **M1:** обнаружено противоречие между разделом 3.2 этого conformance-документа и целевой семантикой в `DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md`; уточнение внесено ниже.
+- **M2:** Builder использует pinned endpoint IP, но фактический peer address установленного TCP socket не считывается напрямую, как Go `GotConn`.
+- **M7:** cache key обновлён до Go-подобной canonicalization (transaction ID и QNAME case игнорируются, EDNS Padding удаляется, остальные query bytes сохраняются). Коммит `23059e5` добавил регрессионные тесты; требуется CI подтверждение.
+
+### Release и CI
+
+- Из Git удалены все tracked-файлы `rust-core/target/**`; `.gitignore` исключает `/rust-core/target/`.
+- `.github/workflows/release.yml` восстановлен из `main`: production tag release снова остаётся Go release. Rust ZIP собирается только как Actions candidate, без публикации в GitHub Releases.
+- На коммите `7782992` полный Rust workflow (fmt, check, tests, Clippy, static Linux build, daemon/Plugin Manager smoke, оба ZIP smoke) и общий Go CI завершились успешно.
+- Более поздние изменения cache key (`23059e5`) и logging (`36a6914`) ещё ожидают отдельного CI прогона.
+- Приёмка на реальном LucX VPS / Plugin Manager и проверка custom CA остаются обязательными до production switch.
+
 
 **Репозиторий:** `agentnht/doh-health-monitor`
 **Ветка:** `experiment/rust-core` (не слита в `main`)

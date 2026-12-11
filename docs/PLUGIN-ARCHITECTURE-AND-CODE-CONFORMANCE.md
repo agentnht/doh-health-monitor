@@ -288,14 +288,17 @@ DNS handler при base miss получает/проверяет typed per-domai
 
 Подробный словарь: [терминология DoH / ActiveDoH / Upstream](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md).
 
-### 3.2. Upstream-группа и глобальный ActiveDoH — разные механизмы
+### 3.2. Upstream-группа и глобальный ActiveDoH — разные поля, единый выбор
 
 - Group связывает ID Upstream с набором проверок.
 - Group.Upstreams — ссылки на ID; это не IP-адреса и не список установленных TCP-соединений.
 - Group.Checks — контрольные домены и параметры проверок.
 - ActiveDoHSelector выбирает один глобальный активный DoH-кандидат.
-- groups.<group>.active_upstream — отдельное поле статуса Health Monitor. Оно не является псевдонимом ActiveDoHSelector.Current().Candidate.ServerID.
-- Web UI должен показывать эти состояния раздельно.
+- `groups.<group>.active_upstream` остаётся отдельным group-scoped полем статуса, а не alias-полем ActiveDoH. Однако для группы, формирующей пул ActiveDoH, целевой контракт требует, чтобы это поле отражало тот же выбранный Upstream ID. Это projection общего Selection state, а не второй независимый selector.
+- Health state каждого Upstream остаётся самостоятельным: `state`, streaks и checks не выводятся из факта выбранности.
+- Web UI должен отдельно показывать здоровье Upstream и факт выбора, но не должен показывать два конкурирующих решения о том, какой сервер активен.
+
+**Различие baseline Go и целевой архитектуры:** текущий Go `publishHealthState` независимо вычисляет `r.active[gid]` (первый `up` по порядку конфигурации, иначе первый не-`down`). Это legacy divergence от целевой модели раздела 12 терминологического документа. Rust отражает общий ActiveDoH Selection в `active_upstream`, следуя целевой архитектуре; это намеренное отличие от текущего Go baseline, а не случайная несовместимость.
 
 ### 3.3. Не смешивать адреса
 
