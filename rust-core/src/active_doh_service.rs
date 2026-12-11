@@ -1353,8 +1353,7 @@ impl ActiveDohService {
                         .resolver
                         .last_reload
                         .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                        Some(SystemTime::now());
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(SystemTime::now());
                     *service
                         .borrow()
                         .resolver
