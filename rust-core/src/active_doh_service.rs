@@ -2500,7 +2500,7 @@ mod tests {
             raw.replace(r#""interval_seconds": 1500"#, r#""interval_seconds": 1200"#)
         } else {
             raw.replace(r#""interval_seconds":1500"#, r#""interval_seconds":1200"#)
-        }
+        };
         assert_ne!(raw, changed, "the default health interval must be present");
         fs::write(&config_path, &changed).unwrap();
 
