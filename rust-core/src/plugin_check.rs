@@ -50,10 +50,10 @@ struct ToolPaths {
 
 /// Run check with the same defaults and options as Go's Plugin Manager CLI.
 pub fn run(args: &[String]) -> Result<(), String> {
-    let options = parse_check_args(args)?;
     if unsafe { libc::geteuid() } != 0 {
         return Err("Run check as root on the LucX-UI VPS".into());
     }
+    let options = parse_check_args(args)?;
 
     let tools = ToolPaths {
         systemctl: find_executable("systemctl", &["/usr/bin/systemctl", "/bin/systemctl"])?,
@@ -283,7 +283,9 @@ fn remaining_timeout(deadline: Instant) -> Result<Duration, String> {
 }
 
 fn run_preflight(options: &CheckOptions, tools: &ToolPaths) -> Result<(), String> {
-    let deadline = Instant::now() + options.timeout;
+    let deadline = Instant::now()
+        .checked_add(options.timeout)
+        .ok_or_else(|| "Plugin Manager preflight timeout is too large".to_string())?;
     let service = options.service.as_str();
     let command_timeout = || remaining_timeout(deadline).map(|left| left.min(COMMAND_TIMEOUT));
 
