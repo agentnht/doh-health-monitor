@@ -347,7 +347,10 @@ fn run_preflight(options: &CheckOptions, tools: &ToolPaths) -> Result<(), String
         }
     }
 
-    check_health_endpoint(&options.status_url, remaining_timeout(deadline)?.min(HEALTH_TIMEOUT))?;
+    check_health_endpoint(
+        &options.status_url,
+        remaining_timeout(deadline)?.min(HEALTH_TIMEOUT),
+    )?;
     println!(
         "OK: DoH Health Monitor service {service} is active; TCP/UDP listener {} and /healthz are healthy",
         options.plugin_port
