@@ -3287,7 +3287,7 @@ mod tests {
             &|| "{}".into(),
         );
         assert_eq!(health.status, 200);
-        assert_eq!(health.body, b"ok");
+        assert_eq!(health.body, b"ok\n");
 
         let unauthorized = response_for(
             &request("GET", "/status", &[]),
