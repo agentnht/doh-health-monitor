@@ -707,6 +707,7 @@ impl ActiveDohService {
                     "{{\"id\":\"doh-health-monitor\",\"version\":{},",
                     "\"dns_udp\":{},\"dns_tcp\":{},\"dns_mode\":{},\"http\":{},\"config\":\"ok\",",
                     "\"cache\":{},{}",
+                    "\"dns_server\":{},",
                     "\"groups\":{},",
                     "\"smartdns\":{},",
                     "\"smart_hosts\":{},\"smart_hosts_builder\":{},",

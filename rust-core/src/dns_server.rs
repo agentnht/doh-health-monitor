@@ -37,7 +37,6 @@ impl Default for DnsServerConfig {
     }
 }
 
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DnsServerStats {
     pub udp_received: usize,
@@ -55,7 +54,6 @@ pub struct DnsServerCounters {
 }
 
 impl DnsServerCounters {
-    #[cfg(test)]
     pub fn snapshot(&self) -> DnsServerStats {
         DnsServerStats {
             udp_received: self.udp_received.load(Ordering::Relaxed),
