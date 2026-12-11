@@ -58,7 +58,7 @@ jobs:
       - name: Run unit tests
         run: cargo test --manifest-path rust-core/Cargo.toml --locked
       - name: Run Clippy
-        run: cargo clippy --manifest-path rust-core/Cargo.toml --locked -- -D warnings
+        run: cargo clippy --manifest-path rust-core/Cargo.toml --all-targets --locked -- -D warnings
       - name: Build Linux x86_64 executable
         env:
           RUSTFLAGS: "-C target-cpu=x86-64"
