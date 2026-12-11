@@ -1374,8 +1374,7 @@ impl ActiveDohService {
                             .resolver
                             .last_error
                             .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                            Some(error.clone());
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.clone());
                         crate::logging::emit(
                             "WARN",
                             format_args!("configuration reload rejected: {error}"),
