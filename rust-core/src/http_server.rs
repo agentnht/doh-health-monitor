@@ -1613,7 +1613,14 @@ fn run_trusted_xray_policy_script(
     use std::thread;
 
     let bash = find_preflight_executable(&["/usr/bin/bash", "/bin/bash"])?;
-    let mut child = Command::new(bash)
+    let mut command = Command::new(bash);
+    command.env_clear();
+    for key in ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TZ"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let mut child = command
         .arg("/dev/stdin")
         .env("LUCX_PLUGIN_DATA", root)
         .env("DOH_SKIP_PLUGIN_HEALTH_CHECK", "1")
