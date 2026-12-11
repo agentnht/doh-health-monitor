@@ -6,7 +6,9 @@
 use crate::active_doh_candidates::{RefreshError, UpstreamEndpoint, refresh_candidates};
 use crate::active_doh_probe::ProbePlan;
 use crate::active_doh_probe_runner::{ProbeRunnerError, ProbeTarget, run_probe_cycle};
-use crate::active_doh_selector::{Candidate, ProbeResult, Selection, Selector};
+use crate::active_doh_selector::{Candidate, ProbeResult, Selection};
+#[cfg(test)]
+use crate::active_doh_selector::Selector;
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime};
 
