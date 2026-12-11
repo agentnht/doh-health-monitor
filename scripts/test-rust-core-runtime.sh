@@ -123,7 +123,7 @@ if ! IFS= read -r -t 10 READY <&"$WEB_READ_FD"; then
     echo "temporary Web UI did not report readiness" >&2
     exit 1
 fi
-REMOTE_PORT="$(sed -n 's/^WEB_UI_READY port=\\([0-9][0-9]*\\) token=.*/\\1/p' <<<"$READY")"
+REMOTE_PORT="$(sed -n 's/^WEB_UI_READY port=\([0-9][0-9]*\) token=.*/\1/p' <<<"$READY")"
 TOKEN="${READY##* token=}"
 [[ -n "$REMOTE_PORT" && -n "$TOKEN" ]] || { echo "invalid temporary Web UI readiness line: $READY" >&2; exit 1; }
 
