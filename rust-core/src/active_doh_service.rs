@@ -1658,16 +1658,15 @@ where
                                 }
                             } else if active == 0
                                 && (quality_retry_launched || next_ip >= ips.len())
+                                && let Some((response, elapsed)) = last_quality_response.take()
                             {
-                                if let Some((response, elapsed)) = last_quality_response.take() {
-                                    return CandidateForwardOutcome {
-                                        response: Some(response),
-                                        elapsed,
-                                        quality_rejections,
-                                        attempts,
-                                        ..CandidateForwardOutcome::default()
-                                    };
-                                }
+                                return CandidateForwardOutcome {
+                                    response: Some(response),
+                                    elapsed,
+                                    quality_rejections,
+                                    attempts,
+                                    ..CandidateForwardOutcome::default()
+                                };
                             }
                         } else {
                             return CandidateForwardOutcome {
@@ -1675,8 +1674,7 @@ where
                                 elapsed: result.elapsed,
                                 hedge_win: result.hedged,
                                 quality_rejections,
-                                attempts,
-                                ..CandidateForwardOutcome::default()
+                                attempts
                             };
                         }
                     }
