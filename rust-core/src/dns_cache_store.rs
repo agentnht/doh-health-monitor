@@ -20,6 +20,7 @@ pub struct CacheLimits {
 pub struct CacheStats {
     pub entries: usize,
     pub bytes: usize,
+    pub hits: u64,
     pub stale_hits: u64,
 }
 
@@ -43,6 +44,7 @@ struct CacheState {
     order_head: usize,
     bytes: usize,
     sequence: u64,
+    hits: u64,
     stale_hits: u64,
 }
 
@@ -131,6 +133,7 @@ impl DnsCache {
             return None;
         }
 
+        state.hits = state.hits.saturating_add(1);
         let entry = state.entries.get(key)?;
         let mut packet = entry.packet.clone();
         let elapsed = now
@@ -184,6 +187,7 @@ impl DnsCache {
         CacheStats {
             entries: state.entries.len(),
             bytes: state.bytes,
+            hits: state.hits,
             stale_hits: state.stale_hits,
         }
     }
@@ -274,6 +278,7 @@ mod tests {
         let hit = cache.get("a", 0x4321, Duration::ZERO).unwrap();
         assert_eq!(&hit[..2], &0x4321u16.to_be_bytes());
         assert_eq!(u32::from_be_bytes(hit[25..29].try_into().unwrap()), 120);
+        assert_eq!(cache.stats().hits, 1);
     }
 
     #[test]
