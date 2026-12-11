@@ -155,7 +155,6 @@ fn main() {
                 eprintln!("healthcheck: {error}");
                 std::process::exit(1);
             }
-            println!("HEALTHCHECK ok");
         }
         Some("--help") | Some("-h") => {
             println!(
@@ -279,7 +278,7 @@ fn run_check(args: &[String]) -> Result<(), String> {
 
 fn run_healthcheck() -> Result<(), String> {
     let data_dir = plugin_data_dir()?;
-    let config = load_runtime_config(&data_dir)?;
+    let config = http_server::read_managed_feature_config(&data_dir)?;
     let status_url = format!("http://{}/healthz", config.http_listen);
     plugin_check::check_health_endpoint(&status_url, std::time::Duration::from_secs(3))?;
     println!(
