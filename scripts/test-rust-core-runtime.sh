@@ -66,6 +66,7 @@ printf 'smoke;https://127.0.0.1:1/dns-query\n' > "$DATA/doh-servers.txt"
 printf 'smoke.test;A;0;;;0\n' > "$DATA/tst-domen.txt"
 
 PID=""
+WEB_PID=""
 cleanup() {
     local status=$?
     if [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null; then
@@ -78,6 +79,10 @@ cleanup() {
             kill -KILL "$PID" 2>/dev/null || true
         fi
         wait "$PID" 2>/dev/null || true
+    fi
+    if [[ -n "$WEB_PID" ]] && kill -0 "$WEB_PID" 2>/dev/null; then
+        kill -TERM "$WEB_PID" 2>/dev/null || true
+        wait "$WEB_PID" 2>/dev/null || true
     fi
     rm -rf "$TMP"
     exit "$status"
@@ -109,24 +114,32 @@ if [[ "$HEALTH_OK" != "1" ]]; then
     exit 1
 fi
 
-READY="$(grep -m1 '^WEB_UI_READY ' "$LOG" || true)"
-[[ -n "$READY" ]] || { cat "$LOG" >&2; echo "missing WEB_UI_READY line" >&2; exit 1; }
+# The Web UI is a temporary process, separate from the DNS daemon.
+coproc WEB_UI { LUCX_PLUGIN_DATA="$DATA" "$BIN" web; }
+WEB_PID=$WEB_UI_PID
+WEB_READ_FD="${WEB_UI[0]}"
+if ! IFS= read -r -t 10 READY <&"$WEB_READ_FD"; then
+    cat "$LOG" >&2
+    echo "temporary Web UI did not report readiness" >&2
+    exit 1
+fi
+REMOTE_PORT="$(sed -n 's/^WEB_UI_READY port=\\([0-9][0-9]*\\) token=.*/\\1/p' <<<"$READY")"
 TOKEN="${READY##* token=}"
-[[ -n "$TOKEN" ]] || { echo "missing Web UI bootstrap token" >&2; exit 1; }
+[[ -n "$REMOTE_PORT" && -n "$TOKEN" ]] || { echo "invalid temporary Web UI readiness line: $READY" >&2; exit 1; }
 
 BOOTSTRAP_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -D "$TMP/bootstrap.headers" -o /dev/null -w '%{http_code}' \
-    "http://127.0.0.1:$HTTP_PORT/?token=$TOKEN")"
+    "http://127.0.0.1:$REMOTE_PORT/?token=$TOKEN")"
 [[ "$BOOTSTRAP_CODE" == "303" ]] || { cat "$TMP/bootstrap.headers" >&2; echo "bootstrap exchange returned $BOOTSTRAP_CODE" >&2; exit 1; }
 
 COOKIE="$(sed -n 's/^[Ss]et-[Cc]ookie: \([^;]*\).*/\1/p' "$TMP/bootstrap.headers" | head -n1 | tr -d '\r')"
 [[ "$COOKIE" == doh_web_session=* ]] || { echo "bootstrap did not issue the expected session cookie" >&2; exit 1; }
 
 STATUS_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -H "Cookie: $COOKIE" -o "$TMP/status.json" -w '%{http_code}' \
-    "http://127.0.0.1:$HTTP_PORT/api/v1/status")"
+    "http://127.0.0.1:$REMOTE_PORT/api/v1/status")"
 [[ "$STATUS_CODE" == "200" ]] || { cat "$TMP/status.json" >&2; echo "authenticated status returned $STATUS_CODE" >&2; exit 1; }
 
 CONFIG_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -H "Cookie: $COOKIE" -o "$TMP/config.json" -w '%{http_code}' \
-    "http://127.0.0.1:$HTTP_PORT/api/v1/config")"
+    "http://127.0.0.1:$REMOTE_PORT/api/v1/config")"
 [[ "$CONFIG_CODE" == "200" ]] || { cat "$TMP/config.json" >&2; echo "authenticated config returned $CONFIG_CODE" >&2; exit 1; }
 grep -q '"dns_listen_udp"' "$TMP/config.json"
 
@@ -171,13 +184,16 @@ assert expected in response, f"TCP response did not contain the local-host A rec
 PY
 
 LOGOUT_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -X POST -H "Cookie: $COOKIE" -o /dev/null -w '%{http_code}' \
-    "http://127.0.0.1:$HTTP_PORT/api/v1/logout")"
+    "http://127.0.0.1:$REMOTE_PORT/api/v1/logout")"
 [[ "$LOGOUT_CODE" == "204" ]] || { echo "logout returned $LOGOUT_CODE" >&2; exit 1; }
 REVOKED_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -H "Cookie: $COOKIE" -o /dev/null -w '%{http_code}' \
     "http://127.0.0.1:$HTTP_PORT/api/v1/status")"
 [[ "$REVOKED_CODE" == "401" ]] || { echo "revoked session still returned $REVOKED_CODE" >&2; exit 1; }
 
+kill -TERM "$WEB_PID"
+wait "$WEB_PID" || true
+WEB_PID=""
 kill -TERM "$PID"
 wait "$PID"
 PID=""
-echo "Rust runtime smoke passed: default launch, SIGTERM shutdown, DNS UDP/TCP, HTTP health, Web UI bootstrap/session/logout."
+echo "Rust runtime smoke passed: daemon health, temporary Web UI process/session, DNS UDP/TCP and SIGTERM shutdown."
