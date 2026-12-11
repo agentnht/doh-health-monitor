@@ -5,7 +5,7 @@
 //! than resolving the endpoint hostname through the system resolver.
 
 use crate::active_doh_probe::ProbePlan;
-use crate::active_doh_selector::{Candidate, ProbeResult, Selection, Selector};
+use crate::active_doh_selector::{Candidate, ProbeResult};
 use crate::doh_client;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -178,30 +178,6 @@ fn run_probe_cycle_with_transport(
             .then_with(|| a.domain.cmp(&b.domain))
     });
     Ok(output)
-}
-
-/// Execute a probe cycle and immediately feed its complete result set to the selector.
-#[allow(clippy::too_many_arguments)]
-pub fn run_and_select(
-    selector: &mut Selector,
-    candidates: &[Candidate],
-    targets: &[ProbeTarget],
-    plan: ProbePlan,
-    configured_qtypes: &[u16],
-    timeout: Duration,
-    max_parallel: usize,
-    now: SystemTime,
-) -> Result<Option<Selection>, ProbeRunnerError> {
-    let results = run_probe_cycle(
-        candidates,
-        targets,
-        plan,
-        configured_qtypes,
-        timeout,
-        max_parallel,
-        now,
-    )?;
-    Ok(selector.select(candidates, &results, now))
 }
 
 fn bounded_request_timeout(timeout: Duration, deadline: Instant) -> Option<Duration> {

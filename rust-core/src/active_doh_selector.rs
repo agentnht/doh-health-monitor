@@ -274,6 +274,7 @@ impl Selector {
         Some(self.set_current(candidate, current_score, check_count, now))
     }
 
+    #[cfg(test)]
     pub fn current(&self, now: SystemTime) -> Option<Selection> {
         self.current
             .as_ref()
@@ -284,6 +285,7 @@ impl Selector {
     pub fn last_selection(&self) -> Option<Selection> {
         self.current.clone()
     }
+    #[cfg(test)]
     pub fn generation(&self) -> u64 {
         self.generation
     }

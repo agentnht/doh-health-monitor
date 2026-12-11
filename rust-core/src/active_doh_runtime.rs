@@ -58,32 +58,10 @@ impl ProbeSchedule {
             .min(self.interval)
     }
 
+    #[cfg(test)]
     pub fn consecutive_failures(&self) -> u32 {
         self.consecutive_failures
     }
-    /// Run probes on the health cadence while independently checking for
-    /// configuration/source changes. A changed valid snapshot triggers an
-    /// immediate selection cycle; a rejected reload leaves the last-good
-    /// state intact. Channel messages still wake a probe cycle.
-    pub fn run_with_reload<F, R>(
-        self,
-        stop_or_wake: Receiver<()>,
-        reload_interval: Duration,
-        reload: F,
-        cycle: R,
-    ) where
-        F: FnMut() -> bool,
-        R: FnMut() -> bool,
-    {
-        self.run_with_dynamic_reload(
-            stop_or_wake,
-            reload_interval,
-            reload,
-            move || reload_interval,
-            cycle,
-        );
-    }
-
     /// Like run_with_reload, but re-reads the configured reload interval after
     /// every reload attempt. This lets a hot-reloaded config change its own
     /// polling cadence without restarting the scheduler.
@@ -137,6 +115,7 @@ impl ProbeSchedule {
 
     /// Run cycles immediately, then wait according to the retry policy.
     /// Sending a message wakes the runner; dropping the sender stops it.
+    #[cfg(test)]
     pub fn run<F>(mut self, stop_or_wake: Receiver<()>, mut cycle: F)
     where
         F: FnMut() -> bool,

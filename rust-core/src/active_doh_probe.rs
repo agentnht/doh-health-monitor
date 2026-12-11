@@ -40,6 +40,7 @@ pub fn normalize_qtypes(configured: &[u16]) -> Vec<u16> {
     if out.is_empty() { vec![1, 28] } else { out }
 }
 
+#[cfg(test)]
 pub fn merge_qtypes(first: &[u16], second: &[u16]) -> Vec<u16> {
     let mut out = normalize_qtypes(first);
     for qtype in normalize_qtypes(second) {

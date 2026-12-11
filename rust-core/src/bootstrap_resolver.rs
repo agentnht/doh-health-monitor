@@ -215,46 +215,6 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
     }
 }
 
-fn skip_name(packet: &[u8], start: usize) -> Option<usize> {
-    let mut cursor = start;
-    let mut jumped = false;
-    let mut next = start;
-    let mut visited = BTreeSet::new();
-    loop {
-        let length = *packet.get(cursor)?;
-        match length & 0xc0 {
-            0xc0 => {
-                let target = (((length & 0x3f) as usize) << 8) | *packet.get(cursor + 1)? as usize;
-                if target >= packet.len() || !visited.insert(target) {
-                    return None;
-                }
-                if !jumped {
-                    next = cursor.checked_add(2)?;
-                    jumped = true;
-                }
-                cursor = target;
-            }
-            0x00 => {
-                cursor += 1;
-                if length == 0 {
-                    return Some(if jumped { next } else { cursor });
-                }
-                if length > 63 {
-                    return None;
-                }
-                cursor = cursor.checked_add(length as usize)?;
-                if cursor > packet.len() {
-                    return None;
-                }
-            }
-            _ => return None,
-        }
-        if visited.len() > packet.len() {
-            return None;
-        }
-    }
-}
-
 pub fn parse_response(
     query: &[u8],
     response: &[u8],

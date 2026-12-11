@@ -79,6 +79,7 @@ pub fn prepare_selection_cycle(
 }
 
 /// Run a complete candidate refresh, probe and selection cycle.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn run_selection_cycle(
     selector: &mut Selector,
