@@ -633,6 +633,82 @@ mod tests {
     }
 
     #[test]
+    fn full_preflight_checks_systemd_pid_owned_sockets_and_live_loopback_health() {
+        use std::net::TcpListener;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "doh-plugin-preflight-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let create_executable = |name: &str, contents: &str| {
+            let path = root.join(name);
+            std::fs::write(&path, contents).unwrap();
+            std::fs::set_permissions(
+                &path,
+                std::fs::Permissions::from_mode(0o700),
+            )
+            .unwrap();
+            path
+        };
+        let systemctl = create_executable(
+            "systemctl",
+            "#!/bin/sh\ncase \"$*\" in\n  *LoadState*) printf 'loaded\\n' ;;\n  *MainPID*) printf '4242\\n' ;;\n  *) exit 0 ;;\nesac\n",
+        );
+        let ss = create_executable(
+            "ss",
+            "#!/bin/sh\nprintf '%s\\n' 'LISTEN 0 128 127.0.0.1:5355 0.0.0.0:* users:((\"doh-health-monitor\",pid=4242,fd=3))'\n",
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let health_address = listener.local_addr().unwrap();
+        let health_server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut request = [0u8; 1024];
+                        let _ = stream.read(&mut request).unwrap();
+                        stream
+                            .write_all(
+                                b"HTTP/1.1 200 OK\\r\\nContent-Length: 3\\r\\nConnection: close\\r\\n\\r\\nok\\n",
+                            )
+                            .unwrap();
+                        break;
+                    }
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("accept health request: {error}"),
+                }
+            }
+        });
+
+        let options = CheckOptions {
+            timeout: Duration::from_secs(5),
+            service: "lucx-plugin-doh-health-monitor.service".into(),
+            status_url: format!("http://{health_address}/healthz"),
+            plugin_port: 5355,
+        };
+        let tools = ToolPaths { systemctl, ss };
+        let result = run_preflight(&options, &tools);
+        health_server.join().unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        result.unwrap();
+    }
+
+    #[test]
     fn health_response_requires_http_200_and_exact_ok_body() {
         assert!(
             validate_health_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").is_ok()
