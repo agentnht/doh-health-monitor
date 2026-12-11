@@ -198,9 +198,10 @@ fn run_features(args: &[String]) -> Result<(), String> {
                 "smartdns" => config.smartdns_enabled = enabled,
                 _ => unreachable!(),
             }
+            let validated = config::Config::from_json(&config.to_json_pretty())?;
             config_sources::atomic_replace_regular_file(
                 &data_dir.join("config.json"),
-                config.to_json_pretty().as_bytes(),
+                validated.to_json_pretty().as_bytes(),
             )?;
             println!("{feature} {}", if enabled { "enabled" } else { "disabled" });
             Ok(())
