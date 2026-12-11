@@ -668,9 +668,7 @@ impl ActiveDohService {
         {
             Ok(changed) => changed,
             Err(error) => {
-                eprintln!(
-                    "Smart Hosts source reload rejected; retaining last good runtime: {error}"
-                );
+                crate::logging::emit("WARN", format_args!("Smart Hosts source reload rejected; retaining last good runtime: {error}"));
                 false
             }
         };
@@ -1004,10 +1002,7 @@ impl ActiveDohService {
                                 gemini_required_failures.insert(server_id.clone());
                             }
                             gemini_errors.insert(server_id.clone(), error.message.clone());
-                            eprintln!(
-                                "Gemini API probe failed group={} upstream={} error={}",
-                                gemini_config.group_id, server_id, error.message,
-                            );
+                            crate::logging::emit("WARN", format_args!("Gemini API probe failed group={} upstream={} error={}", gemini_config.group_id, server_id, error.message));
                         }
                     }
                 }
@@ -1259,7 +1254,7 @@ impl ActiveDohService {
             })
             .transpose()
             .map_err(|error| {
-                eprintln!("could not start Smart Hosts Builder worker: {error}");
+                crate::logging::emit("ERROR", format_args!("could not start Smart Hosts Builder worker: {error}"));
             })
             .ok()
             .flatten();
@@ -1278,7 +1273,7 @@ impl ActiveDohService {
                     changed
                 }
                 Err(error) => {
-                    eprintln!("configuration reload rejected: {error}");
+                    crate::logging::emit("WARN", format_args!("configuration reload rejected: {error}"));
                     false
                 }
             },
@@ -1302,7 +1297,7 @@ impl ActiveDohService {
         if let Some(handle) = builder_thread
             && handle.join().is_err()
         {
-            eprintln!("Smart Hosts Builder worker panicked");
+            crate::logging::emit("ERROR", format_args!("Smart Hosts Builder worker panicked"));
         }
     }
 }
@@ -1376,18 +1371,11 @@ fn smart_hosts_builder_worker(
             &shutdown,
         ) {
             Ok(result) if result.published => {
-                eprintln!(
-                    "SMART_HOSTS_BUILDER published domains={} warmed_domains={} checked_pairs={} resolvers={} mode={}",
-                    result.domain_count,
-                    result.candidate_domain_count,
-                    result.checked_pairs,
-                    result.resolver_count,
-                    settings.smart_hosts_source_mode,
-                );
+                crate::logging::emit("INFO", format_args!("SMART_HOSTS_BUILDER published domains={} warmed_domains={} checked_pairs={} resolvers={} mode={}", result.domain_count, result.candidate_domain_count, result.checked_pairs, result.resolver_count, settings.smart_hosts_source_mode));
             }
             Ok(_) => {}
             Err(error) => {
-                eprintln!("SMART_HOSTS_BUILDER cycle deferred: {error}");
+                crate::logging::emit("WARN", format_args!("SMART_HOSTS_BUILDER cycle deferred: {error}"));
             }
         }
     }
@@ -1959,7 +1947,7 @@ fn smartdns_status_json(
     )
 }
 
-fn rfc3339_utc(value: SystemTime) -> String {
+pub(crate) fn rfc3339_utc(value: SystemTime) -> String {
     let seconds = value
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

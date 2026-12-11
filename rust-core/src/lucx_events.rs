@@ -213,12 +213,7 @@ fn handle_event(mut stream: UnixStream) -> io::Result<()> {
     let Some(event_type) = string_field("type").filter(|value| !value.is_empty()) else {
         return respond(&mut stream, 400, "Bad Request");
     };
-    eprintln!(
-        "[INFO] EVENT received id={} type={} source={}",
-        string_field("id").map(safe_log).unwrap_or_default(),
-        safe_log(event_type),
-        string_field("source").map(safe_log).unwrap_or_default(),
-    );
+    crate::logging::emit("INFO", format_args!("EVENT received id={} type={} source={}", string_field("id").map(safe_log).unwrap_or_default(), safe_log(event_type), string_field("source").map(safe_log).unwrap_or_default()));
     respond(&mut stream, 204, "No Content")
 }
 

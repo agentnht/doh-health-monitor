@@ -127,6 +127,7 @@ mod doh_client;
 mod gemini;
 mod http_server;
 mod local_hosts;
+mod logging;
 mod lucx_events;
 mod plugin_check;
 mod smart_hosts;
@@ -145,7 +146,7 @@ fn main() {
         }
         Some("--run") | None => {
             if let Err(error) = run_daemon() {
-                eprintln!("runtime error: {error}");
+                crate::logging::emit("ERROR", format_args!("runtime error: {error}"));
                 std::process::exit(1);
             }
         }
@@ -155,7 +156,7 @@ fn main() {
                 std::process::exit(2);
             }
             if let Err(error) = run_web_ui() {
-                eprintln!("Web UI error: {error}");
+                crate::logging::emit("ERROR", format_args!("Web UI error: {error}"));
                 std::process::exit(1);
             }
         }
@@ -415,7 +416,7 @@ fn run_web_ui() -> Result<(), String> {
         let mut input = std::io::stdin().lock();
         let mut sink = std::io::sink();
         let _ = std::io::copy(&mut input, &mut sink);
-        eprintln!("[INFO] WEB_UI supervisor control pipe closed");
+        crate::logging::emit("INFO", format_args!("WEB_UI supervisor control pipe closed"));
         stop_on_eof.store(true, Ordering::Release);
     });
 
@@ -423,7 +424,7 @@ fn run_web_ui() -> Result<(), String> {
     let signal_thread = thread::spawn(move || {
         while !stop_on_signal.load(Ordering::Acquire) {
             if SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
-                eprintln!("[INFO] WEB_UI shutdown signal received");
+                crate::logging::emit("INFO", format_args!("WEB_UI shutdown signal received"));
                 stop_on_signal.store(true, Ordering::Release);
                 break;
             }
@@ -493,7 +494,7 @@ fn run_daemon() -> Result<(), String> {
                     if let Err(error) =
                         lucx_events::serve(std::path::PathBuf::from(raw_path), event_stop)
                     {
-                        eprintln!("[ERROR] LucX event socket: {error}");
+                        crate::logging::emit("ERROR", format_args!("LucX event socket: {error}"));
                     }
                 })
         })
