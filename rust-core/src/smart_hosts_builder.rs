@@ -1693,7 +1693,7 @@ mod tests {
         let mut current = BTreeMap::new();
         let previous = BTreeMap::from([("alpha.example".into(), vec![spec.id.clone()])]);
         let restored =
-            restore_unavailable_domains(&mut current, &previous, &[spec.clone()], &BTreeSet::new());
+            restore_unavailable_domains(&mut current, &previous, std::slice::from_ref(&spec), &BTreeSet::new());
         assert_eq!(restored[&spec.id], 1);
         assert!(current["alpha.example"].contains(&spec.id));
         let parsed = BTreeSet::from([spec.id.clone()]);
