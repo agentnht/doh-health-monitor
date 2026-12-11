@@ -4,8 +4,10 @@
 //! verification, while a supplied bootstrap IP is used for the TCP connection.
 //! Redirects and ambient proxy settings are disabled to preserve endpoint pinning.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const MAX_DOH_RESPONSE: usize = 65_535;
@@ -94,6 +96,56 @@ fn pinned_resolver_netloc(host: &str, port: u16) -> String {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct AgentKey {
+    host: String,
+    port: u16,
+    bootstrap_ip: IpAddr,
+    timeout: Duration,
+}
+
+static PINNED_AGENTS: OnceLock<Mutex<HashMap<AgentKey, Arc<ureq::Agent>>>> = OnceLock::new();
+
+fn pinned_agent(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr, timeout: Duration) -> Arc<ureq::Agent> {
+    let key = AgentKey {
+        host: endpoint.host.to_ascii_lowercase(),
+        port: endpoint.port,
+        bootstrap_ip,
+        timeout,
+    };
+    let agents = PINNED_AGENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut agents = agents.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(agent) = agents.get(&key) {
+        return Arc::clone(agent);
+    }
+    // Keep the connection pool bounded when the endpoint catalog rotates.
+    if agents.len() >= 256 {
+        agents.clear();
+    }
+    let resolver_netloc = pinned_resolver_netloc(&endpoint.host, endpoint.port);
+    let resolver_address = SocketAddr::new(bootstrap_ip, endpoint.port);
+    let agent = Arc::new(
+        ureq::AgentBuilder::new()
+            .https_only(true)
+            .redirects(0)
+            .try_proxy_from_env(false)
+            .timeout(timeout)
+            .resolver(move |requested: &str| {
+                if requested.eq_ignore_ascii_case(&resolver_netloc) {
+                    Ok(vec![resolver_address])
+                } else {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "pinned HTTPS agent only permits its configured endpoint",
+                    ))
+                }
+            })
+            .build(),
+    );
+    agents.insert(key, Arc::clone(&agent));
+    agent
+}
+
 /// Send one DNS wire query to a DoH endpoint, pinning the TCP destination to
 /// the supplied bootstrap IP while retaining the URL hostname for TLS verification.
 pub fn send_dns_query(
@@ -112,25 +164,7 @@ pub fn send_dns_query(
     }
     let endpoint = parse_https_endpoint(endpoint_url)?;
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
-    let resolver_netloc = pinned_resolver_netloc(&endpoint.host, endpoint.port);
-    let resolver_address = SocketAddr::new(bootstrap_ip, endpoint.port);
-
-    let agent = ureq::AgentBuilder::new()
-        .https_only(true)
-        .redirects(0)
-        .try_proxy_from_env(false)
-        .timeout(timeout)
-        .resolver(move |requested: &str| {
-            if requested.eq_ignore_ascii_case(&resolver_netloc) {
-                Ok(vec![resolver_address])
-            } else {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "DoH bootstrap resolver only permits the configured endpoint",
-                ))
-            }
-        })
-        .build();
+    let agent = pinned_agent(&endpoint, bootstrap_ip, timeout);
 
     let response = match agent
         .post(endpoint_url)
@@ -253,24 +287,7 @@ pub fn send_pinned_https_post(
         return Err(DohError::InvalidEndpoint);
     }
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
-    let resolver_netloc = pinned_resolver_netloc(&endpoint.host, endpoint.port);
-    let resolver_address = SocketAddr::new(bootstrap_ip, endpoint.port);
-    let agent = ureq::AgentBuilder::new()
-        .https_only(true)
-        .redirects(0)
-        .try_proxy_from_env(false)
-        .timeout(timeout)
-        .resolver(move |requested: &str| {
-            if requested.eq_ignore_ascii_case(&resolver_netloc) {
-                Ok(vec![resolver_address])
-            } else {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "pinned HTTPS POST only permits the configured hostname",
-                ))
-            }
-        })
-        .build();
+    let agent = pinned_agent(&endpoint, bootstrap_ip, timeout);
     let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
     let mut request = agent
         .post(url)
@@ -320,24 +337,7 @@ pub fn send_pinned_https_get_detailed(
         return Err(DohError::InvalidEndpoint);
     }
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
-    let resolver_netloc = pinned_resolver_netloc(&endpoint.host, endpoint.port);
-    let resolver_address = SocketAddr::new(bootstrap_ip, endpoint.port);
-    let agent = ureq::AgentBuilder::new()
-        .https_only(true)
-        .redirects(0)
-        .try_proxy_from_env(false)
-        .timeout(timeout)
-        .resolver(move |requested: &str| {
-            if requested.eq_ignore_ascii_case(&resolver_netloc) {
-                Ok(vec![resolver_address])
-            } else {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "pinned HTTPS verifier only permits the checked hostname",
-                ))
-            }
-        })
-        .build();
+    let agent = pinned_agent(&endpoint, bootstrap_ip, timeout);
     let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
     let response = match agent.get(url).set("User-Agent", &user_agent).call() {
         Ok(response) => response,
