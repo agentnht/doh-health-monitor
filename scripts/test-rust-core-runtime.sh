@@ -114,6 +114,10 @@ if [[ "$HEALTH_OK" != "1" ]]; then
     exit 1
 fi
 
+for _ in $(seq 1 100); do
+    [[ -S "$TMP/events.sock" ]] && break
+    sleep 0.05
+done
 [[ -S "$TMP/events.sock" ]] || { cat "$LOG" >&2; echo "LucX event socket was not created" >&2; exit 1; }
 python3 - "$TMP/events.sock" <<'PY'
 import socket
