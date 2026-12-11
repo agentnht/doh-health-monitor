@@ -344,7 +344,8 @@ fn udp_response_limit(query: &[u8]) -> usize {
     let Some(opt) = crate::dns_cache::extract_edns_opt(query) else {
         return UDP_RESPONSE_LIMIT;
     };
-    let advertised = opt.get(3..5)
+    let advertised = opt
+        .get(3..5)
         .and_then(|bytes| bytes.try_into().ok())
         .map(u16::from_be_bytes)
         .map(usize::from)
