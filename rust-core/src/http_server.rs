@@ -4795,4 +4795,84 @@ mod tests {
             403
         );
     }
+
+    #[test]
+    fn healthz_remains_responsive_while_status_handler_is_blocked() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_stop = Arc::clone(&stop);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let callback_release = Arc::clone(&release_rx);
+        let status: StatusHandler = Arc::new(move || {
+            let _ = entered_tx.send(());
+            let _ = callback_release
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .recv_timeout(Duration::from_secs(3));
+            "{}".to_owned()
+        });
+        let server = thread::spawn(move || {
+            serve_status_only(
+                listener,
+                "status-secret".to_owned(),
+                PathBuf::new(),
+                status,
+                server_stop,
+            )
+        });
+
+        let status_client = thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            write!(
+                stream,
+                "GET /status HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer status-secret\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).unwrap();
+            response
+        });
+
+        let status_handler_entered = entered_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+        let health_started = Instant::now();
+        let health_response = (|| -> std::io::Result<Vec<u8>> {
+            let mut stream = TcpStream::connect(address)?;
+            stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+            write!(
+                stream,
+                "GET /healthz HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+            )?;
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response)?;
+            Ok(response)
+        })();
+        let health_elapsed = health_started.elapsed();
+
+        let _ = release_tx.send(());
+        let status_response = status_client.join().unwrap();
+        stop.store(true, Ordering::Release);
+        server.join().unwrap().unwrap();
+
+        assert!(status_handler_entered, "the authenticated /status handler did not block");
+        let health_response = health_response.expect("health check was blocked by /status");
+        assert!(
+            String::from_utf8_lossy(&health_response).starts_with("HTTP/1.1 200 "),
+            "unexpected /healthz response: {}",
+            String::from_utf8_lossy(&health_response)
+        );
+        assert!(
+            health_elapsed < Duration::from_secs(1),
+            "/healthz took {health_elapsed:?} while /status was blocked"
+        );
+        assert!(
+            String::from_utf8_lossy(&status_response).starts_with("HTTP/1.1 200 "),
+            "unexpected /status response: {}",
+            String::from_utf8_lossy(&status_response)
+        );
+    }
+
 }
