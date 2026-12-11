@@ -711,7 +711,9 @@ impl ActiveDohService {
             eprintln!("could not start Smart Hosts Builder worker: {error}");
         }).ok().flatten();
 
-        ProbeSchedule::default().run_with_dynamic_reload(
+        let health_interval = Duration::from_secs(service.borrow().config.health.interval_seconds.min(300));
+        let retry_base = Duration::from_secs(15).min(health_interval);
+        ProbeSchedule::new(health_interval, retry_base).run_with_dynamic_reload(
             wake_or_stop,
             reload_interval,
             || {
