@@ -90,9 +90,9 @@ fn acquire_process_lock(data_dir: &std::path::Path) -> Result<ProcessLock, Strin
                 .and_then(|value| value.trim().parse::<u32>().ok())
                 .filter(|pid| *pid > 0);
             return Err(match pid {
-                Some(pid) => format!(
-                    "another doh-health-monitor instance is already running (PID {pid})"
-                ),
+                Some(pid) => {
+                    format!("another doh-health-monitor instance is already running (PID {pid})")
+                }
                 None => "another doh-health-monitor instance is already starting or running".into(),
             });
         }
