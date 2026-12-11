@@ -650,11 +650,7 @@ mod tests {
         let create_executable = |name: &str, contents: &str| {
             let path = root.join(name);
             std::fs::write(&path, contents).unwrap();
-            std::fs::set_permissions(
-                &path,
-                std::fs::Permissions::from_mode(0o700),
-            )
-            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
             path
         };
         let systemctl = create_executable(
