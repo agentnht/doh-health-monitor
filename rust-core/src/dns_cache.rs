@@ -140,44 +140,100 @@ pub fn extract_edns_opt(packet: &[u8]) -> Option<Vec<u8>> {
         .and_then(|rr| packet.get(rr.start..rr.end).map(ToOwned::to_owned))
 }
 
-/// Canonical cache key: DNS name (case-insensitive), QType/QClass, opcode,
-/// RD/AD/CD flags, DNSSEC-OK and EDNS option bytes (including ECS). Transaction
-/// IDs and the advertised UDP payload size are intentionally excluded.
+/// Canonical cache key. Match Go's semantics: ignore transaction IDs,
+/// QNAME letter case for a single uncompressed question, and EDNS Padding;
+/// preserve every other query byte because it may affect the response.
+fn strip_edns_padding_for_cache_key(packet: &[u8]) -> Vec<u8> {
+    let Some(records) = records_in_section(packet, 2) else {
+        return packet.to_vec();
+    };
+    let opt_records = records
+        .iter()
+        .filter(|record| record.kind == 41)
+        .collect::<Vec<_>>();
+    if opt_records.len() != 1 {
+        return packet.to_vec();
+    }
+    let record = opt_records[0];
+    let mut filtered = Vec::with_capacity(record.end.saturating_sub(record.rdata_offset));
+    let mut offset = record.rdata_offset;
+    let mut removed_padding = false;
+    while offset < record.end {
+        let Some(code) = read_u16(packet, offset) else {
+            return packet.to_vec();
+        };
+        let Some(length) = read_u16(packet, offset.saturating_add(2)) else {
+            return packet.to_vec();
+        };
+        let Some(end) = offset
+            .checked_add(4)
+            .and_then(|start| start.checked_add(length as usize))
+        else {
+            return packet.to_vec();
+        };
+        if end > record.end {
+            return packet.to_vec();
+        }
+        if code == 12 {
+            removed_padding = true;
+        } else {
+            filtered.extend_from_slice(&packet[offset..end]);
+        }
+        offset = end;
+    }
+    if !removed_padding {
+        return packet.to_vec();
+    }
+    let Some(rdlength_offset) = record.rdata_offset.checked_sub(2) else {
+        return packet.to_vec();
+    };
+    let mut canonical = Vec::with_capacity(packet.len());
+    canonical.extend_from_slice(&packet[..rdlength_offset]);
+    canonical.extend_from_slice(&(filtered.len() as u16).to_be_bytes());
+    canonical.extend_from_slice(&filtered);
+    canonical.extend_from_slice(&packet[record.end..]);
+    canonical
+}
+
 pub fn cache_key(query: &[u8]) -> Option<String> {
     if query.len() < DNS_HEADER_LEN || read_u16(query, 4)? != 1 {
         return None;
     }
-    let flags = read_u16(query, 2)?;
-    let (labels, question_end) = decode_name(query, DNS_HEADER_LEN)?;
-    let qtype = read_u16(query, question_end)?;
-    let qclass = read_u16(query, question_end + 2)?;
-    let mut dnssec_ok = false;
-    let mut edns_options = String::new();
-    for rr in records_in_section(query, 2)? {
-        if rr.kind == 41 {
-            dnssec_ok = read_u32(query, rr.ttl_offset)? & 0x8000 != 0;
-            edns_options = query
-                .get(rr.rdata_offset..rr.end)?
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
+    let (_, question_end) = decode_name(query, DNS_HEADER_LEN)?;
+    read_u16(query, question_end)?;
+    read_u16(query, question_end + 2)?;
+
+    let mut canonical = query.to_vec();
+    canonical[..2].fill(0);
+    if canonical.len() > DNS_HEADER_LEN && canonical[DNS_HEADER_LEN] & 0xc0 == 0 {
+        let name_end = skip_name(&canonical, DNS_HEADER_LEN)?;
+        if name_end + 4 <= canonical.len() {
+            let mut offset = DNS_HEADER_LEN;
+            while offset < name_end {
+                let label_len = canonical[offset] as usize;
+                offset += 1;
+                if label_len == 0 {
+                    break;
+                }
+                if label_len > 63 || offset + label_len > name_end {
+                    break;
+                }
+                for byte in &mut canonical[offset..offset + label_len] {
+                    *byte = byte.to_ascii_lowercase();
+                }
+                offset += label_len;
+            }
         }
     }
-    let name = labels
-        .iter()
-        .map(|label| {
-            label
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join(".");
-    Some(format!(
-        "{name}|{qtype}|{qclass}|{}|{}|{edns_options}",
-        flags & (0x7800 | 0x0100 | 0x0020 | 0x0010),
-        dnssec_ok as u8
-    ))
+    canonical = strip_edns_padding_for_cache_key(&canonical);
+    let digest = ring::digest::digest(&ring::digest::SHA256, &canonical);
+    Some(
+        digest
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
 }
 
 fn parse_question(packet: &[u8]) -> Option<Question> {
@@ -501,6 +557,33 @@ mod tests {
         let ecs_key = cache_key(&ecs).unwrap();
         *ecs.last_mut().unwrap() = 1;
         assert_ne!(cache_key(&ecs).unwrap(), ecs_key);
+    }
+
+    #[test]
+    fn cache_key_ignores_edns_padding_and_preserves_other_query_bytes() {
+        let mut padded = base_packet(0x0100, 1, 0, 0);
+        padded[10..12].copy_from_slice(&1u16.to_be_bytes());
+        padded.extend_from_slice(&[
+            0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 8, 0, 12, 0, 4, 1, 2, 3, 4,
+        ]);
+
+        let mut unpadded = base_packet(0x0100, 1, 0, 0);
+        unpadded[10..12].copy_from_slice(&1u16.to_be_bytes());
+        let opt_start = unpadded.len();
+        unpadded.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(cache_key(&padded), cache_key(&unpadded));
+
+        let mut different_id = unpadded.clone();
+        different_id[..2].copy_from_slice(&[0xaa, 0x55]);
+        assert_eq!(cache_key(&different_id), cache_key(&unpadded));
+
+        let mut different_edns_version = unpadded.clone();
+        different_edns_version[opt_start + 6] = 1;
+        assert_ne!(cache_key(&different_edns_version), cache_key(&unpadded));
+
+        let mut different_header_flags = unpadded.clone();
+        different_header_flags[3] |= 0x02;
+        assert_ne!(cache_key(&different_header_flags), cache_key(&unpadded));
     }
 
     #[test]
