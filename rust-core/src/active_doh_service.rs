@@ -203,11 +203,118 @@ struct SharedResolver {
     queries: AtomicU64,
     dns_coalesced: AtomicU64,
     failures: AtomicU64,
+    bootstrap_extra_attempts: AtomicU64,
+    dns_quality_rejections: AtomicU64,
+    forward_latency: FixedLatencyHistogram,
     dns_gate: DnsRequestGate,
     inflight: Mutex<HashSet<String>>,
     inflight_changed: Condvar,
     failure_cache: Mutex<HashMap<String, FailureCacheEntry>>,
     smart_hosts: Arc<SmartHostsRuntime>,
+}
+
+const DOH_FORWARD_LATENCY_BOUNDS_MS: [u64; 8] = [50, 100, 200, 400, 800, 1600, 3200, 60_000];
+
+#[derive(Default)]
+struct FixedLatencyHistogram {
+    buckets: [AtomicU64; 8],
+    samples: AtomicU64,
+}
+
+impl FixedLatencyHistogram {
+    fn record(&self, elapsed: Duration) {
+        let bucket = DOH_FORWARD_LATENCY_BOUNDS_MS
+            .iter()
+            .position(|bound| elapsed <= Duration::from_millis(*bound))
+            .unwrap_or(DOH_FORWARD_LATENCY_BOUNDS_MS.len() - 1);
+        self.buckets[bucket].fetch_add(1, Ordering::Relaxed);
+        self.samples.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn percentile_ms(&self, percentile: u64) -> u64 {
+        let samples = self.samples.load(Ordering::Relaxed);
+        if samples == 0 {
+            return 0;
+        }
+        let rank = samples
+            .saturating_mul(percentile.max(1))
+            .saturating_add(99)
+            / 100;
+        let mut cumulative = 0u64;
+        for (index, bucket) in self.buckets.iter().enumerate() {
+            cumulative = cumulative.saturating_add(bucket.load(Ordering::Relaxed));
+            if cumulative >= rank {
+                return DOH_FORWARD_LATENCY_BOUNDS_MS[index];
+            }
+        }
+        DOH_FORWARD_LATENCY_BOUNDS_MS[DOH_FORWARD_LATENCY_BOUNDS_MS.len() - 1]
+    }
+
+    fn sample_count(&self) -> u64 {
+        self.samples.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ParsedProcessStatus {
+    threads: u64,
+    rss_bytes: u64,
+    virtual_bytes: u64,
+}
+
+fn parse_process_status(content: &str) -> Option<ParsedProcessStatus> {
+    fn kibibytes(content: &str, key: &str) -> Option<u64> {
+        let value = content.lines().find_map(|line| {
+            let (name, rest) = line.split_once(':')?;
+            (name == key).then_some(rest.trim())
+        })?;
+        let mut fields = value.split_whitespace();
+        let kib = fields.next()?.parse::<u64>().ok()?;
+        (fields.next()? == "kB").then_some(kib.saturating_mul(1024))
+    }
+
+    let threads = content.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name == "Threads" {
+            value.trim().parse::<u64>().ok()
+        } else {
+            None
+        }
+    })?;
+    Some(ParsedProcessStatus {
+        threads,
+        rss_bytes: kibibytes(content, "VmRSS")?,
+        virtual_bytes: kibibytes(content, "VmSize")?,
+    })
+}
+
+fn process_metrics_json() -> String {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return "null".to_owned();
+    };
+    let Some(process) = parse_process_status(&status) else {
+        return "null".to_owned();
+    };
+
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: getrusage writes one initialized rusage struct to the supplied pointer.
+    let cpu = if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } == 0 {
+        // SAFETY: the successful getrusage call initialized the structure.
+        let usage = unsafe { usage.assume_init() };
+        let timeval_ns = |time: libc::timeval| {
+            (time.tv_sec.max(0) as u64)
+                .saturating_mul(1_000_000_000)
+                .saturating_add((time.tv_usec.max(0) as u64).saturating_mul(1_000))
+        };
+        (timeval_ns(usage.ru_utime), timeval_ns(usage.ru_stime))
+    } else {
+        (0, 0)
+    };
+
+    format!(
+        "{{\"threads\":{},\"rss_bytes\":{},\"virtual_bytes\":{},\"cpu_user_ns\":{},\"cpu_system_ns\":{}}}",
+        process.threads, process.rss_bytes, process.virtual_bytes, cpu.0, cpu.1
+    )
 }
 
 struct DnsFlightGuard<'a> {
@@ -488,6 +595,9 @@ impl ActiveDohService {
                 queries: AtomicU64::new(0),
                 dns_coalesced: AtomicU64::new(0),
                 failures: AtomicU64::new(0),
+                bootstrap_extra_attempts: AtomicU64::new(0),
+                dns_quality_rejections: AtomicU64::new(0),
+                forward_latency: FixedLatencyHistogram::default(),
                 dns_gate,
                 inflight: Mutex::new(HashSet::new()),
                 inflight_changed: Condvar::new(),
