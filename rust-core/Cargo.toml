@@ -16,5 +16,6 @@ opt-level = 3
 
 [dependencies]
 libc = "0.2.191"
+# Keep TLS certificate validation on the host OS trust store, matching Go x509.SystemCertPool.
 ureq = { version = "2.12.1", default-features = false, features = ["tls", "native-certs"] }
 ring = "0.17"
