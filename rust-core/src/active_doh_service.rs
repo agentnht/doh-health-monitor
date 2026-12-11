@@ -236,10 +236,7 @@ impl FixedLatencyHistogram {
         if samples == 0 {
             return 0;
         }
-        let rank = samples
-            .saturating_mul(percentile.max(1))
-            .saturating_add(99)
-            / 100;
+        let rank = samples.saturating_mul(percentile.max(1)).saturating_add(99) / 100;
         let mut cumulative = 0u64;
         for (index, bucket) in self.buckets.iter().enumerate() {
             cumulative = cumulative.saturating_add(bucket.load(Ordering::Relaxed));
@@ -310,8 +307,12 @@ fn process_metrics_json() -> String {
     } else {
         None
     };
-    let cpu_user_ns = cpu.map(|value| value.0.to_string()).unwrap_or_else(|| "null".into());
-    let cpu_system_ns = cpu.map(|value| value.1.to_string()).unwrap_or_else(|| "null".into());
+    let cpu_user_ns = cpu
+        .map(|value| value.0.to_string())
+        .unwrap_or_else(|| "null".into());
+    let cpu_system_ns = cpu
+        .map(|value| value.1.to_string())
+        .unwrap_or_else(|| "null".into());
 
     format!(
         "{{\"threads\":{},\"rss_bytes\":{},\"virtual_bytes\":{},\"cpu_user_ns\":{},\"cpu_system_ns\":{}}}",
@@ -1526,7 +1527,9 @@ fn handle_dns_query(
                 continue;
             };
             if forward_attempts > 0 {
-                resolver.bootstrap_extra_attempts.fetch_add(1, Ordering::Relaxed);
+                resolver
+                    .bootstrap_extra_attempts
+                    .fetch_add(1, Ordering::Relaxed);
             }
             forward_attempts = forward_attempts.saturating_add(1);
             let attempt_started = Instant::now();
@@ -1536,7 +1539,9 @@ fn handle_dns_query(
                 continue;
             };
             if response.get(3).is_some_and(|flags| flags & 0x0f == 2) {
-                resolver.dns_quality_rejections.fetch_add(1, Ordering::Relaxed);
+                resolver
+                    .dns_quality_rejections
+                    .fetch_add(1, Ordering::Relaxed);
                 continue;
             }
             resolver.forward_latency.record(attempt_started.elapsed());
@@ -2184,7 +2189,6 @@ mod tests {
         );
         assert_eq!(parse_process_status("Name:\ttest\n"), None);
     }
-
 
     fn temp_dir() -> std::path::PathBuf {
         std::env::temp_dir().join(format!(
