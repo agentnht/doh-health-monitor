@@ -504,6 +504,7 @@ fn build_query(domain: &str, qtype: u16) -> Result<Vec<u8>, QueryBuildError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::active_doh_selector::Selector;
 
     fn candidate(id: &str) -> Candidate {
         Candidate {

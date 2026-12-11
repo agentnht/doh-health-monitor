@@ -62,6 +62,28 @@ impl ProbeSchedule {
     pub fn consecutive_failures(&self) -> u32 {
         self.consecutive_failures
     }
+    /// Test-only fixed-interval adapter retained for the scheduler regression test.
+    #[cfg(test)]
+    pub fn run_with_reload<F, R>(
+        self,
+        stop_or_wake: Receiver<()>,
+        reload_interval: Duration,
+        reload: F,
+        cycle: R,
+    )
+    where
+        F: FnMut() -> bool,
+        R: FnMut() -> bool,
+    {
+        self.run_with_dynamic_reload(
+            stop_or_wake,
+            reload_interval,
+            reload,
+            move || reload_interval,
+            cycle,
+        );
+    }
+
     /// Like run_with_reload, but re-reads the configured reload interval after
     /// every reload attempt. This lets a hot-reloaded config change its own
     /// polling cadence without restarting the scheduler.
