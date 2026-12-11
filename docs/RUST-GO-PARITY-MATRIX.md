@@ -105,3 +105,12 @@ Rust `/status` теперь также публикует:
 Это закрывает основную функциональную часть H5, но пока не полный Go parity: delay фиксирован 250 мс, без per-IP EWMA; активные проигравшие запросы не отменяются транспортом, а завершаются в пределах своего timeout. Добавлены три регрессионных теста; результаты CI для HEAD `8ce0942` ожидаются.
 
 VPS acceptance временно исключена из текущего этапа по решению пользователя. M1 (нормативное противоречие), M2 (достоверный connected peer API), H4 (HTTP/2) и M12/M13 (другие документы вне разрешённой области) остаются явно открытыми, не маскируются как исправленные.
+
+
+## Итоговая проверка H5 и локального CI — HEAD `bf1a594`
+
+Rust workflow [48824705878](https://github.com/agentnht/doh-health-monitor/actions/runs/48824705878) — **success**: 232 unit tests, committed fmt, check all targets, strict Clippy, static Linux x86_64 build, runtime/self-check, daemon/Plugin Manager smoke, candidate ZIP и canonical release-layout archive/extraction smoke.
+
+Go CI [48824551910](https://github.com/agentnht/doh-health-monitor/actions/runs/48824551910) — **success**: vet, tests/coverage, race, fuzz smoke, resilience benchmarks, staticcheck, govulncheck и Linux package.
+
+H5 теперь имеет delayed concurrent bootstrap-IP attempts, fast retry при transport error, одну alternate попытку после SERVFAIL/REFUSED, query deadline и реальный `hedge_wins`. Остаются фиксированный 250 ms hedge delay вместо per-IP EWMA и невозможность немедленно прервать синхронный проигравший ureq call; его timeout ограничен query deadline. Три новых теста включены в общий зелёный suite. VPS acceptance отложена отдельно; M1, H4, M2, M12/M13 остаются открытыми.
