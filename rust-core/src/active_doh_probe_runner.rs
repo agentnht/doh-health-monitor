@@ -756,14 +756,15 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingSuccessTransport {
-        dns_domains: Mutex<Vec<String>>,
+        dns_pairs: Mutex<Vec<(String, String)>>,
         https_domains: Mutex<Vec<String>>,
+        fail_dns_pair: Option<(String, String)>,
     }
 
     impl ProbeTransport for RecordingSuccessTransport {
         fn send_dns_query(
             &self,
-            _endpoint_url: &str,
+            endpoint_url: &str,
             _bootstrap_ip: IpAddr,
             query: &[u8],
             _timeout: Duration,
@@ -790,7 +791,20 @@ mod tests {
                 );
                 offset = end;
             }
-            self.dns_domains.lock().unwrap().push(labels.join("."));
+            let domain = labels.join(".");
+            self.dns_pairs
+                .lock()
+                .unwrap()
+                .push((endpoint_url.to_string(), domain.clone()));
+            if self
+                .fail_dns_pair
+                .as_ref()
+                .is_some_and(|(candidate_url, failed_domain)| {
+                    candidate_url == endpoint_url && failed_domain == &domain
+                })
+            {
+                return Err("synthetic required-target DNS failure".into());
+            }
 
             let qtype = u16::from_be_bytes([
                 *query.get(query.len() - 4).ok_or("missing QType")?,
@@ -828,7 +842,7 @@ mod tests {
 
     #[test]
     fn smartdns_disabled_still_probes_every_target_after_first_success() {
-        let candidate = candidate("one");
+        let candidates = [candidate("one"), candidate("two")];
         let now = SystemTime::now();
         let targets = vec![
             ProbeTarget {
@@ -848,10 +862,16 @@ mod tests {
                 verify_oidc: false,
             },
         ];
-        let transport = RecordingSuccessTransport::default();
+        let transport = RecordingSuccessTransport {
+            fail_dns_pair: Some((
+                "https://two.example/dns-query".into(),
+                "second.example".into(),
+            )),
+            ..Default::default()
+        };
 
         let results = run_probe_cycle_with_transport(
-            std::slice::from_ref(&candidate),
+            &candidates,
             &targets,
             ProbePlan::new(false, true),
             &[1],
@@ -862,31 +882,57 @@ mod tests {
         )
         .unwrap();
 
-        let mut dns_domains = transport.dns_domains.lock().unwrap().clone();
+        let mut dns_pairs = transport.dns_pairs.lock().unwrap().clone();
+        dns_pairs.sort();
+        assert_eq!(
+            dns_pairs,
+            vec![
+                (
+                    "https://one.example/dns-query".to_string(),
+                    "first.example".to_string()
+                ),
+                (
+                    "https://one.example/dns-query".to_string(),
+                    "second.example".to_string()
+                ),
+                (
+                    "https://two.example/dns-query".to_string(),
+                    "first.example".to_string()
+                ),
+                (
+                    "https://two.example/dns-query".to_string(),
+                    "second.example".to_string()
+                )
+            ]
+        );
+
         let mut https_domains = transport.https_domains.lock().unwrap().clone();
-        dns_domains.sort();
         https_domains.sort();
         assert_eq!(
-            dns_domains,
-            vec!["first.example".to_string(), "second.example".to_string()]
-        );
-        assert_eq!(
             https_domains,
-            vec!["first.example".to_string(), "second.example".to_string()]
+            vec![
+                "first.example".to_string(),
+                "first.example".to_string(),
+                "second.example".to_string()
+            ]
         );
-        assert_eq!(results.len(), 2);
-        assert!(results.iter().all(|result| {
-            result.success && result.required && result.dns_ok && result.http_ok
+        assert_eq!(results.len(), 4);
+        assert!(results.iter().any(|result| {
+            result.server_id == "two" && result.domain == "second.example" && !result.success
         }));
+        assert!(results.iter().filter(|result| result.server_id == "one").all(
+            |result| result.success && result.required && result.dns_ok && result.http_ok
+        ));
 
         let mut selector = Selector::new(Default::default());
         let selection = selector
             .select(
-                std::slice::from_ref(&candidate),
+                &candidates,
                 &results,
                 now + Duration::from_millis(1),
             )
-            .expect("all required target probes should qualify the candidate");
+            .expect("healthy candidate should qualify despite another candidate's failed target");
+        assert_eq!(selection.candidate.server_id, "one");
         assert_eq!(selection.score, 2);
         assert_eq!(selection.check_count, 2);
     }
