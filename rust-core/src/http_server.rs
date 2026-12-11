@@ -2347,7 +2347,7 @@ fn handle_connection(
         }
     }
     let request_line = request.split(|byte| *byte == b'\n').next().unwrap_or_default();
-    let health_request = request_line.starts_with(b\"GET /healthz ") || request_line.starts_with(b\"HEAD /healthz ");
+    let health_request = request_line.starts_with(b"GET /healthz ") || request_line.starts_with(b"HEAD /healthz ");
     let response = if health_request {
         // Health checks must remain independent of an authenticated admin request
         // that may be running a long test or configuration operation.
