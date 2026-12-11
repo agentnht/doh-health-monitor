@@ -57,12 +57,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     let tools = ToolPaths {
         systemctl: find_executable("systemctl", &["/usr/bin/systemctl", "/bin/systemctl"])?,
-        ss: find_executable("ss", &[
-            "/usr/bin/ss",
-            "/usr/sbin/ss",
-            "/bin/ss",
-            "/sbin/ss",
-        ])?,
+        ss: find_executable(
+            "ss",
+            &["/usr/bin/ss", "/usr/sbin/ss", "/bin/ss", "/sbin/ss"],
+        )?,
     };
     run_preflight(&options, &tools)
 }
@@ -410,7 +408,10 @@ fn listener_owned_by_pid(output: &str, port: u16, pid: u32) -> bool {
         let mut rest = owners.as_str();
         while let Some(index) = rest.find("pid=") {
             rest = &rest[index + 4..];
-            let digits = rest.bytes().take_while(|byte| byte.is_ascii_digit()).count();
+            let digits = rest
+                .bytes()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
             if digits > 0 && rest[..digits].parse::<u32>().ok() == Some(pid) {
                 return true;
             }
@@ -468,7 +469,10 @@ fn validate_health_response(response: &[u8]) -> Result<(), String> {
     }
     let body = &response[header_end + 4..];
     if body.len() > MAX_HEALTH_BODY_BYTES || String::from_utf8_lossy(body).trim() != "ok" {
-        return Err("DoH Health Monitor health endpoint is unavailable; expected HTTP 200 with body ok".into());
+        return Err(
+            "DoH Health Monitor health endpoint is unavailable; expected HTTP 200 with body ok"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -517,9 +521,18 @@ mod tests {
     #[test]
     fn go_duration_parser_accepts_compound_and_fractional_values() {
         assert_eq!(parse_go_duration("15s").unwrap(), Duration::from_secs(15));
-        assert_eq!(parse_go_duration("1m30.5s").unwrap(), Duration::from_millis(90_500));
-        assert_eq!(parse_go_duration("500ms").unwrap(), Duration::from_millis(500));
-        assert_eq!(parse_go_duration("250us").unwrap(), Duration::from_micros(250));
+        assert_eq!(
+            parse_go_duration("1m30.5s").unwrap(),
+            Duration::from_millis(90_500)
+        );
+        assert_eq!(
+            parse_go_duration("500ms").unwrap(),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            parse_go_duration("250us").unwrap(),
+            Duration::from_micros(250)
+        );
         assert!(parse_go_duration("-1s").is_err());
         assert!(parse_go_duration("1x").is_err());
     }
@@ -565,8 +578,12 @@ mod tests {
 
     #[test]
     fn health_response_requires_http_200_and_exact_ok_body() {
-        assert!(validate_health_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").is_ok());
-        assert!(validate_health_response(b"HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\nok\n").is_ok());
+        assert!(
+            validate_health_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").is_ok()
+        );
+        assert!(
+            validate_health_response(b"HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\nok\n").is_ok()
+        );
         assert!(validate_health_response(b"HTTP/1.1 503 Unavailable\r\n\r\nok").is_err());
         assert!(validate_health_response(b"HTTP/1.1 200 OK\r\n\r\nno").is_err());
         assert!(validate_health_response(b"HTTP/1.1 200 OK\r\n\r\nok ").is_ok());
