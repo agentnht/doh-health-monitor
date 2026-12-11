@@ -451,3 +451,19 @@
 - `hedge_wins` — поле присутствует со значением 0, поскольку Go-style hedge attempts в Rust transport не реализованы. Наличие поля не означает наличие hedging.
 
 Текущая схема процесса остаётся намеренно иной, чем Go: Rust публикует `process.threads`, `rss_bytes`, `virtual_bytes`, `cpu_user_ns`, `cpu_system_ns`; она не выдаёт фиктивные Go allocator heap или goroutine metrics. Поэтому C4 по-прежнему **частично закрыт**, но отсутствие `doh_bootstrap`, `last_reload` и верхнеуровневого `last_error` больше не является актуальным утверждением. Нужен новый CI на кодовом HEAD после этих изменений.
+
+
+### 13.9. Итог проверки Rust status diagnostics и M11 на HEAD `a8d05a0` (2026-12-11)
+
+**CI подтверждён полностью:** Rust workflow [48821291862](https://github.com/agentnht/doh-health-monitor/actions/runs/48821291862) и общий Go CI [48821291928](https://github.com/agentnht/doh-health-monitor/actions/runs/48821291928) завершились success. Rust job прошёл committed fmt, `cargo check --all-targets`, runtime script syntax, **229 unit tests**, `cargo clippy --all-targets -- -D warnings`, static Linux x86_64 build, executable/UI check, daemon/Plugin Manager runtime smoke, candidate ZIP, canonical release-layout archive и smoke-test извлечённого архива.
+
+**M11 — исправлено.** Повторно проверены все 24 файла `rust-core/src/*.rs`: `#[allow(dead_code)]` не осталось. Строгий Clippy `-D warnings` на этом HEAD проходит. Ранее добавленное предостережение в §13.7 было уместно до инвентаризации; теперь оно заменено этим результатом. В PR M11 отмечается `[x]`.
+
+**C4 остаётся частичным, но прежнее описание отсутствующих полей устарело.** В `/status` добавлены `doh_bootstrap`, `last_reload`, `last_error`; `hedge_wins` явно отдаётся как 0, так как hedging не реализован. `process` намеренно содержит Rust/Linux threads, RSS, virtual memory и CPU time, но не выдумывает Go heap allocator и goroutine values. `doh_bootstrap` — snapshot из данных Rust endpoint candidates/probes, а не полная копия Go resolver telemetry: `resolved_by`, `candidate_source`, `last_probe_at`, probe source/error пока не представлены.
+
+Дополнительно добавлен тест сериализации непустого `doh_bootstrap`: hostname, IPv4/IPv6, selected IP, probe result и latency. Обновлён callback reload: mutable `RefCell` borrow завершается до чтения/записи диагностического состояния, чтобы исключить повторный borrow во время `match`.
+
+Уточнения, заменяющие устаревшие фразы выше по документу:
+- В §13.3 строка M11 теперь **исправлено**, не «частично подтверждено».
+- В §13.5 требование «реализовать недостающие Go fields `/status`» заменено на проверку/согласование оставшихся различий process metrics и неполной детализации `doh_bootstrap`.
+- CI green относится к HEAD `a8d05a0`, а не только к прежнему `62b93a4` или `036747d`.
