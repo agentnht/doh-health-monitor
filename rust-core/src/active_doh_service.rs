@@ -2199,12 +2199,13 @@ mod tests {
 
         let started = Instant::now();
         let waiter_deadline = Instant::now() + Duration::from_millis(40);
-        let waiter = service
-            .resolver
-            .acquire_dns_flight(key, waiter_deadline);
+        let waiter = service.resolver.acquire_dns_flight(key, waiter_deadline);
         let elapsed = started.elapsed();
 
-        assert!(waiter.is_none(), "duplicate request must time out while owner is active");
+        assert!(
+            waiter.is_none(),
+            "duplicate request must time out while owner is active"
+        );
         assert!(
             elapsed >= Duration::from_millis(35),
             "single-flight wait returned too early: {elapsed:?}"
