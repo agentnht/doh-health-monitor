@@ -899,11 +899,6 @@ impl ActiveDohService {
     pub fn endpoints(&self) -> &[UpstreamEndpoint] {
         &self.endpoints
     }
-    #[cfg(test)]
-    pub fn selector(&self) -> &Selector {
-        &self.selector
-    }
-
     pub fn run_cycle(&mut self, now: SystemTime) -> Result<SelectionCycle, SelectionCycleError> {
         let previous = self.selector.last_selection();
         let mut cycle = crate::active_doh_cycle::prepare_selection_cycle(
