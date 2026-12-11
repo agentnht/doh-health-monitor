@@ -356,3 +356,81 @@
 | TLS-корни | системные | `native-certs` / OS trust store | совпадает по конфигурации; VPS CA acceptance pending |
 | ID bootstrap-запроса | `crypto/rand` | счётчик с 1 | **расходится** |
 | Gemini model по умолчанию | `gemini-3.8-flash` | `gemini-3.8-flash` | совпадает |
+
+---
+
+## 13. Повторная сверка находок на HEAD `62b93a4` (2026-12-11)
+
+Этот раздел — актуальная оценка состояния ветки после исходного baseline `13a351a`. Он имеет приоритет над историческими формулировками разделов 3–12 выше, если те описывают уже исправленный дефект. Проверены текущие исходники Rust, тесты, workflow и PR #52. Последний Rust workflow на HEAD `62b93a4` завершился **success**: форматирование, check, unit tests, Clippy, статическая сборка, runtime smoke, обе сборки ZIP и проверка извлечённого release-layout прошли. Run: [48771018402](https://github.com/agentnht/doh-health-monitor/actions/runs/48771018402). Общий Go CI на том же HEAD также **success**: [48771018380](https://github.com/agentnht/doh-health-monitor/actions/runs/48771018380).
+
+### 13.1. Критические находки
+
+| ID | Актуальный статус | Повторная проверка |
+|---|---|---|
+| C1 | **Исправлено** | `probe_candidate` проходит все configured targets; `stop_at_first_success` прекращает только перебор адресов внутри одной цели. Режимы с SmartDNS ON/OFF и несколько целей покрыты тестами. |
+| C2 | **Исправлено** | CLI поддерживает `web`, `check`, `features`, `healthcheck`; runtime smoke запускает Plugin Manager entrypoint. |
+| C3 | **Исправлено в коде; live acceptance pending** | Web UI запускается отдельной временной командой `web`, порт назначается ОС, daemon обслуживает только `/healthz` и Bearer-`/status`. `WEB_UI_READY` печатается дочерним процессом Web UI в управляющий stdout, не при старте DNS daemon. Поведение реального менеджера LucX ещё требует приёмки. |
+| C4 | **Частично исправлено** | Счётчики DNS подключены через `DnsServerCounters::snapshot()`; queries/cache/failures/coalescing/latency, ActiveDoH freshness timestamps, RFC3339 group `last_check`, process RSS/virtual/CPU/thread metrics и plugin ID/version присутствуют. Остаются отличия от Go: нет полного эквивалента `doh_bootstrap`, `last_reload`, верхнеуровневого `last_error`, heap allocator metrics и goroutine count; `hedge_wins` не реализован. |
+| C5 | **Исправлено** | HTTP обслуживается ограниченным worker pool; запрос имеет общий deadline; тест `healthz_remains_responsive_while_status_handler_is_blocked` подтверждает независимый ответ health endpoint при блокировке status handler. |
+| C6 | **Исправлено в коде; live acceptance pending** | `LUCX_PLUGIN_SOCKET`, приватный Unix socket (0600), `/_lucx/events`, ограничение размера, проверка stale socket и обработка событий реализованы и покрыты тестом. Реальный источник событий LucX не проверен. |
+
+### 13.2. Высокие находки
+
+| ID | Актуальный статус | Повторная проверка |
+|---|---|---|
+| H1 | **Исправлено** | `min_ttl_seconds` — admission threshold: положительный ответ ниже порога не кэшируется, исходный TTL не повышается. |
+| H2 | **Исправлено** | DoH response и DNS wire message ограничены 65535 байтами; есть граничные регрессионные тесты. |
+| H3 | **Код исправлен; приёмка pending** | `ureq/native-certs` использует OS trust store. Custom/local CA необходимо проверить на целевом LucX VPS. |
+| H4 | **Частично** | Повторно используется pinned `ureq::Agent` и connection pool. HTTP/2 parity с Go отсутствует. |
+| H5 | **Частично** | Query-wide deadline и single-flight работают; fallback candidate/IP выполняется последовательно, Go hedge-delay и concurrent IP attempts не портированы. |
+| H6 | **Исправлено** | Scheduler использует `min(health.interval_seconds, 300)`; изменение интервала применяется динамически. |
+| H7 | **Исправлено** | `same_active_doh_generation_inputs` ограничивает смену поколения DNS/ActiveDoH значимыми полями. Изменение health interval и другие посторонние настройки не сбрасывают cache/resolver snapshot; это проверяет regression test `unrelated_health_interval_reload_preserves_dns_cache_and_resolver_snapshot`. |
+| H8 | **Частично; LucX timeout acceptance pending** | HTTP worker shutdown имеет 5-секундный предел для временного Web UI; preflight child process groups завершаются при shutdown; TCP handlers ограничены idle timeout. Однако daemon ждёт завершения текущего ActiveDoH probe cycle (общий budget до 60 секунд) и выполняет join потоков. Реальная совместимость длительности остановки с LucX manager не доказана. Не считать bounded shutdown полностью принятым. |
+| H9 | **Исправлено** | Единый logger пишет RFC3339 timestamp, level и сообщение в stderr; формат покрыт тестами, workflow прошёл. Полнота событийного покрытия по сравнению с Go — отдельная задача наблюдаемости, не исходный дефект отсутствия уровней/времени. |
+| H10 | **Исправлено** | Bootstrap query ID берётся из `/dev/urandom`; проверяются Question и owner-name A/AAAA с допустимой CNAME-цепочкой. |
+
+### 13.3. Средние находки
+
+| ID | Актуальный статус | Повторная проверка |
+|---|---|---|
+| M1 | **Не разрешено на уровне нормативных документов** | Восстановленный исходный §3.2 conformance-документа и терминологический документ задают противоречивые правила для `groups.<g>.active_upstream`. В Rust оставлена проекция общего ActiveDoH selection. До отдельного согласованного изменения нормативных документов нельзя называть это документально закрытым; код самовольно не менять. |
+| M2 | **Частично** | Запросы привязаны к bootstrap endpoint IP, но фактический peer address установленного TCP socket не считывается напрямую как Go `GotConn`. |
+| M3 | **Исправлено** | Общие с Go пути `doh-health-monitor.lock` и `doh-health-monitor.pid`, flock, права и PID lifecycle реализованы. |
+| M4 | **Исправлено** | `/healthz` возвращает Go-compatible body/newline и поддерживает HEAD. |
+| M5 | **Исправлено** | Bearer scheme обрабатывается без учёта регистра. |
+| M6 | **Исправлено** | QNAME case восстанавливается для исходного запроса после cache lookup. |
+| M7 | **Исправлено** | Cache key учитывает DNS query bytes по Go-правилам: исключает transaction ID и EDNS Padding, сохраняет остальные значимые байты; есть регрессионные тесты. |
+| M8 | **Исправлено** | UDP truncation учитывает EDNS размер клиента и сохраняет OPT при формировании усечённого ответа. |
+| M9 | **Исправлено** | Пустой `smart_hosts_source_url` сохраняется как допустимое значение старого конфига; есть тест. |
+| M10 | **Исправлено** | CI проверяет committed formatting через `cargo fmt --check`, не форматируя исходники перед проверкой. |
+| M11 | **Исправлено по текущему строгому CI** | Текущие `cargo check` и Clippy `-D warnings` проходят. |
+| M12 | **Открыто; вне разрешённой области редактирования** | `PLUGIN-MANAGEMENT-UI.md` и ссылки в нём требуют отдельного обновления. В рамках текущего разрешения этот файл только читался и не изменялся. |
+| M13 | **Открыто; вне разрешённой области редактирования** | `RUST_CORE_MIGRATION.md` требует сверки заявлений о готовности с текущими ограничениями. В рамках текущего разрешения этот файл только читался и не изменялся. |
+| M14 | **Исправлено частично по требованию bounded work** | Probe cycle теперь имеет общий deadline, ограниченный максимумом 60 секунд, и перед каждым сетевым запросом использует оставшееся время. Это устраняет неограниченный рост времени цикла, но не означает, что весь daemon shutdown гарантированно укладывается в timeout LucX (см. H8). |
+
+### 13.4. Низкие находки
+
+| ID | Актуальный статус | Повторная проверка |
+|---|---|---|
+| L1 | **Исправлено** | User-Agent формируется с `env!("CARGO_PKG_VERSION")`, а не с зашитой строкой версии. |
+| L2 | **Исправлено** | Bootstrap resolver продолжает опрос следующих resolver при пустом ответе первого. |
+| L3 | **Открыто / низкий приоритет** | ActiveDoH probe query builder всё ещё ограничивает метки `[A-Za-z0-9-]`; bootstrap parser допускает underscore. Если спецификация требует проверки SRV-подобных имён с underscore, нужен отдельный тест и согласованное расширение. |
+| L4 | **Исправлено** | Запуск доверенного preflight shell использует `env_clear()` и передаёт только allowlist переменных окружения. |
+| L5 | **Требует уточнения исходного инварианта** | Текущий cache admission явно не повышает TTL и не кэширует TTL=0; отдельного доказательства несовместимости при `min_ttl_seconds=0` в актуальном коде не найдено. Не считать исходную формулировку подтверждённым дефектом. |
+| L6 | **Исправлено** | SHA-256 реализован через уже прямую зависимость `ring`; тестовый вектор сохранён. |
+| L7 | **Не является дефектом паритета** | Loopback-only диагностический EDNS marker совпадает с Go-поведением; менять без изменения контракта не требуется. |
+
+### 13.5. Оставшиеся внешние приёмки и ограничения
+
+- Реальная установка/запуск/остановка на LucX VPS, включая точный timeout manager и поведение SIGTERM/SIGKILL.
+- Реальный event delivery через `LUCX_PLUGIN_SOCKET`.
+- Custom/local CA в OS trust store целевого VPS.
+- Схема `/status`: либо реализовать недостающие Go fields, либо согласовать и документировать версионированное отличие.
+- HTTP/2, hedge attempts и фактический peer address — решить, являются ли обязательными требованиями parity.
+- Проверка содержимого candidate ZIP/manifest на целевой платформе.
+- Нормативное решение по M1; обновление M12/M13 запрещено текущим scope.
+- Текущий CI green на HEAD `62b93a4` не заменяет live acceptance и не означает готовность production switch.
+
+### 13.6. Границы изменений
+
+В рамках этой итерации разрешены только дополнения к этому отчёту и parity matrix, обновление описания PR #52 и изменения Rust-кода. Остальные файлы репозитория не редактировались. Production Go, `main` и release workflow не переключались.
