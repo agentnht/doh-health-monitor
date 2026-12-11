@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
 
-const MAX_DNS_PACKET: usize = 4096;
+const MAX_DNS_PACKET: usize = 65_535;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BootstrapError {
@@ -312,6 +312,11 @@ mod tests {
         response.extend_from_slice(&(data.len() as u16).to_be_bytes());
         response.extend_from_slice(data);
         response
+    }
+
+    #[test]
+    fn bootstrap_packet_limit_matches_full_wire_size() {
+        assert_eq!(MAX_DNS_PACKET, u16::MAX as usize);
     }
 
     #[test]

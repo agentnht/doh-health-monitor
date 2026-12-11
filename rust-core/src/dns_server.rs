@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-pub const MAX_DNS_MESSAGE: usize = 4096;
+pub pub const MAX_DNS_MESSAGE: usize = 65_535;
 pub const UDP_RESPONSE_LIMIT: usize = 512;
 const MAX_UDP_RESPONSE_LIMIT: usize = 65_535;
 const UDP_QUEUE_CAPACITY: usize = 256;
@@ -450,6 +450,11 @@ mod tests {
         assert_eq!(&response[..2], &query[..2]);
         assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 2);
         assert_eq!(&response[12..], &query[12..]);
+    }
+
+    #[test]
+    fn dns_message_limit_matches_full_wire_size() {
+        assert_eq!(MAX_DNS_MESSAGE, u16::MAX as usize);
     }
 
     #[test]
