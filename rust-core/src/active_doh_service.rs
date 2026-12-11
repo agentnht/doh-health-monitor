@@ -490,15 +490,22 @@ fn restore_requested_listener_settings(persisted: &mut Config, requested: &Confi
     persisted.dns_max_concurrent = requested.dns_max_concurrent;
 }
 
-fn same_dns_config_except_smart_hosts(left: &Config, right: &Config) -> bool {
-    let mut left = left.clone();
-    left.smart_hosts_enabled = right.smart_hosts_enabled;
-    left.smart_hosts_source_url
-        .clone_from(&right.smart_hosts_source_url);
-    left.smart_hosts_source_mode
-        .clone_from(&right.smart_hosts_source_mode);
-    left.smart_hosts_source_poll_interval_minutes = right.smart_hosts_source_poll_interval_minutes;
-    left == *right
+fn same_active_doh_generation_inputs(
+    left: &Config,
+    left_doh_urls: &BTreeMap<String, String>,
+    right: &Config,
+    right_doh_urls: &BTreeMap<String, String>,
+) -> bool {
+    // Keep this field list aligned with Go buildSnapshot's activeDoHGeneration:
+    // unrelated health/reload/Gemini/Smart Hosts settings must not flush DNS state.
+    left.upstreams == right.upstreams
+        && left_doh_urls == right_doh_urls
+        && left.bootstrap_resolvers == right.bootstrap_resolvers
+        && left.cache == right.cache
+        && left.local_hosts == right.local_hosts
+        && left.groups == right.groups
+        && left.smartdns_enabled == right.smartdns_enabled
+        && left.ipv6_enabled == right.ipv6_enabled
 }
 
 pub struct ActiveDohService {
@@ -689,7 +696,12 @@ impl ActiveDohService {
             return Ok(smart_hosts_changed);
         }
 
-        if doh_urls == self.doh_urls && same_dns_config_except_smart_hosts(&config, &self.config) {
+        if same_active_doh_generation_inputs(
+            &config,
+            &doh_urls,
+            &self.config,
+            &self.doh_urls,
+        ) {
             Config::persist_snapshot(&data_dir, &persisted_config)?;
             *self
                 .resolver
@@ -699,7 +711,9 @@ impl ActiveDohService {
                 ResolverSettings::from_config(&config);
             self.persisted_config = persisted_config;
             self.config = config;
-            return Ok(smart_hosts_changed);
+            // The config did change and was applied, so the scheduler should
+            // wake immediately (notably for a newly configured health interval).
+            return Ok(true);
         }
 
         let (endpoints, targets) = build_runtime_inputs(&config, &doh_urls)?;
@@ -2387,6 +2401,18 @@ mod tests {
         Config::load_directory(&dir).unwrap();
         let mut service = ActiveDohService::load(&dir).unwrap();
         let generation = service.config_generation;
+        let cache_limits = CacheLimits {
+            enabled: true,
+            max_entries: 8,
+            max_bytes: 4096,
+        };
+        assert!(service.resolver.cache.store_with_ttl(
+            "before-reload.example A",
+            &[0u8; 12],
+            Duration::from_secs(60),
+            cache_limits,
+        ));
+        service.resolver.snapshot.write().unwrap().score = 73;
         fs::write(
             dir.join("doh-servers.txt"),
             "# provider-id;https-url\ncustom;https://custom.example/dns-query\n",
@@ -2396,6 +2422,8 @@ mod tests {
         assert_eq!(service.endpoints().len(), 1);
         assert_eq!(service.endpoints()[0].server_id, "custom");
         assert_eq!(service.config_generation, generation + 1);
+        assert_eq!(service.resolver.cache.stats().entries, 0);
+        assert_eq!(service.resolver.snapshot.read().unwrap().score, 0);
 
         fs::write(
             dir.join("doh-servers.txt"),
@@ -2461,6 +2489,43 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_health_interval_reload_preserves_dns_cache_and_resolver_snapshot() {
+        let dir = temp_dir();
+        Config::load_directory(&dir).unwrap();
+        let mut service = ActiveDohService::load(&dir).unwrap();
+        let original_generation = service.config_generation;
+        let config_path = dir.join("config.json");
+        let raw = fs::read_to_string(&config_path).unwrap();
+        let changed = if raw.contains("\\"interval_seconds\\": 1500") {
+            raw.replace("\\"interval_seconds\\": 1500", "\\"interval_seconds\\": 1200")
+        } else {
+            raw.replace("\\"interval_seconds\\":1500", "\\"interval_seconds\\":1200")
+        };
+        assert_ne!(raw, changed, "the default health interval must be present");
+        fs::write(&config_path, &changed).unwrap();
+
+        let cache_limits = CacheLimits {
+            enabled: true,
+            max_entries: 8,
+            max_bytes: 4096,
+        };
+        assert!(service.resolver.cache.store_with_ttl(
+            "health-interval.example A",
+            &[0u8; 12],
+            Duration::from_secs(60),
+            cache_limits,
+        ));
+        service.resolver.snapshot.write().unwrap().score = 91;
+
+        assert!(service.reload_from_disk().unwrap());
+        assert_eq!(service.config.health.interval_seconds, 1200);
+        assert_eq!(service.config_generation, original_generation);
+        assert_eq!(service.resolver.cache.stats().entries, 1);
+        assert_eq!(service.resolver.snapshot.read().unwrap().score, 91);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn restart_required_change_preserves_listeners_while_hot_reloading_other_fields() {
         let dir = temp_dir();
         Config::load_directory(&dir).unwrap();
@@ -2481,7 +2546,7 @@ mod tests {
             service.persisted_config.dns_listen_udp.to_string(),
             "127.0.0.1:5356"
         );
-        assert_eq!(service.config_generation, original_generation + 1);
+        assert_eq!(service.config_generation, original_generation);
         fs::remove_dir_all(dir).unwrap();
     }
 
