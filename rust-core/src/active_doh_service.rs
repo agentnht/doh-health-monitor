@@ -306,14 +306,16 @@ fn process_metrics_json() -> String {
                 .saturating_mul(1_000_000_000)
                 .saturating_add((time.tv_usec.max(0) as u64).saturating_mul(1_000))
         };
-        (timeval_ns(usage.ru_utime), timeval_ns(usage.ru_stime))
+        Some((timeval_ns(usage.ru_utime), timeval_ns(usage.ru_stime)))
     } else {
-        (0, 0)
+        None
     };
+    let cpu_user_ns = cpu.map(|value| value.0.to_string()).unwrap_or_else(|| "null".into());
+    let cpu_system_ns = cpu.map(|value| value.1.to_string()).unwrap_or_else(|| "null".into());
 
     format!(
         "{{\"threads\":{},\"rss_bytes\":{},\"virtual_bytes\":{},\"cpu_user_ns\":{},\"cpu_system_ns\":{}}}",
-        process.threads, process.rss_bytes, process.virtual_bytes, cpu.0, cpu.1
+        process.threads, process.rss_bytes, process.virtual_bytes, cpu_user_ns, cpu_system_ns
     )
 }
 
@@ -1507,6 +1509,7 @@ fn handle_dns_query(
         candidates.push(selected);
     }
     candidates.extend(snapshot.fallbacks);
+    let mut forward_attempts = 0u64;
     for candidate in candidates {
         for raw_ip in candidate
             .endpoint_probes
@@ -2170,7 +2173,7 @@ mod tests {
 
     #[test]
     fn process_status_parser_converts_memory_and_thread_metrics() {
-        let status = "Name:\\ttest\\nVmSize:\\t2048 kB\\nVmRSS:\\t512 kB\\nThreads:\\t7\\n";
+        let status = "Name:\ttest\nVmSize:\t2048 kB\nVmRSS:\t512 kB\nThreads:\t7\n";
         assert_eq!(
             parse_process_status(status),
             Some(ParsedProcessStatus {
@@ -2179,7 +2182,7 @@ mod tests {
                 virtual_bytes: 2048 * 1024,
             })
         );
-        assert_eq!(parse_process_status("Name:\\ttest\\n"), None);
+        assert_eq!(parse_process_status("Name:\ttest\n"), None);
     }
 
 
