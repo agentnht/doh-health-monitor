@@ -1176,7 +1176,6 @@ mod tests {
                 r#""enabled":false,"min_ttl_seconds":0,"max_ttl_seconds":1"#,
                 r#""enabled":true,"min_ttl_seconds":0,"max_ttl_seconds":1"#,
             )
-            .replace(r#""max_entries":0"#, r#""max_entries":0"#);
         assert!(Config::from_json(&raw).is_err());
     }
     #[test]
