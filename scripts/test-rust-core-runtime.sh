@@ -143,6 +143,13 @@ CONFIG_CODE="$(curl --connect-timeout 2 --max-time 5 -sS -H "Cookie: $COOKIE" -o
 [[ "$CONFIG_CODE" == "200" ]] || { cat "$TMP/config.json" >&2; echo "authenticated config returned $CONFIG_CODE" >&2; exit 1; }
 grep -q '"dns_listen_udp"' "$TMP/config.json"
 
+FEATURE_STATUS="$(LUCX_PLUGIN_DATA="$DATA" "$BIN" features status)"
+python3 -c 'import json,sys; json.loads(sys.stdin.read())' <<<"$FEATURE_STATUS"
+LUCX_PLUGIN_DATA="$DATA" "$BIN" features smart-hosts enable
+LUCX_PLUGIN_DATA="$DATA" "$BIN" features smart-hosts disable
+LUCX_PLUGIN_DATA="$DATA" "$BIN" check
+LUCX_PLUGIN_DATA="$DATA" "$BIN" healthcheck
+
 python3 - "$DNS_PORT" <<'PY'
 import socket
 import struct
