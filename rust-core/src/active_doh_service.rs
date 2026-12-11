@@ -1674,7 +1674,7 @@ where
                                 elapsed: result.elapsed,
                                 hedge_win: result.hedged,
                                 quality_rejections,
-                                attempts
+                                attempts,
                             };
                         }
                     }
