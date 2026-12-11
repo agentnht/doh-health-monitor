@@ -18,17 +18,17 @@
 - **H3:** native OS trust store включён; приём локального/custom CA на целевом LucX VPS не подтверждён.
 - **H4:** bounded pool pinned `ureq::Agent` реализован; HTTP/2 parity с Go отсутствует.
 - **H5:** query-wide deadline и single-flight реализованы; Go hedge-delay/concurrent IP attempts пока не портированы, fallback остаётся последовательным.
-- **H9:** добавлен общий timestamped level logger, выводящий в stderr для journalctl. Коммит `36a6914` требует повторного CI подтверждения.
+- **H9:** добавлен общий timestamped level logger `RFC3339 [LEVEL] message` в stderr; timestamp, level и однострочная нормализация покрыты тестом. Полный Rust CI на HEAD `3b61437` прошёл.
 - **M1:** обнаружено противоречие между разделом 3.2 этого conformance-документа и целевой семантикой в `DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md`; уточнение внесено ниже.
 - **M2:** Builder использует pinned endpoint IP, но фактический peer address установленного TCP socket не считывается напрямую, как Go `GotConn`.
-- **M7:** cache key обновлён до Go-подобной canonicalization (transaction ID и QNAME case игнорируются, EDNS Padding удаляется, остальные query bytes сохраняются). Коммит `23059e5` добавил регрессионные тесты; требуется CI подтверждение.
+- **M7:** cache key обновлён до Go-подобной canonicalization (transaction ID и QNAME case игнорируются, EDNS Padding удаляется, остальные query bytes сохраняются). Регрессионные тесты прошли в Rust CI на HEAD `3b61437`.
 
 ### Release и CI
 
 - Из Git удалены все tracked-файлы `rust-core/target/**`; `.gitignore` исключает `/rust-core/target/`.
 - `.github/workflows/release.yml` восстановлен из `main`: production tag release снова остаётся Go release. Rust ZIP собирается только как Actions candidate, без публикации в GitHub Releases.
-- На коммите `7782992` полный Rust workflow (fmt, check, tests, Clippy, static Linux build, daemon/Plugin Manager smoke, оба ZIP smoke) и общий Go CI завершились успешно.
-- Более поздние изменения cache key (`23059e5`) и logging (`36a6914`) ещё ожидают отдельного CI прогона.
+- На коммите `3b61437` полный Rust workflow (fmt, check, 228 unit tests, Clippy, static Linux build, daemon/Plugin Manager smoke, sidecar ZIP и extracted release-layout smoke) и общий Go CI завершились успешно: Rust run `48768580438`, Go run `48768580462`.
+- В этот зелёный прогон вошли Go-подобная cache-key canonicalization и timestamped logging.
 - Приёмка на реальном LucX VPS / Plugin Manager и проверка custom CA остаются обязательными до production switch.
 
 
