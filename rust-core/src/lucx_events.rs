@@ -271,3 +271,119 @@ fn remove_if_same(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
     }
     fs::remove_file(path)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::AtomicUsize;
+
+    static TEMP_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+
+    fn socket_path() -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "lucx-events-{}-{}",
+            std::process::id(),
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        (dir.clone(), dir.join("events.sock"))
+    }
+
+    fn wait_for_private_socket(path: &Path) -> io::Result<()> {
+        for _ in 0..200 {
+            match fs::symlink_metadata(path) {
+                Ok(metadata)
+                    if metadata.file_type().is_socket()
+                        && metadata.permissions().mode() & 0o777 == 0o600 =>
+                {
+                    return Ok(());
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "LucX event socket did not become private and ready",
+        ))
+    }
+
+    fn request(path: &Path, method: &str, target: &str, body: &[u8]) -> io::Result<String> {
+        let mut stream = UnixStream::connect(path)?;
+        write!(
+            stream,
+            "{method} {target} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )?;
+        stream.write_all(body)?;
+        stream.shutdown(std::net::Shutdown::Write)?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response)?;
+        Ok(response.lines().next().unwrap_or_default().to_owned())
+    }
+
+    #[test]
+    fn event_socket_matches_lucx_http_contract_and_cleans_up() {
+        let (dir, path) = socket_path();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let thread_path = path.clone();
+        let listener = thread::spawn(move || serve(thread_path, thread_stop));
+
+        wait_for_private_socket(&path).unwrap();
+        let metadata = fs::symlink_metadata(&path).unwrap();
+        assert!(metadata.file_type().is_socket());
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+
+        assert!(request(&path, "GET", "/_lucx/events", b"").unwrap().starts_with("HTTP/1.1 405 "));
+        assert!(request(&path, "POST", "/wrong", b"{}").unwrap().starts_with("HTTP/1.1 404 "));
+        assert!(request(&path, "POST", "/_lucx/events", b"not-json").unwrap().starts_with("HTTP/1.1 400 "));
+        assert!(
+            request(&path, "POST", "/_lucx/events", br#"{"id":"missing-type"}"#)
+                .unwrap()
+                .starts_with("HTTP/1.1 400 ")
+        );
+        assert!(
+            request(
+                &path,
+                "POST",
+                "/_lucx/events",
+                br#"{"id":"test","type":"health","source":"test"}"#
+            )
+            .unwrap()
+            .starts_with("HTTP/1.1 204 ")
+        );
+
+        stop.store(true, Ordering::Release);
+        listener.join().unwrap().unwrap();
+        assert!(!path.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn event_socket_rejects_oversized_content_length() {
+        let (dir, path) = socket_path();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let thread_path = path.clone();
+        let listener = thread::spawn(move || serve(thread_path, thread_stop));
+
+        wait_for_private_socket(&path).unwrap();
+        let response = request(
+            &path,
+            "POST",
+            "/_lucx/events",
+            &vec![b'x'; MAX_EVENT_BODY + 1],
+        )
+        .unwrap();
+        assert!(response.starts_with("HTTP/1.1 400 "));
+
+        stop.store(true, Ordering::Release);
+        listener.join().unwrap().unwrap();
+        assert!(!path.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
