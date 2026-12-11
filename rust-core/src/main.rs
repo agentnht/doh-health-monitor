@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -108,9 +108,15 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Some("web") => {
+            if let Err(error) = run_web_ui() {
+                eprintln!("Web UI error: {error}");
+                std::process::exit(1);
+            }
+        }
         Some("--help") | Some("-h") => {
             println!(
-                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
+                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor web          Start a temporary Web UI process\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
                 env!("CARGO_PKG_VERSION"),
             );
         }
@@ -131,10 +137,56 @@ fn main() {
 }
 
 
+
+fn run_web_ui() -> Result<(), String> {
+    use crate::active_doh_service::ActiveDohService;
+    use crate::http_server::{create_webui_bootstrap_token, serve as serve_http};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::thread;
+
+    let data_dir = std::env::var("LUCX_PLUGIN_DATA")
+        .map_err(|_| "LUCX_PLUGIN_DATA is required".to_string())?;
+    let data_path = std::path::Path::new(&data_dir);
+    let service = ActiveDohService::load(data_path)?;
+    let status_handler = service.status_handler();
+
+    let token_path = data_path.join("status-api.token");
+    let mut options = OpenOptions::new();
+    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let mut token_file = options.open(&token_path)
+        .map_err(|error| format!("open status API token {}: {error}", token_path.display()))?;
+    let mut status_token = String::new();
+    token_file.take(4096).read_to_string(&mut status_token)
+        .map_err(|error| format!("read status API token: {error}"))?;
+    let status_token = status_token.trim().to_owned();
+    if status_token.len() != 64 || !status_token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("status API token file is invalid".into());
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|error| format!("bind temporary Web UI listener: {error}"))?;
+    let port = listener.local_addr().map_err(|error| format!("read Web UI listener address: {error}"))?.port();
+    let bootstrap_token = create_webui_bootstrap_token()?;
+    println!("WEB_UI_READY port={port} token={bootstrap_token}");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_on_eof = Arc::clone(&stop);
+    // Plugin Manager closes the coprocess pipe when the operator exits the UI.
+    thread::spawn(move || {
+        let mut input = std::io::stdin().lock();
+        let mut discarded = Vec::new();
+        let _ = input.read_to_end(&mut discarded);
+        stop_on_eof.store(true, Ordering::Release);
+    });
+    serve_http(listener, status_token, bootstrap_token, data_path.to_path_buf(), status_handler, stop)
+        .map_err(|error| format!("serve temporary Web UI: {error}"))
+}
+
 fn run_daemon() -> Result<(), String> {
     use crate::active_doh_service::ActiveDohService;
     use crate::dns_server::{serve_tcp_with_peer, serve_udp_with_peer, DnsServerConfig, DnsServerCounters};
-    use crate::http_server::{create_webui_bootstrap_token, serve as serve_http, write_status_token};
+    use crate::http_server::{serve as serve_http, write_status_token};
     use std::net::{TcpListener, UdpSocket};
     use std::sync::{mpsc, Arc};
     use std::thread;
@@ -162,8 +214,8 @@ fn run_daemon() -> Result<(), String> {
     let http = TcpListener::bind(config.http_listen)
         .map_err(|error| format!("bind status/Web UI HTTP {}: {error}", config.http_listen))?;
     let http_port = http.local_addr().map_err(|error| format!("read HTTP listener address: {error}"))?.port();
-    let webui_bootstrap_token = create_webui_bootstrap_token()?;
-    println!("WEB_UI_READY port={http_port} token={webui_bootstrap_token}");
+    // The Web UI is a separate, temporary `web` process. The daemon keeps
+    // only its loopback health/status listener and never logs an admin token.
 
     let stop = Arc::new(AtomicBool::new(false));
     let counters = Arc::new(DnsServerCounters::default());
@@ -184,7 +236,7 @@ fn run_daemon() -> Result<(), String> {
     let http_stop = Arc::clone(&stop);
     let http_data_dir = data_path.to_path_buf();
     let http_thread = thread::spawn(move || {
-        let result = serve_http(http, status_token, webui_bootstrap_token, http_data_dir, status_handler, Arc::clone(&http_stop));
+        let result = serve_http(http, status_token, String::new(), http_data_dir, status_handler, Arc::clone(&http_stop));
         http_stop.store(true, Ordering::Release);
         result
     });
