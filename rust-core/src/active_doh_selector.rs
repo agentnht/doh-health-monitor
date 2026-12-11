@@ -527,9 +527,17 @@ mod tests {
         let mut s = Selector::new(Policy::default());
         let a = candidate("a", now);
         let b = candidate("b", now);
-        s.select(std::slice::from_ref(&a), &[probe("a", "one", true, true, now, 10)], now);
+        s.select(
+            std::slice::from_ref(&a),
+            &[probe("a", "one", true, true, now, 10)],
+            now,
+        );
         let next = s
-            .select(std::slice::from_ref(&b), &[probe("b", "one", true, true, now, 10)], now)
+            .select(
+                std::slice::from_ref(&b),
+                &[probe("b", "one", true, true, now, 10)],
+                now,
+            )
             .unwrap();
         assert_eq!(next.candidate.server_id, "b");
         assert_eq!(next.generation, 2);
