@@ -926,7 +926,7 @@ impl ActiveDohService {
                     "\"cache\":{},{}",
                     "\"dns_server\":{},",
                     "\"groups\":{},\"doh_bootstrap\":{},",
-                    "\"smartdns\":{},
+                    "\"smartdns\":{},",
                     "\"smart_hosts\":{},\"smart_hosts_builder\":{},",
                     "\"gemini_api\":{},\"queries\":{},\"cache_hits\":{},\"dns_coalesced\":{},\"stale_cache_hits\":{},",
                     "\"failures\":{},\"bootstrap_extra_attempts\":{},\"hedge_wins\":0,\"dns_quality_rejections\":{},",
