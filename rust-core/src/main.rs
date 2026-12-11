@@ -213,7 +213,6 @@ fn run_daemon() -> Result<(), String> {
     }
     let http = TcpListener::bind(config.http_listen)
         .map_err(|error| format!("bind status/Web UI HTTP {}: {error}", config.http_listen))?;
-    let http_port = http.local_addr().map_err(|error| format!("read HTTP listener address: {error}"))?.port();
     // The Web UI is a separate, temporary `web` process. The daemon keeps
     // only its loopback health/status listener and never logs an admin token.
 
