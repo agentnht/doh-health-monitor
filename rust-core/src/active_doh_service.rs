@@ -1266,9 +1266,7 @@ impl ActiveDohService {
                 }
             },
             || Duration::from_secs(service.borrow().config.reload_interval_seconds),
-            || {
-                Duration::from_secs(service.borrow().config.health.interval_seconds.min(300))
-            },
+            || Duration::from_secs(service.borrow().config.health.interval_seconds.min(300)),
             || {
                 let cycle = service.borrow_mut().run_cycle(SystemTime::now());
                 let selected = cycle.as_ref().is_ok_and(|value| value.selection.is_some());
