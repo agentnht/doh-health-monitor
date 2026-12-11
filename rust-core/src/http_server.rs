@@ -12,6 +12,7 @@ const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 1 << 20;
 const MAX_CONFIG_FILE_BYTES: usize = 2 << 20;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
+const HTTP_REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 const WEB_UI_SESSION_COOKIE: &str = "doh_web_session";
 const WEB_UI_SESSION_LIFETIME: Duration = Duration::from_secs(8 * 60 * 60);
 const WEB_UI_SESSION_MAX_AGE: u64 = 8 * 60 * 60;
@@ -2331,7 +2332,13 @@ fn handle_connection(
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut request = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
+    let deadline = Instant::now() + HTTP_REQUEST_DEADLINE;
     loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        stream.set_read_timeout(Some(IO_TIMEOUT.min(remaining)))?;
         let read = stream.read(&mut chunk)?;
         if read == 0 {
             break;
