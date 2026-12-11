@@ -2496,11 +2496,11 @@ mod tests {
         let original_generation = service.config_generation;
         let config_path = dir.join("config.json");
         let raw = fs::read_to_string(&config_path).unwrap();
-        let changed = if raw.contains("\\"interval_seconds\\": 1500") {
-            raw.replace("\\"interval_seconds\\": 1500", "\\"interval_seconds\\": 1200")
+        let changed = if raw.contains(r#""interval_seconds": 1500"#) {
+            raw.replace(r#""interval_seconds": 1500"#, r#""interval_seconds": 1200"#)
         } else {
-            raw.replace("\\"interval_seconds\\":1500", "\\"interval_seconds\\":1200")
-        };
+            raw.replace(r#""interval_seconds":1500"#, r#""interval_seconds":1200"#)
+        }
         assert_ne!(raw, changed, "the default health interval must be present");
         fs::write(&config_path, &changed).unwrap();
 
