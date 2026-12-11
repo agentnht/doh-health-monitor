@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-pub pub const MAX_DNS_MESSAGE: usize = 65_535;
+pub const MAX_DNS_MESSAGE: usize = 65_535;
 pub const UDP_RESPONSE_LIMIT: usize = 512;
 const MAX_UDP_RESPONSE_LIMIT: usize = 65_535;
 const UDP_QUEUE_CAPACITY: usize = 256;
