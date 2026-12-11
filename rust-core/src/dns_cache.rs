@@ -123,8 +123,8 @@ pub fn extract_edns_opt(packet: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Canonical cache key: DNS name (case-insensitive), QType/QClass, opcode,
-/// checking-disabled flag and EDNS DNSSEC-OK bit. Transaction IDs and OPT
-/// payload sizes are intentionally excluded.
+/// RD/AD/CD flags, DNSSEC-OK and EDNS option bytes (including ECS). Transaction
+/// IDs and the advertised UDP payload size are intentionally excluded.
 pub fn cache_key(query: &[u8]) -> Option<String> {
     if query.len() < DNS_HEADER_LEN || read_u16(query, 4)? != 1 { return None; }
     let flags = read_u16(query, 2)?;
@@ -132,15 +132,19 @@ pub fn cache_key(query: &[u8]) -> Option<String> {
     let qtype = read_u16(query, question_end)?;
     let qclass = read_u16(query, question_end + 2)?;
     let mut dnssec_ok = false;
+    let mut edns_options = String::new();
     for rr in records_in_section(query, 2)? {
         if rr.kind == 41 {
             dnssec_ok = read_u32(query, rr.ttl_offset)? & 0x8000 != 0;
+            edns_options = query.get(rr.rdata_offset..rr.end)?.iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
         }
     }
     let name = labels.iter().map(|label| {
         label.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
     }).collect::<Vec<_>>().join(".");
-    Some(format!("{name}|{qtype}|{qclass}|{}|{}", flags & (0x7800 | 0x0010), dnssec_ok as u8))
+    Some(format!("{name}|{qtype}|{qclass}|{}|{}|{edns_options}", flags & (0x7800 | 0x0100 | 0x0020 | 0x0010), dnssec_ok as u8))
 }
 
 fn parse_question(packet: &[u8]) -> Option<Question> {
@@ -397,16 +401,27 @@ mod tests {
     }
 
     #[test]
-    fn cache_key_is_case_insensitive_and_separates_dnssec_ok() {
+    fn cache_key_is_case_insensitive_and_separates_dnssec_and_query_flags() {
         let mut query = base_packet(0x0100, 1, 0, 0);
         let key = cache_key(&query).unwrap();
         query[13] = b'X';
         assert_eq!(cache_key(&query).unwrap(), key);
 
+        query[2..4].copy_from_slice(&0x0020u16.to_be_bytes());
+        assert_ne!(cache_key(&query).unwrap(), key);
+        query[2..4].copy_from_slice(&0x0100u16.to_be_bytes());
+
         query[10..12].copy_from_slice(&1u16.to_be_bytes());
         query.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0x80, 0, 0, 0]);
         let dnssec_key = cache_key(&query).unwrap();
         assert_ne!(dnssec_key, key);
+
+        let mut ecs = base_packet(0x0100, 1, 0, 0);
+        ecs[10..12].copy_from_slice(&1u16.to_be_bytes());
+        ecs.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 12, 0, 8, 0, 8, 0, 1, 24, 0, 192, 0, 2, 0]);
+        let ecs_key = cache_key(&ecs).unwrap();
+        *ecs.last_mut().unwrap() = 1;
+        assert_ne!(cache_key(&ecs).unwrap(), ecs_key);
     }
 
     #[test]
