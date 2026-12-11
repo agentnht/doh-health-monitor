@@ -195,30 +195,81 @@ fn load_runtime_config(data_dir: &std::path::Path) -> Result<config::Config, Str
 fn run_features(args: &[String]) -> Result<(), String> {
     let data_dir = plugin_data_dir()?;
     match args {
-        [command] if command == "status" => {
-            let service = active_doh_service::ActiveDohService::load(&data_dir)?;
-            let status = service.status_handler();
-            println!("{}", status());
-            Ok(())
-        }
-        [feature, action] if matches!(feature.as_str(), "smart-hosts" | "smartdns")
-            && matches!(action.as_str(), "enable" | "disable") => {
-            let mut config = load_runtime_config(&data_dir)?;
-            let enabled = action == "enable";
-            match feature.as_str() {
-                "smart-hosts" => config.smart_hosts_enabled = enabled,
-                "smartdns" => config.smartdns_enabled = enabled,
-                _ => unreachable!(),
+        [command] if command.eq_ignore_ascii_case("status") => {
+            let config = http_server::read_managed_feature_config(&data_dir)?;
+            let feature_state = |enabled: bool| {
+                if enabled {
+                    "ВКЛЮЧЕНО"
+                } else {
+                    "ОТКЛЮЧЕНО"
+                }
+            };
+            println!("Конфигурация config.json:");
+            println!(
+                "  Smart Hosts: {}",
+                feature_state(config.smart_hosts_enabled)
+            );
+            println!(
+                "  SmartDNS:    {}",
+                feature_state(config.smartdns_enabled)
+            );
+
+            match read_status_api_token(&data_dir) {
+                Ok(token) => {
+                    let runtime = proxy_daemon_status(config.http_listen, &token);
+                    if runtime.starts_with("{\"error\":") {
+                        println!("[WARN] Runtime status недоступен: {runtime}");
+                    } else {
+                        println!("Фактическое состояние демона:");
+                        println!("{runtime}");
+                    }
+                }
+                Err(error) => {
+                    println!("[WARN] Runtime status недоступен: {error}");
+                }
             }
-            let validated = config::Config::from_json(&config.to_json_pretty())?;
-            config_sources::atomic_replace_regular_file(
-                &data_dir.join("config.json"),
-                validated.to_json_pretty().as_bytes(),
-            )?;
-            println!("{feature} {}", if enabled { "enabled" } else { "disabled" });
             Ok(())
         }
-        _ => Err("usage: features status | features smart-hosts enable|disable | features smartdns enable|disable".into()),
+        [feature, action]
+            if matches!(
+                feature.to_ascii_lowercase().as_str(),
+                "smart-hosts" | "smartdns"
+            ) =>
+        {
+            let enabled = match action.to_ascii_lowercase().as_str() {
+                "enable" => true,
+                "disable" => false,
+                _ => return Err("action must be enable or disable".into()),
+            };
+            let feature = feature.to_ascii_lowercase();
+            let (changed, config) = http_server::update_managed_feature_config(
+                &data_dir,
+                &feature,
+                enabled,
+            )?;
+            let label = if feature == "smart-hosts" {
+                "Smart Hosts"
+            } else {
+                "SmartDNS"
+            };
+            let state = if enabled { "включён" } else { "отключён" };
+            if changed {
+                println!(
+                    "[OK] {label} {state}: config.json сохранён; резервная копия — config.json.bak."
+                );
+            } else {
+                println!("[INFO] {label} уже {state}.");
+            }
+            println!(
+                "[INFO] При работающем демоне настройка применится автоматически примерно через {} с; перезапуск не требуется.",
+                config.reload_interval_seconds
+            );
+            Ok(())
+        }
+        _ => Err(
+            "usage: features status | features smart-hosts enable|disable | features smartdns enable|disable"
+                .into(),
+        ),
     }
 }
 
@@ -236,6 +287,33 @@ fn run_healthcheck() -> Result<(), String> {
         config.http_listen
     );
     Ok(())
+}
+
+fn read_status_api_token(data_path: &std::path::Path) -> Result<String, String> {
+    let token_path = data_path.join("status-api.token");
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let token_file = options
+        .open(&token_path)
+        .map_err(|error| format!("open status API token {}: {error}", token_path.display()))?;
+    let metadata = token_file
+        .metadata()
+        .map_err(|error| format!("inspect status API token {}: {error}", token_path.display()))?;
+    if !metadata.is_file() || metadata.len() > 4096 {
+        return Err("status API token file is not a regular file within the size limit".into());
+    }
+    let mut status_token = String::new();
+    token_file
+        .take(4096)
+        .read_to_string(&mut status_token)
+        .map_err(|error| format!("read status API token: {error}"))?;
+    let status_token = status_token.trim().to_owned();
+    if status_token.len() != 64 || !status_token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("status API token file is invalid".into());
+    }
+    Ok(status_token)
 }
 
 fn proxy_daemon_status(address: std::net::SocketAddr, token: &str) -> String {
@@ -287,23 +365,7 @@ fn run_web_ui() -> Result<(), String> {
     let config = load_runtime_config(data_path)?;
     let status_address = config.http_listen;
 
-    let token_path = data_path.join("status-api.token");
-    let mut options = OpenOptions::new();
-    options
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let token_file = options
-        .open(&token_path)
-        .map_err(|error| format!("open status API token {}: {error}", token_path.display()))?;
-    let mut status_token = String::new();
-    token_file
-        .take(4096)
-        .read_to_string(&mut status_token)
-        .map_err(|error| format!("read status API token: {error}"))?;
-    let status_token = status_token.trim().to_owned();
-    if status_token.len() != 64 || !status_token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("status API token file is invalid".into());
-    }
+    let status_token = read_status_api_token(data_path)?;
 
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|error| format!("bind temporary Web UI listener: {error}"))?;
