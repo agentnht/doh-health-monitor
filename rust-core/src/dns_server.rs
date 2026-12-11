@@ -433,7 +433,7 @@ mod tests {
         let mut response = query();
         response[2] |= 0x80;
         assert!(is_response(&response));
-        assert!(servfail_response(&response).is_empty() == false);
+        assert!(!servfail_response(&response).is_empty());
     }
 
     #[test]
