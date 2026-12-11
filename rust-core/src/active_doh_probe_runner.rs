@@ -790,10 +790,7 @@ mod tests {
                 );
                 offset = end;
             }
-            self.dns_domains
-                .lock()
-                .unwrap()
-                .push(labels.join("."));
+            self.dns_domains.lock().unwrap().push(labels.join("."));
 
             let qtype = u16::from_be_bytes([
                 *query.get(query.len() - 4).ok_or("missing QType")?,
