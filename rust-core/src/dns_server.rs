@@ -12,7 +12,8 @@ use std::thread;
 use std::time::Duration;
 
 pub const MAX_DNS_MESSAGE: usize = 4096;
-pub const UDP_RESPONSE_LIMIT: usize = 1232;
+pub const UDP_RESPONSE_LIMIT: usize = 512;
+const MAX_UDP_RESPONSE_LIMIT: usize = 65_535;
 const UDP_QUEUE_CAPACITY: usize = 256;
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -117,7 +118,7 @@ pub fn serve_udp_with_peer(
                 if response.is_empty() {
                     continue;
                 }
-                let response = truncate_udp_response(response, UDP_RESPONSE_LIMIT);
+                let response = truncate_udp_response(response, udp_response_limit(&job.packet));
                 let _ = socket.send_to(&response, job.peer);
             }
         }));
@@ -339,6 +340,18 @@ fn question_end(packet: &[u8]) -> Option<usize> {
     (end <= packet.len()).then_some(end)
 }
 
+fn udp_response_limit(query: &[u8]) -> usize {
+    let Some(opt) = crate::dns_cache::extract_edns_opt(query) else {
+        return UDP_RESPONSE_LIMIT;
+    };
+    let advertised = opt.get(3..5)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(u16::from_be_bytes)
+        .map(usize::from)
+        .unwrap_or(UDP_RESPONSE_LIMIT);
+    advertised.clamp(UDP_RESPONSE_LIMIT, MAX_UDP_RESPONSE_LIMIT)
+}
+
 fn truncate_udp_response(mut response: Vec<u8>, limit: usize) -> Vec<u8> {
     if response.len() <= limit || response.len() < 12 {
         return response;
@@ -346,10 +359,19 @@ fn truncate_udp_response(mut response: Vec<u8>, limit: usize) -> Vec<u8> {
     let Some(end) = question_end(&response) else {
         return response;
     };
+    let opt = crate::dns_cache::extract_edns_opt(&response);
     response.truncate(end);
+    let mut additional_count = 0u16;
+    if let Some(opt) = opt
+        && end.saturating_add(opt.len()) <= limit
+    {
+        response.extend_from_slice(&opt);
+        additional_count = 1;
+    }
     let flags = u16::from_be_bytes([response[2], response[3]]) | 0x0200;
     response[2..4].copy_from_slice(&flags.to_be_bytes());
-    response[6..12].fill(0);
+    response[6..10].fill(0);
+    response[10..12].copy_from_slice(&additional_count.to_be_bytes());
     response
 }
 
@@ -395,6 +417,18 @@ mod tests {
         assert_eq!(&response[..2], &query[..2]);
         assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 2);
         assert_eq!(&response[12..], &query[12..]);
+    }
+
+    #[test]
+    fn udp_limit_uses_client_edns_payload_size_and_defaults_to_512() {
+        let mut query = query();
+        assert_eq!(udp_response_limit(&query), 512);
+        query[10..12].copy_from_slice(&1u16.to_be_bytes());
+        query.extend_from_slice(&[0, 0, 41, 0x05, 0xdc, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(udp_response_limit(&query), 1500);
+        let class_offset = query.len() - 8;
+        query[class_offset..class_offset + 2].copy_from_slice(&1u16.to_be_bytes());
+        assert_eq!(udp_response_limit(&query), 512);
     }
 
     #[test]
