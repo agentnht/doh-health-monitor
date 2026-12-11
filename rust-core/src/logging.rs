@@ -3,7 +3,7 @@ use std::time::SystemTime;
 
 fn format_line(level: &str, message: &str, at: SystemTime) -> String {
     let timestamp = crate::active_doh_service::rfc3339_utc(at);
-    let message = message.replace('\n', " ").replace('\r', " ");
+    let message = message.replace(['\n', '\r'], " ");
     format!("{timestamp} [{level}] {message}")
 }
 
