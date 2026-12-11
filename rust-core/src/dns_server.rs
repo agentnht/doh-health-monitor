@@ -43,6 +43,9 @@ pub struct DnsServerStats {
     pub udp_dropped: usize,
     pub tcp_accepted: usize,
     pub tcp_rejected: usize,
+    pub active_udp: usize,
+    pub udp_queue_depth: usize,
+    pub active_tcp: usize,
 }
 
 #[derive(Default)]
@@ -51,6 +54,9 @@ pub struct DnsServerCounters {
     udp_dropped: AtomicUsize,
     tcp_accepted: AtomicUsize,
     tcp_rejected: AtomicUsize,
+    active_udp: AtomicUsize,
+    udp_queue_depth: AtomicUsize,
+    active_tcp: AtomicUsize,
 }
 
 impl DnsServerCounters {
@@ -60,6 +66,9 @@ impl DnsServerCounters {
             udp_dropped: self.udp_dropped.load(Ordering::Relaxed),
             tcp_accepted: self.tcp_accepted.load(Ordering::Relaxed),
             tcp_rejected: self.tcp_rejected.load(Ordering::Relaxed),
+            active_udp: self.active_udp.load(Ordering::Relaxed),
+            udp_queue_depth: self.udp_queue_depth.load(Ordering::Relaxed),
+            active_tcp: self.active_tcp.load(Ordering::Relaxed),
         }
     }
 }
@@ -101,6 +110,7 @@ pub fn serve_udp_with_peer(
         let socket = sender_socket.try_clone()?;
         let handler = Arc::clone(&handler);
         let stop = Arc::clone(&stop);
+        let counters = Arc::clone(&counters);
         workers.push(thread::spawn(move || {
             loop {
                 if stop.load(Ordering::Acquire) {
@@ -113,6 +123,9 @@ pub fn serve_udp_with_peer(
                 let Ok(job) = job else {
                     continue;
                 };
+                counters.udp_queue_depth.fetch_sub(1, Ordering::Relaxed);
+                counters.active_udp.fetch_add(1, Ordering::Relaxed);
+                let _active = ActiveUdp(Arc::clone(&counters));
                 if job.packet.len() < 12 || is_response(&job.packet) {
                     continue;
                 }
@@ -135,14 +148,19 @@ pub fn serve_udp_with_peer(
                 if packet.len() < 12 || is_response(&packet) {
                     continue;
                 }
+                counters.udp_queue_depth.fetch_add(1, Ordering::Relaxed);
                 match tx.try_send(UdpJob { peer, packet }) {
                     Ok(()) => {}
                     Err(mpsc::TrySendError::Full(job)) => {
+                        counters.udp_queue_depth.fetch_sub(1, Ordering::Relaxed);
                         counters.udp_dropped.fetch_add(1, Ordering::Relaxed);
                         let response = servfail_response(&job.packet);
                         let _ = sender_socket.send_to(&response, job.peer);
                     }
-                    Err(mpsc::TrySendError::Disconnected(_)) => break,
+                    Err(mpsc::TrySendError::Disconnected(_)) => {
+                        counters.udp_queue_depth.fetch_sub(1, Ordering::Relaxed);
+                        break;
+                    }
                 }
             }
             Err(error)
@@ -199,11 +217,13 @@ pub fn serve_tcp_with_peer(
                     continue;
                 }
                 counters.tcp_accepted.fetch_add(1, Ordering::Relaxed);
+                counters.active_tcp.fetch_add(1, Ordering::Relaxed);
                 let handler = Arc::clone(&handler);
                 let stop = Arc::clone(&stop);
                 let active = Arc::clone(&active);
+                let connection_counters = Arc::clone(&counters);
                 connections.push(thread::spawn(move || {
-                    let _guard = ActiveConnection(active);
+                    let _guard = ActiveConnection(active, connection_counters);
                     let _ = handle_tcp_connection(stream, peer, &handler, &stop);
                 }));
             }
@@ -221,11 +241,20 @@ pub fn serve_tcp_with_peer(
     Ok(())
 }
 
-struct ActiveConnection(Arc<AtomicUsize>);
+struct ActiveConnection(Arc<AtomicUsize>, Arc<DnsServerCounters>);
 
 impl Drop for ActiveConnection {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
+        self.1.active_tcp.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+struct ActiveUdp(Arc<DnsServerCounters>);
+
+impl Drop for ActiveUdp {
+    fn drop(&mut self) {
+        self.0.active_udp.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
