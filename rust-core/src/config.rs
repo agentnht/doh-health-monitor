@@ -469,10 +469,12 @@ impl Config {
         };
         let smartdns_enabled = boolean(take(&mut root, "smartdns_enabled"), false)?;
         let smart_hosts_enabled = boolean(take(&mut root, "smart_hosts_enabled"), false)?;
-        let mut smart_hosts_source_url = string(take(&mut root, "smart_hosts_source_url"), "")?;
+        let smart_hosts_source_url_value = take(&mut root, "smart_hosts_source_url");
+        let smart_hosts_source_url_was_provided = smart_hosts_source_url_value.is_some();
+        let mut smart_hosts_source_url = string(smart_hosts_source_url_value, "")?;
         smart_hosts_source_url = smart_hosts_source_url.trim().to_owned();
-        if smart_hosts_source_url.is_empty() {
-            smart_hosts_source_url="https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts".into();
+        if !smart_hosts_source_url_was_provided {
+            smart_hosts_source_url = "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts".into();
         }
         let mut smart_hosts_source_mode = string(take(&mut root, "smart_hosts_source_mode"), "")?;
         smart_hosts_source_mode = smart_hosts_source_mode.trim().to_ascii_lowercase();
@@ -894,11 +896,10 @@ impl Config {
             return Err("invalid cache settings".into());
         }
         if self.smart_hosts_source_url.len() > 2048
-            || !crate::config_sources::valid_https_url(&self.smart_hosts_source_url, true)
+            || (!self.smart_hosts_source_url.is_empty()
+                && !crate::config_sources::valid_https_url(&self.smart_hosts_source_url, true))
         {
-            return Err(
-                "smart_hosts_source_url must be a non-empty HTTPS URL without fragment".into(),
-            );
+            return Err("smart_hosts_source_url must be empty or a valid HTTPS URL without fragment".into());
         }
         if !matches!(
             self.smart_hosts_source_mode.as_str(),
