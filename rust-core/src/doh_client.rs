@@ -158,14 +158,123 @@ fn validate_remote_peer(
     }
 }
 
-/// Send one DNS wire query to a DoH endpoint, pinning the TCP destination to
-/// the supplied bootstrap IP while retaining the URL hostname for TLS verification.
-pub fn send_dns_query(
-    endpoint_url: &str,
+/// A successful DoH exchange, including the actual connected socket peer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DohExchange {
+    pub response: Vec<u8>,
+    pub peer: SocketAddr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct DnsPoolKey {
+    host: String,
+    port: u16,
     bootstrap_ip: IpAddr,
-    query: &[u8],
-    timeout: Duration,
-) -> Result<Vec<u8>, DohError> {
+}
+
+struct DnsPoolEntry {
+    client: Arc<reqwest::blocking::Client>,
+    last_used: Instant,
+}
+
+const DNS_POOL_TTL: Duration = Duration::from_secs(5 * 60);
+const DNS_POOL_MAX_ENTRIES: usize = 64;
+const DNS_POOL_IDLE_PER_HOST: usize = 4;
+const DNS_POOL_RETRY_MIN_BUDGET: Duration = Duration::from_millis(500);
+
+static DNS_CLIENTS: OnceLock<Mutex<HashMap<DnsPoolKey, DnsPoolEntry>>> = OnceLock::new();
+
+fn build_dns_client(
+    endpoint: &HttpsEndpoint,
+    bootstrap_ip: IpAddr,
+    pooled: bool,
+) -> Result<Arc<reqwest::blocking::Client>, DohError> {
+    let resolver_address = SocketAddr::new(bootstrap_ip, 0);
+    let mut builder = reqwest::blocking::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(10))
+        .resolve_to_addrs(&endpoint.host, &[resolver_address]);
+    if pooled {
+        builder = builder
+            .pool_idle_timeout(DNS_POOL_TTL)
+            .pool_max_idle_per_host(DNS_POOL_IDLE_PER_HOST);
+    }
+    builder
+        .build()
+        .map(Arc::new)
+        .map_err(|_| DohError::Transport)
+}
+
+fn pooled_dns_client(
+    endpoint: &HttpsEndpoint,
+    bootstrap_ip: IpAddr,
+) -> Result<Arc<reqwest::blocking::Client>, DohError> {
+    let key = DnsPoolKey {
+        host: endpoint.host.to_ascii_lowercase(),
+        port: endpoint.port,
+        bootstrap_ip: bootstrap_ip.to_canonical(),
+    };
+    let pool = DNS_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut entries = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = Instant::now();
+    entries.retain(|_, entry| now.duration_since(entry.last_used) < DNS_POOL_TTL);
+    if let Some(entry) = entries.get_mut(&key) {
+        entry.last_used = now;
+        return Ok(Arc::clone(&entry.client));
+    }
+    if entries.len() >= DNS_POOL_MAX_ENTRIES {
+        if let Some(oldest_key) = entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_used)
+            .map(|(key, _)| key.clone())
+        {
+            entries.remove(&oldest_key);
+        }
+    }
+    let client = build_dns_client(endpoint, bootstrap_ip, true)?;
+    entries.insert(
+        key,
+        DnsPoolEntry {
+            client: Arc::clone(&client),
+            last_used: now,
+        },
+    );
+    Ok(client)
+}
+
+fn evict_pooled_dns_client(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr) {
+    let key = DnsPoolKey {
+        host: endpoint.host.to_ascii_lowercase(),
+        port: endpoint.port,
+        bootstrap_ip: bootstrap_ip.to_canonical(),
+    };
+    if let Some(pool) = DNS_CLIENTS.get() {
+        pool.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&key);
+    }
+}
+
+fn validate_dns_peer(
+    remote_addr: Option<SocketAddr>,
+    endpoint: &HttpsEndpoint,
+    expected_ip: IpAddr,
+) -> Result<SocketAddr, DohError> {
+    let expected_ip = expected_ip.to_canonical();
+    match remote_addr {
+        Some(peer)
+            if peer.ip().to_canonical() == expected_ip && peer.port() == endpoint.port =>
+        {
+            Ok(SocketAddr::new(expected_ip, endpoint.port))
+        }
+        Some(_) => Err(DohError::PeerMismatch),
+        None => Err(DohError::Transport),
+    }
+}
+
+fn validate_dns_query(query: &[u8], timeout: Duration) -> Result<(), DohError> {
     if query.len() < 12
         || query.len() > MAX_DOH_RESPONSE
         || timeout.is_zero()
@@ -174,17 +283,26 @@ pub fn send_dns_query(
     {
         return Err(DohError::InvalidDnsResponse);
     }
-    let endpoint = parse_https_endpoint(endpoint_url)?;
-    validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
-    let client = pinned_client(&endpoint, bootstrap_ip, timeout)?;
+    Ok(())
+}
+
+fn send_dns_exchange_with_client(
+    client: &reqwest::blocking::Client,
+    endpoint_url: &str,
+    endpoint: &HttpsEndpoint,
+    bootstrap_ip: IpAddr,
+    query: &[u8],
+    timeout: Duration,
+) -> Result<DohExchange, DohError> {
     let response = client
         .post(endpoint_url)
+        .timeout(timeout)
         .header(reqwest::header::ACCEPT, "application/dns-message")
         .header(reqwest::header::CONTENT_TYPE, "application/dns-message")
         .body(query.to_vec())
         .send()
         .map_err(|_| DohError::Transport)?;
-    validate_remote_peer(response.remote_addr(), bootstrap_ip)?;
+    let peer = validate_dns_peer(response.remote_addr(), endpoint, bootstrap_ip)?;
     let status = response.status().as_u16();
     if status != 200 {
         return Err(DohError::HttpStatus(status));
@@ -207,7 +325,86 @@ pub fn send_dns_query(
     if !validate_dns_response(query, &body) {
         return Err(DohError::InvalidDnsResponse);
     }
-    Ok(body)
+    Ok(DohExchange {
+        response: body,
+        peer,
+    })
+}
+
+/// Send a single DNS query using a fresh HTTP client (cold probe path).
+pub fn send_dns_query_observed(
+    endpoint_url: &str,
+    bootstrap_ip: IpAddr,
+    query: &[u8],
+    timeout: Duration,
+) -> Result<DohExchange, DohError> {
+    validate_dns_query(query, timeout)?;
+    let endpoint = parse_https_endpoint(endpoint_url)?;
+    validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
+    let client = build_dns_client(&endpoint, bootstrap_ip, false)?;
+    send_dns_exchange_with_client(
+        &client,
+        endpoint_url,
+        &endpoint,
+        bootstrap_ip,
+        query,
+        timeout,
+    )
+}
+
+/// Cold-path compatibility wrapper. The active forwarding path uses the pooled variant.
+pub fn send_dns_query(
+    endpoint_url: &str,
+    bootstrap_ip: IpAddr,
+    query: &[u8],
+    timeout: Duration,
+) -> Result<Vec<u8>, DohError> {
+    send_dns_query_observed(endpoint_url, bootstrap_ip, query, timeout)
+        .map(|exchange| exchange.response)
+}
+
+/// Send a DNS query through a bounded, reusable HTTP connection pool.
+/// A failed transport gets one fresh-client retry if at least 500 ms remain.
+pub fn send_dns_query_pooled(
+    endpoint_url: &str,
+    bootstrap_ip: IpAddr,
+    query: &[u8],
+    timeout: Duration,
+) -> Result<Vec<u8>, DohError> {
+    validate_dns_query(query, timeout)?;
+    let endpoint = parse_https_endpoint(endpoint_url)?;
+    validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
+    let started = Instant::now();
+    let client = pooled_dns_client(&endpoint, bootstrap_ip)?;
+    match send_dns_exchange_with_client(
+        &client,
+        endpoint_url,
+        &endpoint,
+        bootstrap_ip,
+        query,
+        timeout,
+    ) {
+        Ok(exchange) => Ok(exchange.response),
+        Err(error) => {
+            evict_pooled_dns_client(&endpoint, bootstrap_ip);
+            if error != DohError::Transport
+                || timeout.saturating_sub(started.elapsed()) < DNS_POOL_RETRY_MIN_BUDGET
+            {
+                return Err(error);
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            let retry_client = build_dns_client(&endpoint, bootstrap_ip, false)?;
+            send_dns_exchange_with_client(
+                &retry_client,
+                endpoint_url,
+                &endpoint,
+                bootstrap_ip,
+                query,
+                remaining,
+            )
+            .map(|exchange| exchange.response)
+        }
+    }
 }
 
 /// Probe a specific IP of the configured DoH endpoint itself.
