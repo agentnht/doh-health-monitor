@@ -1736,6 +1736,7 @@ mod tests {
 
     #[test]
     fn resolver_ip_requires_matching_successful_endpoint_probe() {
+        let now = SystemTime::now();
         let mut candidate = crate::active_doh_selector::Candidate {
             server_id: "resolver".into(),
             url: "https://resolver.example/dns-query".into(),
@@ -1746,9 +1747,15 @@ mod tests {
                 ip: "1.1.1.1".into(),
                 success: true,
                 duration: Duration::from_millis(2),
+                    source: "dns".into(),
+                    error: None,
             }],
             selected_endpoint_ip: Some("1.1.1.1".into()),
-            resolved_at: SystemTime::now(),
+            resolved_by: None,
+            candidate_source: "dns".into(),
+            last_probe_at: Some(now),
+            resolution_error: None,
+            resolved_at: now,
             config_generation: 1,
         };
         assert_eq!(resolver_ipv4(&candidate).as_deref(), Some("1.1.1.1"));
@@ -1770,8 +1777,16 @@ mod tests {
                 ip: ip.into(),
                 success: true,
                 duration: Duration::from_millis(5),
+                    source: "dns".into(),
+                    error: None,
+                    source: "dns".into(),
+                    error: None,
             }],
             selected_endpoint_ip: Some(ip.into()),
+            resolved_by: None,
+            candidate_source: "dns".into(),
+            last_probe_at: Some(now),
+            resolution_error: None,
             resolved_at: now,
             config_generation: 4,
         };
@@ -1842,6 +1857,7 @@ mod tests {
     #[test]
     fn selected_pool_requires_a_successful_ipv4_probe_not_just_dns_resolution() {
         use crate::active_doh_selector::{Candidate, EndpointProbe};
+        let now = SystemTime::now();
         let mut candidate = Candidate {
             server_id: "selected".into(),
             url: "https://resolver.example/dns-query".into(),
@@ -1853,6 +1869,10 @@ mod tests {
                     ip: "1.1.1.1".into(),
                     success: false,
                     duration: Duration::from_millis(10),
+                    source: "dns".into(),
+                    error: None,
+                    source: "dns".into(),
+                    error: None,
                 },
                 EndpointProbe {
                     ip: "2606:4700:4700::1111".into(),
@@ -1861,7 +1881,11 @@ mod tests {
                 },
             ],
             selected_endpoint_ip: Some("2606:4700:4700::1111".into()),
-            resolved_at: SystemTime::now(),
+            resolved_by: None,
+            candidate_source: "dns".into(),
+            last_probe_at: Some(now),
+            resolution_error: None,
+            resolved_at: now,
             config_generation: 1,
         };
         assert!(
@@ -1938,6 +1962,10 @@ mod tests {
                 duration: Duration::from_millis(10),
             }],
             selected_endpoint_ip: Some("8.8.8.8".into()),
+            resolved_by: None,
+            candidate_source: "dns".into(),
+            last_probe_at: Some(now),
+            resolution_error: None,
             resolved_at: now,
             config_generation: 1,
         };
@@ -1982,8 +2010,14 @@ mod tests {
                 ip: endpoint_ip.into(),
                 success: true,
                 duration: Duration::from_millis(1),
+                    source: "dns".into(),
+                    error: None,
             }],
             selected_endpoint_ip: Some(endpoint_ip.into()),
+            resolved_by: None,
+            candidate_source: "dns".into(),
+            last_probe_at: Some(now),
+            resolution_error: None,
             resolved_at: now,
             config_generation: 7,
         };
