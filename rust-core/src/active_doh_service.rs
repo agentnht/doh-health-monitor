@@ -1638,7 +1638,10 @@ where
             ips.push(ip);
         }
     }
-    if ips.is_empty() || timeout.is_zero() || shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+    if ips.is_empty()
+        || timeout.is_zero()
+        || shutdown.is_some_and(|flag| flag.load(Ordering::Acquire))
+    {
         return CandidateForwardOutcome::default();
     }
 
