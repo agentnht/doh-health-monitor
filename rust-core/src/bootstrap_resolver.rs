@@ -426,6 +426,39 @@ mod tests {
     }
 
     #[test]
+    fn detailed_resolution_reports_the_server_that_supplied_the_answer() {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let responder = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let mut buffer = [0u8; 512];
+                let (length, peer) = server.recv_from(&mut buffer).unwrap();
+                let query = &buffer[..length];
+                let qtype = read_u16(query, query.len() - 4).unwrap();
+                let response = if qtype == 1 {
+                    answer(query, 1, &[1, 1, 1, 1])
+                } else {
+                    let mut response = query.to_vec();
+                    response[2] |= 0x80;
+                    response
+                };
+                server.send_to(&response, peer).unwrap();
+            }
+        });
+
+        let resolver = BootstrapResolver::new(vec![address], Duration::from_secs(1)).unwrap();
+        let result = resolver.resolve_detailed("dns.example").unwrap();
+        responder.join().unwrap();
+
+        assert_eq!(
+            result.addresses,
+            vec!["1.1.1.1".parse::<IpAddr>().unwrap()]
+        );
+        assert_eq!(result.resolved_by, Some(address));
+        assert_eq!(resolver.resolve("dns.example").is_err(), false);
+    }
+
+    #[test]
     fn resolver_requires_literal_bootstrap_servers() {
         assert_eq!(
             BootstrapResolver::new(vec![], Duration::from_secs(1)).err(),
