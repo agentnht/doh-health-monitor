@@ -98,7 +98,8 @@ where
                         Err(_) => BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
                             .and_then(|resolver| resolver.resolve_detailed(&hostname))
                             .map(|resolution| {
-                                resolved_by = resolution.resolved_by.map(|server| server.to_string());
+                                resolved_by =
+                                    resolution.resolved_by.map(|server| server.to_string());
                                 resolution.addresses
                             })
                             .unwrap_or_default(),
