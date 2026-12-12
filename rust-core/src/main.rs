@@ -1,0 +1,656 @@
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn shutdown_signal_handler(_signal: libc::c_int) {
+    // A single atomic store is signal-safe on the supported Linux x86_64 target.
+    SHUTDOWN_REQUESTED.store(true, Ordering::Relaxed);
+}
+
+fn install_shutdown_handlers() -> Result<(), String> {
+    SHUTDOWN_REQUESTED.store(false, Ordering::Release);
+    let handler = shutdown_signal_handler as *const () as libc::sighandler_t;
+    // SAFETY: the handler has the POSIX signal ABI and only writes a lock-free atomic flag.
+    unsafe {
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            if libc::signal(signal, handler) == libc::SIG_ERR {
+                return Err(format!(
+                    "install signal handler for {signal}: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+struct ProcessLock {
+    _file: File,
+    pid_path: std::path::PathBuf,
+    pid: Option<u32>,
+}
+
+impl ProcessLock {
+    fn publish_pid(&mut self) -> Result<(), String> {
+        if self.pid.is_some() {
+            return Ok(());
+        }
+        let pid = std::process::id();
+        crate::config_sources::atomic_write_regular_file(
+            &self.pid_path,
+            format!("{pid}\n").as_bytes(),
+        )?;
+        self.pid = Some(pid);
+        Ok(())
+    }
+}
+
+impl Drop for ProcessLock {
+    fn drop(&mut self) {
+        let Some(pid) = self.pid else {
+            return;
+        };
+        let current = crate::config_sources::read_regular_text(&self.pid_path, 64)
+            .ok()
+            .and_then(|value| value.trim().parse::<u32>().ok());
+        if current == Some(pid) {
+            let _ = std::fs::remove_file(&self.pid_path);
+        }
+    }
+}
+
+fn acquire_process_lock(data_dir: &std::path::Path) -> Result<ProcessLock, String> {
+    // Share Go's lock and PID paths so migration and rollback cannot start
+    // two daemons against the same plugin data directory.
+    let lock_path = data_dir.join("doh-health-monitor.lock");
+    let pid_path = data_dir.join("doh-health-monitor.pid");
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let file = options
+        .open(&lock_path)
+        .map_err(|error| format!("open daemon lock {}: {error}", lock_path.display()))?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("secure daemon lock {}: {error}", lock_path.display()))?;
+    // SAFETY: file is a live descriptor and LOCK_EX | LOCK_NB are valid flock flags.
+    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if locked != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            let pid = crate::config_sources::read_regular_text(&pid_path, 64)
+                .ok()
+                .and_then(|value| value.trim().parse::<u32>().ok())
+                .filter(|pid| *pid > 0);
+            return Err(match pid {
+                Some(pid) => {
+                    format!("another doh-health-monitor instance is already running (PID {pid})")
+                }
+                None => "another doh-health-monitor instance is already starting or running".into(),
+            });
+        }
+        return Err(format!("lock daemon data directory: {error}"));
+    }
+    file.set_len(0)
+        .map_err(|error| format!("truncate daemon lock: {error}"))?;
+    file.sync_data()
+        .map_err(|error| format!("sync daemon lock: {error}"))?;
+    Ok(ProcessLock {
+        _file: file,
+        pid_path,
+        pid: None,
+    })
+}
+
+mod active_doh_candidates;
+mod active_doh_cycle;
+mod active_doh_probe;
+mod active_doh_probe_runner;
+mod active_doh_runtime;
+mod active_doh_selector;
+mod active_doh_service;
+mod bootstrap_resolver;
+mod config;
+mod config_sources;
+mod dns_cache;
+mod dns_cache_store;
+mod dns_diagnostic;
+mod dns_server;
+mod doh_client;
+mod gemini;
+mod http_server;
+mod local_hosts;
+mod logging;
+mod lucx_events;
+mod plugin_check;
+mod smart_hosts;
+mod smart_hosts_builder;
+
+// Keep the existing UI inside the eventual single executable. These constants
+// intentionally compile the current, unchanged UI into this binary already.
+const WEB_UI_INDEX: &str = include_str!("../../webui/index.html");
+const WEB_UI_APP: &str = include_str!("../../webui/app.js");
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("--version") | Some("-V") => {
+            println!("doh-health-monitor {}", env!("CARGO_PKG_VERSION"));
+        }
+        Some("--run") | None => {
+            if let Err(error) = run_daemon() {
+                crate::logging::emit("ERROR", format_args!("runtime error: {error}"));
+                std::process::exit(1);
+            }
+        }
+        Some("web") => {
+            if args.next().is_some() {
+                eprintln!("WEB_UI does not accept additional arguments");
+                std::process::exit(2);
+            }
+            if let Err(error) = run_web_ui() {
+                crate::logging::emit("ERROR", format_args!("Web UI error: {error}"));
+                std::process::exit(1);
+            }
+        }
+        Some("features") => {
+            let rest = args.collect::<Vec<_>>();
+            if let Err(error) = run_features(&rest) {
+                eprintln!("features: {error}");
+                std::process::exit(1);
+            }
+        }
+        Some("check") => {
+            let rest = args.collect::<Vec<_>>();
+            if let Err(error) = run_check(&rest) {
+                eprintln!("check: {error}");
+                std::process::exit(1);
+            }
+        }
+        Some("healthcheck") => {
+            if args.next().is_some() {
+                eprintln!("HEALTHCHECK does not accept additional arguments");
+                std::process::exit(2);
+            }
+            if let Err(error) = run_healthcheck() {
+                eprintln!("healthcheck: {error}");
+                std::process::exit(1);
+            }
+        }
+        Some("--help") | Some("-h") => {
+            println!(
+                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor web          Start a temporary Web UI process\n  doh-health-monitor check [--timeout 15s] [--plugin-service NAME] [--plugin-status-url URL] [--plugin-port PORT]\n  doh-health-monitor features status|smart-hosts|smartdns enable|disable\n  doh-health-monitor healthcheck\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
+                env!("CARGO_PKG_VERSION"),
+            );
+        }
+        Some("--self-check") => {
+            println!(
+                "rust-core={} ui=index.html:{}B,app.js:{}B",
+                env!("CARGO_PKG_VERSION"),
+                WEB_UI_INDEX.len(),
+                WEB_UI_APP.len()
+            );
+        }
+        Some(other) => {
+            eprintln!(
+                "unknown argument: {other}; supported: web, check, healthcheck, features, --version, --self-check, --run"
+            );
+            std::process::exit(2);
+        }
+    }
+}
+
+fn plugin_data_dir() -> Result<std::path::PathBuf, String> {
+    std::env::var_os("LUCX_PLUGIN_DATA")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| "LUCX_PLUGIN_DATA is required".to_string())
+}
+
+fn load_runtime_config(data_dir: &std::path::Path) -> Result<config::Config, String> {
+    let path = data_dir.join("config.json");
+    let raw = config_sources::read_regular_text(&path, 2 * 1024 * 1024)?;
+    config::Config::from_json(&raw)
+}
+
+fn run_features(args: &[String]) -> Result<(), String> {
+    let data_dir = plugin_data_dir()?;
+    match args {
+        [command] if command.eq_ignore_ascii_case("status") => {
+            let config = http_server::read_managed_feature_config(&data_dir)?;
+            let feature_state = |enabled: bool| {
+                if enabled {
+                    "ВКЛЮЧЕНО"
+                } else {
+                    "ОТКЛЮЧЕНО"
+                }
+            };
+            println!("Конфигурация config.json:");
+            println!(
+                "  Smart Hosts: {}",
+                feature_state(config.smart_hosts_enabled)
+            );
+            println!(
+                "  SmartDNS:    {}",
+                feature_state(config.smartdns_enabled)
+            );
+
+            match read_status_api_token(&data_dir) {
+                Ok(token) => {
+                    let runtime = proxy_daemon_status(config.http_listen, &token);
+                    if runtime.starts_with("{\"error\":") {
+                        println!("[WARN] Runtime status недоступен: {runtime}");
+                    } else {
+                        println!("Фактическое состояние демона:");
+                        println!("{runtime}");
+                    }
+                }
+                Err(error) => {
+                    println!("[WARN] Runtime status недоступен: {error}");
+                }
+            }
+            Ok(())
+        }
+        [feature, action]
+            if matches!(
+                feature.to_ascii_lowercase().as_str(),
+                "smart-hosts" | "smartdns"
+            ) =>
+        {
+            let enabled = match action.to_ascii_lowercase().as_str() {
+                "enable" => true,
+                "disable" => false,
+                _ => return Err("action must be enable or disable".into()),
+            };
+            let feature = feature.to_ascii_lowercase();
+            let (changed, config) = http_server::update_managed_feature_config(
+                &data_dir,
+                &feature,
+                enabled,
+            )?;
+            let label = if feature == "smart-hosts" {
+                "Smart Hosts"
+            } else {
+                "SmartDNS"
+            };
+            let state = if enabled { "включён" } else { "отключён" };
+            if changed {
+                println!(
+                    "[OK] {label} {state}: config.json сохранён; резервная копия — config.json.bak."
+                );
+            } else {
+                println!("[INFO] {label} уже {state}.");
+            }
+            println!(
+                "[INFO] При работающем демоне настройка применится автоматически примерно через {} с; перезапуск не требуется.",
+                config.reload_interval_seconds
+            );
+            Ok(())
+        }
+        _ => Err(
+            "usage: features status | features smart-hosts enable|disable | features smartdns enable|disable"
+                .into(),
+        ),
+    }
+}
+
+fn run_check(args: &[String]) -> Result<(), String> {
+    plugin_check::run(args)
+}
+
+fn run_healthcheck() -> Result<(), String> {
+    let data_dir = plugin_data_dir()?;
+    let config = http_server::read_managed_feature_config(&data_dir)?;
+    let status_url = format!("http://{}/healthz", config.http_listen);
+    plugin_check::check_health_endpoint(&status_url, std::time::Duration::from_secs(3))?;
+    println!(
+        "OK: DoH Health Monitor HTTP listener {} is healthy",
+        config.http_listen
+    );
+    Ok(())
+}
+
+fn read_status_api_token(data_path: &std::path::Path) -> Result<String, String> {
+    let token_path = data_path.join("status-api.token");
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let token_file = options
+        .open(&token_path)
+        .map_err(|error| format!("open status API token {}: {error}", token_path.display()))?;
+    let metadata = token_file
+        .metadata()
+        .map_err(|error| format!("inspect status API token {}: {error}", token_path.display()))?;
+    if !metadata.is_file() || metadata.len() > 4096 {
+        return Err("status API token file is not a regular file within the size limit".into());
+    }
+    let mut status_token = String::new();
+    token_file
+        .take(4096)
+        .read_to_string(&mut status_token)
+        .map_err(|error| format!("read status API token: {error}"))?;
+    let status_token = status_token.trim().to_owned();
+    if status_token.len() != 64 || !status_token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("status API token file is invalid".into());
+    }
+    Ok(status_token)
+}
+
+fn proxy_daemon_status(address: std::net::SocketAddr, token: &str) -> String {
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_secs(2)) else {
+        return "{\"error\":\"daemon status endpoint unavailable\"}".into();
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let request = format!(
+        "GET /status HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return "{\"error\":\"daemon status request failed\"}".into();
+    }
+    let mut response = Vec::new();
+    if stream
+        .take(2 * 1024 * 1024)
+        .read_to_end(&mut response)
+        .is_err()
+    {
+        return "{\"error\":\"daemon status response failed\"}".into();
+    }
+    let Some(header_end) = response.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return "{\"error\":\"invalid daemon status response\"}".into();
+    };
+    let headers = String::from_utf8_lossy(&response[..header_end]);
+    if !headers
+        .lines()
+        .next()
+        .is_some_and(|line| line.starts_with("HTTP/1.1 200 ") || line.starts_with("HTTP/1.0 200 "))
+    {
+        return "{\"error\":\"daemon status request unauthorized or unavailable\"}".into();
+    }
+    String::from_utf8_lossy(&response[header_end + 4..]).into_owned()
+}
+
+fn run_web_ui() -> Result<(), String> {
+    use crate::http_server::{create_webui_bootstrap_token, serve_gracefully as serve_http};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::thread;
+
+    install_shutdown_handlers()?;
+
+    let data_dir = std::env::var("LUCX_PLUGIN_DATA")
+        .map_err(|_| "LUCX_PLUGIN_DATA is required".to_string())?;
+    let data_path = std::path::Path::new(&data_dir);
+    let config = load_runtime_config(data_path)?;
+    let status_address = config.http_listen;
+
+    let status_token = read_status_api_token(data_path)?;
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|error| format!("bind temporary Web UI listener: {error}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| format!("read Web UI listener address: {error}"))?
+        .port();
+    let bootstrap_token = create_webui_bootstrap_token()?;
+    println!("WEB_UI_READY port={port} token={bootstrap_token}");
+    let proxy_token = status_token.clone();
+    let status_handler =
+        std::sync::Arc::new(move || proxy_daemon_status(status_address, &proxy_token));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_on_eof = Arc::clone(&stop);
+    // Plugin Manager closes the coprocess pipe when the operator exits the UI.
+    // Stream to the sink so an unexpectedly long-lived pipe cannot grow memory.
+    let _stdin_thread = thread::spawn(move || {
+        let mut input = std::io::stdin().lock();
+        let mut sink = std::io::sink();
+        let _ = std::io::copy(&mut input, &mut sink);
+        crate::logging::emit(
+            "INFO",
+            format_args!("WEB_UI supervisor control pipe closed"),
+        );
+        stop_on_eof.store(true, Ordering::Release);
+    });
+
+    let stop_on_signal = Arc::clone(&stop);
+    let signal_thread = thread::spawn(move || {
+        while !stop_on_signal.load(Ordering::Acquire) {
+            if SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
+                crate::logging::emit("INFO", format_args!("WEB_UI shutdown signal received"));
+                stop_on_signal.store(true, Ordering::Release);
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+
+    let result = serve_http(
+        listener,
+        status_token,
+        bootstrap_token,
+        data_path.to_path_buf(),
+        status_handler,
+        Arc::clone(&stop),
+    );
+    stop.store(true, Ordering::Release);
+    let _ = signal_thread.join();
+    result.map_err(|error| format!("serve temporary Web UI: {error}"))
+}
+
+fn run_daemon() -> Result<(), String> {
+    use crate::active_doh_service::ActiveDohService;
+    use crate::dns_server::{
+        DnsServerConfig, DnsServerCounters, serve_tcp_with_peer, serve_udp_with_peer,
+    };
+    use crate::http_server::{serve_status_only as serve_http, write_status_token};
+    use std::net::{TcpListener, UdpSocket};
+    use std::sync::{Arc, mpsc};
+    use std::thread;
+
+    let data_dir = std::env::var("LUCX_PLUGIN_DATA")
+        .map_err(|_| "LUCX_PLUGIN_DATA is required".to_string())?;
+    let data_path = std::path::Path::new(&data_dir);
+    std::fs::create_dir_all(data_path)
+        .map_err(|error| format!("create data directory {}: {error}", data_path.display()))?;
+    let mut process_lock = acquire_process_lock(data_path)?;
+    install_shutdown_handlers()?;
+    let mut service = ActiveDohService::load(data_path)?;
+    let config = service.config().clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let handler = service.peer_dns_handler(Arc::clone(&stop));
+    let counters = Arc::new(DnsServerCounters::default());
+    service.attach_dns_counters(Arc::clone(&counters));
+    let status_handler = service.status_handler();
+    let status_token = write_status_token(std::path::Path::new(&data_dir))?;
+
+    let udp = UdpSocket::bind(config.dns_listen_udp)
+        .map_err(|error| format!("bind DNS/UDP {}: {error}", config.dns_listen_udp))?;
+    let tcp = TcpListener::bind(config.dns_listen_tcp)
+        .map_err(|error| format!("bind DNS/TCP {}: {error}", config.dns_listen_tcp))?;
+    if !config.http_listen.ip().is_loopback() {
+        return Err("status and Web UI HTTP listener must bind to a loopback address".into());
+    }
+    let http = TcpListener::bind(config.http_listen)
+        .map_err(|error| format!("bind status/Web UI HTTP {}: {error}", config.http_listen))?;
+    // Publish PID only after all required listeners are bound, matching Go.
+    process_lock.publish_pid()?;
+    // The Web UI is served only by the separate temporary `web` process.
+    // The daemon listener exposes /healthz and bearer-protected /status only.
+
+    let event_thread = std::env::var_os("LUCX_PLUGIN_SOCKET")
+        .map(|raw_path| {
+            let event_stop = Arc::clone(&stop);
+            thread::Builder::new()
+                .name("lucx-event-socket".into())
+                .spawn(move || {
+                    if let Err(error) =
+                        lucx_events::serve(std::path::PathBuf::from(raw_path), event_stop)
+                    {
+                        crate::logging::emit("ERROR", format_args!("LucX event socket: {error}"));
+                    }
+                })
+        })
+        .transpose()
+        .map_err(|error| format!("start LucX event listener: {error}"))?;
+    let dns_config = DnsServerConfig::default();
+    let (_wake_tx, wake_rx) = mpsc::channel();
+    let service_shutdown = Arc::clone(&stop);
+
+    let service_thread = thread::spawn(move || service.run(wake_rx, service_shutdown));
+
+    let udp_stop = Arc::clone(&stop);
+    let udp_counters = Arc::clone(&counters);
+    let udp_handler = Arc::clone(&handler);
+    let udp_thread = thread::spawn(move || {
+        let result = serve_udp_with_peer(
+            udp,
+            udp_handler,
+            Arc::clone(&udp_stop),
+            dns_config,
+            udp_counters,
+        );
+        udp_stop.store(true, Ordering::Release);
+        result
+    });
+
+    let http_stop = Arc::clone(&stop);
+    let http_data_dir = data_path.to_path_buf();
+    let http_thread = thread::spawn(move || {
+        let result = serve_http(
+            http,
+            status_token,
+            http_data_dir,
+            status_handler,
+            Arc::clone(&http_stop),
+        );
+        http_stop.store(true, Ordering::Release);
+        result
+    });
+
+    let tcp_stop = Arc::clone(&stop);
+    let tcp_counters = Arc::clone(&counters);
+    let tcp_thread = thread::spawn(move || {
+        let result = serve_tcp_with_peer(
+            tcp,
+            handler,
+            Arc::clone(&tcp_stop),
+            dns_config,
+            tcp_counters,
+        );
+        tcp_stop.store(true, Ordering::Release);
+        result
+    });
+
+    // Wait for an explicit termination signal or a listener/scheduler failure.
+    while !SHUTDOWN_REQUESTED.load(Ordering::Acquire)
+        && !udp_thread.is_finished()
+        && !tcp_thread.is_finished()
+        && !http_thread.is_finished()
+        && !service_thread.is_finished()
+        && event_thread
+            .as_ref()
+            .is_none_or(|handle| !handle.is_finished())
+    {
+        thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // Stop the DNS/HTTP loops and disconnect the recurring scheduler together.
+    stop.store(true, Ordering::Release);
+    drop(_wake_tx);
+    let udp_result = udp_thread
+        .join()
+        .map_err(|_| "DNS/UDP listener panicked".to_string())?;
+    let tcp_result = tcp_thread
+        .join()
+        .map_err(|_| "DNS/TCP listener panicked".to_string())?;
+    let http_result = http_thread
+        .join()
+        .map_err(|_| "status HTTP listener panicked".to_string())?;
+    service_thread
+        .join()
+        .map_err(|_| "ActiveDoH scheduler panicked".to_string())?;
+    if let Some(handle) = event_thread {
+        handle
+            .join()
+            .map_err(|_| "LucX event listener panicked".to_string())?;
+    }
+
+    udp_result.map_err(|error| format!("DNS/UDP listener: {error}"))?;
+    tcp_result.map_err(|error| format!("DNS/TCP listener: {error}"))?;
+    http_result.map_err(|error| format!("status HTTP listener: {error}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod process_lifecycle_tests {
+    use super::*;
+
+    fn temporary_directory() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..128 {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "rust-daemon-lock-{}-{nonce}-{sequence}",
+                std::process::id(),
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return path,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create isolated daemon lock test directory: {error}"),
+            }
+        }
+        panic!("could not allocate a unique daemon lock test directory")
+    }
+
+    #[test]
+    fn process_lock_uses_go_compatible_paths_and_pid_lifecycle() {
+        let directory = temporary_directory();
+        let mut first = acquire_process_lock(&directory).unwrap();
+        let lock_path = directory.join("doh-health-monitor.lock");
+        let pid_path = directory.join("doh-health-monitor.pid");
+        assert!(acquire_process_lock(&directory).is_err());
+        assert_eq!(std::fs::read_to_string(&lock_path).unwrap(), "");
+        assert_eq!(
+            std::fs::metadata(&lock_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        first.publish_pid().unwrap();
+        assert_eq!(
+            crate::config_sources::read_regular_text(&pid_path, 64).unwrap(),
+            format!("{}\n", std::process::id())
+        );
+        assert_eq!(
+            std::fs::metadata(&pid_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(first);
+        assert!(!pid_path.exists());
+        let second = acquire_process_lock(&directory).unwrap();
+        drop(second);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn shutdown_signal_handler_only_sets_the_shared_atomic_flag() {
+        SHUTDOWN_REQUESTED.store(false, Ordering::Release);
+        shutdown_signal_handler(libc::SIGTERM);
+        assert!(SHUTDOWN_REQUESTED.load(Ordering::Acquire));
+        SHUTDOWN_REQUESTED.store(false, Ordering::Release);
+    }
+}

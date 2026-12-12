@@ -1,0 +1,1973 @@
+//! Smart Hosts Runtime and typed AUTO-CACHE state.
+//!
+//! Source membership, per-domain/per-endpoint IPv4 verification, generation
+//! leases and the independent SmartDNS fallback cache are kept separate.
+//! Builder source publication is a later migration layer; this module consumes
+//! the same on-disk source/cache contract as the Go runtime.
+
+use crate::config::{self, Json};
+use crate::dns_cache::{extract_edns_opt, question_info};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const SOURCE_FILE: &str = "smart-hosts-source.txt";
+const LEGACY_CACHE_FILE: &str = "smart-hosts-cache.txt";
+const RUNTIME_CACHE_FILE: &str = "smart-hosts-runtime-cache.json";
+const RUNTIME_CACHE_VERSION: i64 = 2;
+const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_DOMAINS: usize = 100_000;
+const MAX_IPS_PER_DOMAIN: usize = 16;
+const MAX_CACHE_DOMAINS: usize = 20_000;
+const MAX_IN_FLIGHT: usize = 64;
+const MAX_PROBE_WORKERS: usize = 32;
+const MAX_NEGATIVE_ENTRIES: usize = 16_384;
+const NEGATIVE_TTL: Duration = Duration::from_secs(60);
+const WAIT_BUDGET: Duration = Duration::from_millis(750);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(9);
+const SUCCESS_RECHECK: Duration = Duration::from_secs(10 * 60);
+const ANSWER_TTL: u32 = 60;
+const PERSIST_DEBOUNCE: Duration = Duration::from_secs(1);
+const CACHE_REFRESH_INTERVAL: Duration = Duration::from_secs(3 * 60 * 60);
+const CACHE_REFRESH_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_secs(30);
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+pub type PairProbe = dyn Fn(&str, &str, Duration) -> bool + Send + Sync + 'static;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SmartHostsSource {
+    pub domains: BTreeMap<String, Vec<String>>,
+    pub hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct PairKey {
+    host: String,
+    ip: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PairState {
+    last_checked: Option<SystemTime>,
+    next_probe_at: Option<SystemTime>,
+    consecutive_failures: u32,
+    verified: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SmartDnsFallbackIdentity {
+    pub server_id: String,
+    pub active_doh_generation: u64,
+    pub selection_generation: u64,
+    pub ipv4: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SmartDnsFallbackEntry {
+    host: String,
+    ipv4: String,
+    server_id: String,
+    active_doh_generation: u64,
+    selection_generation: u64,
+    created_at: String,
+}
+
+impl SmartDnsFallbackEntry {
+    fn matches(&self, identity: &SmartDnsFallbackIdentity) -> bool {
+        self.server_id == identity.server_id
+            && self.active_doh_generation == identity.active_doh_generation
+            && self.selection_generation == identity.selection_generation
+            && self.ipv4 == identity.ipv4
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SmartHostsLease {
+    generation: u64,
+    source_generation: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SmartHostsStatus {
+    pub enabled: bool,
+    pub source_sha256: String,
+    pub source_domains: usize,
+    pub source_ipv4_candidates: usize,
+    pub cache_domains: usize,
+    pub cache_ipv4: usize,
+    pub probe_successes: u64,
+    pub probe_failures: u64,
+    pub active_operations: usize,
+    pub active_probes: usize,
+    pub last_error: String,
+}
+
+#[derive(Default)]
+struct OperationResult {
+    successes: Vec<String>,
+    finished: bool,
+}
+
+struct DomainOperation {
+    result: Mutex<OperationResult>,
+    changed: Condvar,
+}
+
+impl DomainOperation {
+    fn new() -> Self {
+        Self {
+            result: Mutex::new(OperationResult::default()),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn publish_success(&self, ip: &str) {
+        let mut result = self.result.lock().unwrap_or_else(|p| p.into_inner());
+        if !result.successes.iter().any(|value| value == ip) {
+            result.successes.push(ip.to_owned());
+            result.successes.sort();
+        }
+        self.changed.notify_all();
+    }
+
+    fn finish(&self) {
+        let mut result = self.result.lock().unwrap_or_else(|p| p.into_inner());
+        result.finished = true;
+        self.changed.notify_all();
+    }
+}
+
+#[derive(Default)]
+struct RuntimeState {
+    enabled: bool,
+    generation: u64,
+    source_generation: u64,
+    source: SmartHostsSource,
+    cache: BTreeMap<String, Vec<String>>,
+    fallbacks: BTreeMap<String, SmartDnsFallbackEntry>,
+    probe_states: BTreeMap<PairKey, PairState>,
+    operations: BTreeMap<String, Arc<DomainOperation>>,
+    negative: BTreeMap<String, SystemTime>,
+    probe_successes: u64,
+    probe_failures: u64,
+    last_error: String,
+}
+
+pub struct SmartHostsRuntime {
+    data_dir: Mutex<Option<PathBuf>>,
+    state: Mutex<RuntimeState>,
+    probe: Arc<PairProbe>,
+    active_probes: AtomicUsize,
+    persist_pending: AtomicBool,
+    persist_revision: AtomicU64,
+    cache_refresh_started_generation: AtomicU64,
+}
+
+impl SmartHostsRuntime {
+    pub fn new(probe: Arc<PairProbe>) -> Arc<Self> {
+        Arc::new(Self {
+            data_dir: Mutex::new(None),
+            state: Mutex::new(RuntimeState::default()),
+            probe,
+            active_probes: AtomicUsize::new(0),
+            persist_pending: AtomicBool::new(false),
+            persist_revision: AtomicU64::new(0),
+            cache_refresh_started_generation: AtomicU64::new(0),
+        })
+    }
+
+    /// Load source membership and typed cache only while Smart Hosts is enabled.
+    /// Persisted base addresses are deliberately not considered fresh after restart.
+    pub fn reload(self: &Arc<Self>, data_dir: &Path, enabled: bool) -> Result<bool, String> {
+        if !enabled {
+            let mut dir = self.data_dir.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let changed = state.enabled || dir.as_deref() != Some(data_dir);
+            if changed {
+                state.enabled = false;
+                state.generation = state.generation.saturating_add(1);
+                state.source_generation = state.source_generation.saturating_add(1);
+                state.source = SmartHostsSource::default();
+                state.cache.clear();
+                state.fallbacks.clear();
+                state.probe_states.clear();
+                state.operations.clear();
+                state.negative.clear();
+                *dir = Some(data_dir.to_path_buf());
+            }
+            return Ok(changed);
+        }
+
+        let source_path = data_dir.join(SOURCE_FILE);
+        let source = match read_regular_file(&source_path, MAX_SOURCE_BYTES) {
+            Ok(bytes) => parse_source(&bytes)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                SmartHostsSource::default()
+            }
+            Err(error) => return Err(format!("read Smart Hosts source: {error}")),
+        };
+
+        let typed_path = data_dir.join(RUNTIME_CACHE_FILE);
+        let mut cache = BTreeMap::new();
+        let mut fallbacks = BTreeMap::new();
+        let mut typed_present = false;
+        match read_regular_file(&typed_path, MAX_CACHE_BYTES) {
+            Ok(bytes) => {
+                typed_present = true;
+                match parse_typed_cache(&bytes, &source) {
+                    Ok((base, fallback)) => {
+                        cache = base;
+                        fallbacks = fallback;
+                    }
+                    Err(_) => {
+                        // Invalid cache is disposable; Source remains authoritative.
+                        fallbacks.clear();
+                        cache.clear();
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let legacy = data_dir.join(LEGACY_CACHE_FILE);
+                if let Ok(bytes) = read_regular_file(&legacy, MAX_CACHE_BYTES) {
+                    cache = parse_legacy_cache(&bytes, &source);
+                }
+            }
+            Err(_) => {
+                // A symlink, oversized or unreadable typed cache must not be trusted.
+                cache.clear();
+                fallbacks.clear();
+                typed_present = true;
+            }
+        }
+
+        let mut dir = self.data_dir.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let same_dir = dir.as_deref() == Some(data_dir);
+        if same_dir && state.enabled && state.source.hash == source.hash {
+            return Ok(false);
+        }
+        let source_changed = same_dir && state.enabled && state.source.hash != source.hash;
+        *dir = Some(data_dir.to_path_buf());
+        state.enabled = true;
+        state.generation = state.generation.saturating_add(1);
+        state.source_generation = state.source_generation.saturating_add(1);
+        state.source = source;
+        state.cache = cache;
+        state.fallbacks = fallbacks;
+        // A persisted IP is only a candidate, not a live verification proof.
+        state.probe_states.clear();
+        state.operations.clear();
+        state.negative.clear();
+        state.last_error.clear();
+        drop(state);
+        drop(dir);
+        if !typed_present || source_changed {
+            self.schedule_persist();
+        }
+        Ok(true)
+    }
+
+    /// Start the independent cache-only AUTO-CACHE loop for the current
+    /// Runtime generation. It never scans Source and never downloads Builder data.
+    pub fn start_background(self: &Arc<Self>) {
+        let generation = {
+            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if !state.enabled {
+                return;
+            }
+            state.generation
+        };
+        if self
+            .cache_refresh_started_generation
+            .swap(generation, Ordering::AcqRel)
+            == generation
+        {
+            return;
+        }
+        let manager = Arc::clone(self);
+        thread::spawn(move || manager.cache_refresh_loop(generation));
+    }
+
+    fn cache_refresh_loop(self: Arc<Self>, generation: u64) {
+        loop {
+            let mut remaining = CACHE_REFRESH_INTERVAL;
+            while !remaining.is_zero() {
+                if !self.generation_enabled(generation) {
+                    return;
+                }
+                let slice = remaining.min(BACKGROUND_POLL_INTERVAL);
+                thread::sleep(slice);
+                remaining = remaining.saturating_sub(slice);
+            }
+            let started = std::time::Instant::now();
+            self.refresh_verified_cache(generation, started);
+            if !self.generation_enabled(generation) {
+                return;
+            }
+            // The next three-hour interval starts only after this refresh ends.
+        }
+    }
+
+    fn generation_enabled(&self, generation: u64) -> bool {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.enabled && state.generation == generation
+    }
+
+    fn refresh_verified_cache(&self, generation: u64, started: std::time::Instant) {
+        let cycle_started_at = SystemTime::now();
+        let (lease, pairs) = {
+            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if !state.enabled || state.generation != generation {
+                return;
+            }
+            let mut pairs = Vec::new();
+            for (host, addresses) in &state.cache {
+                for ip in addresses {
+                    if state
+                        .source
+                        .domains
+                        .get(host)
+                        .is_some_and(|source| source.iter().any(|value| value == ip))
+                    {
+                        pairs.push(PairKey {
+                            host: host.clone(),
+                            ip: ip.clone(),
+                        });
+                    }
+                }
+            }
+            (
+                SmartHostsLease {
+                    generation: state.generation,
+                    source_generation: state.source_generation,
+                },
+                pairs,
+            )
+        };
+        if pairs.is_empty() {
+            return;
+        }
+        let mut pairs = pairs;
+        pairs.sort();
+        let next = AtomicUsize::new(0);
+        let results = Mutex::new(BTreeMap::<PairKey, bool>::new());
+        let workers = MAX_PROBE_WORKERS.min(pairs.len());
+        thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        if started.elapsed() >= CACHE_REFRESH_TIMEOUT || !self.lease_current(lease)
+                        {
+                            break;
+                        }
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(pair) = pairs.get(index).cloned() else {
+                            break;
+                        };
+                        if !self.acquire_probe_slot(lease) {
+                            break;
+                        }
+                        let remaining = CACHE_REFRESH_TIMEOUT.saturating_sub(started.elapsed());
+                        if remaining.is_zero() {
+                            self.active_probes.fetch_sub(1, Ordering::Relaxed);
+                            break;
+                        }
+                        let timeout = PROBE_TIMEOUT.min(remaining);
+                        let verified =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                (self.probe)(&pair.ip, &pair.host, timeout)
+                            }))
+                            .unwrap_or(false);
+                        self.active_probes.fetch_sub(1, Ordering::Relaxed);
+                        if !self.lease_current(lease) {
+                            break;
+                        }
+                        results
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .insert(pair, verified);
+                    }
+                });
+            }
+        });
+        if started.elapsed() >= CACHE_REFRESH_TIMEOUT || !self.lease_current(lease) {
+            return;
+        }
+        let results = results.into_inner().unwrap_or_else(|p| p.into_inner());
+        if results.len() != pairs.len() {
+            return;
+        }
+
+        let directory_guard = self.data_dir.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(directory) = directory_guard.as_deref() else {
+            return;
+        };
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if !state.enabled
+            || state.generation != lease.generation
+            || state.source_generation != lease.source_generation
+        {
+            return;
+        }
+        let now = SystemTime::now();
+        let mut next_states = state.probe_states.clone();
+        let mut next_cache = BTreeMap::<String, Vec<String>>::new();
+        let mut successes = 0u64;
+        let mut failures = 0u64;
+        let mut checked = BTreeSet::new();
+        for pair in &pairs {
+            checked.insert(pair.clone());
+            let verified_now = results.get(pair).copied().unwrap_or(false);
+            let current = next_states.get(pair).cloned().unwrap_or_default();
+            let verified = if current
+                .last_checked
+                .is_some_and(|checked_at| checked_at > cycle_started_at)
+            {
+                current.verified
+            } else {
+                let mut next = current;
+                next.last_checked = Some(now);
+                if verified_now {
+                    next.consecutive_failures = 0;
+                    next.verified = true;
+                    next.next_probe_at = now.checked_add(SUCCESS_RECHECK);
+                    successes = successes.saturating_add(1);
+                } else {
+                    next.consecutive_failures = next.consecutive_failures.saturating_add(1);
+                    next.verified = false;
+                    next.next_probe_at = now.checked_add(retry_delay(next.consecutive_failures));
+                    failures = failures.saturating_add(1);
+                }
+                let is_verified = next.verified;
+                next_states.insert(pair.clone(), next);
+                is_verified
+            };
+            if verified {
+                next_cache
+                    .entry(pair.host.clone())
+                    .or_default()
+                    .push(pair.ip.clone());
+            }
+        }
+        // Preserve client pairs added or revalidated after this sweep snapshot.
+        for (host, addresses) in &state.cache {
+            for ip in addresses {
+                let pair = PairKey {
+                    host: host.clone(),
+                    ip: ip.clone(),
+                };
+                if checked.contains(&pair) {
+                    continue;
+                }
+                if next_states.get(&pair).is_some_and(|item| item.verified)
+                    && state
+                        .source
+                        .domains
+                        .get(host)
+                        .is_some_and(|source| source.iter().any(|value| value == ip))
+                {
+                    next_cache.entry(host.clone()).or_default().push(ip.clone());
+                }
+            }
+        }
+        if next_cache.is_empty() {
+            // A full outage must not erase the only last-known cache snapshot.
+            return;
+        }
+        for addresses in next_cache.values_mut() {
+            addresses.sort();
+            addresses.dedup();
+        }
+        let next_fallbacks = state
+            .fallbacks
+            .iter()
+            .filter(|(host, _)| !next_cache.contains_key(*host))
+            .map(|(host, entry)| (host.clone(), entry.clone()))
+            .collect::<BTreeMap<_, _>>();
+        if write_runtime_cache(
+            directory,
+            &state.source,
+            &next_cache,
+            &next_states,
+            &next_fallbacks,
+        )
+        .is_err()
+        {
+            state.last_error = "could not persist periodically verified Smart Hosts cache".into();
+            return;
+        }
+        state.cache = next_cache;
+        state.probe_states = next_states;
+        state.fallbacks = next_fallbacks;
+        state.probe_successes = state.probe_successes.saturating_add(successes);
+        state.probe_failures = state.probe_failures.saturating_add(failures);
+        state.last_error.clear();
+    }
+
+    /// Suppress AAAA for names present in Source or the verified cache.
+    /// Manual local-host overrides are evaluated before this membership check.
+    pub fn suppresses_aaaa(&self, raw_host: &str) -> bool {
+        let host = normalize_host(raw_host);
+        if !valid_host(&host) {
+            return false;
+        }
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.enabled
+            && (state.source.domains.contains_key(&host) || state.cache.contains_key(&host))
+    }
+
+    /// Publish a fully validated Builder catalogue atomically, then make the
+    /// new Source generation visible to Runtime. Existing probes are invalidated
+    /// by reload(), and persisted addresses are never reused as fresh proofs.
+    pub fn publish_source(self: &Arc<Self>, data_dir: &Path, bytes: &[u8]) -> Result<bool, String> {
+        if bytes.is_empty() || bytes.len() > MAX_SOURCE_BYTES {
+            return Err(format!(
+                "Smart Hosts Source size must be 1..{MAX_SOURCE_BYTES} bytes"
+            ));
+        }
+        parse_source(bytes)?;
+        atomic_write(&data_dir.join(SOURCE_FILE), bytes, MAX_SOURCE_BYTES)?;
+        self.reload(data_dir, true)
+    }
+
+    pub fn domains_without_candidates(&self) -> usize {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if !state.enabled {
+            return 0;
+        }
+        state
+            .source
+            .domains
+            .iter()
+            .filter(|(host, candidates)| {
+                candidates.is_empty() || state.cache.get(*host).is_none_or(Vec::is_empty)
+            })
+            .count()
+    }
+
+    pub fn status(&self) -> SmartHostsStatus {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        SmartHostsStatus {
+            enabled: state.enabled,
+            source_sha256: state.source.hash.clone(),
+            source_domains: state.source.domains.len(),
+            source_ipv4_candidates: state.source.domains.values().map(Vec::len).sum(),
+            cache_domains: state.cache.values().filter(|ips| !ips.is_empty()).count(),
+            cache_ipv4: state.cache.values().map(Vec::len).sum(),
+            probe_successes: state.probe_successes,
+            probe_failures: state.probe_failures,
+            active_operations: state.operations.len(),
+            active_probes: self.active_probes.load(Ordering::Relaxed),
+            last_error: state.last_error.clone(),
+        }
+    }
+
+    /// Start due per-IP checks, return currently verified addresses immediately,
+    /// or wait up to 750 ms for the first successful result.
+    pub fn resolve_a(
+        self: &Arc<Self>,
+        raw_host: &str,
+        wait_for_base: bool,
+    ) -> (Vec<String>, SmartHostsLease, bool) {
+        let host = normalize_host(raw_host);
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let lease = SmartHostsLease {
+            generation: state.generation,
+            source_generation: state.source_generation,
+        };
+        if !state.enabled || !valid_host(&host) {
+            return (Vec::new(), lease, false);
+        }
+        let now = SystemTime::now();
+        if state.negative.get(&host).is_some_and(|until| *until > now) {
+            return (Vec::new(), lease, false);
+        }
+        let Some(candidates) = state.source.domains.get(&host).cloned() else {
+            remember_negative(&mut state.negative, &host, now);
+            return (Vec::new(), lease, false);
+        };
+        if candidates.is_empty() {
+            remember_negative(&mut state.negative, &host, now);
+            return (Vec::new(), lease, false);
+        }
+
+        let cached = state.cache.get(&host).cloned().unwrap_or_default();
+        let mut ready = Vec::new();
+        let mut due = Vec::new();
+        for ip in &candidates {
+            let key = PairKey {
+                host: host.clone(),
+                ip: ip.clone(),
+            };
+            match state.probe_states.get(&key) {
+                Some(pair) if pair.next_probe_at.is_some_and(|next| next > now) => {
+                    if pair.verified && cached.iter().any(|value| value == ip) {
+                        ready.push(ip.clone());
+                    }
+                }
+                _ => due.push(ip.clone()),
+            }
+        }
+
+        let mut operation = state.operations.get(&host).cloned();
+        if operation.is_none() && !due.is_empty() && state.operations.len() < MAX_IN_FLIGHT {
+            let created = Arc::new(DomainOperation::new());
+            state.operations.insert(host.clone(), Arc::clone(&created));
+            operation = Some(Arc::clone(&created));
+            let manager = Arc::clone(self);
+            let op_host = host.clone();
+            let op_lease = lease;
+            thread::spawn(move || manager.run_operation(op_host, due, op_lease, created));
+        }
+        ready.sort();
+        ready.dedup();
+        if !ready.is_empty() {
+            return (ready, lease, true);
+        }
+        let Some(operation) = operation else {
+            return (Vec::new(), lease, false);
+        };
+        if !wait_for_base {
+            return (Vec::new(), lease, false);
+        }
+        drop(state);
+
+        let deadline = std::time::Instant::now() + WAIT_BUDGET;
+        let mut result = operation.result.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if !result.successes.is_empty() {
+                let addresses = result.successes.clone();
+                drop(result);
+                if self.lease_current(lease) {
+                    return (addresses, lease, true);
+                }
+                return (Vec::new(), lease, false);
+            }
+            if result.finished {
+                return (Vec::new(), lease, false);
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return (Vec::new(), lease, false);
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let waited = operation
+                .changed
+                .wait_timeout(result, remaining)
+                .unwrap_or_else(|p| p.into_inner());
+            result = waited.0;
+            if waited.1.timed_out() && result.successes.is_empty() {
+                return (Vec::new(), lease, false);
+            }
+        }
+    }
+
+    pub fn lease_current(&self, lease: SmartHostsLease) -> bool {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.enabled
+            && state.generation == lease.generation
+            && state.source_generation == lease.source_generation
+    }
+
+    /// Build an A response while holding the source-generation read lease.
+    pub fn with_base_response<F>(
+        &self,
+        lease: SmartHostsLease,
+        host: &str,
+        addresses: &[String],
+        build: F,
+    ) -> Option<Vec<u8>>
+    where
+        F: FnOnce(&[String]) -> Vec<u8>,
+    {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let host = normalize_host(host);
+        if !state.enabled
+            || state.generation != lease.generation
+            || state.source_generation != lease.source_generation
+            || addresses.is_empty()
+        {
+            return None;
+        }
+        let source = state.source.domains.get(&host)?;
+        if addresses.iter().any(|ip| {
+            !source.iter().any(|candidate| candidate == ip)
+                || ip
+                    .parse::<Ipv4Addr>()
+                    .map_or(true, |address| !is_public_ipv4(&address))
+        }) {
+            return None;
+        }
+        Some(build(addresses))
+    }
+
+    pub fn fallback_for(
+        self: &Arc<Self>,
+        raw_host: &str,
+        identity: Option<&SmartDnsFallbackIdentity>,
+    ) -> Option<String> {
+        let host = normalize_host(raw_host);
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if !state.enabled || !valid_host(&host) {
+            return None;
+        }
+        let entry = state.fallbacks.get(&host).cloned()?;
+        if identity.is_some_and(|current| entry.matches(current)) {
+            return Some(entry.ipv4);
+        }
+        state.fallbacks.remove(&host);
+        drop(state);
+        self.schedule_persist();
+        None
+    }
+
+    pub fn store_fallback(
+        self: &Arc<Self>,
+        raw_host: &str,
+        identity: &SmartDnsFallbackIdentity,
+    ) -> bool {
+        let host = normalize_host(raw_host);
+        if !valid_host(&host)
+            || !is_public_ipv4(
+                &identity
+                    .ipv4
+                    .parse::<Ipv4Addr>()
+                    .unwrap_or(Ipv4Addr::UNSPECIFIED),
+            )
+            || identity.server_id.trim().is_empty()
+            || identity.active_doh_generation == 0
+            || identity.selection_generation == 0
+        {
+            return false;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if !state.enabled {
+            return false;
+        }
+        if !state.fallbacks.contains_key(&host) && state.fallbacks.len() >= MAX_CACHE_DOMAINS {
+            return false;
+        }
+        state.fallbacks.insert(
+            host.clone(),
+            SmartDnsFallbackEntry {
+                host,
+                ipv4: identity.ipv4.clone(),
+                server_id: identity.server_id.clone(),
+                active_doh_generation: identity.active_doh_generation,
+                selection_generation: identity.selection_generation,
+                created_at: rfc3339_utc(SystemTime::now()),
+            },
+        );
+        drop(state);
+        self.schedule_persist();
+        true
+    }
+
+    /// Recheck fallback identity and hold the runtime lock until response bytes
+    /// are built, so disable/source transitions cannot publish stale results.
+    pub fn with_fallback_response<F>(
+        &self,
+        lease: SmartHostsLease,
+        host: &str,
+        identity: &SmartDnsFallbackIdentity,
+        build: F,
+    ) -> Option<Vec<u8>>
+    where
+        F: FnOnce(&str) -> Vec<u8>,
+    {
+        let host = normalize_host(host);
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if !state.enabled
+            || state.generation != lease.generation
+            || state.source_generation != lease.source_generation
+        {
+            return None;
+        }
+        let entry = state.fallbacks.get(&host)?;
+        if !entry.matches(identity) {
+            return None;
+        }
+        Some(build(&entry.ipv4))
+    }
+
+    fn run_operation(
+        self: Arc<Self>,
+        host: String,
+        candidates: Vec<String>,
+        lease: SmartHostsLease,
+        operation: Arc<DomainOperation>,
+    ) {
+        thread::scope(|scope| {
+            for ip in candidates {
+                let manager = Arc::clone(&self);
+                let op = Arc::clone(&operation);
+                let probe_host = host.clone();
+                scope.spawn(move || {
+                    if !manager.acquire_probe_slot(lease) {
+                        return;
+                    }
+                    let success = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        (manager.probe)(&ip, &probe_host, PROBE_TIMEOUT)
+                    }))
+                    .unwrap_or(false);
+                    manager.active_probes.fetch_sub(1, Ordering::Relaxed);
+                    if manager.record_probe(&probe_host, &ip, lease, &op, success) && success {
+                        op.publish_success(&ip);
+                    }
+                });
+            }
+        });
+
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state
+            .operations
+            .get(&host)
+            .is_some_and(|current| Arc::ptr_eq(current, &operation))
+        {
+            state.operations.remove(&host);
+        }
+        drop(state);
+        operation.finish();
+    }
+
+    fn acquire_probe_slot(&self, lease: SmartHostsLease) -> bool {
+        loop {
+            if !self.lease_current(lease) {
+                return false;
+            }
+            let current = self.active_probes.load(Ordering::Relaxed);
+            if current < MAX_PROBE_WORKERS {
+                if self
+                    .active_probes
+                    .compare_exchange_weak(
+                        current,
+                        current + 1,
+                        Ordering::AcqRel,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok()
+                {
+                    return true;
+                }
+            } else {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    fn record_probe(
+        self: &Arc<Self>,
+        host: &str,
+        ip: &str,
+        lease: SmartHostsLease,
+        operation: &Arc<DomainOperation>,
+        success: bool,
+    ) -> bool {
+        let key = PairKey {
+            host: host.to_owned(),
+            ip: ip.to_owned(),
+        };
+        let now = SystemTime::now();
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let valid_lease = state.enabled
+            && state.generation == lease.generation
+            && state.source_generation == lease.source_generation
+            && state
+                .operations
+                .get(host)
+                .is_some_and(|current| Arc::ptr_eq(current, operation))
+            && state
+                .source
+                .domains
+                .get(host)
+                .is_some_and(|values| values.iter().any(|value| value == ip));
+        if !valid_lease {
+            return false;
+        }
+
+        let mut pair = state.probe_states.get(&key).cloned().unwrap_or_default();
+        pair.last_checked = Some(now);
+        if success {
+            pair.consecutive_failures = 0;
+            pair.verified = true;
+            pair.next_probe_at = now.checked_add(SUCCESS_RECHECK);
+            state.probe_successes = state.probe_successes.saturating_add(1);
+            let already_cached = state
+                .cache
+                .get(host)
+                .is_some_and(|values| values.iter().any(|value| value == ip));
+            if already_cached || state.cache.len() < MAX_CACHE_DOMAINS {
+                let addresses = state.cache.entry(host.to_owned()).or_default();
+                if !addresses.iter().any(|value| value == ip) {
+                    addresses.push(ip.to_owned());
+                    addresses.sort();
+                }
+                state.fallbacks.remove(host);
+                state.probe_states.insert(key, pair);
+                drop(state);
+                self.schedule_persist();
+                return true;
+            }
+            // Cache capacity is full: the current request may still receive the
+            // proven IP, but this pair is not marked fresh or persisted.
+            return true;
+        }
+
+        pair.consecutive_failures = pair.consecutive_failures.saturating_add(1);
+        pair.verified = false;
+        pair.next_probe_at = now.checked_add(retry_delay(pair.consecutive_failures));
+        state.probe_failures = state.probe_failures.saturating_add(1);
+        state.probe_states.insert(key, pair);
+        if let Some(addresses) = state.cache.get_mut(host) {
+            addresses.retain(|value| value != ip);
+            if addresses.is_empty() {
+                state.cache.remove(host);
+            }
+        }
+        drop(state);
+        self.schedule_persist();
+        false
+    }
+
+    fn schedule_persist(self: &Arc<Self>) {
+        self.persist_revision.fetch_add(1, Ordering::AcqRel);
+        if self
+            .persist_pending
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let manager = Arc::clone(self);
+        thread::spawn(move || manager.persist_loop());
+    }
+
+    fn persist_loop(self: Arc<Self>) {
+        loop {
+            thread::sleep(PERSIST_DEBOUNCE);
+            let directory_guard = self.data_dir.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(directory) = directory_guard.as_deref() else {
+                self.persist_pending.store(false, Ordering::Release);
+                return;
+            };
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let revision = self.persist_revision.load(Ordering::Acquire);
+            if write_runtime_cache(
+                directory,
+                &state.source,
+                &state.cache,
+                &state.probe_states,
+                &state.fallbacks,
+            )
+            .is_err()
+            {
+                state.last_error = "could not persist Smart Hosts runtime cache".into();
+            } else if state.last_error.starts_with("could not persist") {
+                state.last_error.clear();
+            }
+            drop(state);
+            drop(directory_guard);
+            if self.persist_revision.load(Ordering::Acquire) == revision {
+                self.persist_pending.store(false, Ordering::Release);
+                if self.persist_revision.load(Ordering::Acquire) == revision {
+                    return;
+                }
+                if self
+                    .persist_pending
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+pub fn build_a_response(query: &[u8], addresses: &[String]) -> Vec<u8> {
+    if query.len() < 12 {
+        return Vec::new();
+    }
+    let Some((_, qtype, qclass, question_end)) = question_info(query) else {
+        return error_response(query, 1);
+    };
+    let flags = u16::from_be_bytes([query[2], query[3]]);
+    if flags & 0x8000 != 0 || qtype != 1 || qclass != 1 {
+        return error_response(query, 1);
+    }
+    let mut response = query[..12].to_vec();
+    response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8080).to_be_bytes());
+    response[4..6].copy_from_slice(&1u16.to_be_bytes());
+    response[6..12].fill(0);
+    response.extend_from_slice(&query[12..question_end]);
+    let mut count = 0u16;
+    for raw in addresses {
+        let Ok(ip) = raw.parse::<Ipv4Addr>() else {
+            continue;
+        };
+        if !is_public_ipv4(&ip) {
+            continue;
+        }
+        response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        response.extend_from_slice(&ANSWER_TTL.to_be_bytes());
+        response.extend_from_slice(&4u16.to_be_bytes());
+        response.extend_from_slice(&ip.octets());
+        count = count.saturating_add(1);
+    }
+    response[6..8].copy_from_slice(&count.to_be_bytes());
+    append_minimal_opt(&mut response, query);
+    response
+}
+
+fn error_response(query: &[u8], rcode: u16) -> Vec<u8> {
+    if query.len() < 12 {
+        return Vec::new();
+    }
+    let flags = u16::from_be_bytes([query[2], query[3]]);
+    let mut response = query[..12].to_vec();
+    response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8080 | (rcode & 0xf)).to_be_bytes());
+    response[6..12].fill(0);
+    if let Some((_, _, _, end)) = question_info(query) {
+        response.extend_from_slice(&query[12..end]);
+        response[4..6].copy_from_slice(&1u16.to_be_bytes());
+    }
+    response
+}
+
+fn append_minimal_opt(response: &mut Vec<u8>, query: &[u8]) {
+    let Some(opt) = extract_edns_opt(query) else {
+        return;
+    };
+    if opt.len() < 11 {
+        return;
+    }
+    response.extend_from_slice(&[0, 0, 41, opt[3], opt[4], 0, opt[6], 0, opt[8] & 0x80, 0, 0]);
+    let count = u16::from_be_bytes([response[10], response[11]]).saturating_add(1);
+    response[10..12].copy_from_slice(&count.to_be_bytes());
+}
+
+fn remember_negative(negative: &mut BTreeMap<String, SystemTime>, host: &str, now: SystemTime) {
+    negative.retain(|_, expires| *expires > now);
+    if !negative.contains_key(host)
+        && negative.len() >= MAX_NEGATIVE_ENTRIES
+        && let Some(oldest) = negative
+            .iter()
+            .min_by_key(|(_, expires)| *expires)
+            .map(|(host, _)| host.clone())
+    {
+        negative.remove(&oldest);
+    }
+    negative.insert(
+        host.to_owned(),
+        now.checked_add(NEGATIVE_TTL).unwrap_or(now),
+    );
+}
+
+fn retry_delay(failures: u32) -> Duration {
+    let seconds = match failures {
+        0 | 1 => 15,
+        2 => 30,
+        3 => 60,
+        4 => 120,
+        5 => 240,
+        _ => 300,
+    };
+    Duration::from_secs(seconds)
+}
+
+fn parse_source(data: &[u8]) -> Result<SmartHostsSource, String> {
+    if data.is_empty() || data.len() > MAX_SOURCE_BYTES {
+        return Err(format!(
+            "Smart Hosts Source must contain 1..{MAX_SOURCE_BYTES} bytes"
+        ));
+    }
+    let text =
+        std::str::from_utf8(data).map_err(|_| "Smart Hosts Source is not UTF-8".to_owned())?;
+    let mut domains = BTreeMap::<String, BTreeSet<String>>::new();
+    for (index, raw_line) in text.lines().enumerate() {
+        if raw_line.len() > (64 << 10) {
+            return Err(format!(
+                "Smart Hosts Source line {} exceeds 64 KiB",
+                index + 1
+            ));
+        }
+        let mut line = raw_line.trim();
+        if index == 0 {
+            line = line.trim_start_matches('\u{feff}');
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((before, _)) = line.split_once('#') {
+            line = before.trim();
+        }
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        if fields.len() < 2 {
+            return Err(format!(
+                "Smart Hosts Source line {} has no hostnames",
+                index + 1
+            ));
+        }
+        let parsed_ip = fields[0].parse::<IpAddr>().map_err(|_| {
+            format!(
+                "Smart Hosts Source line {} has an invalid IP address",
+                index + 1
+            )
+        })?;
+        let candidate = match parsed_ip {
+            IpAddr::V4(ip) if is_public_ipv4(&ip) => Some(ip.to_string()),
+            IpAddr::V6(ip) => ip
+                .to_ipv4_mapped()
+                .filter(is_public_ipv4)
+                .map(|value| value.to_string()),
+            _ => None,
+        };
+        for raw_host in fields.iter().skip(1) {
+            let host = normalize_host(raw_host);
+            if !valid_host(&host) {
+                return Err(format!(
+                    "Smart Hosts Source line {} has an invalid hostname",
+                    index + 1
+                ));
+            }
+            if !domains.contains_key(&host) && domains.len() >= MAX_DOMAINS {
+                return Err(format!("Smart Hosts Source exceeds {MAX_DOMAINS} domains"));
+            }
+            let entries = domains.entry(host).or_default();
+            if let Some(ip) = &candidate
+                && !entries.contains(ip)
+            {
+                if entries.len() >= MAX_IPS_PER_DOMAIN {
+                    return Err(format!(
+                        "Smart Hosts Source domain exceeds {MAX_IPS_PER_DOMAIN} IPv4 candidates"
+                    ));
+                }
+                entries.insert(ip.clone());
+            }
+        }
+    }
+    if domains.is_empty() {
+        return Err("Smart Hosts Source contains no valid hostnames".into());
+    }
+    let domains = domains
+        .into_iter()
+        .map(|(host, ips)| (host, ips.into_iter().collect::<Vec<_>>()))
+        .collect::<BTreeMap<_, _>>();
+    let mut canonical = String::new();
+    for (host, ips) in &domains {
+        canonical.push_str(host);
+        canonical.push(';');
+        canonical.push_str(&ips.join(","));
+        canonical.push('\n');
+    }
+    Ok(SmartHostsSource {
+        domains,
+        hash: sha256_hex(canonical.as_bytes()),
+    })
+}
+
+fn parse_legacy_cache(data: &[u8], source: &SmartHostsSource) -> BTreeMap<String, Vec<String>> {
+    let mut cache = BTreeMap::<String, BTreeSet<String>>::new();
+    let Ok(text) = std::str::from_utf8(data) else {
+        return BTreeMap::new();
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((raw_host, raw_ips)) = line.split_once(';') else {
+            continue;
+        };
+        let host = normalize_host(raw_host);
+        let Some(source_ips) = source.domains.get(&host) else {
+            continue;
+        };
+        for raw_ip in raw_ips.split(',') {
+            let Ok(ip) = raw_ip.trim().parse::<Ipv4Addr>() else {
+                continue;
+            };
+            let value = ip.to_string();
+            if is_public_ipv4(&ip) && source_ips.iter().any(|candidate| candidate == &value) {
+                cache.entry(host.clone()).or_default().insert(value);
+            }
+        }
+    }
+    cache
+        .into_iter()
+        .map(|(host, ips)| (host, ips.into_iter().collect()))
+        .collect()
+}
+
+type ParsedRuntimeCache = (
+    BTreeMap<String, Vec<String>>,
+    BTreeMap<String, SmartDnsFallbackEntry>,
+);
+
+fn parse_typed_cache(data: &[u8], source: &SmartHostsSource) -> Result<ParsedRuntimeCache, String> {
+    if data.is_empty() || data.len() > MAX_CACHE_BYTES {
+        return Err("typed cache size is invalid".into());
+    }
+    let Json::Object(mut root) = config::parse_json_value(
+        std::str::from_utf8(data).map_err(|_| "typed cache is not UTF-8")?,
+    )?
+    else {
+        return Err("typed cache root must be a JSON object".into());
+    };
+    let version = take_number(&mut root, "version")?;
+    if version != RUNTIME_CACHE_VERSION {
+        return Err("unsupported Smart Hosts cache version".into());
+    }
+    let base_values = take_array(&mut root, "base_verified")?;
+    let fallback_values = take_array(&mut root, "smartdns_fallback")?;
+    if !root.is_empty() {
+        return Err("typed cache has unknown fields".into());
+    }
+
+    let mut base = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut seen_base = BTreeSet::new();
+    for value in base_values {
+        let Json::Object(mut entry) = value else {
+            return Err("base_verified entry must be an object".into());
+        };
+        let host = normalize_host(&take_string(&mut entry, "hostname")?);
+        let ip = take_string(&mut entry, "ipv4")?
+            .parse::<Ipv4Addr>()
+            .map_err(|_| "base_verified IPv4 is invalid")?;
+        let source_hash = take_string(&mut entry, "source_hash")?;
+        let verified_at = take_string(&mut entry, "verified_at")?;
+        if !entry.is_empty()
+            || !valid_host(&host)
+            || !is_public_ipv4(&ip)
+            || source_hash.is_empty()
+            || !valid_timestamp(&verified_at)
+        {
+            return Err("base_verified entry failed validation".into());
+        }
+        let ip = ip.to_string();
+        if source_hash == source.hash
+            && source
+                .domains
+                .get(&host)
+                .is_some_and(|values| values.iter().any(|candidate| candidate == &ip))
+        {
+            if !seen_base.insert((host.clone(), ip.clone())) {
+                return Err("typed cache has duplicate base_verified entries".into());
+            }
+            base.entry(host).or_default().insert(ip);
+        }
+    }
+
+    let mut fallbacks = BTreeMap::new();
+    for value in fallback_values {
+        let Json::Object(mut entry) = value else {
+            return Err("smartdns_fallback entry must be an object".into());
+        };
+        let host = normalize_host(&take_string(&mut entry, "hostname")?);
+        let ip = take_string(&mut entry, "ipv4")?
+            .parse::<Ipv4Addr>()
+            .map_err(|_| "fallback IPv4 is invalid")?;
+        let server_id = take_string(&mut entry, "server_id")?;
+        let active_doh_generation = take_number(&mut entry, "active_doh_generation")? as u64;
+        let selection_generation = take_number(&mut entry, "selection_generation")? as u64;
+        let created_at = take_string(&mut entry, "created_at")?;
+        if !entry.is_empty()
+            || !valid_host(&host)
+            || !is_public_ipv4(&ip)
+            || server_id.trim().is_empty()
+            || active_doh_generation == 0
+            || selection_generation == 0
+            || !valid_timestamp(&created_at)
+        {
+            return Err("smartdns_fallback entry failed validation".into());
+        }
+        let record = SmartDnsFallbackEntry {
+            host: host.clone(),
+            ipv4: ip.to_string(),
+            server_id,
+            active_doh_generation,
+            selection_generation,
+            created_at,
+        };
+        if fallbacks.insert(host, record).is_some() {
+            return Err("typed cache has duplicate smartdns_fallback entries".into());
+        }
+    }
+    Ok((
+        base.into_iter()
+            .map(|(host, ips)| (host, ips.into_iter().collect()))
+            .collect(),
+        fallbacks,
+    ))
+}
+
+fn take_number(object: &mut BTreeMap<String, Json>, field: &str) -> Result<i64, String> {
+    match object.remove(field) {
+        Some(Json::Number(value)) if value >= 0 => Ok(value),
+        _ => Err(format!(
+            "typed cache field {field} must be a non-negative integer"
+        )),
+    }
+}
+
+fn take_string(object: &mut BTreeMap<String, Json>, field: &str) -> Result<String, String> {
+    match object.remove(field) {
+        Some(Json::String(value)) => Ok(value),
+        _ => Err(format!("typed cache field {field} must be a string")),
+    }
+}
+
+fn take_array(object: &mut BTreeMap<String, Json>, field: &str) -> Result<Vec<Json>, String> {
+    match object.remove(field) {
+        Some(Json::Array(values)) => Ok(values),
+        _ => Err(format!("typed cache field {field} must be an array")),
+    }
+}
+
+fn valid_timestamp(value: &str) -> bool {
+    value.len() >= 20
+        && value.as_bytes().get(4) == Some(&b'-')
+        && value.as_bytes().get(7) == Some(&b'-')
+        && value.contains('T')
+        && value.ends_with('Z')
+}
+
+fn write_runtime_cache(
+    data_dir: &Path,
+    source: &SmartHostsSource,
+    cache: &BTreeMap<String, Vec<String>>,
+    states: &BTreeMap<PairKey, PairState>,
+    fallbacks: &BTreeMap<String, SmartDnsFallbackEntry>,
+) -> Result<(), String> {
+    let mut base = Vec::new();
+    for (host, ips) in cache {
+        for ip in ips {
+            let key = PairKey {
+                host: host.clone(),
+                ip: ip.clone(),
+            };
+            if !states
+                .get(&key)
+                .is_some_and(|pair| pair.verified && pair.last_checked.is_some())
+            {
+                continue;
+            }
+            if !source
+                .domains
+                .get(host)
+                .is_some_and(|values| values.iter().any(|value| value == ip))
+            {
+                continue;
+            }
+            let verified_at = states
+                .get(&key)
+                .and_then(|pair| pair.last_checked)
+                .map(rfc3339_utc)
+                .unwrap_or_default();
+            base.push(format!(
+                "{{\"hostname\":{},\"ipv4\":{},\"source_hash\":{},\"verified_at\":{}}}",
+                config::json_quote(host),
+                config::json_quote(ip),
+                config::json_quote(&source.hash),
+                config::json_quote(&verified_at)
+            ));
+        }
+    }
+    let fallback_json = fallbacks.values().map(|entry| format!(
+        "{{\"hostname\":{},\"ipv4\":{},\"server_id\":{},\"active_doh_generation\":{},\"selection_generation\":{},\"created_at\":{}}}",
+        config::json_quote(&entry.host), config::json_quote(&entry.ipv4), config::json_quote(&entry.server_id),
+        entry.active_doh_generation, entry.selection_generation, config::json_quote(&entry.created_at)
+    )).collect::<Vec<_>>();
+    let json = format!(
+        "{{\n  \"version\": {RUNTIME_CACHE_VERSION},\n  \"base_verified\": [\n    {}\n  ],\n  \"smartdns_fallback\": [\n    {}\n  ]\n}}\n",
+        base.join(",\n    "),
+        fallback_json.join(",\n    ")
+    );
+    if json.len() > MAX_CACHE_BYTES {
+        return Err("typed runtime cache exceeds 16 MiB".into());
+    }
+    atomic_write(
+        &data_dir.join(RUNTIME_CACHE_FILE),
+        json.as_bytes(),
+        MAX_CACHE_BYTES,
+    )?;
+    let mut legacy = String::from("# hostname;ipv4[,ipv4...]\n");
+    for (host, ips) in cache {
+        let verified = ips
+            .iter()
+            .filter(|ip| {
+                let key = PairKey {
+                    host: host.clone(),
+                    ip: (*ip).clone(),
+                };
+                states
+                    .get(&key)
+                    .is_some_and(|pair| pair.verified && pair.last_checked.is_some())
+                    && source
+                        .domains
+                        .get(host)
+                        .is_some_and(|values| values.iter().any(|value| value == *ip))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if !verified.is_empty() {
+            legacy.push_str(&format!("{host};{}\n", verified.join(",")));
+        }
+    }
+    if legacy.len() <= MAX_CACHE_BYTES {
+        let _ = atomic_write(
+            &data_dir.join(LEGACY_CACHE_FILE),
+            legacy.as_bytes(),
+            MAX_CACHE_BYTES,
+        );
+    }
+    Ok(())
+}
+
+fn read_regular_file(path: &Path, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > max_bytes as u64 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file must be a regular non-symlink within size limit",
+        ));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path)?;
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(max_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file exceeds size limit",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8], max_bytes: usize) -> Result<(), String> {
+    if bytes.len() > max_bytes {
+        return Err("atomic write exceeds size limit".into());
+    }
+    let parent = path.parent().ok_or("atomic write has no parent")?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("atomic write has invalid filename")?;
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.is_file())
+    {
+        return Err("refusing to replace a non-regular Smart Hosts file".into());
+    }
+    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sequence));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    }
+    let mut file = options
+        .open(&temp)
+        .map_err(|error| format!("create Smart Hosts cache temporary: {error}"))?;
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("write Smart Hosts cache temporary: {error}"));
+    }
+    drop(file);
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("publish Smart Hosts cache: {error}"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        if let Ok(directory) = File::open(parent) {
+            let _ = directory.sync_all();
+        }
+    }
+    Ok(())
+}
+
+fn normalize_host(raw: &str) -> String {
+    raw.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn valid_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || host.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    })
+}
+
+pub fn is_public_ipv4(ip: &Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(a == 0
+        || a == 10
+        || a == 127
+        || a >= 224
+        || (a == 100 && (64..=127).contains(&b))
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 0 && c == 2)
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113))
+}
+
+fn rfc3339_utc(value: SystemTime) -> String {
+    let seconds = value
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let days = seconds.div_euclid(86_400);
+    let day_seconds = seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    if month <= 2 {
+        year += 1;
+    }
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        day_seconds / 3600,
+        day_seconds % 3600 / 60,
+        day_seconds % 60
+    )
+}
+
+// Small dependency-free SHA-256 used for stable Source identity.
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, data);
+    digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn temporary_directory() -> PathBuf {
+        let suffix = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("smart-hosts-rust-{}-{suffix}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn sha256_matches_standard_vector() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn retry_backoff_matches_go_active_doh_sequence() {
+        let expected = [15, 30, 60, 120, 240, 300, 300];
+        for (index, seconds) in expected.into_iter().enumerate() {
+            assert_eq!(retry_delay(index as u32 + 1), Duration::from_secs(seconds));
+        }
+    }
+
+    #[test]
+    fn source_parser_keeps_domain_membership_but_filters_non_public_candidates() {
+        let source = parse_source(
+            b"1.1.1.1 alpha.example\n0.0.0.0 empty.example\n192.0.2.1 alpha.example\n",
+        )
+        .unwrap();
+        assert_eq!(source.domains["alpha.example"], vec!["1.1.1.1"]);
+        assert!(source.domains.contains_key("empty.example"));
+        assert!(source.domains["empty.example"].is_empty());
+        assert_eq!(source.hash.len(), 64);
+        let mapped = parse_source(b"::ffff:8.8.8.8 mapped.example\n").unwrap();
+        assert_eq!(mapped.domains["mapped.example"], vec!["8.8.8.8"]);
+    }
+
+    #[test]
+    fn source_parser_rejects_lines_beyond_the_go_scanner_limit() {
+        let mut source = vec![b'a'; (64 << 10) + 1];
+        source.push(b'\n');
+        assert!(parse_source(&source).is_err());
+    }
+
+    #[test]
+    fn typed_cache_round_trip_keeps_fallback_identity_separate_from_source_hash() {
+        let source = parse_source(b"1.1.1.1 alpha.example\n").unwrap();
+        let fallback = SmartDnsFallbackEntry {
+            host: "old.example".into(),
+            ipv4: "8.8.8.8".into(),
+            server_id: "resolver-a".into(),
+            active_doh_generation: 4,
+            selection_generation: 7,
+            created_at: "2026-12-10T00:00:00Z".into(),
+        };
+        let state = PairState {
+            last_checked: Some(SystemTime::now()),
+            next_probe_at: Some(SystemTime::now() + SUCCESS_RECHECK),
+            consecutive_failures: 0,
+            verified: true,
+        };
+        let mut cache = BTreeMap::new();
+        cache.insert("alpha.example".into(), vec!["1.1.1.1".into()]);
+        let mut states = BTreeMap::new();
+        states.insert(
+            PairKey {
+                host: "alpha.example".into(),
+                ip: "1.1.1.1".into(),
+            },
+            state,
+        );
+        let mut fallbacks = BTreeMap::new();
+        fallbacks.insert("old.example".into(), fallback);
+        let dir = temporary_directory();
+        write_runtime_cache(&dir, &source, &cache, &states, &fallbacks).unwrap();
+        let bytes = read_regular_file(&dir.join(RUNTIME_CACHE_FILE), MAX_CACHE_BYTES).unwrap();
+        let (base, restored) = parse_typed_cache(&bytes, &source).unwrap();
+        assert_eq!(base["alpha.example"], vec!["1.1.1.1"]);
+        assert_eq!(restored["old.example"].server_id, "resolver-a");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn disabled_runtime_does_not_load_source_until_enabled() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
+        let manager = SmartHostsRuntime::new(probe);
+        assert!(manager.reload(&dir, false).is_err() || !manager.status().enabled);
+        manager.reload(&dir, true).unwrap();
+        assert_eq!(manager.status().source_domains, 1);
+        manager.reload(&dir, false).unwrap();
+        assert_eq!(manager.status().source_domains, 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn request_revalidates_persisted_addresses_before_returning_them() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let probe: Arc<PairProbe> = Arc::new(move |_, _, _| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            true
+        });
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let (addresses, lease, ready) = manager.resolve_a("alpha.example", true);
+        assert!(ready);
+        assert_eq!(addresses, vec!["1.1.1.1"]);
+        assert!(manager.lease_current(lease));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn aaaa_suppression_tracks_source_membership_without_leaking_to_unknown_hosts() {
+        let dir = temporary_directory();
+        fs::write(
+            dir.join(SOURCE_FILE),
+            "0.0.0.0 empty.example\n1.1.1.1 alpha.example\n",
+        )
+        .unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        assert!(manager.suppresses_aaaa("empty.example"));
+        assert!(manager.suppresses_aaaa("alpha.example"));
+        assert!(!manager.suppresses_aaaa("outside.example"));
+        manager.reload(&dir, false).unwrap();
+        assert!(!manager.suppresses_aaaa("alpha.example"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_pair_uses_retry_backoff_and_is_not_returned() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| false);
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let (addresses, _, ready) = manager.resolve_a("alpha.example", true);
+        assert!(!ready);
+        assert!(addresses.is_empty());
+        let state = manager.state.lock().unwrap();
+        assert_eq!(
+            state.probe_states[&PairKey {
+                host: "alpha.example".into(),
+                ip: "1.1.1.1".into()
+            }]
+                .consecutive_failures,
+            1
+        );
+        drop(state);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fallback_response_requires_the_current_runtime_and_source_lease() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "0.0.0.0 alpha.example\n").unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| false);
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let (_, old_lease, _) = manager.resolve_a("alpha.example", false);
+        let identity = SmartDnsFallbackIdentity {
+            server_id: "resolver".into(),
+            active_doh_generation: 2,
+            selection_generation: 3,
+            ipv4: "1.1.1.1".into(),
+        };
+        assert!(manager.store_fallback("alpha.example", &identity));
+        assert_eq!(
+            manager.with_fallback_response(old_lease, "alpha.example", &identity, |ip| ip
+                .as_bytes()
+                .to_vec()),
+            Some(b"1.1.1.1".to_vec()),
+        );
+
+        fs::write(dir.join(SOURCE_FILE), "0.0.0.0 beta.example\n").unwrap();
+        assert!(manager.reload(&dir, true).unwrap());
+        assert!(manager.store_fallback("alpha.example", &identity));
+        assert!(
+            manager
+                .with_fallback_response(old_lease, "alpha.example", &identity, |ip| ip
+                    .as_bytes()
+                    .to_vec(),)
+                .is_none()
+        );
+
+        let (_, new_lease, _) = manager.resolve_a("beta.example", false);
+        assert_eq!(
+            manager.with_fallback_response(new_lease, "alpha.example", &identity, |ip| ip
+                .as_bytes()
+                .to_vec()),
+            Some(b"1.1.1.1".to_vec()),
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fallback_is_invalidated_when_identity_changes() {
+        let dir = temporary_directory();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let first = SmartDnsFallbackIdentity {
+            server_id: "resolver".into(),
+            active_doh_generation: 2,
+            selection_generation: 3,
+            ipv4: "1.1.1.1".into(),
+        };
+        assert!(manager.store_fallback("alpha.example", &first));
+        assert_eq!(
+            manager
+                .fallback_for("alpha.example", Some(&first))
+                .as_deref(),
+            Some("1.1.1.1")
+        );
+        let changed = SmartDnsFallbackIdentity {
+            ipv4: "8.8.8.8".into(),
+            ..first
+        };
+        assert!(
+            manager
+                .fallback_for("alpha.example", Some(&changed))
+                .is_none()
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn wait_until_idle(manager: &SmartHostsRuntime) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let active = manager
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .operations
+                .len();
+            if active == 0 {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Smart Hosts operation did not finish"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn auto_cache_partial_success_replaces_only_the_failed_pairs() {
+        let dir = temporary_directory();
+        fs::write(
+            dir.join(SOURCE_FILE),
+            "1.1.1.1 alpha.example\n8.8.8.8 alpha.example\n",
+        )
+        .unwrap();
+        let fail_first = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&fail_first);
+        let probe: Arc<PairProbe> =
+            Arc::new(move |ip, _, _| !(flag.load(Ordering::Relaxed) && ip == "1.1.1.1"));
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let (addresses, _, ready) = manager.resolve_a("alpha.example", true);
+        assert!(ready);
+        assert!(!addresses.is_empty());
+        wait_until_idle(&manager);
+        assert_eq!(
+            manager.state.lock().unwrap().cache["alpha.example"].len(),
+            2
+        );
+
+        fail_first.store(true, Ordering::Relaxed);
+        let generation = manager.state.lock().unwrap().generation;
+        manager.refresh_verified_cache(generation, std::time::Instant::now());
+
+        let state = manager.state.lock().unwrap();
+        assert_eq!(state.cache["alpha.example"], vec!["8.8.8.8"]);
+        assert_eq!(state.probe_failures, 1);
+        assert!(
+            !state.probe_states[&PairKey {
+                host: "alpha.example".into(),
+                ip: "1.1.1.1".into()
+            }]
+                .verified
+        );
+        drop(state);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn auto_cache_all_failures_preserve_the_previous_cache_snapshot() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
+        let fail = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&fail);
+        let probe: Arc<PairProbe> = Arc::new(move |_, _, _| !flag.load(Ordering::Relaxed));
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let (addresses, _, ready) = manager.resolve_a("alpha.example", true);
+        assert!(ready);
+        assert_eq!(addresses, vec!["1.1.1.1"]);
+        wait_until_idle(&manager);
+        fail.store(true, Ordering::Relaxed);
+
+        let generation = manager.state.lock().unwrap().generation;
+        manager.refresh_verified_cache(generation, std::time::Instant::now());
+
+        let state = manager.state.lock().unwrap();
+        assert_eq!(state.cache["alpha.example"], vec!["1.1.1.1"]);
+        assert_eq!(state.probe_failures, 0);
+        drop(state);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn source_change_invalidates_generation_leases_and_base_cache() {
+        let dir = temporary_directory();
+        let source = dir.join(SOURCE_FILE);
+        fs::write(&source, "1.1.1.1 alpha.example\n").unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let (addresses, lease, ready) = manager.resolve_a("alpha.example", true);
+        assert!(ready);
+        assert_eq!(addresses, vec!["1.1.1.1"]);
+        wait_until_idle(&manager);
+
+        fs::write(&source, "8.8.8.8 alpha.example\n").unwrap();
+        assert!(manager.reload(&dir, true).unwrap());
+        assert!(!manager.lease_current(lease));
+        assert_eq!(manager.status().cache_ipv4, 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_same_domain_requests_share_one_probe_operation() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let probe: Arc<PairProbe> = Arc::new(move |_, _, _| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(80));
+            true
+        });
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let mut requests = Vec::new();
+        for _ in 0..12 {
+            let manager = Arc::clone(&manager);
+            requests.push(thread::spawn(move || {
+                manager.resolve_a("alpha.example", true)
+            }));
+        }
+        for request in requests {
+            let (addresses, lease, ready) = request.join().unwrap();
+            assert!(ready);
+            assert_eq!(addresses, vec!["1.1.1.1"]);
+            assert!(manager.lease_current(lease));
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_panicking_pair_probe_releases_its_slot_and_finishes_singleflight() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| panic!("probe panic"));
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let (addresses, _, ready) = manager.resolve_a("alpha.example", true);
+        assert!(!ready);
+        assert!(addresses.is_empty());
+        wait_until_idle(&manager);
+        assert_eq!(manager.active_probes.load(Ordering::Relaxed), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

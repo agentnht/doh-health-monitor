@@ -1,0 +1,28 @@
+[package]
+name = "doh-health-monitor"
+version = "3.2.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "doh-health-monitor"
+path = "src/main.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 3
+
+[dependencies]
+libc = "0.2.191"
+# Keep TLS certificate validation on the host OS trust store, matching Go x509.SystemCertPool.
+# HTTP/2 is negotiated through TLS ALPN when supported; HTTP/1.1 remains available.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "http2", "rustls-tls-native-roots"] }
+ring = "0.17"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "net", "io-util"] }
+
+[dev-dependencies]
+base64 = "0.22.1"
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"] }

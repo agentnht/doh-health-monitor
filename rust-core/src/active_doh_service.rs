@@ -1,0 +1,3552 @@
+//! Long-lived ActiveDoH service adapter.
+//!
+//! Loads the Go-compatible config/source snapshot, builds per-domain probe
+//! targets, and connects the recurring retry scheduler to complete selection
+//! cycles. The experimental `--run` entrypoint starts this service alongside DNS listeners.
+use crate::active_doh_candidates::UpstreamEndpoint;
+use crate::active_doh_cycle::{SelectionCycle, SelectionCycleError};
+use crate::active_doh_probe::ProbePlan;
+use crate::active_doh_probe_runner::ProbeTarget;
+use crate::active_doh_runtime::ProbeSchedule;
+use crate::active_doh_selector::{Candidate, Policy, ProbeResult, Selector};
+use crate::config::Config;
+use crate::dns_cache::{
+    cache_key, extract_edns_opt, minimum_response_ttl, prepare_dns_response_for_cache_with_policy,
+    question_info,
+};
+use crate::dns_cache_store::{CacheLimits, DnsCache};
+#[cfg(test)]
+use crate::dns_server::DnsHandler;
+use crate::dns_server::{self, PeerDnsHandler};
+use crate::doh_client;
+use crate::http_server::StatusHandler;
+use crate::local_hosts;
+use crate::smart_hosts::{SmartDnsFallbackIdentity, SmartHostsRuntime};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const DEFAULT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
+pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(9);
+pub const DEFAULT_PROBE_WORKERS: usize = 6;
+const SMARTDNS_ANSWER_TTL_SECONDS: u32 = 60;
+const SMARTDNS_LAST_KNOWN_GOOD_MAX_AGE: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Clone, Debug)]
+struct SmartDnsAddress {
+    ipv4: Option<String>,
+    ipv6: Option<String>,
+    generation: u64,
+    since: SystemTime,
+    updated_at: SystemTime,
+    last_known_good: bool,
+}
+
+#[derive(Clone, Default)]
+struct ResolverSnapshot {
+    selected: Option<Candidate>,
+    fallbacks: Vec<Candidate>,
+    selection_generation: u64,
+    selected_at: Option<SystemTime>,
+    fresh_until: Option<SystemTime>,
+    smartdns: Option<SmartDnsAddress>,
+    score: usize,
+    check_count: usize,
+    latency_ms: u64,
+    candidates: Vec<Candidate>,
+    probe_results: Vec<ProbeResult>,
+    upstream_health: BTreeMap<String, UpstreamHealthStatus>,
+}
+
+#[derive(Clone, Default)]
+struct UpstreamHealthStatus {
+    state: String,
+    success_streak: u64,
+    failure_streak: u64,
+    last_check_ms: u128,
+    check_duration_ms: u64,
+    last_error: String,
+    last_http_status: Option<u16>,
+    checks_json: String,
+    gemini_api_state: String,
+}
+
+#[derive(Clone)]
+struct ResolverSettings {
+    timeout: Duration,
+    dns_query_timeout: Duration,
+    cache_limits: CacheLimits,
+    cache_stale_window: Duration,
+    cache_min_ttl: u32,
+    cache_max_ttl: u32,
+    cache_negative_ttl: u32,
+    local_hosts: BTreeMap<String, crate::config_sources::LocalHost>,
+    smartdns_enabled: bool,
+    smart_hosts_enabled: bool,
+    ipv6_enabled: bool,
+    dns_listen_udp: String,
+    dns_listen_tcp: String,
+    http_listen: String,
+    gemini_enabled: bool,
+    group_id: String,
+    group_upstreams: Vec<String>,
+    smart_hosts_source_mode: String,
+    smart_hosts_source_poll_interval_minutes: u64,
+    bootstrap_resolvers: Vec<SocketAddr>,
+}
+
+impl ResolverSettings {
+    fn from_config(config: &Config) -> Self {
+        Self {
+            timeout: config.doh_timeout(),
+            dns_query_timeout: Duration::from_secs(config.dns_query_timeout_seconds.max(1)),
+            cache_limits: CacheLimits {
+                enabled: config.cache.enabled,
+                max_entries: config.cache.max_entries,
+                max_bytes: config.cache.max_bytes,
+            },
+            cache_stale_window: Duration::from_secs(config.cache.stale_ttl_seconds),
+            cache_min_ttl: config.cache.min_ttl_seconds.min(u32::MAX as u64) as u32,
+            cache_max_ttl: config.cache.max_ttl_seconds.min(u32::MAX as u64) as u32,
+            cache_negative_ttl: config.cache.negative_ttl_seconds.min(u32::MAX as u64) as u32,
+            local_hosts: config.local_hosts.clone(),
+            smartdns_enabled: config.smartdns_enabled,
+            smart_hosts_enabled: config.smart_hosts_enabled,
+            ipv6_enabled: config.ipv6_enabled,
+            dns_listen_udp: config.dns_listen_udp.to_string(),
+            dns_listen_tcp: config.dns_listen_tcp.to_string(),
+            http_listen: config.http_listen.to_string(),
+            gemini_enabled: config.gemini_api.enabled,
+            group_id: config
+                .groups
+                .first()
+                .map(|group| group.id.clone())
+                .unwrap_or_default(),
+            group_upstreams: config
+                .groups
+                .first()
+                .map(|group| group.upstreams.clone())
+                .unwrap_or_default(),
+            smart_hosts_source_mode: crate::smart_hosts_builder::normalize_mode(
+                &config.smart_hosts_source_mode,
+            ),
+            smart_hosts_source_poll_interval_minutes:
+                crate::smart_hosts_builder::normalize_poll_interval(
+                    config.smart_hosts_source_poll_interval_minutes,
+                ),
+            bootstrap_resolvers: config.bootstrap_sockets(),
+        }
+    }
+}
+
+struct DnsRequestGate {
+    limit: usize,
+    active: Mutex<usize>,
+}
+
+struct DnsRequestPermit<'a> {
+    gate: &'a DnsRequestGate,
+}
+
+impl DnsRequestGate {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit: limit.max(1),
+            active: Mutex::new(0),
+        }
+    }
+
+    fn try_acquire(&self) -> Option<DnsRequestPermit<'_>> {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *active >= self.limit {
+            return None;
+        }
+        *active += 1;
+        Some(DnsRequestPermit { gate: self })
+    }
+
+    #[cfg(test)]
+    fn active(&self) -> usize {
+        *self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Drop for DnsRequestPermit<'_> {
+    fn drop(&mut self) {
+        let mut active = self
+            .gate
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *active = active.saturating_sub(1);
+    }
+}
+
+struct FailureCacheEntry {
+    expires: Instant,
+    response: Vec<u8>,
+}
+
+struct SharedResolver {
+    snapshot: RwLock<ResolverSnapshot>,
+    settings: RwLock<ResolverSettings>,
+    cache: DnsCache,
+    queries: AtomicU64,
+    dns_coalesced: AtomicU64,
+    failures: AtomicU64,
+    bootstrap_extra_attempts: AtomicU64,
+    dns_quality_rejections: AtomicU64,
+    hedge_wins: AtomicU64,
+    forward_latency: FixedLatencyHistogram,
+    last_reload: Mutex<Option<SystemTime>>,
+    last_error: Mutex<Option<String>>,
+    dns_gate: DnsRequestGate,
+    inflight: Mutex<HashSet<String>>,
+    inflight_changed: Condvar,
+    failure_cache: Mutex<HashMap<String, FailureCacheEntry>>,
+    smart_hosts: Arc<SmartHostsRuntime>,
+}
+
+const DOH_FORWARD_LATENCY_BOUNDS_MS: [u64; 8] = [50, 100, 200, 400, 800, 1600, 3200, 60_000];
+const DOH_HEDGE_DELAY: Duration = Duration::from_millis(250);
+const DOH_FORWARD_ATTEMPT_LIMIT: usize = 512;
+static DOH_FORWARD_ATTEMPT_GATE: DnsRequestGate = DnsRequestGate {
+    limit: DOH_FORWARD_ATTEMPT_LIMIT,
+    active: Mutex::new(0),
+};
+
+#[derive(Default)]
+struct FixedLatencyHistogram {
+    buckets: [AtomicU64; 8],
+    samples: AtomicU64,
+}
+
+impl FixedLatencyHistogram {
+    fn record(&self, elapsed: Duration) {
+        let bucket = DOH_FORWARD_LATENCY_BOUNDS_MS
+            .iter()
+            .position(|bound| elapsed <= Duration::from_millis(*bound))
+            .unwrap_or(DOH_FORWARD_LATENCY_BOUNDS_MS.len() - 1);
+        self.buckets[bucket].fetch_add(1, Ordering::Relaxed);
+        self.samples.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn percentile_ms(&self, percentile: u64) -> u64 {
+        let samples = self.samples.load(Ordering::Relaxed);
+        if samples == 0 {
+            return 0;
+        }
+        let rank = samples.saturating_mul(percentile.max(1)).saturating_add(99) / 100;
+        let mut cumulative = 0u64;
+        for (index, bucket) in self.buckets.iter().enumerate() {
+            cumulative = cumulative.saturating_add(bucket.load(Ordering::Relaxed));
+            if cumulative >= rank {
+                return DOH_FORWARD_LATENCY_BOUNDS_MS[index];
+            }
+        }
+        DOH_FORWARD_LATENCY_BOUNDS_MS[DOH_FORWARD_LATENCY_BOUNDS_MS.len() - 1]
+    }
+
+    fn sample_count(&self) -> u64 {
+        self.samples.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ParsedProcessStatus {
+    threads: u64,
+    rss_bytes: u64,
+    virtual_bytes: u64,
+}
+
+fn parse_process_status(content: &str) -> Option<ParsedProcessStatus> {
+    fn kibibytes(content: &str, key: &str) -> Option<u64> {
+        let value = content.lines().find_map(|line| {
+            let (name, rest) = line.split_once(':')?;
+            (name == key).then_some(rest.trim())
+        })?;
+        let mut fields = value.split_whitespace();
+        let kib = fields.next()?.parse::<u64>().ok()?;
+        (fields.next()? == "kB").then_some(kib.saturating_mul(1024))
+    }
+
+    let threads = content.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name == "Threads" {
+            value.trim().parse::<u64>().ok()
+        } else {
+            None
+        }
+    })?;
+    Some(ParsedProcessStatus {
+        threads,
+        rss_bytes: kibibytes(content, "VmRSS")?,
+        virtual_bytes: kibibytes(content, "VmSize")?,
+    })
+}
+
+fn process_metrics_json() -> String {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return "null".to_owned();
+    };
+    let Some(process) = parse_process_status(&status) else {
+        return "null".to_owned();
+    };
+
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: getrusage writes one initialized rusage struct to the supplied pointer.
+    let cpu = if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } == 0 {
+        // SAFETY: the successful getrusage call initialized the structure.
+        let usage = unsafe { usage.assume_init() };
+        let timeval_ns = |time: libc::timeval| {
+            (time.tv_sec.max(0) as u64)
+                .saturating_mul(1_000_000_000)
+                .saturating_add((time.tv_usec.max(0) as u64).saturating_mul(1_000))
+        };
+        Some((timeval_ns(usage.ru_utime), timeval_ns(usage.ru_stime)))
+    } else {
+        None
+    };
+    let cpu_user_ns = cpu
+        .map(|value| value.0.to_string())
+        .unwrap_or_else(|| "null".into());
+    let cpu_system_ns = cpu
+        .map(|value| value.1.to_string())
+        .unwrap_or_else(|| "null".into());
+
+    format!(
+        "{{\"threads\":{},\"rss_bytes\":{},\"virtual_bytes\":{},\"cpu_user_ns\":{},\"cpu_system_ns\":{}}}",
+        process.threads, process.rss_bytes, process.virtual_bytes, cpu_user_ns, cpu_system_ns
+    )
+}
+
+struct DnsFlightGuard<'a> {
+    resolver: &'a SharedResolver,
+    key: String,
+}
+
+impl Drop for DnsFlightGuard<'_> {
+    fn drop(&mut self) {
+        let mut active = self
+            .resolver
+            .inflight
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        active.remove(&self.key);
+        self.resolver.inflight_changed.notify_all();
+    }
+}
+
+impl SharedResolver {
+    fn acquire_dns_flight(
+        &self,
+        key: &str,
+        deadline: Instant,
+        shutdown: Option<&AtomicBool>,
+    ) -> Option<DnsFlightGuard<'_>> {
+        let mut active = self
+            .inflight
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut counted_coalesced = false;
+        loop {
+            if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return None;
+            }
+            if active.insert(key.to_owned()) {
+                return Some(DnsFlightGuard {
+                    resolver: self,
+                    key: key.to_owned(),
+                });
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if !counted_coalesced {
+                self.dns_coalesced.fetch_add(1, Ordering::Relaxed);
+                counted_coalesced = true;
+            }
+            if remaining.is_zero() {
+                return None;
+            }
+            let wait_for = shutdown.map_or(remaining, |_| remaining.min(Duration::from_millis(10)));
+            let (next, wait) = self
+                .inflight_changed
+                .wait_timeout(active, wait_for)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            active = next;
+            if wait.timed_out() && Instant::now() >= deadline && active.contains(key) {
+                return None;
+            }
+        }
+    }
+
+    fn cached_failure(&self, key: &str, request_id: u16) -> Option<Vec<u8>> {
+        let now = Instant::now();
+        let mut failures = self
+            .failure_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        failures.retain(|_, entry| entry.expires > now);
+        let mut response = failures.get(key)?.response.clone();
+        if response.len() >= 2 {
+            response[..2].copy_from_slice(&request_id.to_be_bytes());
+        }
+        Some(response)
+    }
+
+    fn store_failure(&self, key: &str, response: &[u8]) {
+        let mut failures = self
+            .failure_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if failures.len() >= 1024
+            && !failures.contains_key(key)
+            && let Some(oldest_key) = failures.keys().next().cloned()
+        {
+            failures.remove(&oldest_key);
+        }
+        failures.insert(
+            key.to_owned(),
+            FailureCacheEntry {
+                expires: Instant::now() + Duration::from_secs(1),
+                response: response.to_vec(),
+            },
+        );
+    }
+
+    fn clear_failure(&self, key: &str) {
+        self.failure_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(key);
+    }
+}
+
+fn cached_response(
+    resolver: &SharedResolver,
+    settings: &ResolverSettings,
+    key: Option<&str>,
+    request_id: u16,
+) -> Option<Vec<u8>> {
+    if !settings.cache_limits.enabled {
+        return None;
+    }
+    resolver
+        .cache
+        .get(key?, request_id, settings.cache_stale_window)
+}
+
+fn store_response(
+    resolver: &SharedResolver,
+    settings: &ResolverSettings,
+    key: Option<&str>,
+    response: &[u8],
+) {
+    if !settings.cache_limits.enabled {
+        return;
+    }
+    let Some(key) = key else {
+        return;
+    };
+    let mut packet = response.to_vec();
+    if prepare_dns_response_for_cache_with_policy(
+        &mut packet,
+        settings.cache_min_ttl,
+        settings.cache_max_ttl,
+        settings.cache_negative_ttl,
+    ) && let Some(ttl) = minimum_response_ttl(&packet)
+    {
+        let _ = resolver.cache.store_with_ttl(
+            key,
+            &packet,
+            Duration::from_secs(ttl as u64),
+            settings.cache_limits,
+        );
+    }
+}
+
+fn stale_response(
+    resolver: &SharedResolver,
+    settings: &ResolverSettings,
+    key: Option<&str>,
+    request_id: u16,
+) -> Option<Vec<u8>> {
+    if !settings.cache_limits.enabled {
+        return None;
+    }
+    resolver
+        .cache
+        .get_stale(key?, request_id, settings.cache_stale_window)
+}
+
+fn requires_process_restart(current: &Config, requested: &Config) -> bool {
+    requested.dns_listen_udp != current.dns_listen_udp
+        || requested.dns_listen_tcp != current.dns_listen_tcp
+        || requested.http_listen != current.http_listen
+        || requested.dns_max_concurrent != current.dns_max_concurrent
+}
+
+fn preserve_active_listener_settings(requested: &mut Config, active: &Config) {
+    requested.dns_listen_udp = active.dns_listen_udp;
+    requested.dns_listen_tcp = active.dns_listen_tcp;
+    requested.http_listen = active.http_listen;
+    requested.dns_max_concurrent = active.dns_max_concurrent;
+}
+
+fn restore_requested_listener_settings(persisted: &mut Config, requested: &Config) {
+    persisted.dns_listen_udp = requested.dns_listen_udp;
+    persisted.dns_listen_tcp = requested.dns_listen_tcp;
+    persisted.http_listen = requested.http_listen;
+    persisted.dns_max_concurrent = requested.dns_max_concurrent;
+}
+
+fn same_active_doh_generation_inputs(
+    left: &Config,
+    left_doh_urls: &BTreeMap<String, String>,
+    right: &Config,
+    right_doh_urls: &BTreeMap<String, String>,
+) -> bool {
+    // Keep this field list aligned with Go buildSnapshot's activeDoHGeneration:
+    // unrelated health/reload/Gemini/Smart Hosts settings must not flush DNS state.
+    left.upstreams == right.upstreams
+        && left_doh_urls == right_doh_urls
+        && left.bootstrap_resolvers == right.bootstrap_resolvers
+        && left.cache == right.cache
+        && left.local_hosts == right.local_hosts
+        && left.groups == right.groups
+        && left.smartdns_enabled == right.smartdns_enabled
+        && left.ipv6_enabled == right.ipv6_enabled
+}
+
+pub struct ActiveDohService {
+    config: Config,
+    persisted_config: Config,
+    endpoints: Vec<UpstreamEndpoint>,
+    bootstrap_resolvers: Vec<std::net::SocketAddr>,
+    targets: Vec<ProbeTarget>,
+    selector: Selector,
+    config_generation: u64,
+    started_at: SystemTime,
+    resolver: Arc<SharedResolver>,
+    dns_counters: Option<Arc<dns_server::DnsServerCounters>>,
+    data_dir: Option<PathBuf>,
+    doh_urls: BTreeMap<String, String>,
+    last_gemini: BTreeMap<String, SystemTime>,
+}
+
+fn doh_bootstrap_status_json(snapshot: &ResolverSnapshot) -> String {
+    use crate::config::json_quote;
+
+    let entries = snapshot
+        .candidates
+        .iter()
+        .map(|candidate| {
+            let mut resolved_ips = candidate.ipv4.clone();
+            resolved_ips.extend(candidate.ipv6.iter().cloned());
+            resolved_ips.sort();
+            resolved_ips.dedup();
+            let probes = candidate
+                .endpoint_probes
+                .iter()
+                .map(|probe| {
+                    format!(
+                        "{{\"ip\":{},\"result\":{},\"response_ms\":{},\"source\":{},\"error\":{}}}",
+                        json_quote(&probe.ip),
+                        json_quote(if probe.success { "ok" } else { "failed" }),
+                        probe.duration.as_millis().min(u64::MAX as u128) as u64,
+                        json_quote(&probe.source),
+                        probe.error
+                            .as_deref()
+                            .map(json_quote)
+                            .unwrap_or_else(|| "null".into()),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                "{}:{{\"hostname\":{},\"resolved_ips\":{},\"resolved_by\":{},\"resolution_error\":{},\"resolved_at\":{},\"candidate_source\":{},\"last_probe_at\":{},\"selected_until\":{},\"candidate_ips\":{},\"selected_ip\":{},\"last_probe\":[{}]}}",
+                json_quote(&candidate.server_id),
+                json_quote(&candidate.hostname),
+                json_string_array(&resolved_ips),
+                candidate.resolved_by.as_deref().map(json_quote).unwrap_or_else(|| "null".into()),
+                candidate.resolution_error.as_deref().map(json_quote).unwrap_or_else(|| "null".into()),
+                json_quote(&rfc3339_utc(candidate.resolved_at)),
+                json_quote(&candidate.candidate_source),
+                candidate.last_probe_at.map(|time| json_quote(&rfc3339_utc(time))).unwrap_or_else(|| "null".into()),
+                snapshot
+                    .selected
+                    .as_ref()
+                    .filter(|selected| selected.server_id == candidate.server_id)
+                    .and(snapshot.fresh_until)
+                    .map(|until| json_quote(&rfc3339_utc(until)))
+                    .unwrap_or_else(|| "null".into()),
+                json_string_array(&resolved_ips),
+                candidate
+                    .selected_endpoint_ip
+                    .as_deref()
+                    .map(json_quote)
+                    .unwrap_or_else(|| "null".into()),
+                probes,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{{entries}}}")
+}
+
+fn groups_status_json(snapshot: &ResolverSnapshot, settings: &ResolverSettings) -> String {
+    use crate::config::json_quote;
+
+    if settings.group_id.is_empty() {
+        return "{}".into();
+    }
+    let active = snapshot
+        .selected
+        .as_ref()
+        .map(|candidate| candidate.server_id.as_str())
+        .unwrap_or("");
+    let upstreams = settings.group_upstreams.iter().map(|id| {
+        let state = snapshot.upstream_health.get(id).cloned().unwrap_or_default();
+        let last_check = if state.last_check_ms == 0 {
+            "null".into()
+        } else {
+            let millis = state.last_check_ms.min(u64::MAX as u128) as u64;
+            json_quote(&rfc3339_utc(UNIX_EPOCH + Duration::from_millis(millis)))
+        };
+        let last_http_status = state.last_http_status
+            .map(|status| format!(",\"last_http_status\":{status}"))
+            .unwrap_or_default();
+        let checks = if state.checks_json.is_empty() { "[]" } else { &state.checks_json };
+        format!(
+            "{}:{{\"state\":{},\"success_streak\":{},\"failure_streak\":{},\"last_check\":{},\"check_duration_ms\":{},\"last_error\":{}{},\"gemini_api_state\":{},\"checks\":{}}}",
+            json_quote(id),
+            json_quote(if state.state.is_empty() { "unknown" } else { &state.state }),
+            state.success_streak,
+            state.failure_streak,
+            last_check,
+            state.check_duration_ms,
+            json_quote(&state.last_error),
+            last_http_status,
+            json_quote(if state.gemini_api_state.is_empty() { "not_checked" } else { &state.gemini_api_state }),
+            checks,
+        )
+    }).collect::<Vec<_>>().join(",");
+    format!(
+        "{{{}:{{\"active_upstream\":{},\"upstreams\":{{{}}}}}}}",
+        json_quote(&settings.group_id),
+        json_quote(active),
+        upstreams,
+    )
+}
+
+impl ActiveDohService {
+    pub fn load(data_dir: &Path) -> Result<Self, String> {
+        let (config, doh_urls) = Config::load_directory(data_dir)?;
+        let mut service = Self::from_snapshot(config, doh_urls)?;
+        service
+            .resolver
+            .smart_hosts
+            .reload(data_dir, service.config.smart_hosts_enabled)?;
+        service.resolver.smart_hosts.start_background();
+        service.data_dir = Some(data_dir.to_path_buf());
+        Ok(service)
+    }
+
+    pub fn from_snapshot(
+        config: Config,
+        doh_urls: BTreeMap<String, String>,
+    ) -> Result<Self, String> {
+        config.validate()?;
+        let (endpoints, targets) = build_runtime_inputs(&config, &doh_urls)?;
+        let bootstrap_resolvers = config.bootstrap_sockets();
+        let settings = ResolverSettings::from_config(&config);
+        let dns_gate = DnsRequestGate::new(config.dns_max_concurrent);
+        let resolver = Arc::new_cyclic(|weak: &Weak<SharedResolver>| {
+            let weak_resolver = weak.clone();
+            let probe: Arc<crate::smart_hosts::PairProbe> =
+                Arc::new(move |endpoint_ip, domain, timeout| {
+                    weak_resolver.upgrade().is_some_and(|shared| {
+                        probe_smart_hosts_pair(&shared, endpoint_ip, domain, timeout)
+                    })
+                });
+            SharedResolver {
+                snapshot: RwLock::new(ResolverSnapshot::default()),
+                settings: RwLock::new(settings),
+                cache: DnsCache::default(),
+                queries: AtomicU64::new(0),
+                dns_coalesced: AtomicU64::new(0),
+                failures: AtomicU64::new(0),
+                bootstrap_extra_attempts: AtomicU64::new(0),
+                dns_quality_rejections: AtomicU64::new(0),
+                hedge_wins: AtomicU64::new(0),
+                forward_latency: FixedLatencyHistogram::default(),
+                last_reload: Mutex::new(None),
+                last_error: Mutex::new(None),
+                dns_gate,
+                inflight: Mutex::new(HashSet::new()),
+                inflight_changed: Condvar::new(),
+                failure_cache: Mutex::new(HashMap::new()),
+                smart_hosts: SmartHostsRuntime::new(probe),
+            }
+        });
+        Ok(Self {
+            bootstrap_resolvers,
+            persisted_config: config.clone(),
+            config,
+            endpoints,
+            targets,
+            selector: Selector::new(Policy::default()),
+            config_generation: 1,
+            started_at: SystemTime::now(),
+            resolver,
+            dns_counters: None,
+            data_dir: None,
+            doh_urls,
+            last_gemini: BTreeMap::new(),
+        })
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Build a thread-safe DNS handler. It reads a published selection snapshot
+    /// and never holds the selector lock while performing network I/O.
+    #[cfg(test)]
+    pub fn dns_handler(&self) -> Arc<DnsHandler> {
+        let resolver = Arc::clone(&self.resolver);
+        Arc::new(move |query: &[u8]| handle_dns_query_counted_until(&resolver, query, None, None))
+    }
+
+    pub fn peer_dns_handler(&self, shutdown: Arc<AtomicBool>) -> Arc<PeerDnsHandler> {
+        let resolver = Arc::clone(&self.resolver);
+        Arc::new(move |query: &[u8], peer: SocketAddr| {
+            handle_dns_query_counted_until(&resolver, query, Some(peer), Some(&shutdown))
+        })
+    }
+
+    /// Reload the complete configuration/source snapshot. Invalid edits are
+    /// rejected without disturbing the last known-good runtime state.
+    pub fn reload_from_disk(&mut self) -> Result<bool, String> {
+        let Some(data_dir) = self.data_dir.clone() else {
+            return Ok(false);
+        };
+        let (requested_config, doh_urls) = Config::load_directory_unpersisted(&data_dir)?;
+        let smart_hosts_changed = match self
+            .resolver
+            .smart_hosts
+            .reload(&data_dir, requested_config.smart_hosts_enabled)
+        {
+            Ok(changed) => changed,
+            Err(error) => {
+                crate::logging::emit(
+                    "WARN",
+                    format_args!(
+                        "Smart Hosts source reload rejected; retaining last good runtime: {error}"
+                    ),
+                );
+                false
+            }
+        };
+        self.resolver.smart_hosts.start_background();
+
+        if requested_config == self.persisted_config && doh_urls == self.doh_urls {
+            return Ok(smart_hosts_changed);
+        }
+
+        // Match the Go runtime: listener addresses and the DNS admission
+        // semaphore are bound at process start. Keep their active values while
+        // applying unrelated hot-reload settings, and retain the requested
+        // values in config.json for the next process restart.
+        let mut config = requested_config.clone();
+        let restart_required = requires_process_restart(&self.config, &requested_config);
+        preserve_active_listener_settings(&mut config, &self.config);
+
+        let mut persisted_config = config.clone();
+        if restart_required {
+            restore_requested_listener_settings(&mut persisted_config, &requested_config);
+        }
+
+        if config == self.config && doh_urls == self.doh_urls {
+            Config::persist_snapshot(&data_dir, &persisted_config)?;
+            self.persisted_config = persisted_config;
+            return Ok(smart_hosts_changed);
+        }
+
+        if same_active_doh_generation_inputs(&config, &doh_urls, &self.config, &self.doh_urls) {
+            Config::persist_snapshot(&data_dir, &persisted_config)?;
+            *self
+                .resolver
+                .settings
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                ResolverSettings::from_config(&config);
+            self.persisted_config = persisted_config;
+            self.config = config;
+            // The config did change and was applied, so the scheduler should
+            // wake immediately (notably for a newly configured health interval).
+            return Ok(true);
+        }
+
+        let (endpoints, targets) = build_runtime_inputs(&config, &doh_urls)?;
+        Config::persist_snapshot(&data_dir, &persisted_config)?;
+        let bootstrap_resolvers = config.bootstrap_sockets();
+        let settings = ResolverSettings::from_config(&config);
+        self.resolver.cache.clear();
+        *self
+            .resolver
+            .settings
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = settings;
+        *self
+            .resolver
+            .snapshot
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = ResolverSnapshot::default();
+        self.persisted_config = persisted_config;
+        self.config = config;
+        let configured_ids = self
+            .config
+            .upstreams
+            .iter()
+            .map(|upstream| upstream.id.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        self.last_gemini.retain(|id, _| configured_ids.contains(id));
+        self.doh_urls = doh_urls;
+        self.endpoints = endpoints;
+        self.targets = targets;
+        self.bootstrap_resolvers = bootstrap_resolvers;
+        self.config_generation = self.config_generation.saturating_add(1);
+        Ok(true)
+    }
+
+    pub fn attach_dns_counters(&mut self, counters: Arc<dns_server::DnsServerCounters>) {
+        self.dns_counters = Some(counters);
+    }
+
+    pub fn status_handler(&self) -> StatusHandler {
+        use crate::config::json_quote;
+
+        let resolver = Arc::clone(&self.resolver);
+        let builder_data_dir = self.data_dir.clone();
+        let dns_counters = self.dns_counters.clone();
+        let started_at = self.started_at;
+        let plugin_id =
+            std::env::var("LUCX_PLUGIN_ID").unwrap_or_else(|_| "doh-health-monitor".to_string());
+        let plugin_version = std::env::var("LUCX_PLUGIN_VERSION")
+            .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
+        Arc::new(move || {
+            let snapshot = resolver
+                .snapshot
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            let settings = resolver
+                .settings
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            let cache = resolver.cache.stats();
+            let updated_at = SystemTime::now();
+            let dns_stats = dns_counters
+                .as_ref()
+                .map(|counters| counters.snapshot())
+                .unwrap_or_default();
+            let dns_stats_json = format!(
+                "{{\"udp_received\":{},\"udp_dropped\":{},\"tcp_accepted\":{},\"tcp_rejected\":{},\"active_udp\":{},\"udp_queue_depth\":{},\"active_tcp\":{}}}",
+                dns_stats.udp_received,
+                dns_stats.udp_dropped,
+                dns_stats.tcp_accepted,
+                dns_stats.tcp_rejected,
+                dns_stats.active_udp,
+                dns_stats.udp_queue_depth,
+                dns_stats.active_tcp,
+            );
+            let groups_json = groups_status_json(&snapshot, &settings);
+            let doh_bootstrap_json = doh_bootstrap_status_json(&snapshot);
+            let last_reload = resolver
+                .last_reload
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .map(|time| json_quote(&rfc3339_utc(time)))
+                .unwrap_or_else(|| "null".into());
+            let last_error = resolver
+                .last_error
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_deref()
+                .map(json_quote)
+                .unwrap_or_else(|| "null".into());
+            let builder_status = builder_data_dir
+                .as_deref()
+                .map(|data_dir| {
+                    crate::smart_hosts_builder::status(
+                        data_dir,
+                        settings.smart_hosts_enabled,
+                        &settings.smart_hosts_source_mode,
+                        settings.smart_hosts_source_poll_interval_minutes,
+                    )
+                })
+                .unwrap_or_default();
+            let builder_sources = builder_status.sources.iter().map(|source| format!(
+                "{{\"source_id\":{},\"repository\":{},\"file_path\":{},\"last_commit_sha\":{},\"content_hash\":{},\"last_successful_fetch\":{},\"last_checked_at\":{},\"last_error\":{}}}",
+                json_quote(&source.source_id), json_quote(&source.repository), json_quote(&source.file_path),
+                json_quote(&source.last_commit_sha), json_quote(&source.content_hash),
+                json_quote(&source.last_successful_fetch), json_quote(&source.last_checked_at),
+                json_quote(&source.last_error),
+            )).collect::<Vec<_>>().join(",");
+            let builder_json = format!(
+                "{{\"enabled\":{},\"mode\":{},\"poll_interval_minutes\":{},\"last_build_at\":{},\"sources\":[{}]}}",
+                builder_status.enabled,
+                json_quote(&builder_status.mode),
+                builder_status.poll_interval_minutes,
+                json_quote(&builder_status.last_build_at),
+                builder_sources,
+            );
+            let active = snapshot.selected.as_ref().map(|candidate| format!(
+                "\"active_doh\":{{\"type\":\"https\",\"server_id\":{},\"hostname\":{},\"ipv4\":{},\"ipv6\":{},\"resolved_at\":{},\"selected_at\":{},\"fresh_until\":{},\"generation\":{},\"score\":{},\"check_count\":{},\"latency_ms\":{}}},",
+                json_quote(&candidate.server_id), json_quote(&endpoint_hostname(&candidate.url)),
+                json_string_array(&candidate.ipv4), json_string_array(&candidate.ipv6),
+                json_quote(&rfc3339_utc(candidate.resolved_at)),
+                json_quote(&snapshot.selected_at.map(rfc3339_utc).unwrap_or_default()),
+                json_quote(&snapshot.fresh_until.map(rfc3339_utc).unwrap_or_default()),
+                snapshot.selection_generation, snapshot.score, snapshot.check_count, snapshot.latency_ms,
+            )).unwrap_or_default();
+            let dns_mode = if snapshot.selected.is_none() {
+                "unavailable"
+            } else {
+                "endpoint_ip"
+            };
+            let smartdns =
+                smartdns_status_json(&settings, snapshot.smartdns.as_ref(), SystemTime::now());
+            let smart_hosts_status = resolver.smart_hosts.status();
+            let smart_hosts_json = format!(
+                "{{\"enabled\":{},\"source_sha256\":{},\"source_domains\":{},\"source_ipv4_candidates\":{},\"cache_domains\":{},\"cache_ipv4\":{},\"probe_successes\":{},\"probe_failures\":{},\"active_operations\":{},\"active_probes\":{},\"last_error\":{}}}",
+                smart_hosts_status.enabled,
+                json_quote(&smart_hosts_status.source_sha256),
+                smart_hosts_status.source_domains,
+                smart_hosts_status.source_ipv4_candidates,
+                smart_hosts_status.cache_domains,
+                smart_hosts_status.cache_ipv4,
+                smart_hosts_status.probe_successes,
+                smart_hosts_status.probe_failures,
+                smart_hosts_status.active_operations,
+                smart_hosts_status.active_probes,
+                json_quote(&smart_hosts_status.last_error),
+            );
+            let cache_json = format!(
+                "{{\"enabled\":{},\"entries\":{},\"max_entries\":{},\"bytes\":{},\"max_bytes\":{}}}",
+                settings.cache_limits.enabled,
+                cache.entries,
+                settings.cache_limits.max_entries,
+                cache.bytes,
+                settings.cache_limits.max_bytes,
+            );
+            format!(
+                concat!(
+                    "{{\"id\":{},\"version\":{},\"started_at\":{},\"updated_at\":{},",
+                    "\"dns_udp\":{},\"dns_tcp\":{},\"dns_mode\":{},\"http\":{},\"config\":\"ok\",",
+                    "\"cache\":{},{}",
+                    "\"dns_server\":{},",
+                    "\"groups\":{},\"doh_bootstrap\":{},",
+                    "\"smartdns\":{},",
+                    "\"smart_hosts\":{},\"smart_hosts_builder\":{},",
+                    "\"gemini_api\":{},\"queries\":{},\"cache_hits\":{},\"dns_coalesced\":{},\"stale_cache_hits\":{},",
+                    "\"failures\":{},\"bootstrap_extra_attempts\":{},\"hedge_wins\":{},\"dns_quality_rejections\":{},",
+                    "\"doh_forward_p50_ms\":{},\"doh_forward_p95_ms\":{},\"doh_forward_samples\":{},\"process\":{},\"last_reload\":{},\"last_error\":{},",
+                    "\"active_udp\":{},\"udp_queue_depth\":{},\"udp_dropped\":{},\"active_tcp\":{},\"tcp_rejected\":{}}}"
+                ),
+                json_quote(&plugin_id),
+                json_quote(&plugin_version),
+                json_quote(&rfc3339_utc(started_at)),
+                json_quote(&rfc3339_utc(updated_at)),
+                json_quote(&settings.dns_listen_udp),
+                json_quote(&settings.dns_listen_tcp),
+                json_quote(dns_mode),
+                json_quote(&settings.http_listen),
+                cache_json,
+                active,
+                dns_stats_json,
+                groups_json,
+                doh_bootstrap_json,
+                smartdns,
+                smart_hosts_json,
+                builder_json,
+                json_quote(if settings.gemini_enabled {
+                    "enabled"
+                } else {
+                    "disabled"
+                }),
+                resolver.queries.load(Ordering::Relaxed),
+                cache.hits,
+                resolver.dns_coalesced.load(Ordering::Relaxed),
+                cache.stale_hits,
+                resolver.failures.load(Ordering::Relaxed),
+                resolver.bootstrap_extra_attempts.load(Ordering::Relaxed),
+                resolver.hedge_wins.load(Ordering::Relaxed),
+                resolver.dns_quality_rejections.load(Ordering::Relaxed),
+                resolver.forward_latency.percentile_ms(50),
+                resolver.forward_latency.percentile_ms(95),
+                resolver.forward_latency.sample_count(),
+                process_metrics_json(),
+                last_reload,
+                last_error,
+                dns_stats.active_udp,
+                dns_stats.udp_queue_depth,
+                dns_stats.udp_dropped,
+                dns_stats.active_tcp,
+                dns_stats.tcp_rejected,
+            )
+        })
+    }
+
+    #[cfg(test)]
+    pub fn targets(&self) -> &[ProbeTarget] {
+        &self.targets
+    }
+    #[cfg(test)]
+    pub fn endpoints(&self) -> &[UpstreamEndpoint] {
+        &self.endpoints
+    }
+    pub fn run_cycle_until(
+        &mut self,
+        now: SystemTime,
+        shutdown: &AtomicBool,
+    ) -> Result<SelectionCycle, SelectionCycleError> {
+        if shutdown.load(Ordering::Acquire) {
+            return Ok(SelectionCycle {
+                candidates: Vec::new(),
+                results: Vec::new(),
+                selection: None,
+            });
+        }
+        let previous = self.selector.last_selection();
+        let mut cycle = crate::active_doh_cycle::prepare_selection_cycle_until(
+            &self.endpoints,
+            &self.bootstrap_resolvers,
+            &self.targets,
+            ProbePlan::new(self.config.smartdns_enabled, self.config.ipv6_enabled),
+            &[],
+            DEFAULT_LOOKUP_TIMEOUT,
+            DEFAULT_PROBE_TIMEOUT,
+            DEFAULT_PROBE_WORKERS,
+            self.config_generation,
+            previous.as_ref().map(|selection| &selection.candidate),
+            now,
+            shutdown,
+        )?;
+        if shutdown.load(Ordering::Acquire) {
+            return Ok(cycle);
+        }
+
+        let previous_snapshot = self
+            .resolver
+            .snapshot
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let mut gemini_states = BTreeMap::new();
+        let mut gemini_errors = BTreeMap::new();
+        let mut gemini_required_failures = BTreeSet::new();
+        let mut gemini_durations = BTreeMap::new();
+        let gemini_config = self.config.gemini_api.clone();
+        let group = &self.config.groups[0];
+        let gemini_enabled_for_group = gemini_config.enabled && group.id == gemini_config.group_id;
+
+        if gemini_enabled_for_group && !shutdown.load(Ordering::Acquire) {
+            if let Some(data_dir) = self.data_dir.as_deref() {
+                let mut due_candidates = Vec::new();
+                for candidate in &cycle.candidates {
+                    let due = self
+                        .last_gemini
+                        .get(&candidate.server_id)
+                        .is_none_or(|last| {
+                            now.duration_since(*last).unwrap_or_default()
+                                >= Duration::from_secs(gemini_config.interval_seconds)
+                        });
+                    if due {
+                        self.last_gemini.insert(candidate.server_id.clone(), now);
+                        due_candidates.push(candidate.clone());
+                    } else {
+                        gemini_states.insert(candidate.server_id.clone(), "not_due".to_owned());
+                    }
+                }
+
+                // Run per-upstream Gemini checks independently like the Go
+                // health worker. Their outcomes update group health only; the
+                // ActiveDoH selector continues to consume DNS/HTTPS results.
+                let gemini_results = Mutex::new(Vec::with_capacity(due_candidates.len()));
+                let probe_timeout = self
+                    .config
+                    .doh_timeout()
+                    .saturating_add(Duration::from_secs(5));
+                thread::scope(|scope| {
+                    for candidate in due_candidates {
+                        if shutdown.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let gemini_results = &gemini_results;
+                        let config = &gemini_config;
+                        scope.spawn(move || {
+                            if shutdown.load(Ordering::Acquire) {
+                                return;
+                            }
+                            let started = std::time::Instant::now();
+                            let result = crate::gemini::probe_until(
+                                data_dir,
+                                config,
+                                &candidate,
+                                probe_timeout,
+                                shutdown,
+                            );
+                            gemini_results
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .push((candidate.server_id, result, started.elapsed()));
+                        });
+                    }
+                });
+                for (server_id, result, elapsed) in gemini_results
+                    .into_inner()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                {
+                    gemini_durations.insert(
+                        server_id.clone(),
+                        elapsed.as_millis().min(u64::MAX as u128) as u64,
+                    );
+                    match result {
+                        Ok(_text) => {
+                            gemini_states.insert(server_id, "ok".to_owned());
+                        }
+                        Err(error) => {
+                            gemini_states.insert(server_id.clone(), "failed".to_owned());
+                            if gemini_config.required_for_group && !error.auth_or_quota {
+                                gemini_required_failures.insert(server_id.clone());
+                            }
+                            gemini_errors.insert(server_id.clone(), error.message.clone());
+                            crate::logging::emit(
+                                "WARN",
+                                format_args!(
+                                    "Gemini API probe failed group={} upstream={} error={}",
+                                    gemini_config.group_id, server_id, error.message
+                                ),
+                            );
+                        }
+                    }
+                }
+            } else {
+                for candidate in &cycle.candidates {
+                    gemini_states.insert(candidate.server_id.clone(), "not_checked".into());
+                }
+            }
+        } else {
+            for upstream_id in &group.upstreams {
+                gemini_states.insert(upstream_id.clone(), "disabled".into());
+            }
+        }
+        for upstream_id in &group.upstreams {
+            gemini_states.entry(upstream_id.clone()).or_insert_with(|| {
+                if gemini_enabled_for_group {
+                    "not_checked"
+                } else {
+                    "disabled"
+                }
+                .into()
+            });
+        }
+
+        // Gemini affects the group's health state according to RequiredForGroup,
+        // but must not become a DNS ProbeResult or alter ActiveDoH scoring.
+        if shutdown.load(Ordering::Acquire) {
+            return Ok(cycle);
+        }
+        cycle.selection = self.selector.select(&cycle.candidates, &cycle.results, now);
+
+        let mut upstream_health = BTreeMap::new();
+        for upstream_id in &group.upstreams {
+            let results = cycle
+                .results
+                .iter()
+                .filter(|result| result.server_id == *upstream_id)
+                .collect::<Vec<_>>();
+            let required_failed =
+                self.targets
+                    .iter()
+                    .filter(|target| target.required)
+                    .any(|target| {
+                        results
+                            .iter()
+                            .find(|result| result.domain == target.domain)
+                            .is_none_or(|result| !result.success)
+                    });
+            let gemini_required_failed = gemini_required_failures.contains(upstream_id);
+            let ok = !required_failed && !gemini_required_failed;
+            let previous_health = previous_snapshot
+                .upstream_health
+                .get(upstream_id)
+                .cloned()
+                .unwrap_or_default();
+            let (state, success_streak, failure_streak) = if ok {
+                let success = previous_health.success_streak.saturating_add(1);
+                let state = if success >= self.config.health.success_threshold
+                    || previous_health.state.is_empty() && self.config.health.success_threshold == 1
+                {
+                    "up"
+                } else if previous_health.state.is_empty() {
+                    "unknown"
+                } else {
+                    previous_health.state.as_str()
+                };
+                (state.to_owned(), success, 0)
+            } else {
+                let failure = previous_health.failure_streak.saturating_add(1);
+                let state = if failure >= self.config.health.failure_threshold {
+                    "down"
+                } else if previous_health.state.is_empty() {
+                    "unknown"
+                } else {
+                    previous_health.state.as_str()
+                };
+                (state.to_owned(), 0, failure)
+            };
+            let duration_ms = results
+                .iter()
+                .fold(0u64, |total, result| {
+                    total.saturating_add(result.duration.as_millis().min(u64::MAX as u128) as u64)
+                })
+                .saturating_add(
+                    gemini_durations
+                        .get(upstream_id)
+                        .copied()
+                        .unwrap_or_default(),
+                );
+            let failed_dns_check = results
+                .iter()
+                .find(|result| result.required && !result.success);
+            let last_error = if gemini_required_failed {
+                gemini_errors
+                    .get(upstream_id)
+                    .cloned()
+                    .unwrap_or_else(|| "required Gemini API check failed".into())
+            } else if let Some(result) = failed_dns_check {
+                if result.error.is_empty() {
+                    format!("{}: required DNS/HTTPS check failed", result.domain)
+                } else {
+                    format!("{}: {}", result.domain, result.error)
+                }
+            } else if required_failed {
+                self.targets
+                    .iter()
+                    .find(|target| {
+                        target.required
+                            && !results.iter().any(|result| result.domain == target.domain)
+                    })
+                    .map(|target| {
+                        format!(
+                            "{}: CheckExecutor did not produce an observation",
+                            target.domain
+                        )
+                    })
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let checks_json = format!(
+                "[{}]",
+                results
+                    .iter()
+                    .map(|result| {
+                        let mut fields = vec![
+                            format!("\"domain\":{}", json_quote(&result.domain)),
+                            format!("\"required\":{}", result.required),
+                            format!("\"dns_ok\":{}", result.dns_ok),
+                            format!("\"http_checked\":{}", result.http_checked),
+                            format!("\"http_ok\":{}", result.http_ok),
+                        ];
+                        if let Some(status) = result.http_status {
+                            fields.push(format!("\"http_status\":{status}"));
+                        }
+                        if !result.addresses.is_empty() {
+                            let addresses = format!(
+                                "[{}]",
+                                result
+                                    .addresses
+                                    .iter()
+                                    .map(|address| json_quote(address))
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            );
+                            fields.push(format!("\"addresses\":{addresses}"));
+                        }
+                        if !result.error.is_empty() {
+                            fields.push(format!("\"error\":{}", json_quote(&result.error)));
+                        }
+                        format!("{{{}}}", fields.join(","))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            let last_http_status = results.iter().rev().find_map(|result| result.http_status);
+            upstream_health.insert(
+                upstream_id.clone(),
+                UpstreamHealthStatus {
+                    state,
+                    success_streak,
+                    failure_streak,
+                    last_check_ms: now
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis(),
+                    check_duration_ms: duration_ms,
+                    last_error,
+                    last_http_status,
+                    checks_json,
+                    gemini_api_state: gemini_states.get(upstream_id).cloned().unwrap_or_else(
+                        || {
+                            if gemini_config.enabled {
+                                "not_checked"
+                            } else {
+                                "disabled"
+                            }
+                            .into()
+                        },
+                    ),
+                },
+            );
+        }
+
+        let selected = cycle.selection.as_ref();
+        let smartdns = selected.and_then(|selection| {
+            self.config
+                .smartdns_enabled
+                .then(|| {
+                    build_smartdns_address(
+                        &selection.candidate,
+                        selection.generation,
+                        self.config.ipv6_enabled,
+                        previous_snapshot.smartdns.as_ref(),
+                        now,
+                    )
+                })
+                .flatten()
+        });
+        if shutdown.load(Ordering::Acquire) {
+            return Ok(cycle);
+        }
+        let published = ResolverSnapshot {
+            selected: selected.map(|selection| selection.candidate.clone()),
+            fallbacks: selected
+                .map(|selection| {
+                    self.selector
+                        .healthy_fallback_candidates(&selection.candidate.server_id)
+                })
+                .unwrap_or_default(),
+            selection_generation: selected.map_or(0, |selection| selection.generation),
+            selected_at: selected.map(|selection| selection.selected_at),
+            fresh_until: selected.map(|selection| selection.fresh_until),
+            smartdns,
+            score: selected.map_or(0, |selection| selection.score),
+            check_count: selected.map_or(0, |selection| selection.check_count),
+            latency_ms: selected.map_or(0, |selection| {
+                selection.latency.as_millis().min(u64::MAX as u128) as u64
+            }),
+            candidates: cycle.candidates.clone(),
+            probe_results: cycle.results.clone(),
+            upstream_health,
+        };
+        *self
+            .resolver
+            .snapshot
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = published;
+        Ok(cycle)
+    }
+
+    /// Run immediately and then follow the production retry cadence. A closed
+    /// channel stops the service; sending a unit value requests an early cycle.
+    pub fn run(self, wake_or_stop: Receiver<()>, shutdown: Arc<AtomicBool>) {
+        let service = std::cell::RefCell::new(self);
+        let reload_interval = Duration::from_secs(service.borrow().config.reload_interval_seconds);
+        let builder_resolver = Arc::clone(&service.borrow().resolver);
+        let builder_data_dir = service.borrow().data_dir.clone();
+        let builder_shutdown = Arc::new(AtomicBool::new(false));
+        let (builder_wake_tx, builder_wake_rx) = mpsc::sync_channel(1);
+        let builder_shutdown_for_thread = Arc::clone(&builder_shutdown);
+        let builder_thread = builder_data_dir
+            .map(|data_dir| {
+                let resolver = Arc::clone(&builder_resolver);
+                thread::Builder::new()
+                    .name("smart-hosts-builder".into())
+                    .spawn(move || {
+                        smart_hosts_builder_worker(
+                            builder_wake_rx,
+                            builder_shutdown_for_thread,
+                            resolver,
+                            data_dir,
+                        );
+                    })
+            })
+            .transpose()
+            .map_err(|error| {
+                crate::logging::emit(
+                    "ERROR",
+                    format_args!("could not start Smart Hosts Builder worker: {error}"),
+                );
+            })
+            .ok()
+            .flatten();
+
+        let health_interval =
+            Duration::from_secs(service.borrow().config.health.interval_seconds.min(300));
+        let retry_base = Duration::from_secs(15);
+        ProbeSchedule::new(health_interval, retry_base).run_with_dynamic_intervals(
+            wake_or_stop,
+            reload_interval,
+            || {
+                let reload_result = service.borrow_mut().reload_from_disk();
+                match reload_result {
+                    Ok(changed) => {
+                        *service
+                            .borrow()
+                            .resolver
+                            .last_reload
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                            Some(SystemTime::now());
+                        *service
+                            .borrow()
+                            .resolver
+                            .last_error
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                        if changed {
+                            let _ = builder_wake_tx.try_send(());
+                        }
+                        changed
+                    }
+                    Err(error) => {
+                        *service
+                            .borrow()
+                            .resolver
+                            .last_error
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.clone());
+                        crate::logging::emit(
+                            "WARN",
+                            format_args!("configuration reload rejected: {error}"),
+                        );
+                        false
+                    }
+                }
+            },
+            || Duration::from_secs(service.borrow().config.reload_interval_seconds),
+            || Duration::from_secs(service.borrow().config.health.interval_seconds.min(300)),
+            || {
+                if shutdown.load(Ordering::Acquire) {
+                    return false;
+                }
+                let cycle = service
+                    .borrow_mut()
+                    .run_cycle_until(SystemTime::now(), &shutdown);
+                let selected = cycle.as_ref().is_ok_and(|value| value.selection.is_some());
+                if selected {
+                    let _ = builder_wake_tx.try_send(());
+                }
+                selected
+            },
+        );
+
+        // A Builder probe can be in flight while the DNS daemon receives a
+        // termination signal. Stop scheduling new work and wait only for the
+        // bounded in-flight HTTPS/DoH requests to return.
+        builder_shutdown.store(true, Ordering::Release);
+        drop(builder_wake_tx);
+        if let Some(handle) = builder_thread
+            && handle.join().is_err()
+        {
+            crate::logging::emit("ERROR", format_args!("Smart Hosts Builder worker panicked"));
+        }
+    }
+}
+
+fn smart_hosts_builder_worker(
+    wake: Receiver<()>,
+    shutdown: Arc<AtomicBool>,
+    resolver: Arc<SharedResolver>,
+    data_dir: PathBuf,
+) {
+    let mut first_cycle = true;
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            return;
+        }
+        let settings = resolver
+            .settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let poll_interval = Duration::from_secs(
+            crate::smart_hosts_builder::normalize_poll_interval(
+                settings.smart_hosts_source_poll_interval_minutes,
+            )
+            .saturating_mul(60),
+        );
+        let periodic_due = if first_cycle {
+            false
+        } else {
+            match wake.recv_timeout(poll_interval) {
+                Ok(()) => false,
+                Err(RecvTimeoutError::Timeout) => true,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        };
+        first_cycle = false;
+        if shutdown.load(Ordering::Acquire) {
+            return;
+        }
+        if !settings.smart_hosts_enabled || !resolver.smart_hosts.status().enabled {
+            continue;
+        }
+
+        let pool = resolver_pool_snapshot(&resolver);
+        let state = crate::smart_hosts_builder::load_state(&data_dir);
+        let specs = crate::smart_hosts_builder::default_sources(&settings.smart_hosts_source_mode);
+        let current_fingerprint = crate::smart_hosts_builder::fingerprint(
+            &specs,
+            &state.source_commits,
+            &pool.resolver_ips(),
+        );
+        let incomplete = resolver.smart_hosts.domains_without_candidates() > 0;
+        let should_run = crate::smart_hosts_builder::needs_build(
+            &state,
+            &settings.smart_hosts_source_mode,
+            periodic_due,
+            incomplete,
+            &current_fingerprint,
+        );
+        if !should_run {
+            continue;
+        }
+
+        match crate::smart_hosts_builder::run_cycle(
+            &data_dir,
+            &settings.smart_hosts_source_mode,
+            &settings.bootstrap_resolvers,
+            &resolver.smart_hosts,
+            pool,
+            || resolver_pool_snapshot(&resolver),
+            &shutdown,
+        ) {
+            Ok(result) if result.published => {
+                crate::logging::emit(
+                    "INFO",
+                    format_args!(
+                        "SMART_HOSTS_BUILDER published domains={} warmed_domains={} checked_pairs={} resolvers={} mode={}",
+                        result.domain_count,
+                        result.candidate_domain_count,
+                        result.checked_pairs,
+                        result.resolver_count,
+                        settings.smart_hosts_source_mode
+                    ),
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                crate::logging::emit(
+                    "WARN",
+                    format_args!("SMART_HOSTS_BUILDER cycle deferred: {error}"),
+                );
+            }
+        }
+    }
+}
+
+fn resolver_pool_snapshot(resolver: &SharedResolver) -> crate::smart_hosts_builder::ResolverPool {
+    let snapshot = resolver
+        .snapshot
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    crate::smart_hosts_builder::ResolverPool {
+        selected: snapshot.selected,
+        candidates: snapshot.candidates,
+        probe_results: snapshot.probe_results,
+        selection_generation: snapshot.selection_generation,
+    }
+}
+
+fn restore_question_wire_case(response: &mut [u8], query: &[u8]) {
+    let (Some((_, _, _, query_end)), Some((_, _, _, response_end))) =
+        (question_info(query), question_info(response))
+    else {
+        return;
+    };
+    if query_end == response_end && query_end <= response.len() && query_end <= query.len() {
+        response[12..query_end].copy_from_slice(&query[12..query_end]);
+    }
+}
+
+#[derive(Debug)]
+struct ForwardAttemptResult {
+    response: Result<Vec<u8>, doh_client::DohError>,
+    elapsed: Duration,
+    hedged: bool,
+}
+
+#[derive(Debug, Default)]
+struct CandidateForwardOutcome {
+    response: Option<Vec<u8>>,
+    elapsed: Duration,
+    hedge_win: bool,
+    quality_rejections: u64,
+    attempts: u64,
+}
+
+fn forward_candidate_hedged_with<F>(
+    candidate: &Candidate,
+    query: &[u8],
+    deadline: Instant,
+    timeout: Duration,
+    shutdown: Option<&AtomicBool>,
+    send: F,
+) -> CandidateForwardOutcome
+where
+    F: Fn(IpAddr, Vec<u8>, Duration, Arc<AtomicBool>) -> Result<Vec<u8>, doh_client::DohError>
+        + Send
+        + Sync
+        + 'static,
+{
+    let mut ips = Vec::new();
+    for probe in candidate
+        .endpoint_probes
+        .iter()
+        .filter(|probe| probe.success)
+    {
+        if let Ok(ip) = probe.ip.parse::<IpAddr>()
+            && !ips.contains(&ip)
+        {
+            ips.push(ip);
+        }
+    }
+    if ips.is_empty()
+        || timeout.is_zero()
+        || shutdown.is_some_and(|flag| flag.load(Ordering::Acquire))
+    {
+        return CandidateForwardOutcome::default();
+    }
+
+    let send = Arc::new(send);
+    let (tx, rx) = mpsc::channel::<ForwardAttemptResult>();
+    let mut next_ip = 0usize;
+    let mut active = 0usize;
+    let mut attempts = 0u64;
+    let mut hedge_launched = false;
+    let mut quality_retry_launched = false;
+    let hedge_delay = doh_client::pooled_dns_hedge_delay(&candidate.url, &ips, DOH_HEDGE_DELAY);
+    let mut hedge_deadline = Instant::now() + hedge_delay;
+    let mut last_quality_response: Option<(Vec<u8>, Duration)> = None;
+    let mut quality_rejections = 0u64;
+    let cancellation_flags = Arc::new(Mutex::new(Vec::<Arc<AtomicBool>>::new()));
+    let cancel_attempts = || {
+        for flag in cancellation_flags
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+        {
+            flag.store(true, Ordering::Release);
+        }
+    };
+
+    let launch = |ip: IpAddr,
+                  hedged: bool,
+                  tx: mpsc::Sender<ForwardAttemptResult>,
+                  send: Arc<F>,
+                  query: Vec<u8>,
+                  request_timeout: Duration| {
+        if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return false;
+        }
+        let Some(permit) = DOH_FORWARD_ATTEMPT_GATE.try_acquire() else {
+            return false;
+        };
+        let cancellation = Arc::new(AtomicBool::new(false));
+        cancellation_flags
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Arc::clone(&cancellation));
+        thread::Builder::new()
+            .name("doh-forward".into())
+            .spawn(move || {
+                let _permit = permit;
+                let started = Instant::now();
+                let response = send(ip, query, request_timeout, cancellation);
+                let _ = tx.send(ForwardAttemptResult {
+                    response,
+                    elapsed: started.elapsed(),
+                    hedged,
+                });
+            })
+            .is_ok()
+    };
+
+    let first_timeout = timeout.min(deadline.saturating_duration_since(Instant::now()));
+    if first_timeout.is_zero() {
+        return CandidateForwardOutcome::default();
+    }
+    if !launch(
+        ips[next_ip],
+        false,
+        tx.clone(),
+        Arc::clone(&send),
+        query.to_vec(),
+        first_timeout,
+    ) {
+        return CandidateForwardOutcome::default();
+    }
+    next_ip += 1;
+    active += 1;
+    attempts += 1;
+
+    while active > 0 || next_ip < ips.len() {
+        if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            cancel_attempts();
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let wait = if !hedge_launched && next_ip < ips.len() {
+            hedge_deadline
+                .saturating_duration_since(Instant::now())
+                .min(remaining)
+        } else {
+            remaining
+        };
+        let wait = shutdown.map_or(wait, |_| wait.min(Duration::from_millis(10)));
+        match rx.recv_timeout(wait) {
+            Ok(result) => {
+                active = active.saturating_sub(1);
+                match result.response {
+                    Ok(response) => {
+                        let rcode = response.get(3).map_or(0, |flags| flags & 0x0f);
+                        if rcode == 2 || rcode == 5 {
+                            quality_rejections = quality_rejections.saturating_add(1);
+                            last_quality_response = Some((response, result.elapsed));
+                            if !quality_retry_launched && active == 0 && next_ip < ips.len() {
+                                quality_retry_launched = true;
+                                let request_timeout =
+                                    timeout.min(deadline.saturating_duration_since(Instant::now()));
+                                if !request_timeout.is_zero() {
+                                    if launch(
+                                        ips[next_ip],
+                                        false,
+                                        tx.clone(),
+                                        Arc::clone(&send),
+                                        query.to_vec(),
+                                        request_timeout,
+                                    ) {
+                                        next_ip += 1;
+                                        active += 1;
+                                        attempts += 1;
+                                    } else if let Some((response, elapsed)) =
+                                        last_quality_response.take()
+                                    {
+                                        cancel_attempts();
+                                        return CandidateForwardOutcome {
+                                            response: Some(response),
+                                            elapsed,
+                                            quality_rejections,
+                                            attempts,
+                                            ..CandidateForwardOutcome::default()
+                                        };
+                                    }
+                                }
+                            } else if active == 0
+                                && (quality_retry_launched || next_ip >= ips.len())
+                                && let Some((response, elapsed)) = last_quality_response.take()
+                            {
+                                cancel_attempts();
+                                return CandidateForwardOutcome {
+                                    response: Some(response),
+                                    elapsed,
+                                    quality_rejections,
+                                    attempts,
+                                    ..CandidateForwardOutcome::default()
+                                };
+                            }
+                        } else if response.get(2).is_some_and(|flags| flags & 0x02 != 0) {
+                            quality_rejections = quality_rejections.saturating_add(1);
+                            if next_ip < ips.len() {
+                                let request_timeout =
+                                    timeout.min(deadline.saturating_duration_since(Instant::now()));
+                                if !request_timeout.is_zero()
+                                    && launch(
+                                        ips[next_ip],
+                                        active > 0,
+                                        tx.clone(),
+                                        Arc::clone(&send),
+                                        query.to_vec(),
+                                        request_timeout,
+                                    )
+                                {
+                                    next_ip += 1;
+                                    active += 1;
+                                    attempts += 1;
+                                }
+                            }
+                        } else {
+                            cancel_attempts();
+                            return CandidateForwardOutcome {
+                                response: Some(response),
+                                elapsed: result.elapsed,
+                                hedge_win: result.hedged,
+                                quality_rejections,
+                                attempts,
+                            };
+                        }
+                    }
+                    Err(_) => {
+                        if next_ip < ips.len() {
+                            let request_timeout =
+                                timeout.min(deadline.saturating_duration_since(Instant::now()));
+                            if !request_timeout.is_zero() {
+                                let hedged = active > 0;
+                                if launch(
+                                    ips[next_ip],
+                                    hedged,
+                                    tx.clone(),
+                                    Arc::clone(&send),
+                                    query.to_vec(),
+                                    request_timeout,
+                                ) {
+                                    next_ip += 1;
+                                    active += 1;
+                                    attempts += 1;
+                                    if !hedged {
+                                        hedge_deadline = Instant::now() + hedge_delay;
+                                        hedge_launched = false;
+                                    }
+                                } else if hedged {
+                                    hedge_launched = true;
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !hedge_launched && next_ip < ips.len() && Instant::now() >= hedge_deadline {
+                    let request_timeout =
+                        timeout.min(deadline.saturating_duration_since(Instant::now()));
+                    if !request_timeout.is_zero() {
+                        if launch(
+                            ips[next_ip],
+                            active > 0,
+                            tx.clone(),
+                            Arc::clone(&send),
+                            query.to_vec(),
+                            request_timeout,
+                        ) {
+                            next_ip += 1;
+                            active += 1;
+                            attempts += 1;
+                        }
+                        hedge_launched = true;
+                    }
+                } else if Instant::now() >= deadline {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if active == 0 && next_ip >= ips.len() {
+            break;
+        }
+    }
+
+    cancel_attempts();
+    if let Some((response, elapsed)) = last_quality_response {
+        CandidateForwardOutcome {
+            response: Some(response),
+            elapsed,
+            quality_rejections,
+            attempts,
+            ..CandidateForwardOutcome::default()
+        }
+    } else {
+        CandidateForwardOutcome {
+            attempts,
+            quality_rejections,
+            ..CandidateForwardOutcome::default()
+        }
+    }
+}
+
+fn forward_candidate_hedged(
+    candidate: &Candidate,
+    query: &[u8],
+    deadline: Instant,
+    timeout: Duration,
+    shutdown: Option<&AtomicBool>,
+) -> CandidateForwardOutcome {
+    let endpoint_url = candidate.url.clone();
+    forward_candidate_hedged_with(
+        candidate,
+        query,
+        deadline,
+        timeout,
+        shutdown,
+        move |ip, query, request_timeout, cancellation| {
+            doh_client::send_dns_query_pooled_cancellable(
+                &endpoint_url,
+                ip,
+                &query,
+                request_timeout,
+                &cancellation,
+            )
+        },
+    )
+}
+
+fn handle_dns_query_counted_until(
+    resolver: &Arc<SharedResolver>,
+    query: &[u8],
+    peer: Option<SocketAddr>,
+    shutdown: Option<&AtomicBool>,
+) -> Vec<u8> {
+    let response = handle_dns_query_until(resolver, query, peer, shutdown);
+    if response.get(3).is_some_and(|flags| flags & 0x0f == 2) {
+        resolver.failures.fetch_add(1, Ordering::Relaxed);
+    }
+    response
+}
+
+fn handle_dns_query_until(
+    resolver: &Arc<SharedResolver>,
+    query: &[u8],
+    peer: Option<SocketAddr>,
+    shutdown: Option<&AtomicBool>,
+) -> Vec<u8> {
+    if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Vec::new();
+    }
+    if query.len() < 12 || query[2] & 0x80 != 0 {
+        return Vec::new();
+    }
+    let mut request = query.to_vec();
+    let diagnostic = peer
+        .is_some_and(|source| crate::dns_diagnostic::strip_loopback_marker(&mut request, source));
+    let query = request.as_slice();
+    let flags = u16::from_be_bytes([query[2], query[3]]);
+    if (flags >> 11) & 0x0f != 0 {
+        return dns_server::notimp_response(query);
+    }
+    let Some(_permit) = resolver.dns_gate.try_acquire() else {
+        return dns_server::servfail_response(query);
+    };
+    resolver.queries.fetch_add(1, Ordering::Relaxed);
+    let settings = resolver
+        .settings
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    if let Some(response) = local_hosts::response(query, &settings.local_hosts) {
+        return response;
+    }
+    let snapshot = resolver
+        .snapshot
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    if !diagnostic
+        && settings.smart_hosts_enabled
+        && let Some((host, qtype, qclass, _)) = question_info(query)
+        && qtype == 28
+        && qclass == 1
+        && resolver.smart_hosts.suppresses_aaaa(&host)
+    {
+        return smart_hosts_nodata_response(query);
+    }
+    if !diagnostic
+        && settings.smart_hosts_enabled
+        && question_info(query).is_some_and(|(_, qtype, qclass, _)| qtype == 1 && qclass == 1)
+    {
+        return smart_hosts_dns_response(resolver, query, &snapshot, settings.smartdns_enabled);
+    }
+    if !diagnostic && settings.smartdns_enabled {
+        return smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled);
+    }
+    let key = if diagnostic { None } else { cache_key(query) };
+    let request_id = query
+        .get(..2)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(u16::from_be_bytes)
+        .unwrap_or_default();
+    if !diagnostic
+        && let Some(mut cached) = cached_response(resolver, &settings, key.as_deref(), request_id)
+    {
+        restore_question_wire_case(&mut cached, query);
+        return cached;
+    }
+    if !diagnostic
+        && settings.cache_limits.enabled
+        && let Some(cache_key) = key.as_deref()
+        && let Some(failure) = resolver.cached_failure(cache_key, request_id)
+    {
+        return failure;
+    }
+    let query_deadline = Instant::now() + settings.dns_query_timeout;
+    let _flight = if !diagnostic && settings.cache_limits.enabled {
+        key.as_deref()
+            .and_then(|cache_key| resolver.acquire_dns_flight(cache_key, query_deadline, shutdown))
+    } else {
+        None
+    };
+    if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Vec::new();
+    }
+    if !diagnostic && settings.cache_limits.enabled {
+        if let Some(mut cached) = cached_response(resolver, &settings, key.as_deref(), request_id) {
+            restore_question_wire_case(&mut cached, query);
+            return cached;
+        }
+        if let Some(cache_key) = key.as_deref()
+            && let Some(failure) = resolver.cached_failure(cache_key, request_id)
+        {
+            return failure;
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Some(selected) = snapshot.selected {
+        candidates.push(selected);
+    }
+    candidates.extend(snapshot.fallbacks);
+    let mut forward_attempts = 0u64;
+    for candidate in candidates {
+        let remaining = query_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let outcome = forward_candidate_hedged(
+            &candidate,
+            query,
+            query_deadline,
+            settings.timeout.min(remaining),
+            shutdown,
+        );
+        if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Vec::new();
+        }
+        let extra_attempts = if forward_attempts == 0 {
+            outcome.attempts.saturating_sub(1)
+        } else {
+            outcome.attempts
+        };
+        if extra_attempts > 0 {
+            resolver
+                .bootstrap_extra_attempts
+                .fetch_add(extra_attempts, Ordering::Relaxed);
+        }
+        forward_attempts = forward_attempts.saturating_add(outcome.attempts);
+        if outcome.hedge_win {
+            resolver.hedge_wins.fetch_add(1, Ordering::Relaxed);
+        }
+        if outcome.quality_rejections > 0 {
+            resolver
+                .dns_quality_rejections
+                .fetch_add(outcome.quality_rejections, Ordering::Relaxed);
+        }
+        if let Some(mut response) = outcome.response {
+            resolver.forward_latency.record(outcome.elapsed);
+            restore_question_wire_case(&mut response, query);
+            if !diagnostic {
+                if let Some(cache_key) = key.as_deref() {
+                    resolver.clear_failure(cache_key);
+                }
+                store_response(resolver, &settings, key.as_deref(), &response);
+            }
+            return response;
+        }
+        if query_deadline <= Instant::now() {
+            break;
+        }
+    }
+    if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Vec::new();
+    }
+    if !diagnostic
+        && let Some(mut stale) = stale_response(resolver, &settings, key.as_deref(), request_id)
+    {
+        restore_question_wire_case(&mut stale, query);
+        return stale;
+    }
+    let failure = dns_server::servfail_response(query);
+    if !diagnostic
+        && settings.cache_limits.enabled
+        && let Some(cache_key) = key.as_deref()
+    {
+        resolver.store_failure(cache_key, &failure);
+    }
+    failure
+}
+
+fn smart_hosts_nodata_response(query: &[u8]) -> Vec<u8> {
+    if query.len() < 12 {
+        return Vec::new();
+    }
+    let Some((_, qtype, qclass, question_end)) = question_info(query) else {
+        return dns_server::servfail_response(query);
+    };
+    if qtype != 28 || qclass != 1 {
+        return dns_server::servfail_response(query);
+    }
+    let flags = u16::from_be_bytes([query[2], query[3]]);
+    let mut response = query[..12].to_vec();
+    response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8080).to_be_bytes());
+    response[4..6].copy_from_slice(&1u16.to_be_bytes());
+    response[6..12].fill(0);
+    response.extend_from_slice(&query[12..question_end]);
+    if let Some(opt) = crate::dns_cache::extract_edns_opt(query)
+        && opt.len() >= 11
+    {
+        response.extend_from_slice(&[0, 0, 41, opt[3], opt[4], 0, opt[6], 0, opt[8] & 0x80, 0, 0]);
+        let count = u16::from_be_bytes([response[10], response[11]]).saturating_add(1);
+        response[10..12].copy_from_slice(&count.to_be_bytes());
+    }
+    response
+}
+
+fn current_smartdns_fallback_identity(
+    snapshot: &ResolverSnapshot,
+) -> Option<SmartDnsFallbackIdentity> {
+    let selected = snapshot.selected.as_ref()?;
+    let address = snapshot.smartdns.as_ref()?;
+    if address.generation != snapshot.selection_generation {
+        return None;
+    }
+    if address.last_known_good
+        && SystemTime::now()
+            .duration_since(address.updated_at)
+            .map_or(true, |age| age >= SMARTDNS_LAST_KNOWN_GOOD_MAX_AGE)
+    {
+        return None;
+    }
+    Some(SmartDnsFallbackIdentity {
+        server_id: selected.server_id.clone(),
+        active_doh_generation: selected.config_generation,
+        selection_generation: snapshot.selection_generation,
+        ipv4: address.ipv4.clone()?,
+    })
+}
+
+fn smart_hosts_dns_response(
+    resolver: &SharedResolver,
+    query: &[u8],
+    _snapshot: &ResolverSnapshot,
+    smartdns_enabled: bool,
+) -> Vec<u8> {
+    let Some((host, qtype, qclass, _)) = question_info(query) else {
+        return dns_server::servfail_response(query);
+    };
+    if qtype != 1 || qclass != 1 {
+        return dns_server::servfail_response(query);
+    }
+
+    let initial_snapshot = resolver
+        .snapshot
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let initial_identity = if smartdns_enabled {
+        current_smartdns_fallback_identity(&initial_snapshot)
+    } else {
+        None
+    };
+    let fallback_hit = resolver
+        .smart_hosts
+        .fallback_for(&host, initial_identity.as_ref())
+        .is_some();
+
+    // A matching fallback is served immediately while any due base checks
+    // continue in the background; without it, wait at most 750 ms for base.
+    let (addresses, mut lease, ready) = resolver.smart_hosts.resolve_a(&host, !fallback_hit);
+    if ready
+        && let Some(response) =
+            resolver
+                .smart_hosts
+                .with_base_response(lease, &host, &addresses, |verified| {
+                    crate::smart_hosts::build_a_response(query, verified)
+                })
+    {
+        return response;
+    }
+
+    // The operation may finish just as the 750 ms wait expires. Recheck once
+    // without waiting before falling back, matching the Go publication path.
+    let (retry_addresses, retry_lease, retry_ready) = resolver.smart_hosts.resolve_a(&host, false);
+    if retry_ready {
+        if let Some(response) = resolver.smart_hosts.with_base_response(
+            retry_lease,
+            &host,
+            &retry_addresses,
+            |verified| crate::smart_hosts::build_a_response(query, verified),
+        ) {
+            return response;
+        }
+    } else {
+        // Match Go: fallback publication is guarded by the lease from the
+        // final non-waiting lookup, not by a stale lease from before a reload.
+        lease = retry_lease;
+    }
+
+    // Hold the selection snapshot read lease through fallback response creation
+    // so a concurrent ActiveDoH generation change cannot publish a stale IP.
+    let current_snapshot = resolver
+        .snapshot
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let identity = if smartdns_enabled {
+        current_smartdns_fallback_identity(&current_snapshot)
+    } else {
+        None
+    };
+    let Some(identity) = identity else {
+        resolver.smart_hosts.fallback_for(&host, None);
+        return dns_server::servfail_response(query);
+    };
+    if resolver
+        .smart_hosts
+        .fallback_for(&host, Some(&identity))
+        .is_none()
+        && !resolver.smart_hosts.store_fallback(&host, &identity)
+    {
+        return dns_server::servfail_response(query);
+    }
+    if let Some(response) =
+        resolver
+            .smart_hosts
+            .with_fallback_response(lease, &host, &identity, |ip| {
+                crate::smart_hosts::build_a_response(query, &[ip.to_owned()])
+            })
+    {
+        return response;
+    }
+    dns_server::servfail_response(query)
+}
+
+fn probe_smart_hosts_pair(
+    resolver: &SharedResolver,
+    endpoint_ip: &str,
+    domain: &str,
+    timeout: Duration,
+) -> bool {
+    let Ok(ip) = endpoint_ip.parse::<IpAddr>() else {
+        return false;
+    };
+    if !ip.is_ipv4() || timeout.is_zero() {
+        return false;
+    }
+    let snapshot = resolver
+        .snapshot
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let Some(selected) = snapshot.selected.as_ref() else {
+        return false;
+    };
+    let mut candidates = Vec::new();
+    candidates.push(selected.clone());
+    for candidate in &snapshot.candidates {
+        if candidate.server_id == selected.server_id
+            || candidate.config_generation != selected.config_generation
+        {
+            continue;
+        }
+        let required = snapshot
+            .probe_results
+            .iter()
+            .filter(|result| result.server_id == candidate.server_id && result.required)
+            .collect::<Vec<_>>();
+        if required.is_empty() || required.iter().any(|result| !result.success) {
+            continue;
+        }
+        candidates.push(candidate.clone());
+    }
+
+    let started = std::time::Instant::now();
+    for candidate in candidates {
+        if !candidate
+            .endpoint_probes
+            .iter()
+            .any(|probe| probe.success && probe.ip == endpoint_ip)
+        {
+            continue;
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            break;
+        }
+        let Ok(query) = crate::bootstrap_resolver::build_query(domain, 1) else {
+            return false;
+        };
+        let Ok(response) = doh_client::send_dns_query(&candidate.url, ip, &query, remaining) else {
+            continue;
+        };
+        if response.len() < 12
+            || response[2] & 0x02 != 0
+            || response[3] & 0x0f != 0
+            || u16::from_be_bytes([response[6], response[7]]) == 0
+        {
+            continue;
+        }
+        let Ok(answers) = crate::bootstrap_resolver::parse_response(&query, &response, 1) else {
+            continue;
+        };
+        let mut website_ips = answers
+            .into_iter()
+            .filter_map(|answer| match answer {
+                IpAddr::V4(value) if crate::smart_hosts::is_public_ipv4(&value) => {
+                    Some(value.to_string())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        website_ips.sort();
+        website_ips.dedup();
+        for website_ip in website_ips.into_iter().take(8) {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return false;
+            }
+            let url = format!("https://{domain}/");
+            let Ok(response) = doh_client::send_pinned_https_get_detailed(
+                &url,
+                domain,
+                website_ip.parse().unwrap(),
+                remaining,
+                doh_client::MAX_HTTPS_RESPONSE,
+            ) else {
+                continue;
+            };
+            let is_gemini = domain.eq_ignore_ascii_case("gemini.google.com");
+            let reachable = if is_gemini {
+                !crate::smart_hosts_builder::gemini_region_blocked(&response.body)
+                    && ((200..300).contains(&response.status)
+                        || crate::smart_hosts_builder::gemini_redirect_allowed(
+                            response.status,
+                            response.location.as_deref(),
+                        ))
+            } else {
+                (200..400).contains(&response.status)
+            };
+            if !reachable {
+                continue;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+fn verified_endpoint_ip(candidate: &Candidate, want_ipv6: bool) -> Option<String> {
+    let matches_family = |raw: &str| {
+        raw.parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_ipv6() == want_ipv6)
+    };
+    let is_verified = |raw: &str| {
+        candidate
+            .endpoint_probes
+            .iter()
+            .any(|probe| probe.success && probe.ip == raw)
+    };
+    if let Some(selected) = candidate.selected_endpoint_ip.as_deref()
+        && matches_family(selected)
+        && is_verified(selected)
+    {
+        return Some(selected.to_owned());
+    }
+    candidate
+        .endpoint_probes
+        .iter()
+        .filter(|probe| probe.success && matches_family(&probe.ip))
+        .min_by(|a, b| a.duration.cmp(&b.duration).then_with(|| a.ip.cmp(&b.ip)))
+        .map(|probe| probe.ip.clone())
+}
+
+fn build_smartdns_address(
+    candidate: &Candidate,
+    selection_generation: u64,
+    ipv6_enabled: bool,
+    previous: Option<&SmartDnsAddress>,
+    now: SystemTime,
+) -> Option<SmartDnsAddress> {
+    let ipv4 = verified_endpoint_ip(candidate, false);
+    let ipv6 = if ipv6_enabled {
+        verified_endpoint_ip(candidate, true)
+    } else {
+        None
+    };
+    if ipv4.is_none() && ipv6.is_none() {
+        if let Some(previous) = previous
+            && previous.generation == selection_generation
+            && now
+                .duration_since(previous.updated_at)
+                .is_ok_and(|age| age < SMARTDNS_LAST_KNOWN_GOOD_MAX_AGE)
+        {
+            let mut retained = previous.clone();
+            retained.last_known_good = true;
+            return Some(retained);
+        }
+        return None;
+    }
+    let since = previous
+        .filter(|old| {
+            old.generation == selection_generation && old.ipv4 == ipv4 && old.ipv6 == ipv6
+        })
+        .map_or(now, |old| old.since);
+    Some(SmartDnsAddress {
+        ipv4,
+        ipv6,
+        generation: selection_generation,
+        since,
+        updated_at: now,
+        last_known_good: false,
+    })
+}
+
+fn smartdns_status_json(
+    settings: &ResolverSettings,
+    address: Option<&SmartDnsAddress>,
+    now: SystemTime,
+) -> String {
+    let inactive = format!(
+        "{{\"enabled\":{},\"ipv6_enabled\":{},\"active\":false,\"last_known_good\":false,\"answer_ttl_seconds\":{}}}",
+        settings.smartdns_enabled, settings.ipv6_enabled, SMARTDNS_ANSWER_TTL_SECONDS,
+    );
+    if !settings.smartdns_enabled {
+        return inactive;
+    }
+    let Some(address) = address.filter(|active| {
+        !active.last_known_good
+            || now
+                .duration_since(active.updated_at)
+                .is_ok_and(|age| age < SMARTDNS_LAST_KNOWN_GOOD_MAX_AGE)
+    }) else {
+        return inactive;
+    };
+    let ipv4 = address
+        .ipv4
+        .as_ref()
+        .map(|value| format!(",\"ipv4\":{}", json_quote(value)))
+        .unwrap_or_default();
+    let ipv6 = address
+        .ipv6
+        .as_ref()
+        .map(|value| format!(",\"ipv6\":{}", json_quote(value)))
+        .unwrap_or_default();
+    let age_seconds = now
+        .duration_since(address.updated_at)
+        .unwrap_or_default()
+        .as_secs();
+    format!(
+        "{{\"enabled\":true,\"ipv6_enabled\":{},\"active\":true{}{},\"generation\":{},\"since\":{},\"updated_at\":{},\"age_seconds\":{},\"last_known_good\":{},\"answer_ttl_seconds\":{}}}",
+        settings.ipv6_enabled,
+        ipv4,
+        ipv6,
+        address.generation,
+        json_quote(&rfc3339_utc(address.since)),
+        json_quote(&rfc3339_utc(address.updated_at)),
+        age_seconds,
+        address.last_known_good,
+        SMARTDNS_ANSWER_TTL_SECONDS,
+    )
+}
+
+pub(crate) fn rfc3339_utc(value: SystemTime) -> String {
+    let seconds = value
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let days = seconds.div_euclid(86_400);
+    let day_seconds = seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    if month <= 2 {
+        year += 1;
+    }
+    let hour = day_seconds / 3_600;
+    let minute = (day_seconds % 3_600) / 60;
+    let second = day_seconds % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn smart_dns_response(
+    query: &[u8],
+    address: Option<&SmartDnsAddress>,
+    ipv6_enabled: bool,
+) -> Vec<u8> {
+    if query.len() < 12 {
+        return Vec::new();
+    }
+    let Some((_, qtype, qclass, question_end)) = question_info(query) else {
+        return dns_error_response(query, 1);
+    };
+    let query_flags = u16::from_be_bytes([query[2], query[3]]);
+    if query_flags & 0x8000 != 0 {
+        return dns_error_response(query, 1);
+    }
+    let mut response = query[..12].to_vec();
+    response[2..4].copy_from_slice(&((query_flags & 0x7900) | 0x8080).to_be_bytes());
+    response[4..6].copy_from_slice(&1u16.to_be_bytes());
+    response[6..12].fill(0);
+    response.extend_from_slice(&query[12..question_end]);
+    if qclass != 1 || !matches!(qtype, 1 | 28) || (qtype == 28 && !ipv6_enabled) {
+        append_smartdns_opt(&mut response, query);
+        return response;
+    }
+    let now = SystemTime::now();
+    let current = address.filter(|active| {
+        !active.last_known_good
+            || now
+                .duration_since(active.updated_at)
+                .is_ok_and(|age| age < SMARTDNS_LAST_KNOWN_GOOD_MAX_AGE)
+    });
+    let Some(current) = current else {
+        return crate::dns_server::servfail_response(query);
+    };
+    let raw_ip = if qtype == 1 {
+        current.ipv4.as_deref()
+    } else {
+        current.ipv6.as_deref()
+    };
+    let Some(raw_ip) = raw_ip else {
+        append_smartdns_opt(&mut response, query);
+        return response;
+    };
+    let Ok(ip) = raw_ip.parse::<IpAddr>() else {
+        return crate::dns_server::servfail_response(query);
+    };
+    let rdata = match (qtype, ip) {
+        (1, IpAddr::V4(ip)) => ip.octets().to_vec(),
+        (28, IpAddr::V6(ip)) if ip.to_ipv4_mapped().is_none() => ip.octets().to_vec(),
+        _ => {
+            append_smartdns_opt(&mut response, query);
+            return response;
+        }
+    };
+    response.extend_from_slice(&[0xc0, 0x0c]);
+    response.extend_from_slice(&qtype.to_be_bytes());
+    response.extend_from_slice(&1u16.to_be_bytes());
+    response.extend_from_slice(&SMARTDNS_ANSWER_TTL_SECONDS.to_be_bytes());
+    response.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+    response.extend_from_slice(&rdata);
+    response[6..8].copy_from_slice(&1u16.to_be_bytes());
+    append_smartdns_opt(&mut response, query);
+    response
+}
+
+fn dns_error_response(query: &[u8], rcode: u16) -> Vec<u8> {
+    if query.len() < 12 {
+        return Vec::new();
+    }
+    let flags = u16::from_be_bytes([query[2], query[3]]);
+    let mut response = query[..12].to_vec();
+    response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8080 | (rcode & 0x000f)).to_be_bytes());
+    response[6..12].fill(0);
+    if let Some((_, _, _, end)) = question_info(query) {
+        response.extend_from_slice(&query[12..end]);
+        response[4..6].copy_from_slice(&1u16.to_be_bytes());
+    }
+    response
+}
+
+fn append_smartdns_opt(response: &mut Vec<u8>, query: &[u8]) {
+    let Some(opt) = extract_edns_opt(query) else {
+        return;
+    };
+    if opt.len() < 11 {
+        return;
+    }
+    response.extend_from_slice(&[0, 0, 41, opt[3], opt[4], 0, opt[6], 0, opt[8] & 0x80, 0, 0]);
+    let arcount = u16::from_be_bytes([response[10], response[11]]).saturating_add(1);
+    response[10..12].copy_from_slice(&arcount.to_be_bytes());
+}
+fn endpoint_hostname(url: &str) -> String {
+    let authority = url
+        .strip_prefix("https://")
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    if authority.starts_with('[') {
+        authority
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
+            .to_string()
+    } else {
+        authority.split(':').next().unwrap_or("").to_string()
+    }
+}
+
+fn json_quote(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn json_string_array(values: &[String]) -> String {
+    format!(
+        "[{}]",
+        values
+            .iter()
+            .map(|value| json_quote(value))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
+fn build_runtime_inputs(
+    config: &Config,
+    doh_urls: &BTreeMap<String, String>,
+) -> Result<(Vec<UpstreamEndpoint>, Vec<ProbeTarget>), String> {
+    let endpoints = config
+        .upstreams
+        .iter()
+        .filter_map(|upstream| {
+            doh_urls.get(&upstream.id).map(|url| UpstreamEndpoint {
+                server_id: upstream.id.clone(),
+                url: url.clone(),
+            })
+        })
+        .collect::<Vec<_>>();
+    if endpoints.is_empty() {
+        return Err("no configured DoH endpoints are available".into());
+    }
+    let group = config
+        .groups
+        .iter()
+        .find(|group| group.id == "google")
+        .ok_or("config.json has no Google group")?;
+    let targets = group
+        .checks
+        .iter()
+        .map(|check| ProbeTarget {
+            domain: check.domain.clone(),
+            qtypes: check.qtypes.clone(),
+            required: check.required,
+            http_url: check.http_url.clone(),
+            expected_status: check.expected_status.clone(),
+            verify_oidc: check.verify_oidc,
+        })
+        .collect();
+    Ok((endpoints, targets))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config_sources::LocalHost;
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEMP_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+
+    fn forwarding_candidate() -> Candidate {
+        Candidate {
+            server_id: "resolver-a".into(),
+            url: "https://dns.example/dns-query".into(),
+            hostname: "dns.example".into(),
+            ipv4: vec!["192.0.2.1".into(), "192.0.2.2".into()],
+            ipv6: Vec::new(),
+            endpoint_probes: vec![
+                crate::active_doh_selector::EndpointProbe {
+                    ip: "192.0.2.1".into(),
+                    success: true,
+                    duration: Duration::from_millis(10),
+                    source: "dns".into(),
+                    error: None,
+                },
+                crate::active_doh_selector::EndpointProbe {
+                    ip: "192.0.2.2".into(),
+                    success: true,
+                    duration: Duration::from_millis(10),
+                    source: "dns".into(),
+                    error: None,
+                },
+            ],
+            selected_endpoint_ip: Some("192.0.2.1".into()),
+            resolved_by: None,
+            candidate_source: "test".into(),
+            last_probe_at: Some(UNIX_EPOCH),
+            resolution_error: None,
+            resolved_at: UNIX_EPOCH,
+            config_generation: 1,
+        }
+    }
+
+    #[test]
+    fn delayed_hedge_cancels_the_losing_bootstrap_request() {
+        let candidate = forwarding_candidate();
+        let losing_request_cancelled = Arc::new(AtomicBool::new(false));
+        let observed_cancel = Arc::clone(&losing_request_cancelled);
+        let outcome = forward_candidate_hedged_with(
+            &candidate,
+            &[0; 12],
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(1),
+            None,
+            move |ip, _query, _timeout, cancellation| {
+                if ip == "192.0.2.1".parse::<IpAddr>().unwrap() {
+                    while !cancellation.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    observed_cancel.store(true, Ordering::Release);
+                } else {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let mut response = vec![0; 12];
+                response[2] = 0x80;
+                Ok(response)
+            },
+        );
+        assert!(outcome.response.is_some());
+        assert!(outcome.hedge_win);
+        assert!(outcome.attempts >= 2);
+        for _ in 0..20 {
+            if losing_request_cancelled.load(Ordering::Acquire) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(losing_request_cancelled.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn daemon_shutdown_cancels_an_inflight_dns_forwarding_attempt() {
+        let candidate = forwarding_candidate();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&shutdown);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let setter = thread::spawn(move || {
+            started_rx.recv().unwrap();
+            trigger.store(true, Ordering::Release);
+        });
+        let request_cancelled = Arc::new(AtomicBool::new(false));
+        let observed_cancel = Arc::clone(&request_cancelled);
+        let started = Instant::now();
+        let outcome = forward_candidate_hedged_with(
+            &candidate,
+            &[0; 12],
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(1),
+            Some(&shutdown),
+            move |_ip, _query, _timeout, cancellation| {
+                started_tx.send(()).unwrap();
+                while !cancellation.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                observed_cancel.store(true, Ordering::Release);
+                Err(doh_client::DohError::Cancelled)
+            },
+        );
+        setter.join().unwrap();
+        let cancellation_deadline = Instant::now() + Duration::from_secs(1);
+        while !request_cancelled.load(Ordering::Acquire) && Instant::now() < cancellation_deadline {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(outcome.response.is_none());
+        assert!(request_cancelled.load(Ordering::Acquire));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn fast_first_bootstrap_response_does_not_launch_a_hedge() {
+        let candidate = forwarding_candidate();
+        let outcome = forward_candidate_hedged_with(
+            &candidate,
+            &[0; 12],
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(1),
+            None,
+            |_ip, _query, _timeout, _cancel| {
+                let mut response = vec![0; 12];
+                response[2] = 0x80;
+                Ok(response)
+            },
+        );
+        assert!(outcome.response.is_some());
+        assert!(!outcome.hedge_win);
+        assert_eq!(outcome.attempts, 1);
+    }
+
+    #[test]
+    fn truncated_response_uses_alternate_bootstrap_ip() {
+        let candidate = forwarding_candidate();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        let outcome = forward_candidate_hedged_with(
+            &candidate,
+            &[0; 12],
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(1),
+            None,
+            move |_ip, _query, _timeout, _cancel| {
+                let call = observed.fetch_add(1, Ordering::Relaxed);
+                let mut response = vec![0; 12];
+                response[2] = if call == 0 { 0x82 } else { 0x80 };
+                Ok(response)
+            },
+        );
+        assert!(outcome.response.is_some());
+        assert_eq!(outcome.quality_rejections, 1);
+        assert_eq!(outcome.attempts, 2);
+    }
+
+    #[test]
+    fn servfail_uses_one_alternate_bootstrap_ip_before_returning_provider_response() {
+        let candidate = forwarding_candidate();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        let outcome = forward_candidate_hedged_with(
+            &candidate,
+            &[0; 12],
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(1),
+            None,
+            move |_ip, _query, _timeout, _cancel| {
+                let call = observed.fetch_add(1, Ordering::Relaxed);
+                let mut response = vec![0; 12];
+                response[2] = 0x80;
+                if call == 0 {
+                    response[3] = 2;
+                }
+                Ok(response)
+            },
+        );
+        assert!(outcome.response.is_some());
+        assert_eq!(outcome.quality_rejections, 1);
+        assert_eq!(outcome.attempts, 2);
+    }
+
+    #[test]
+    fn doh_forward_latency_histogram_reports_bounded_percentiles() {
+        let histogram = FixedLatencyHistogram::default();
+        for sample in [
+            Duration::from_millis(20),
+            Duration::from_millis(40),
+            Duration::from_millis(90),
+            Duration::from_millis(150),
+            Duration::from_millis(300),
+            Duration::from_millis(900),
+            Duration::from_secs(2),
+            Duration::from_secs(5),
+        ] {
+            histogram.record(sample);
+        }
+        assert_eq!(histogram.percentile_ms(50), 200);
+        assert_eq!(histogram.percentile_ms(95), 60_000);
+        assert_eq!(histogram.sample_count(), 8);
+    }
+
+    #[test]
+    fn dns_single_flight_wait_respects_query_deadline() {
+        let config = Config::default_config();
+        let urls = config
+            .upstreams
+            .iter()
+            .map(|upstream| {
+                (
+                    upstream.id.clone(),
+                    format!("https://{}.example/dns-query", upstream.id),
+                )
+            })
+            .collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let key = "single-flight-deadline.example A";
+        let owner_deadline = Instant::now() + Duration::from_secs(1);
+        let owner = service
+            .resolver
+            .acquire_dns_flight(key, owner_deadline, None)
+            .expect("first request must become the flight owner");
+
+        let started = Instant::now();
+        let waiter_deadline = Instant::now() + Duration::from_millis(40);
+        let waiter = service
+            .resolver
+            .acquire_dns_flight(key, waiter_deadline, None);
+        let elapsed = started.elapsed();
+
+        assert!(
+            waiter.is_none(),
+            "duplicate request must time out while owner is active"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(35),
+            "single-flight wait returned too early: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "single-flight wait exceeded the query deadline: {elapsed:?}"
+        );
+        assert_eq!(service.resolver.dns_coalesced.load(Ordering::Relaxed), 1);
+        drop(owner);
+    }
+
+    #[test]
+    fn process_status_parser_converts_memory_and_thread_metrics() {
+        let status = "Name:\ttest\nVmSize:\t2048 kB\nVmRSS:\t512 kB\nThreads:\t7\n";
+        assert_eq!(
+            parse_process_status(status),
+            Some(ParsedProcessStatus {
+                threads: 7,
+                rss_bytes: 512 * 1024,
+                virtual_bytes: 2048 * 1024,
+            })
+        );
+        assert_eq!(parse_process_status("Name:\ttest\n"), None);
+    }
+
+    fn temp_dir() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "doh-rust-active-service-{}-{}",
+            std::process::id(),
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    #[test]
+    fn loads_source_defined_targets_and_preserves_each_qtype_list() {
+        let dir = temp_dir();
+        Config::load_directory(&dir).unwrap();
+        fs::write(
+            dir.join("tst-domen.txt"),
+            "# domain;qtypes;required;http_url;expected_status;verify_oidc\nalpha.example;AAAA;1;;;0\nbeta.example;A,HTTPS;0;;;0\n",
+        ).unwrap();
+        let service = ActiveDohService::load(&dir).unwrap();
+        assert_eq!(service.endpoints().len(), 6);
+        assert_eq!(service.targets().len(), 2);
+        assert_eq!(service.targets()[0].qtypes, vec![28]);
+        assert!(service.targets()[0].required);
+        assert_eq!(service.targets()[1].qtypes, vec![1, 65]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dns_handler_returns_servfail_until_a_candidate_is_published() {
+        let config = Config::default_config();
+        let urls = config
+            .upstreams
+            .iter()
+            .map(|upstream| {
+                (
+                    upstream.id.clone(),
+                    format!("https://{}.example/dns-query", upstream.id),
+                )
+            })
+            .collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let handler = service.dns_handler();
+        let mut query = vec![0u8; 12];
+        query[2] = 1;
+        query[5] = 1;
+        let response = handler(&query);
+        assert_eq!(response.len(), 12);
+        assert_eq!(response[2] & 0x80, 0x80);
+        assert_eq!(response[3] & 0x0f, 2);
+        let status = (service.status_handler())();
+        assert!(status.contains("\"queries\":1"));
+        assert!(status.contains("\"failures\":1"));
+        assert!(status.contains("\"bootstrap_extra_attempts\":0"));
+        assert!(status.contains("\"dns_quality_rejections\":0"));
+        assert!(status.contains("\"doh_forward_p50_ms\":0"));
+        assert!(status.contains("\"doh_forward_p95_ms\":0"));
+        assert!(status.contains("\"doh_forward_samples\":0"));
+        assert!(status.contains("\"process\":"));
+        assert!(!status.contains("\"heap_alloc_bytes\""));
+        assert!(!status.contains("\"goroutines\""));
+        assert!(status.contains("\"started_at\":\"20"));
+        assert!(status.contains("\"updated_at\":\"20"));
+        assert!(status.contains("\"hedge_wins\":0"));
+        assert!(status.contains("\"doh_bootstrap\":{}"));
+        assert!(status.contains("\"last_reload\":null"));
+        assert!(status.contains("\"last_error\":null"));
+        assert!(status.contains("\"active_udp\":0"));
+        assert!(status.contains("\"udp_queue_depth\":0"));
+        assert!(status.contains("\"active_tcp\":0"));
+    }
+
+    #[test]
+    fn doh_bootstrap_status_reports_endpoint_resolution_and_probe_state() {
+        let candidate = Candidate {
+            server_id: "resolver-a".into(),
+            url: "https://dns.example/dns-query".into(),
+            hostname: "dns.example".into(),
+            ipv4: vec!["1.1.1.1".into()],
+            ipv6: vec!["2606:4700:4700::1111".into()],
+            endpoint_probes: vec![crate::active_doh_selector::EndpointProbe {
+                ip: "1.1.1.1".into(),
+                success: true,
+                duration: Duration::from_millis(23),
+                source: "dns".into(),
+                error: None,
+            }],
+            selected_endpoint_ip: Some("1.1.1.1".into()),
+            resolved_by: Some("1.1.1.1:53".into()),
+            candidate_source: "dns".into(),
+            last_probe_at: Some(UNIX_EPOCH + Duration::from_secs(1_700_000_010)),
+            resolution_error: None,
+            resolved_at: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+            config_generation: 7,
+        };
+        let fresh_until = UNIX_EPOCH + Duration::from_secs(1_700_000_600);
+        let snapshot = ResolverSnapshot {
+            candidates: vec![candidate.clone()],
+            selected: Some(candidate),
+            fresh_until: Some(fresh_until),
+            ..ResolverSnapshot::default()
+        };
+
+        let status = doh_bootstrap_status_json(&snapshot);
+        assert!(status.contains("\"resolver-a\":"));
+        assert!(status.contains("\"hostname\":\"dns.example\""));
+        assert!(status.contains("\"resolved_ips\":[\"1.1.1.1\",\"2606:4700:4700::1111\"]"));
+        assert!(status.contains("\"selected_ip\":\"1.1.1.1\""));
+        assert!(status.contains("\"last_probe_at\":\"2023-11-14T22:13:30Z\""));
+        assert!(status.contains("\"candidate_source\":\"dns\""));
+        assert!(status.contains("\"resolution_error\":null"));
+        assert!(status.contains("\"source\":\"dns\""));
+        assert!(status.contains("\"error\":null"));
+        assert!(status.contains("\"resolved_by\":\"1.1.1.1:53\""));
+        assert!(status.contains("\"selected_until\":\"2023-11-14T22:23:20Z\""));
+        assert!(status.contains("\"result\":\"ok\""));
+        assert!(status.contains("\"response_ms\":23"));
+    }
+
+    #[test]
+    fn fresh_dns_cache_hit_restores_transaction_id_without_an_active_endpoint() {
+        let config = Config::default_config();
+        let urls = config
+            .upstreams
+            .iter()
+            .map(|upstream| {
+                (
+                    upstream.id.clone(),
+                    format!("https://{}.example/dns-query", upstream.id),
+                )
+            })
+            .collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let mut query = vec![0xabu8, 0xcdu8, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        query.extend_from_slice(&[
+            3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1,
+        ]);
+        let key = cache_key(&query).unwrap();
+        let ttl_offset = query.len() + 6;
+        let mut response = query.clone();
+        response[..2].copy_from_slice(&[0x12, 0x34]);
+        response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        response[6..8].copy_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        response.extend_from_slice(&30u32.to_be_bytes());
+        response.extend_from_slice(&4u16.to_be_bytes());
+        response.extend_from_slice(&[1, 1, 1, 1]);
+        assert!(service.resolver.cache.store_with_ttl(
+            &key,
+            &response,
+            Duration::from_secs(30),
+            service.resolver.settings.read().unwrap().cache_limits,
+        ));
+        let handler = service.dns_handler();
+        let answer = handler(&query);
+        assert_eq!(&answer[..2], &[0xab, 0xcd]);
+        assert_eq!(answer[3] & 0x0f, 0);
+        assert_eq!(&answer[answer.len() - 4..], &[1, 1, 1, 1]);
+
+        assert!(service.resolver.cache.store_with_ttl(
+            &key,
+            &response,
+            Duration::from_millis(10),
+            service.resolver.settings.read().unwrap().cache_limits,
+        ));
+        std::thread::sleep(Duration::from_millis(20));
+        let stale = handler(&query);
+        assert_eq!(&stale[..2], &[0xab, 0xcd]);
+        assert_eq!(
+            u32::from_be_bytes(stale[ttl_offset..ttl_offset + 4].try_into().unwrap()),
+            1
+        );
+    }
+
+    #[test]
+    fn local_hosts_are_answered_before_cache_or_upstream_resolution() {
+        let mut config = Config::default_config();
+        config.local_hosts.insert(
+            "manual.example".into(),
+            LocalHost {
+                ipv4: vec!["192.0.2.55".into()],
+                ipv6: Vec::new(),
+            },
+        );
+        let urls = config
+            .upstreams
+            .iter()
+            .map(|upstream| {
+                (
+                    upstream.id.clone(),
+                    format!("https://{}.example/dns-query", upstream.id),
+                )
+            })
+            .collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let handler = service.dns_handler();
+        let mut query = vec![0x11, 0x22, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        query.extend_from_slice(&[
+            6, b'm', b'a', b'n', b'u', b'a', b'l', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0,
+            0, 1, 0, 1,
+        ]);
+        let answer = handler(&query);
+        assert_eq!(u16::from_be_bytes(answer[6..8].try_into().unwrap()), 1);
+        assert_eq!(&answer[answer.len() - 4..], &[192, 0, 2, 55]);
+    }
+
+    #[test]
+    fn reload_applies_valid_source_changes_and_keeps_last_good_snapshot_on_error() {
+        let dir = temp_dir();
+        Config::load_directory(&dir).unwrap();
+        let mut service = ActiveDohService::load(&dir).unwrap();
+        let generation = service.config_generation;
+        let cache_limits = CacheLimits {
+            enabled: true,
+            max_entries: 8,
+            max_bytes: 4096,
+        };
+        assert!(service.resolver.cache.store_with_ttl(
+            "before-reload.example A",
+            &[0u8; 12],
+            Duration::from_secs(60),
+            cache_limits,
+        ));
+        service.resolver.snapshot.write().unwrap().score = 73;
+        fs::write(
+            dir.join("doh-servers.txt"),
+            "# provider-id;https-url\ncustom;https://custom.example/dns-query\n",
+        )
+        .unwrap();
+        assert!(service.reload_from_disk().unwrap());
+        assert_eq!(service.endpoints().len(), 1);
+        assert_eq!(service.endpoints()[0].server_id, "custom");
+        assert_eq!(service.config_generation, generation + 1);
+        assert_eq!(service.resolver.cache.stats().entries, 0);
+        assert_eq!(service.resolver.snapshot.read().unwrap().score, 0);
+
+        fs::write(
+            dir.join("doh-servers.txt"),
+            "# provider-id;https-url\ncustom;https://custom.example/dns-query\ncustom;https://other.example/dns-query\n",
+        ).unwrap();
+        assert!(service.reload_from_disk().is_err());
+        assert_eq!(service.endpoints().len(), 1);
+        assert_eq!(service.endpoints()[0].server_id, "custom");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn listener_address_changes_require_restart_and_are_not_persisted_by_reload() {
+        let dir = temp_dir();
+        Config::load_directory(&dir).unwrap();
+        let mut service = ActiveDohService::load(&dir).unwrap();
+        let original_generation = service.config_generation;
+        let config_path = dir.join("config.json");
+        let raw = fs::read_to_string(&config_path).unwrap();
+        let changed = raw.replace("127.0.0.1:5355", "127.0.0.1:5356");
+        assert_ne!(raw, changed);
+        fs::write(&config_path, &changed).unwrap();
+        assert!(!service.reload_from_disk().unwrap());
+        assert_eq!(service.config.dns_listen_udp.to_string(), "127.0.0.1:5355");
+        assert_eq!(
+            service.persisted_config.dns_listen_udp.to_string(),
+            "127.0.0.1:5356"
+        );
+        assert_eq!(service.config_generation, original_generation);
+        let persisted = Config::from_json(&fs::read_to_string(&config_path).unwrap()).unwrap();
+        assert_eq!(persisted.dns_listen_udp.to_string(), "127.0.0.1:5356");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dns_request_gate_rejects_overload_and_releases_capacity_on_drop() {
+        let gate = DnsRequestGate::new(1);
+        let first = gate.try_acquire().unwrap();
+        assert_eq!(gate.active(), 1);
+        assert!(gate.try_acquire().is_none());
+        drop(first);
+        assert_eq!(gate.active(), 0);
+        assert!(gate.try_acquire().is_some());
+    }
+
+    #[test]
+    fn dns_concurrency_changes_require_restart_and_do_not_partially_hot_reload_config() {
+        let dir = temp_dir();
+        Config::load_directory(&dir).unwrap();
+        let mut service = ActiveDohService::load(&dir).unwrap();
+        let original_generation = service.config_generation;
+        let config_path = dir.join("config.json");
+        let raw = fs::read_to_string(&config_path).unwrap();
+        let changed = raw.replace("\"dns_max_concurrent\": 256", "\"dns_max_concurrent\": 512");
+        assert_ne!(raw, changed);
+        fs::write(&config_path, &changed).unwrap();
+
+        assert!(!service.reload_from_disk().unwrap());
+        assert_eq!(service.config.dns_max_concurrent, 256);
+        assert_eq!(service.config_generation, original_generation);
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), changed);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unrelated_health_interval_reload_preserves_dns_cache_and_resolver_snapshot() {
+        let dir = temp_dir();
+        Config::load_directory(&dir).unwrap();
+        let mut service = ActiveDohService::load(&dir).unwrap();
+        let original_generation = service.config_generation;
+        let config_path = dir.join("config.json");
+        let raw = fs::read_to_string(&config_path).unwrap();
+        let changed = if raw.contains(r#""interval_seconds": 1500"#) {
+            raw.replace(r#""interval_seconds": 1500"#, r#""interval_seconds": 1200"#)
+        } else {
+            raw.replace(r#""interval_seconds":1500"#, r#""interval_seconds":1200"#)
+        };
+        assert_ne!(raw, changed, "the default health interval must be present");
+        fs::write(&config_path, &changed).unwrap();
+
+        let cache_limits = CacheLimits {
+            enabled: true,
+            max_entries: 8,
+            max_bytes: 4096,
+        };
+        assert!(service.resolver.cache.store_with_ttl(
+            "health-interval.example A",
+            &[0u8; 12],
+            Duration::from_secs(60),
+            cache_limits,
+        ));
+        service.resolver.snapshot.write().unwrap().score = 91;
+
+        assert!(service.reload_from_disk().unwrap());
+        assert_eq!(service.config.health.interval_seconds, 1200);
+        assert_eq!(service.config_generation, original_generation);
+        assert_eq!(service.resolver.cache.stats().entries, 1);
+        assert_eq!(service.resolver.snapshot.read().unwrap().score, 91);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restart_required_change_preserves_listeners_while_hot_reloading_other_fields() {
+        let dir = temp_dir();
+        Config::load_directory(&dir).unwrap();
+        let mut service = ActiveDohService::load(&dir).unwrap();
+        let original_generation = service.config_generation;
+        let config_path = dir.join("config.json");
+        let raw = fs::read_to_string(&config_path).unwrap();
+        let changed = raw
+            .replace("127.0.0.1:5355", "127.0.0.1:5356")
+            .replace("\"timeout_seconds\":5", "\"timeout_seconds\":9");
+        assert_ne!(raw, changed);
+        fs::write(&config_path, &changed).unwrap();
+
+        assert!(service.reload_from_disk().unwrap());
+        assert_eq!(service.config.dns_listen_udp.to_string(), "127.0.0.1:5355");
+        assert_eq!(service.config.health.timeout_seconds, 9);
+        assert_eq!(
+            service.persisted_config.dns_listen_udp.to_string(),
+            "127.0.0.1:5356"
+        );
+        assert_eq!(service.config_generation, original_generation);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn groups_status_json_exposes_upstream_and_gemini_fields_expected_by_web_ui() {
+        let mut snapshot = ResolverSnapshot::default();
+        snapshot.upstream_health.insert(
+            "provider-a".into(),
+            UpstreamHealthStatus {
+                state: "up".into(),
+                success_streak: 3,
+                failure_streak: 0,
+                last_check_ms: 1_765_000_000_000,
+                check_duration_ms: 125,
+                last_error: String::new(),
+                last_http_status: Some(204),
+                checks_json: "[{\"domain\":\"google.com\",\"required\":true,\"dns_ok\":true,\"http_checked\":true,\"http_ok\":true,\"http_status\":204}]".into(),
+                gemini_api_state: "ok".into(),
+            },
+        );
+        let mut config = Config::default_config();
+        config.groups[0].upstreams = vec!["provider-a".into()];
+        let settings = ResolverSettings::from_config(&config);
+        let groups = groups_status_json(&snapshot, &settings);
+        assert!(crate::config::parse_json_value(&groups).is_ok());
+        assert!(groups.contains("\"google\""));
+        assert!(groups.contains("\"provider-a\""));
+        assert!(groups.contains("\"state\":\"up\""));
+        assert!(groups.contains("\"success_streak\":3"));
+        assert!(groups.contains("\"gemini_api_state\":\"ok\""));
+        assert!(groups.contains("\"last_http_status\":204"));
+        assert!(groups.contains("\"domain\":\"google.com\""));
+        assert!(groups.contains("\"http_status\":204"));
+    }
+
+    #[test]
+    fn status_handler_omits_active_endpoint_until_selection_and_never_exposes_url() {
+        let config = Config::default_config();
+        let urls = config
+            .upstreams
+            .iter()
+            .map(|upstream| {
+                (
+                    upstream.id.clone(),
+                    format!("https://{}.example/private/dns-query?secret=x", upstream.id),
+                )
+            })
+            .collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let status = (service.status_handler())();
+        assert!(status.contains("\"dns_mode\":\"unavailable\""));
+        assert!(status.contains("\"last_check\":null") || status.contains("\"last_check\":\""));
+        assert!(status.contains("\"groups\":{\"google\":"));
+        assert!(status.contains("\"upstreams\""));
+        assert!(!status.contains("\"active_doh\""));
+        assert!(!status.contains("private"));
+        assert!(!status.contains("secret"));
+    }
+
+    #[test]
+    fn rejects_a_snapshot_without_any_provider_endpoint() {
+        let config = Config::default_config();
+        assert!(ActiveDohService::from_snapshot(config, BTreeMap::new()).is_err());
+    }
+    fn smartdns_candidate() -> Candidate {
+        Candidate {
+            server_id: "resolver".into(),
+            url: "https://resolver.example/dns-query".into(),
+            hostname: "resolver.example".into(),
+            ipv4: vec!["1.1.1.1".into(), "8.8.8.8".into()],
+            ipv6: vec!["2606:4700:4700::1111".into()],
+            endpoint_probes: vec![
+                crate::active_doh_selector::EndpointProbe {
+                    ip: "1.1.1.1".into(),
+                    success: true,
+                    duration: Duration::from_millis(20),
+                    source: "dns".into(),
+                    error: None,
+                },
+                crate::active_doh_selector::EndpointProbe {
+                    ip: "8.8.8.8".into(),
+                    success: true,
+                    duration: Duration::from_millis(5),
+                    source: "dns".into(),
+                    error: None,
+                },
+                crate::active_doh_selector::EndpointProbe {
+                    ip: "2606:4700:4700::1111".into(),
+                    success: true,
+                    duration: Duration::from_millis(10),
+                    source: "dns".into(),
+                    error: None,
+                },
+            ],
+            selected_endpoint_ip: Some("1.1.1.1".into()),
+            resolved_by: None,
+            candidate_source: "test".into(),
+            last_probe_at: Some(SystemTime::now()),
+            resolution_error: None,
+            resolved_at: SystemTime::now(),
+            config_generation: 1,
+        }
+    }
+
+    fn smartdns_query(name: &str, qtype: u16, with_opt: bool) -> Vec<u8> {
+        let mut packet = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        for label in name.split('.') {
+            packet.push(label.len() as u8);
+            packet.extend_from_slice(label.as_bytes());
+        }
+        packet.extend_from_slice(&[0, (qtype >> 8) as u8, qtype as u8, 0, 1]);
+        if with_opt {
+            packet[10..12].copy_from_slice(&1u16.to_be_bytes());
+            packet.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0, 0x80, 0, 0]);
+        }
+        packet
+    }
+
+    #[test]
+    fn smartdns_only_uses_successfully_probed_endpoint_addresses() {
+        let candidate = smartdns_candidate();
+        assert_eq!(
+            verified_endpoint_ip(&candidate, false).as_deref(),
+            Some("1.1.1.1")
+        );
+        assert_eq!(
+            verified_endpoint_ip(&candidate, true).as_deref(),
+            Some("2606:4700:4700::1111")
+        );
+        let mut failed = candidate;
+        for probe in &mut failed.endpoint_probes {
+            probe.success = false;
+        }
+        assert_eq!(verified_endpoint_ip(&failed, false), None);
+        assert_eq!(verified_endpoint_ip(&failed, true), None);
+    }
+
+    #[test]
+    fn smartdns_last_known_good_is_limited_to_same_generation_and_thirty_minutes() {
+        let now = SystemTime::now();
+        let previous = SmartDnsAddress {
+            ipv4: Some("1.1.1.1".into()),
+            ipv6: None,
+            generation: 7,
+            since: now - Duration::from_secs(900),
+            updated_at: now - Duration::from_secs(900),
+            last_known_good: false,
+        };
+        let mut candidate = smartdns_candidate();
+        for probe in &mut candidate.endpoint_probes {
+            probe.success = false;
+        }
+        assert!(
+            build_smartdns_address(&candidate, 7, false, Some(&previous), now).is_some_and(
+                |active| active.last_known_good && active.ipv4.as_deref() == Some("1.1.1.1")
+            )
+        );
+        assert!(build_smartdns_address(&candidate, 8, false, Some(&previous), now).is_none());
+        let expired = SmartDnsAddress {
+            updated_at: now - SMARTDNS_LAST_KNOWN_GOOD_MAX_AGE - Duration::from_secs(1),
+            ..previous
+        };
+        assert!(build_smartdns_address(&candidate, 7, false, Some(&expired), now).is_none());
+    }
+
+    #[test]
+    fn smartdns_returns_same_global_a_for_different_qnames_and_nodata_for_missing_family() {
+        let now = SystemTime::now();
+        let active = SmartDnsAddress {
+            ipv4: Some("1.1.1.1".into()),
+            ipv6: None,
+            generation: 3,
+            since: now,
+            updated_at: now,
+            last_known_good: false,
+        };
+        let first = smart_dns_response(
+            &smartdns_query("alpha.example", 1, false),
+            Some(&active),
+            true,
+        );
+        let second = smart_dns_response(
+            &smartdns_query("beta.example", 1, false),
+            Some(&active),
+            true,
+        );
+        assert_eq!(u16::from_be_bytes(first[6..8].try_into().unwrap()), 1);
+        assert_eq!(&first[first.len() - 4..], &[1, 1, 1, 1]);
+        assert_eq!(&second[second.len() - 4..], &[1, 1, 1, 1]);
+        let ttl_offset = first.len() - 10;
+        assert_eq!(
+            u32::from_be_bytes(first[ttl_offset..ttl_offset + 4].try_into().unwrap()),
+            60
+        );
+        let aaaa = smart_dns_response(
+            &smartdns_query("alpha.example", 28, false),
+            Some(&active),
+            true,
+        );
+        assert_eq!(u16::from_be_bytes(aaaa[6..8].try_into().unwrap()), 0);
+        assert_eq!(u16::from_be_bytes([aaaa[2], aaaa[3]]) & 0x000f, 0);
+        let unsupported =
+            smart_dns_response(&smartdns_query("alpha.example", 16, false), None, true);
+        assert_eq!(u16::from_be_bytes(unsupported[6..8].try_into().unwrap()), 0);
+        assert_eq!(
+            u16::from_be_bytes([unsupported[2], unsupported[3]]) & 0x000f,
+            0
+        );
+    }
+
+    #[test]
+    fn smartdns_servfails_without_verified_address_and_nodatas_when_ipv6_is_disabled() {
+        let a = smart_dns_response(&smartdns_query("alpha.example", 1, false), None, true);
+        assert_eq!(u16::from_be_bytes([a[2], a[3]]) & 0x000f, 2);
+        let aaaa = smart_dns_response(&smartdns_query("alpha.example", 28, false), None, false);
+        assert_eq!(u16::from_be_bytes([aaaa[2], aaaa[3]]) & 0x000f, 0);
+        assert_eq!(u16::from_be_bytes(aaaa[6..8].try_into().unwrap()), 0);
+    }
+
+    #[test]
+    fn smartdns_status_and_minimized_edns_reflect_active_state() {
+        let now = SystemTime::now();
+        let active = SmartDnsAddress {
+            ipv4: Some("8.8.8.8".into()),
+            ipv6: Some("2606:4700:4700::1111".into()),
+            generation: 9,
+            since: now,
+            updated_at: now,
+            last_known_good: true,
+        };
+        let mut settings = ResolverSettings::from_config(&Config::default_config());
+        settings.smartdns_enabled = true;
+        settings.ipv6_enabled = true;
+        let status = smartdns_status_json(&settings, Some(&active), now);
+        assert!(status.contains("\"active\":true"));
+        assert!(status.contains("\"generation\":9"));
+        assert!(status.contains("\"last_known_good\":true"));
+        assert!(status.contains("\"ipv4\":\"8.8.8.8\""));
+        let response = smart_dns_response(
+            &smartdns_query("alpha.example", 1, true),
+            Some(&active),
+            true,
+        );
+        assert_eq!(u16::from_be_bytes([response[10], response[11]]), 1);
+        assert_eq!(
+            &response[response.len() - 11..],
+            &[0, 0, 41, 4, 208, 0, 0, 0, 0x80, 0, 0]
+        );
+    }
+
+    #[test]
+    fn smartdns_status_timestamp_is_rfc3339_utc() {
+        assert_eq!(rfc3339_utc(UNIX_EPOCH), "1970-01-01T00:00:00Z");
+    }
+}

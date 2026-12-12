@@ -1,0 +1,138 @@
+name: Rust core experiment
+
+on:
+  push:
+    branches: [experiment/rust-core]
+  pull_request:
+    branches: [main]
+    paths:
+      - "rust-core/**"
+      - "docs/RUST_CORE_MIGRATION.md"
+      - ".github/workflows/rust-core.yml"
+      - "webui/**"
+      - "defaults/**"
+      - "manifest.json"
+      - "scripts/test-rust-core-runtime.sh"
+      - "scripts/plugin-management.sh"
+      - "scripts/check-dns-integration.sh"
+      - "scripts/build-rust-core-release.sh"
+      - "scripts/install-musl-tools.sh"
+      - "scripts/build-release.ps1"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-core-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  rust-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.head_ref || github.ref_name }} # v7.0.1
+      - name: Install stable Rust
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup component add rustfmt clippy
+          rustup target add x86_64-unknown-linux-musl
+          sudo bash scripts/install-musl-tools.sh
+      - name: Check committed Rust formatting
+        run: cargo fmt --manifest-path rust-core/Cargo.toml -- --check
+      - name: Check all Rust targets
+        run: cargo check --manifest-path rust-core/Cargo.toml --all-targets --locked
+      - name: Check runtime smoke script syntax
+        run: |
+          bash -n scripts/test-rust-core-runtime.sh
+          bash -n scripts/install-musl-tools.sh
+          bash -n scripts/build-rust-core-release.sh
+      - name: Run unit tests
+        run: cargo test --manifest-path rust-core/Cargo.toml --locked
+      - name: Run Clippy
+        run: cargo clippy --manifest-path rust-core/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Build Linux x86_64 executable
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64"
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CFLAGS_x86_64_unknown_linux_musl: "-march=x86-64 -mtune=generic"
+        run: cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl
+      - name: Verify executable and embedded UI
+        run: |
+          rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor --self-check
+          file rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor
+          if readelf -l rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor | grep -q INTERP; then
+            echo 'Expected a statically linked Linux executable'
+            exit 1
+          fi
+          readelf -n rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor > /tmp/doh-health-monitor-elf-notes.txt
+          if grep -Eiq 'x86-64-v[2-9]|x86 ISA needed:.*v[2-9]' /tmp/doh-health-monitor-elf-notes.txt; then
+            echo 'The sidecar requires a non-baseline x86-64 CPU feature set'
+            cat /tmp/doh-health-monitor-elf-notes.txt
+            exit 1
+          fi
+      - name: Smoke-test the real daemon and Plugin Manager entrypoint
+        run: bash scripts/test-rust-core-runtime.sh rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor
+      - name: Assemble experimental Linux x86_64 sidecar ZIP
+        id: package
+        run: |
+          set -euo pipefail
+          id=$(jq -r .id manifest.json)
+          version=$(jq -r .version manifest.json)
+          package="$id-v$version-rust-experimental.zip"
+          stage=$(mktemp -d)
+          mkdir -p "$stage/bin" "$stage/scripts"
+          install -m 0755 rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor "$stage/bin/$id"
+          install -m 0644 manifest.json "$stage/manifest.json"
+          install -m 0755 scripts/plugin-management.sh scripts/check-dns-integration.sh "$stage/scripts/"
+          mkdir -p dist
+          (cd "$stage" && zip -qr "$GITHUB_WORKSPACE/dist/$package" .)
+          rm -rf "$stage"
+          unzip -t "dist/$package"
+          unzip -Z1 "dist/$package" | grep -Fx "bin/$id"
+          unzip -Z1 "dist/$package" | grep -Fx "manifest.json"
+          unzip -Z1 "dist/$package" | grep -Fx "scripts/plugin-management.sh"
+          unzip -Z1 "dist/$package" | grep -Fx "scripts/check-dns-integration.sh"
+          unzip -p "dist/$package" manifest.json | jq -e --arg id "$id" --arg version "$version" '.id == $id and .version == $version and .entrypoint == ("bin/" + $id) and .architectures == ["amd64"]' >/dev/null
+          file "dist/$package"
+          sha256sum "dist/$package" | tee "dist/$package.sha256"
+          echo "package=$package" >> "$GITHUB_OUTPUT"
+      - name: Build canonical release-layout plugin archive
+        run: bash scripts/build-rust-core-release.sh
+
+      - name: Smoke-test extracted release-layout plugin
+        run: |
+          package="dist/doh-health-monitor-v$(jq -r .version manifest.json).zip"
+          test -s "$package"
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          unzip -q "$package" -d "$stage"
+          test -x "$stage/bin/doh-health-monitor"
+          bash scripts/test-rust-core-runtime.sh "$stage/bin/doh-health-monitor"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        name: upload-release-layout-candidate
+        with:
+          name: doh-health-monitor-rust-release-layout-candidate
+          path: |
+            dist/doh-health-monitor-v*.zip
+            dist/doh-health-monitor-v*.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: doh-health-monitor-rust-linux-amd64-experimental
+          path: |
+            dist/${{ steps.package.outputs.package }}
+            dist/${{ steps.package.outputs.package }}.sha256
+          if-no-files-found: error
+          retention-days: 14
