@@ -66,7 +66,7 @@ pub fn refresh_candidates_until(
         previous_active,
         shutdown,
         &|url, ip, probe_timeout| {
-            crate::doh_client::probe_endpoint_ip(url, ip, probe_timeout)
+            crate::doh_client::probe_endpoint_ip_cancellable(url, ip, probe_timeout, shutdown)
                 .map_err(|error| format!("{error:?}"))
         },
     )
