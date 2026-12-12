@@ -2746,7 +2746,7 @@ mod tests {
             &[0; 12],
             Instant::now() + Duration::from_secs(2),
             Duration::from_secs(1),
-            move |_ip, _query, _timeout| {
+            move |_ip, _query, _timeout, _cancel| {
                 let call = observed.fetch_add(1, Ordering::Relaxed);
                 let mut response = vec![0; 12];
                 response[2] = 0x80;
