@@ -10,6 +10,7 @@ use crate::doh_client;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -97,15 +98,29 @@ pub fn run_probe_cycle(
     max_parallel: usize,
     checked_at: SystemTime,
 ) -> Result<Vec<ProbeResult>, ProbeRunnerError> {
+    run_probe_cycle_until(
+        candidates, targets, plan, configured_qtypes, timeout, max_parallel,
+        checked_at, &AtomicBool::new(false),
+    )
+}
+
+/// Cancellation-aware production entry point. In-flight blocking HTTP calls
+/// remain bounded by their request timeout; no new target/IP attempts start
+/// after shutdown is requested.
+#[allow(clippy::too_many_arguments)]
+pub fn run_probe_cycle_until(
+    candidates: &[Candidate],
+    targets: &[ProbeTarget],
+    plan: ProbePlan,
+    configured_qtypes: &[u16],
+    timeout: Duration,
+    max_parallel: usize,
+    checked_at: SystemTime,
+    shutdown: &AtomicBool,
+) -> Result<Vec<ProbeResult>, ProbeRunnerError> {
     run_probe_cycle_with_transport(
-        candidates,
-        targets,
-        plan,
-        configured_qtypes,
-        timeout,
-        max_parallel,
-        checked_at,
-        &DohProbeTransport,
+        candidates, targets, plan, configured_qtypes, timeout, max_parallel,
+        checked_at, shutdown, &DohProbeTransport,
     )
 }
 
@@ -118,6 +133,7 @@ fn run_probe_cycle_with_transport(
     timeout: Duration,
     max_parallel: usize,
     checked_at: SystemTime,
+    shutdown: &AtomicBool,
     transport: &dyn ProbeTransport,
 ) -> Result<Vec<ProbeResult>, ProbeRunnerError> {
     if targets.is_empty() {
@@ -130,6 +146,9 @@ fn run_probe_cycle_with_transport(
         return Err(ProbeRunnerError::InvalidTimeout);
     }
 
+    if shutdown.load(Ordering::Acquire) {
+        return Ok(Vec::new());
+    }
     let cycle_budget = timeout
         .saturating_mul(targets.len().min(64) as u32)
         .min(MAX_PROBE_CYCLE_DURATION);
@@ -146,6 +165,9 @@ fn run_probe_cycle_with_transport(
         for _ in 0..worker_count {
             scope.spawn(|| {
                 loop {
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
                     let index = next_candidate.fetch_add(1, Ordering::Relaxed);
                     let Some(candidate) = candidates.get(index) else {
                         break;
@@ -158,6 +180,7 @@ fn run_probe_cycle_with_transport(
                         timeout,
                         cycle_deadline,
                         checked_at,
+                        shutdown,
                         transport,
                     );
                     results
@@ -202,6 +225,7 @@ fn probe_candidate(
     timeout: Duration,
     cycle_deadline: Instant,
     checked_at: SystemTime,
+    shutdown: &AtomicBool,
     transport: &dyn ProbeTransport,
 ) -> Vec<ProbeResult> {
     let bootstrap_ips = candidate
@@ -213,6 +237,9 @@ fn probe_candidate(
     let mut output = Vec::with_capacity(targets.len());
 
     for target in targets {
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
         let started = Instant::now();
         let target_qtypes = qtypes_for_target(target, plan, configured_qtypes);
         let mut dns_success = false;
@@ -228,6 +255,9 @@ fn probe_candidate(
                 continue;
             };
             for bootstrap_ip in &bootstrap_ips {
+                if shutdown.load(Ordering::Acquire) {
+                    break;
+                }
                 let Some(request_timeout) = bounded_request_timeout(timeout, cycle_deadline) else {
                     last_error = "probe cycle deadline exceeded".into();
                     break;
@@ -270,8 +300,11 @@ fn probe_candidate(
         // DNS health is based only on the configured QTypes. If those QTypes
         // do not yield a public address, auxiliary A/AAAA lookups are used
         // solely to pin the HTTPS verification connection.
-        if dns_success && website_ips.is_empty() {
+        if dns_success && website_ips.is_empty() && !shutdown.load(Ordering::Acquire) {
             for qtype in [1u16, 28u16] {
+                if shutdown.load(Ordering::Acquire) {
+                    break;
+                }
                 if qtype == 28 && plan.skip_ipv6 {
                     continue;
                 }
@@ -282,6 +315,9 @@ fn probe_candidate(
                     continue;
                 };
                 for bootstrap_ip in &bootstrap_ips {
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
                     let Some(request_timeout) = bounded_request_timeout(timeout, cycle_deadline)
                     else {
                         last_error = "probe cycle deadline exceeded".into();
@@ -329,6 +365,9 @@ fn probe_candidate(
                     "OIDC discovery URL must be exact and contain no query or fragment".into();
             } else {
                 for ip in &website_ips {
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
                     let Some(request_timeout) = bounded_request_timeout(timeout, cycle_deadline)
                     else {
                         last_error = "probe cycle deadline exceeded".into();
@@ -370,6 +409,9 @@ fn probe_candidate(
                 "DNS returned no globally routable address for pinned HTTPS verification".into();
         }
 
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
         let success = !verified_addresses.is_empty();
         output.push(ProbeResult {
             server_id: candidate.server_id.clone(),
