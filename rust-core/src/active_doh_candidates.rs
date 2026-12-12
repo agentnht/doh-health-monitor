@@ -140,7 +140,7 @@ where
                         }
                         Err(_) => {
                             match BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
-                                .and_then(|resolver| resolver.resolve_detailed(&hostname))
+                                .and_then(|resolver| resolver.resolve_detailed_until(&hostname, shutdown))
                             {
                                 Ok(resolution) => {
                                     resolved_by =
