@@ -1004,4 +1004,32 @@ mod tests {
         assert_eq!(results[3].server_id, "two");
         assert_eq!(results[3].domain, "z.example");
     }
+    #[test]
+    fn cancelled_probe_cycle_does_not_start_transport_attempts() {
+        let shutdown = AtomicBool::new(true);
+        let transport = RecordingSuccessTransport::default();
+        let results = run_probe_cycle_with_transport(
+            &[candidate("one")],
+            &[ProbeTarget {
+                domain: "health.example".into(),
+                qtypes: vec![1],
+                required: true,
+                http_url: None,
+                expected_status: Vec::new(),
+                verify_oidc: false,
+            }],
+            ProbePlan::new(false, true),
+            &[1],
+            Duration::from_secs(1),
+            1,
+            SystemTime::now(),
+            &shutdown,
+            &transport,
+        )
+        .unwrap();
+        assert!(results.is_empty());
+        assert!(transport.dns_pairs.lock().unwrap().is_empty());
+        assert!(transport.https_domains.lock().unwrap().is_empty());
+    }
+
 }
