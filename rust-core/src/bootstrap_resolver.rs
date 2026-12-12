@@ -114,12 +114,22 @@ impl BootstrapResolver {
         if shutdown.load(Ordering::Acquire) {
             return Err(BootstrapError::Cancelled);
         }
-        let bind = if resolver.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+        let bind = if resolver.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
         let socket = UdpSocket::bind(bind).map_err(|_| BootstrapError::Transport)?;
-        socket.connect(resolver).map_err(|_| BootstrapError::Transport)?;
+        socket
+            .connect(resolver)
+            .map_err(|_| BootstrapError::Transport)?;
         let poll_interval = Duration::from_millis(100).min(self.timeout);
-        socket.set_read_timeout(Some(poll_interval)).map_err(|_| BootstrapError::Transport)?;
-        socket.set_write_timeout(Some(self.timeout)).map_err(|_| BootstrapError::Transport)?;
+        socket
+            .set_read_timeout(Some(poll_interval))
+            .map_err(|_| BootstrapError::Transport)?;
+        socket
+            .set_write_timeout(Some(self.timeout))
+            .map_err(|_| BootstrapError::Transport)?;
         socket.send(query).map_err(|_| BootstrapError::Transport)?;
         let deadline = Instant::now() + self.timeout;
         let mut buffer = vec![0u8; MAX_DNS_PACKET];
@@ -129,10 +139,12 @@ impl BootstrapResolver {
             }
             match socket.recv(&mut buffer) {
                 Ok(length) => break length,
-                Err(error) if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) => {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
                     if Instant::now() >= deadline {
                         return Err(BootstrapError::Timeout);
                     }
@@ -491,7 +503,9 @@ mod tests {
     #[test]
     fn bootstrap_resolution_observes_shutdown_while_waiting_for_udp_reply() {
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let resolver = BootstrapResolver::new(vec![server.local_addr().unwrap()], Duration::from_secs(5)).unwrap();
+        let resolver =
+            BootstrapResolver::new(vec![server.local_addr().unwrap()], Duration::from_secs(5))
+                .unwrap();
         let shutdown = std::sync::Arc::new(AtomicBool::new(false));
         let trigger = std::sync::Arc::clone(&shutdown);
         let setter = std::thread::spawn(move || {
