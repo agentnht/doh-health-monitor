@@ -712,24 +712,6 @@ pub fn send_dns_query(
         .map(|exchange| exchange.response)
 }
 
-/// Send a DNS query through a bounded, reusable HTTP connection pool.
-/// A failed transport gets one fresh-client retry if at least 500 ms remain.
-#[cfg(test)]
-pub fn send_dns_query_pooled(
-    endpoint_url: &str,
-    bootstrap_ip: IpAddr,
-    query: &[u8],
-    timeout: Duration,
-) -> Result<Vec<u8>, DohError> {
-    send_dns_query_pooled_cancellable(
-        endpoint_url,
-        bootstrap_ip,
-        query,
-        timeout,
-        &AtomicBool::new(false),
-    )
-}
-
 /// Probe a specific IP of the configured DoH endpoint itself.
 ///
 /// Website IPs returned by health-check domains are deliberately not used here.
