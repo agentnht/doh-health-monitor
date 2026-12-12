@@ -16,6 +16,7 @@ pub const UDP_RESPONSE_LIMIT: usize = 512;
 const MAX_UDP_RESPONSE_LIMIT: usize = 65_535;
 const UDP_QUEUE_CAPACITY: usize = 256;
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+const TCP_READ_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(test)]
@@ -258,24 +259,54 @@ impl Drop for ActiveUdp {
     }
 }
 
+fn read_tcp_exact_or_shutdown(
+    stream: &mut TcpStream,
+    buffer: &mut [u8],
+    stop: &AtomicBool,
+    last_activity: &mut Instant,
+) -> io::Result<bool> {
+    let mut offset = 0;
+    while offset < buffer.len() {
+        if stop.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        match stream.read(&mut buffer[offset..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(read) => {
+                offset += read;
+                *last_activity = Instant::now();
+            }
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    || error.kind() == io::ErrorKind::TimedOut
+                    || error.kind() == io::ErrorKind::Interrupted =>
+            {
+                if last_activity.elapsed() >= TCP_IDLE_TIMEOUT {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
+}
+
 fn handle_tcp_connection(
     mut stream: TcpStream,
     peer: SocketAddr,
     handler: &Arc<PeerDnsHandler>,
     stop: &AtomicBool,
 ) -> io::Result<()> {
-    stream.set_read_timeout(Some(TCP_IDLE_TIMEOUT))?;
+    stream.set_read_timeout(Some(TCP_READ_POLL_INTERVAL))?;
     stream.set_write_timeout(Some(TCP_WRITE_TIMEOUT))?;
+    let mut last_activity = Instant::now();
     loop {
-        if stop.load(Ordering::Acquire) {
-            return Ok(());
-        }
         let mut length = [0u8; 2];
-        match stream.read_exact(&mut length) {
-            Ok(()) => {}
+        match read_tcp_exact_or_shutdown(&mut stream, &mut length, stop, &mut last_activity) {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
             Err(error)
                 if error.kind() == io::ErrorKind::UnexpectedEof
-                    || error.kind() == io::ErrorKind::WouldBlock
                     || error.kind() == io::ErrorKind::TimedOut =>
             {
                 return Ok(());
@@ -287,7 +318,17 @@ fn handle_tcp_connection(
             return Ok(());
         }
         let mut query = vec![0u8; size];
-        stream.read_exact(&mut query)?;
+        match read_tcp_exact_or_shutdown(&mut stream, &mut query, stop, &mut last_activity) {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(error)
+                if error.kind() == io::ErrorKind::UnexpectedEof
+                    || error.kind() == io::ErrorKind::TimedOut =>
+            {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        }
         if is_response(&query) {
             continue;
         }
@@ -297,6 +338,7 @@ fn handle_tcp_connection(
         }
         stream.write_all(&(response.len() as u16).to_be_bytes())?;
         stream.write_all(&response)?;
+        last_activity = Instant::now();
     }
 }
 
