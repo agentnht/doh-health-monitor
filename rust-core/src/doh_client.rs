@@ -1367,4 +1367,19 @@ mod tests {
         packet[13] = 0x0c;
         assert!(!validate_dns_response(&query(), &packet));
     }
+    #[test]
+    fn cancelled_pooled_doh_request_returns_cancelled_without_network_io() {
+        let shutdown = AtomicBool::new(true);
+        assert_eq!(
+            send_dns_query_pooled_cancellable(
+                "https://resolver.example/dns-query",
+                "192.0.2.10".parse().unwrap(),
+                &query(),
+                Duration::from_secs(1),
+                &shutdown,
+            ),
+            Err(DohError::Cancelled)
+        );
+    }
+
 }
