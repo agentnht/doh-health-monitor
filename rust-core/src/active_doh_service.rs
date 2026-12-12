@@ -556,7 +556,11 @@ fn doh_bootstrap_status_json(snapshot: &ResolverSnapshot) -> String {
                         json_quote(if probe.success { "ok" } else { "failed" }),
                         probe.duration.as_millis().min(u64::MAX as u128) as u64,
                         json_quote(&probe.source),
-                        probe.error.as_deref().map(json_quote).unwrap_or_else(|| "null".into()),
+                        probe.error
+                            .as_deref()
+                            .map(json_quote)
+                            .unwrap_or_else(|| "null".into()),
+                    )
                 })
                 .collect::<Vec<_>>()
                 .join(",");
