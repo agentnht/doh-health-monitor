@@ -111,6 +111,7 @@ dependencies = [
 name = "doh-health-monitor"
 version = "3.2.0"
 dependencies = [
+ "base64 0.22.1",
  "libc",
  "reqwest",
  "ring",
