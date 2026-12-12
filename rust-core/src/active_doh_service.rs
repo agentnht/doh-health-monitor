@@ -1694,10 +1694,7 @@ where
                                     ..CandidateForwardOutcome::default()
                                 };
                             }
-                        } else if response
-                            .get(2)
-                            .is_some_and(|flags| flags & 0x02 != 0)
-                        {
+                        } else if response.get(2).is_some_and(|flags| flags & 0x02 != 0) {
                             quality_rejections = quality_rejections.saturating_add(1);
                             if next_ip < ips.len() {
                                 let request_timeout =
