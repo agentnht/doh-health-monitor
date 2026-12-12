@@ -518,5 +518,4 @@ mod tests {
         assert_eq!(result, Err(BootstrapError::Cancelled));
         assert!(started.elapsed() < Duration::from_secs(1));
     }
-
 }
