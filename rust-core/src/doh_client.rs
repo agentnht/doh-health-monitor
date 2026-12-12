@@ -194,6 +194,7 @@ const DNS_POOL_RETRY_MIN_BUDGET: Duration = Duration::from_millis(500);
 #[cfg(test)]
 static DNS_CLIENTS: OnceLock<Mutex<HashMap<DnsPoolKey, DnsPoolEntry>>> = OnceLock::new();
 
+static ASYNC_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static ASYNC_DNS_CLIENTS: OnceLock<Mutex<HashMap<DnsPoolKey, Arc<reqwest::Client>>>> =
     OnceLock::new();
 static ASYNC_DNS_LATENCIES: OnceLock<Mutex<HashMap<DnsPoolKey, Duration>>> = OnceLock::new();
@@ -314,10 +315,13 @@ where
     if shutdown.load(Ordering::Acquire) {
         return Err(DohError::Cancelled);
     }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| DohError::Transport)?;
+    let runtime = ASYNC_RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("bounded async DoH runtime must initialize")
+    });
     runtime.block_on(async {
         let mut pending = Box::pin(future);
         loop {
