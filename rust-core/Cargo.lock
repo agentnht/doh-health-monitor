@@ -116,6 +116,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rustls",
+ "tokio",
 ]
 
 [[package]]
