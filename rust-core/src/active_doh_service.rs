@@ -1326,6 +1326,9 @@ impl ActiveDohService {
                 })
                 .flatten()
         });
+        if shutdown.load(Ordering::Acquire) {
+            return Ok(cycle);
+        }
         let published = ResolverSnapshot {
             selected: selected.map(|selection| selection.candidate.clone()),
             fallbacks: selected
