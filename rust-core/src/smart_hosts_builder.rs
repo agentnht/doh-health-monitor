@@ -1391,12 +1391,14 @@ fn lookup_domain_via_resolver(
         cycle_started,
         stop,
         |candidate, endpoint_ip, query, timeout| {
-            let response =
-                doh_client::send_dns_query(&candidate.url, IpAddr::V4(endpoint_ip), query, timeout)
-                    .ok()?;
-            // The DoH client dials the selected endpoint IP directly. Proxy
-            // use and redirects are disabled, so the socket peer is this IP.
-            Some((response, IpAddr::V4(endpoint_ip)))
+            let exchange = doh_client::send_dns_query_observed(
+                &candidate.url,
+                IpAddr::V4(endpoint_ip),
+                query,
+                timeout,
+            )
+            .ok()?;
+            Some((exchange.response, exchange.peer.ip().to_canonical()))
         },
         |url, domain, target_ip, timeout| {
             let response = doh_client::send_pinned_https_get_detailed(
