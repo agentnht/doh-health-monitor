@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 const MAX_DNS_PACKET: usize = 65_535;
 
@@ -20,6 +21,7 @@ pub enum BootstrapError {
     Transport,
     InvalidResponse,
     ServerFailure(u8),
+    Cancelled,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,14 +55,28 @@ impl BootstrapResolver {
     /// Resolve addresses while retaining the actual bootstrap server that
     /// supplied the first usable answer for status diagnostics.
     pub fn resolve_detailed(&self, hostname: &str) -> Result<BootstrapResolution, BootstrapError> {
+        self.resolve_detailed_until(hostname, &AtomicBool::new(false))
+    }
+
+    pub fn resolve_detailed_until(
+        &self,
+        hostname: &str,
+        shutdown: &AtomicBool,
+    ) -> Result<BootstrapResolution, BootstrapError> {
         let mut addresses = BTreeSet::new();
         let mut resolved_by = None;
         let mut last_error = BootstrapError::Transport;
         for qtype in [1u16, 28u16] {
+            if shutdown.load(Ordering::Acquire) {
+                return Err(BootstrapError::Cancelled);
+            }
             let query = build_query(hostname, qtype)?;
             let mut answered = false;
             for resolver in &self.resolvers {
-                match self.exchange(*resolver, &query) {
+                if shutdown.load(Ordering::Acquire) {
+                    return Err(BootstrapError::Cancelled);
+                }
+                match self.exchange_until(*resolver, &query, shutdown) {
                     Ok(response) => match parse_response(&query, &response, qtype) {
                         Ok(found) if !found.is_empty() => {
                             addresses.extend(found);
@@ -89,34 +105,41 @@ impl BootstrapResolver {
         }
     }
 
-    fn exchange(&self, resolver: SocketAddr, query: &[u8]) -> Result<Vec<u8>, BootstrapError> {
-        let bind = if resolver.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        };
+    fn exchange_until(
+        &self,
+        resolver: SocketAddr,
+        query: &[u8],
+        shutdown: &AtomicBool,
+    ) -> Result<Vec<u8>, BootstrapError> {
+        if shutdown.load(Ordering::Acquire) {
+            return Err(BootstrapError::Cancelled);
+        }
+        let bind = if resolver.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
         let socket = UdpSocket::bind(bind).map_err(|_| BootstrapError::Transport)?;
-        socket
-            .connect(resolver)
-            .map_err(|_| BootstrapError::Transport)?;
-        socket
-            .set_read_timeout(Some(self.timeout))
-            .map_err(|_| BootstrapError::Transport)?;
-        socket
-            .set_write_timeout(Some(self.timeout))
-            .map_err(|_| BootstrapError::Transport)?;
+        socket.connect(resolver).map_err(|_| BootstrapError::Transport)?;
+        let poll_interval = Duration::from_millis(100).min(self.timeout);
+        socket.set_read_timeout(Some(poll_interval)).map_err(|_| BootstrapError::Transport)?;
+        socket.set_write_timeout(Some(self.timeout)).map_err(|_| BootstrapError::Transport)?;
         socket.send(query).map_err(|_| BootstrapError::Transport)?;
+        let deadline = Instant::now() + self.timeout;
         let mut buffer = vec![0u8; MAX_DNS_PACKET];
-        let length = socket.recv(&mut buffer).map_err(|error| {
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-            ) {
-                BootstrapError::Timeout
-            } else {
-                BootstrapError::Transport
+        let length = loop {
+            if shutdown.load(Ordering::Acquire) {
+                return Err(BootstrapError::Cancelled);
             }
-        })?;
+            match socket.recv(&mut buffer) {
+                Ok(length) => break length,
+                Err(error) if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) => {
+                    if Instant::now() >= deadline {
+                        return Err(BootstrapError::Timeout);
+                    }
+                }
+                Err(_) => return Err(BootstrapError::Transport),
+            }
+        };
         buffer.truncate(length);
         if buffer.len() < 4 || buffer[2] & 0x02 == 0 {
             return Ok(buffer);
