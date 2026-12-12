@@ -46,15 +46,13 @@ impl BootstrapResolver {
     }
 
     pub fn resolve(&self, hostname: &str) -> Result<Vec<IpAddr>, BootstrapError> {
-        self.resolve_detailed(hostname).map(|result| result.addresses)
+        self.resolve_detailed(hostname)
+            .map(|result| result.addresses)
     }
 
     /// Resolve addresses while retaining the actual bootstrap server that
     /// supplied the first usable answer for status diagnostics.
-    pub fn resolve_detailed(
-        &self,
-        hostname: &str,
-    ) -> Result<BootstrapResolution, BootstrapError> {
+    pub fn resolve_detailed(&self, hostname: &str) -> Result<BootstrapResolution, BootstrapError> {
         let mut addresses = BTreeSet::new();
         let mut resolved_by = None;
         let mut last_error = BootstrapError::Transport;
