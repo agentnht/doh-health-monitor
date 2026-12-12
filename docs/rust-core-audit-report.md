@@ -492,8 +492,26 @@ Rust workflow [48824705878](https://github.com/agentnht/doh-health-monitor/actio
 
 Go CI [48824551910](https://github.com/agentnht/doh-health-monitor/actions/runs/48824551910) также завершился **success**: go vet, tests/coverage, race detector, fuzz smoke, resilience benchmarks, staticcheck, govulncheck и Linux amd64 test package. Между проверенным Go HEAD `9aaf489` и текущим `bf1a594` изменялся только Rust formatting в `active_doh_service.rs`; Go implementation не менялась.
 
-**H5 — частично закрыт кодом и подтверждён тестами.** Delayed concurrent attempts, transport-error fast retry, SERVFAIL/REFUSED alternate retry, общий deadline и реальный `hedge_wins` работают по CI. Остаются отличия от Go: фиксированная задержка 250 мс вместо per-IP EWMA и невозможность немедленно отменить уже запущенный проигравший синхронный ureq call; такой call ограничен оставшимся query deadline.
+**H5 — частично закрыт кодом и подтверждён тестами на HEAD `bf1a594`.** На этом историческом HEAD задержка была фиксированной (250 мс), а проигравший синхронный transport call не отменялся немедленно. Адаптивная per-IP EWMA задержка и дополнительное ограничение времени жизни фоновых попыток внесены позднее; актуальная проверка приведена в §13.12.
 
 **L5 закрыт как неподтверждённая находка:** текущая политика `min_ttl_seconds` — admission threshold, исходный TTL не повышается; повторный аудит не обнаружил отдельного нарушения. **L3 остаётся низкоприоритетным условным пунктом:** расширять DNS label grammar для underscore нужно только если владелец конфигурационного контракта подтвердит такие check targets; HTTPS hostname validation отдельно остаётся ограничением.
 
 VPS acceptance остаётся отложенной по решению пользователя и не входит в эту CI оценку. Нормативный M1, HTTP/2 H4, direct peer observation M2 и документы M12/M13 не объявляются закрытыми.
+
+
+### 13.12. H5: адаптивная задержка и ограничение фоновых попыток — HEAD `6406e39` (2026-12-12)
+
+Повторно сверены `rust-core/src/doh_client.rs` и `rust-core/src/active_doh_service.rs` с Go transport path (`active_doh_transport_pool.go`, `active_doh_forward.go`, `active_doh_dns.go`).
+
+- **Адаптивная задержка перенесена по Go-семантике.** Для точной пары endpoint hostname/bootstrap IP DNS connection-pool entry хранит EWMA успешных forwarding latency: `new = old × 0.7 + sample × 0.3`. Ошибочные и quality-rejected ответы (SERVFAIL, REFUSED, TC) не обучают EWMA.
+- Hedge delay рассчитывается как 1.5 × медиана per-IP EWMA для IP текущего кандидата, ограничивается диапазоном 100–1500 мс; если наблюдений ещё нет, используется 250 мс. Это заменяет фиксированную задержку из §13.11.
+- **TC response теперь считается quality rejection**, не может выиграть гонку и запускает следующую проверенную bootstrap IP, если она доступна. SERVFAIL/REFUSED сохраняют прежнюю политику одной альтернативной попытки с возвратом исходного provider response, если альтернатива не дала usable response.
+- **Фоновые попытки ограничены глобально 512 permit-ами.** Permit удерживается до завершения синхронного HTTP/DNS вызова и освобождается при выходе потока. При насыщении gate новая попытка не запускается. Общий query deadline продолжает ограничивать timeout каждой попытки.
+- **Немедленная отмена проигравшего blocking request по-прежнему не реализована.** Победивший ответ может быть возвращён до завершения проигравшего потока; тот остаётся ограничен переданным timeout/deadline и глобальным пределом 512. Поэтому H5 остаётся частичным, но прежний риск неограниченного накопления фоновых потоков устранён.
+
+Регрессионные проверки добавлены для per-IP EWMA update, fallback без статистики, нижней/верхней границы задержки, исключения quality-rejected ответов из EWMA и retry после TC. Вместе с ранее добавленными delayed-hedge, fast-first-response, SERVFAIL/REFUSED и pool-isolation tests полный Rust suite на HEAD `6406e39` прошёл: **238 tests, 0 failures**.
+
+Rust workflow [48968508801](https://github.com/agentnht/doh-health-monitor/actions/runs/48968508801) — **success**: committed rustfmt, `cargo check --all-targets --locked`, 238 unit tests, Clippy `--all-targets --locked -- -D warnings`, static Linux x86_64 build, daemon/Web UI/DNS runtime smoke, candidate ZIP и extracted release-layout smoke. Go CI [48968508800](https://github.com/agentnht/doh-health-monitor/actions/runs/48968508800) — **success**; production Go source не менялся.
+
+**Итог H5:** query-wide deadline, single-flight, delayed concurrent attempts, transport-error fast retry, SERVFAIL/REFUSED quality retry, TC rejection, per-IP adaptive delay и bounded background attempts подтверждены кодом/тестами. Остаётся только немедленная cancellation проигравшего blocking transport call и её полная parity с Go context cancellation.
+
