@@ -1694,6 +1694,29 @@ where
                                     ..CandidateForwardOutcome::default()
                                 };
                             }
+                        } else if response
+                            .get(2)
+                            .is_some_and(|flags| flags & 0x02 != 0)
+                        {
+                            quality_rejections = quality_rejections.saturating_add(1);
+                            if next_ip < ips.len() {
+                                let request_timeout =
+                                    timeout.min(deadline.saturating_duration_since(Instant::now()));
+                                if !request_timeout.is_zero()
+                                    && launch(
+                                        ips[next_ip],
+                                        active > 0,
+                                        tx.clone(),
+                                        Arc::clone(&send),
+                                        query.to_vec(),
+                                        request_timeout,
+                                    )
+                                {
+                                    next_ip += 1;
+                                    active += 1;
+                                    attempts += 1;
+                                }
+                            }
                         } else {
                             return CandidateForwardOutcome {
                                 response: Some(response),
@@ -2615,6 +2638,28 @@ mod tests {
         assert!(outcome.response.is_some());
         assert!(!outcome.hedge_win);
         assert_eq!(outcome.attempts, 1);
+    }
+
+    #[test]
+    fn truncated_response_uses_alternate_bootstrap_ip() {
+        let candidate = forwarding_candidate();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        let outcome = forward_candidate_hedged_with(
+            &candidate,
+            &[0; 12],
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(1),
+            move |_ip, _query, _timeout| {
+                let call = observed.fetch_add(1, Ordering::Relaxed);
+                let mut response = vec![0; 12];
+                response[2] = if call == 0 { 0x82 } else { 0x80 };
+                Ok(response)
+            },
+        );
+        assert!(outcome.response.is_some());
+        assert_eq!(outcome.quality_rejections, 1);
+        assert_eq!(outcome.attempts, 2);
     }
 
     #[test]
