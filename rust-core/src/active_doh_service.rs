@@ -1763,7 +1763,7 @@ fn forward_candidate_hedged(
         deadline,
         timeout,
         move |ip, query, request_timeout| {
-            doh_client::send_dns_query(&endpoint_url, ip, &query, request_timeout)
+            doh_client::send_dns_query_pooled(&endpoint_url, ip, &query, request_timeout)
         },
     )
 }
