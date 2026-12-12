@@ -11,7 +11,7 @@ use std::fs::OpenOptions;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 const API_HOST: &str = "generativelanguage.googleapis.com";
@@ -160,6 +160,7 @@ fn build_dns_a_query(domain: &str) -> Result<Vec<u8>, String> {
 fn resolve_api_ipv4(
     candidate: &Candidate,
     timeout: Duration,
+    shutdown: &AtomicBool,
 ) -> Result<Vec<Ipv4Addr>, GeminiProbeError> {
     let query = build_dns_a_query(API_HOST).map_err(GeminiProbeError::transient)?;
     let mut last_error = None;
@@ -168,10 +169,15 @@ fn resolve_api_ipv4(
         .iter()
         .filter(|probe| probe.success)
     {
+        if shutdown.load(Ordering::Acquire) {
+            return Err(GeminiProbeError::transient("Gemini probe cancelled by shutdown"));
+        }
         let Ok(ip) = endpoint.ip.parse::<IpAddr>() else {
             continue;
         };
-        let response = match doh_client::send_dns_query(&candidate.url, ip, &query, timeout) {
+        let response = match doh_client::send_dns_query_cancellable(
+            &candidate.url, ip, &query, timeout, shutdown,
+        ) {
             Ok(response) => response,
             Err(error) => {
                 last_error = Some(format!(
@@ -264,6 +270,19 @@ pub fn probe(
     candidate: &Candidate,
     timeout: Duration,
 ) -> Result<String, GeminiProbeError> {
+    probe_until(data_dir, config, candidate, timeout, &AtomicBool::new(false))
+}
+
+pub fn probe_until(
+    data_dir: &Path,
+    config: &GeminiApi,
+    candidate: &Candidate,
+    timeout: Duration,
+    shutdown: &AtomicBool,
+) -> Result<String, GeminiProbeError> {
+    if shutdown.load(Ordering::Acquire) {
+        return Err(GeminiProbeError::transient("Gemini probe cancelled by shutdown"));
+    }
     if timeout.is_zero() {
         return Err(GeminiProbeError::transient("Gemini API timeout is zero"));
     }
@@ -282,7 +301,7 @@ pub fn probe(
         ));
     }
 
-    let addresses = resolve_api_ipv4(candidate, timeout)?;
+    let addresses = resolve_api_ipv4(candidate, timeout, shutdown)?;
     let endpoint = format!(
         "https://{API_HOST}/v1beta/models/{}:generateContent",
         escaped_path_segment(&config.model),
@@ -290,7 +309,10 @@ pub fn probe(
     let body = request_body(config);
     let mut last_error = None;
     for address in addresses {
-        let response = match doh_client::send_pinned_https_post(
+        if shutdown.load(Ordering::Acquire) {
+            return Err(GeminiProbeError::transient("Gemini probe cancelled by shutdown"));
+        }
+        let response = match doh_client::send_pinned_https_post_cancellable(
             &endpoint,
             API_HOST,
             IpAddr::V4(address),
@@ -298,6 +320,7 @@ pub fn probe(
             &[("x-goog-api-key", key)],
             body.as_bytes(),
             MAX_HTTPS_RESPONSE,
+            shutdown,
         ) {
             Ok(response) => response,
             Err(error) => {
