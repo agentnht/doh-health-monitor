@@ -1673,6 +1673,9 @@ where
                   send: Arc<F>,
                   query: Vec<u8>,
                   request_timeout: Duration| {
+        if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return false;
+        }
         let Some(permit) = DOH_FORWARD_ATTEMPT_GATE.try_acquire() else {
             return false;
         };
