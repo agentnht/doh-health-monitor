@@ -20,6 +20,7 @@ libc = "0.2.191"
 # HTTP/2 is negotiated through TLS ALPN when supported; HTTP/1.1 remains available.
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "http2", "rustls-tls-native-roots"] }
 ring = "0.17"
+tokio = { version = "1", features = ["rt", "time", "net", "io-util", "macros"] }
 
 [dev-dependencies]
 base64 = "0.22.1"
