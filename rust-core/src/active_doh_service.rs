@@ -725,7 +725,9 @@ impl ActiveDohService {
     #[cfg(test)]
     pub fn dns_handler(&self) -> Arc<DnsHandler> {
         let resolver = Arc::clone(&self.resolver);
-        Arc::new(move |query: &[u8]| handle_dns_query_counted(&resolver, query, None))
+        Arc::new(move |query: &[u8]| {
+            handle_dns_query_counted_until(&resolver, query, None, None)
+        })
     }
 
     pub fn peer_dns_handler(&self, shutdown: Arc<AtomicBool>) -> Arc<PeerDnsHandler> {
@@ -1921,14 +1923,6 @@ fn forward_candidate_hedged(
     )
 }
 
-fn handle_dns_query_counted(
-    resolver: &Arc<SharedResolver>,
-    query: &[u8],
-    peer: Option<SocketAddr>,
-) -> Vec<u8> {
-    handle_dns_query_counted_until(resolver, query, peer, None)
-}
-
 fn handle_dns_query_counted_until(
     resolver: &Arc<SharedResolver>,
     query: &[u8],
@@ -1940,14 +1934,6 @@ fn handle_dns_query_counted_until(
         resolver.failures.fetch_add(1, Ordering::Relaxed);
     }
     response
-}
-
-fn handle_dns_query(
-    resolver: &Arc<SharedResolver>,
-    query: &[u8],
-    peer: Option<SocketAddr>,
-) -> Vec<u8> {
-    handle_dns_query_until(resolver, query, peer, None)
 }
 
 fn handle_dns_query_until(
