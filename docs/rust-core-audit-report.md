@@ -14,7 +14,7 @@
 
 ### Частично реализовано или остаётся открытым
 
-- **C4:** `/status` публикует `doh_bootstrap`, `last_reload`, `last_error`, DNS counters, latency percentiles и реальные hedge metrics. Остаются различия Go-specific process metrics и неполная детализация bootstrap telemetry; см. §13.9.
+- **C4:** `/status` публикует `doh_bootstrap`, `last_reload`, `last_error`, DNS counters, latency percentiles и реальные hedge metrics. Bootstrap telemetry теперь сохраняет resolver/source/timestamps/probe diagnostics и не теряет запись при полном DNS failure; остаются различия Go-specific process metrics. Подробности и CI: §13.14.
 - **H3:** native OS trust store включён; приём локального/custom CA на целевом LucX VPS не подтверждён.
 - **H4:** pinned `reqwest 0.12` pool выровнен по Go limits; HTTP/2 feature и TLS ALPN negotiation включены. Отдельная проверка фактически согласованного H2 протокола остаётся открытой; см. §13.13.
 - **H5:** query-wide deadline, single-flight, concurrent IP hedging, per-IP EWMA delay и глобальный предел фоновых попыток реализованы; немедленная cancellation проигравшего blocking call остаётся открытой; см. §13.12.
@@ -320,7 +320,7 @@
 
 1. **C1.** Убрать `break` по целям в `probe_candidate`; добавить тест `ProbePlan::new(false, …)` с несколькими целями и падающей обязательной проверкой.
 2. **C2, C3.** Реализовать `web`, `check`, `features`, `healthcheck`; вернуть режим отдельного процесса `web` с токеном только в пайп шелла; убрать токен из stdout демона; добавить подкоманды в smoke-тест.
-3. **C4.** Подключить `DnsServerCounters::snapshot()` и недостающие поля в `/status`; брать `id` и `version` из `LUCX_PLUGIN_*`.
+3. **C4.** Повторно проверять полноту `/status`; документировать только подтверждённые различия Rust/Go process metrics, не подменять отсутствующие Go heap/goroutine значения фиктивными.
 4. **C5.** Пул потоков HTTP, дедлайн на запрос целиком, вынос `tests/run` из потока `/healthz`.
 5. **C6.** Слушатель `LUCX_PLUGIN_SOCKET`.
 6. **H1.** Исправить семантику `min_ttl_seconds` (порог допуска, без повышения TTL).
@@ -370,7 +370,7 @@
 | C1 | **Исправлено** | `probe_candidate` проходит все configured targets; `stop_at_first_success` прекращает только перебор адресов внутри одной цели. Режимы с SmartDNS ON/OFF и несколько целей покрыты тестами. |
 | C2 | **Исправлено** | CLI поддерживает `web`, `check`, `features`, `healthcheck`; runtime smoke запускает Plugin Manager entrypoint. |
 | C3 | **Исправлено в коде; live acceptance pending** | Web UI запускается отдельной временной командой `web`, порт назначается ОС, daemon обслуживает только `/healthz` и Bearer-`/status`. `WEB_UI_READY` печатается дочерним процессом Web UI в управляющий stdout, не при старте DNS daemon. Поведение реального менеджера LucX ещё требует приёмки. |
-| C4 | **Частично исправлено** | Счётчики DNS подключены через `DnsServerCounters::snapshot()`; queries/cache/failures/coalescing/latency, ActiveDoH freshness timestamps, RFC3339 group `last_check`, process RSS/virtual/CPU/thread metrics и plugin ID/version присутствуют. Остаются отличия от Go: нет полного эквивалента `doh_bootstrap`, `last_reload`, верхнеуровневого `last_error`, heap allocator metrics и goroutine count; `hedge_wins` не реализован. |
+| C4 | **Частично исправлено** | Счётчики DNS, latency percentiles, реальные hedge metrics, ActiveDoH freshness timestamps, RFC3339 group `last_check`, process RSS/virtual/CPU/thread metrics и plugin ID/version присутствуют. `doh_bootstrap` теперь включает `resolved_by`, `candidate_source`, `resolved_at`, optional `last_probe_at`, `selected_until`, per-probe `source/result/response_ms/error`; ошибки DNS сохраняются как `resolution_error`, unresolved candidate остаётся видимым, но не выбираемым. Остаются отличия Go-specific process metrics (Rust не выдаёт фиктивные heap allocator/goroutine values); см. §13.14. |
 | C5 | **Исправлено** | HTTP обслуживается ограниченным worker pool; запрос имеет общий deadline; тест `healthz_remains_responsive_while_status_handler_is_blocked` подтверждает независимый ответ health endpoint при блокировке status handler. |
 | C6 | **Исправлено в коде; live acceptance pending** | `LUCX_PLUGIN_SOCKET`, приватный Unix socket (0600), `/_lucx/events`, ограничение размера, проверка stale socket и обработка событий реализованы и покрыты тестом. Реальный источник событий LucX не проверен. |
 
@@ -527,3 +527,23 @@ H4 пока отмечается **частично**: HTTP/2 capability вкл�
 
 Rust workflow [48969574513](https://github.com/agentnht/doh-health-monitor/actions/runs/48969574513) завершился **success** на HEAD `d7cd46c`: committed fmt, `cargo check --all-targets --locked`, **239 unit tests**, Clippy `-D warnings`, Linux x86_64 static build и runtime/release-layout smoke. Go CI [48969574435](https://github.com/agentnht/doh-health-monitor/actions/runs/48969574435) также **success**; Go production source не менялся.
 
+
+
+### 13.14. C4: ActiveDoH bootstrap provenance и unresolved diagnostics — HEAD `5427d32` (2026-12-12)
+
+**Bootstrap DNS provenance теперь проходит через весь Rust pipeline.**
+
+- `BootstrapResolver::resolve_detailed()` возвращает найденные IP вместе с адресом фактического bootstrap DNS-сервера, который дал первый пригодный A/AAAA ответ. Существующий `resolve()` сохранён как совместимый wrapper.
+- `Candidate` хранит `resolved_by`, `candidate_source`, optional `last_probe_at` и `resolution_error`. Источники Rust-кандидата: `dns` (обычное разрешение), `literal` (IP непосредственно в HTTPS URL), `cache` (повторное использование ранее выбранных IP после ошибки refresh). При cache reuse сохраняются исходные `resolved_by` и `resolved_at`.
+- `last_probe_at` фиксируется отдельно после завершения endpoint probe cycle. Если IP не получены и probe не запускался, поле остаётся JSON `null`, а не маскируется временем DNS resolution.
+- `EndpointProbe` сохраняет `source` и текст `error` наряду с IP/result/response_ms; `/status` публикует эти значения.
+- Полный DNS failure больше не удаляет upstream из status snapshot: unresolved candidate остаётся с пустым IP list и `resolution_error`, но selector отклоняет его, поскольку `valid_candidate()` требует хотя бы один пригодный IP. Такой кандидат не может стать активным.
+- Rust не имеет Go `configured_fallback` bootstrap IP list в этом пути; соответствующий source не имитируется. `resolved_by` остаётся null, если реальный DNS ответ не получен.
+
+Регрессионное покрытие добавлено для: resolver identity в `resolve_detailed()`, сохранения unresolved candidate после DNS failure, независимого `last_probe_at`, serialisation `resolved_by`/`candidate_source` и probe `source/error`, а также передачи probe error через refresh path.
+
+**CI подтверждён на одном и том же HEAD `5427d32d51834c8c806a46842ae74a7aeeca40d1`:**
+- Rust workflow [48972893410](https://github.com/agentnht/doh-health-monitor/actions/runs/48972893410) — **success**: committed rustfmt, `cargo check --all-targets --locked`, unit tests, Clippy `-D warnings`, Linux x86_64 executable, embedded UI check, daemon/Plugin Manager runtime smoke, candidate ZIP, canonical release-layout archive и extracted-plugin smoke.
+- Go CI [48972893346](https://github.com/agentnht/doh-health-monitor/actions/runs/48972893346) — **success**: go vet, tests/coverage, race detector, DNS fuzz/resilience smoke, staticcheck, govulncheck и Linux amd64 test package.
+
+**Итог C4: bootstrap telemetry gap по перечисленным полям закрыт в коде и подтверждён CI. Общий C4 остаётся частично исправленным** из-за намеренно отличающихся Go-specific process metrics (Rust threads/RSS/virtual/CPU вместо Go allocator heap/goroutines) и оставшихся полей/контрактных различий, которые не следует заполнять выдуманными значениями. VPS acceptance по-прежнему отложена по решению пользователя.
