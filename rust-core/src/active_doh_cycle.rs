@@ -40,6 +40,7 @@ pub struct SelectionCycle {
 /// Refresh candidates and execute regular DNS/HTTPS probes without mutating the selector.
 /// Runtime adapters may append independent required checks before applying selection.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub fn prepare_selection_cycle(
     endpoints: &[UpstreamEndpoint],
     bootstrap_resolvers: &[SocketAddr],
