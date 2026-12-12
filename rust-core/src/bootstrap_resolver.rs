@@ -450,10 +450,7 @@ mod tests {
         let result = resolver.resolve_detailed("dns.example").unwrap();
         responder.join().unwrap();
 
-        assert_eq!(
-            result.addresses,
-            vec!["1.1.1.1".parse::<IpAddr>().unwrap()]
-        );
+        assert_eq!(result.addresses, vec!["1.1.1.1".parse::<IpAddr>().unwrap()]);
         assert_eq!(result.resolved_by, Some(address));
     }
 
