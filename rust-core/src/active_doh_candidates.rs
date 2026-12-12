@@ -92,10 +92,15 @@ where
                         continue;
                     };
 
+                    let mut resolved_by = None;
                     let resolved = match hostname.parse::<IpAddr>() {
                         Ok(ip) => vec![ip],
                         Err(_) => BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
-                            .and_then(|resolver| resolver.resolve(&hostname))
+                            .and_then(|resolver| resolver.resolve_detailed(&hostname))
+                            .map(|resolution| {
+                                resolved_by = resolution.resolved_by.map(|server| server.to_string());
+                                resolution.addresses
+                            })
                             .unwrap_or_default(),
                     };
                     let mut ipv4 = BTreeSet::new();
@@ -122,6 +127,7 @@ where
                     {
                         ipv4.extend(previous.ipv4.iter().cloned());
                         ipv6.extend(previous.ipv6.iter().cloned());
+                        resolved_by = previous.resolved_by.clone();
                         resolved_at = now;
                     }
                     if ipv4.is_empty() && ipv6.is_empty() {
@@ -146,6 +152,7 @@ where
                         ipv6: ipv6.into_iter().collect(),
                         endpoint_probes,
                         selected_endpoint_ip,
+                        resolved_by,
                         resolved_at,
                         config_generation,
                     };
@@ -366,6 +373,7 @@ mod tests {
             ipv6: vec![],
             endpoint_probes: Vec::new(),
             selected_endpoint_ip: None,
+            resolved_by: None,
             resolved_at: now,
             config_generation: 1,
         };

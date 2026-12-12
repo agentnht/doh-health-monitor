@@ -130,6 +130,7 @@ mod tests {
             ipv6: vec![],
             endpoint_probes: Vec::new(),
             selected_endpoint_ip: None,
+            resolved_by: None,
             resolved_at: now,
             config_generation: 1,
         };

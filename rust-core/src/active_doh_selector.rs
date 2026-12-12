@@ -30,6 +30,8 @@ pub struct Candidate {
     pub endpoint_probes: Vec<EndpointProbe>,
     /// Fastest successful endpoint IP across both address families.
     pub selected_endpoint_ip: Option<String>,
+    /// Bootstrap resolver that supplied the first usable address, when known.
+    pub resolved_by: Option<String>,
     pub resolved_at: SystemTime,
     pub config_generation: u64,
 }
@@ -440,6 +442,7 @@ mod tests {
             ipv6: vec![],
             endpoint_probes: Vec::new(),
             selected_endpoint_ip: None,
+            resolved_by: None,
             resolved_at: now,
             config_generation: 1,
         }
