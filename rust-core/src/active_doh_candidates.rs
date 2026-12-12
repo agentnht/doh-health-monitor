@@ -36,8 +36,13 @@ pub fn refresh_candidates(
     previous_active: Option<&Candidate>,
 ) -> Result<Vec<Candidate>, RefreshError> {
     refresh_candidates_until(
-        endpoints, bootstrap_resolvers, timeout, config_generation, now,
-        previous_active, &AtomicBool::new(false),
+        endpoints,
+        bootstrap_resolvers,
+        timeout,
+        config_generation,
+        now,
+        previous_active,
+        &AtomicBool::new(false),
     )
 }
 
@@ -52,8 +57,13 @@ pub fn refresh_candidates_until(
     shutdown: &AtomicBool,
 ) -> Result<Vec<Candidate>, RefreshError> {
     refresh_candidates_with_probe_until(
-        endpoints, bootstrap_resolvers, timeout, config_generation, now,
-        previous_active, shutdown,
+        endpoints,
+        bootstrap_resolvers,
+        timeout,
+        config_generation,
+        now,
+        previous_active,
+        shutdown,
         &|url, ip, probe_timeout| {
             crate::doh_client::probe_endpoint_ip(url, ip, probe_timeout)
                 .map_err(|error| format!("{error:?}"))
@@ -133,27 +143,30 @@ where
                     let mut resolution_error = None;
                     let resolved = if shutdown.load(Ordering::Acquire) {
                         Vec::new()
-                    } else { match hostname.parse::<IpAddr>() {
-                        Ok(ip) => {
-                            candidate_source = "literal".into();
-                            vec![ip]
-                        }
-                        Err(_) => {
-                            match BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
-                                .and_then(|resolver| resolver.resolve_detailed_until(&hostname, shutdown))
-                            {
-                                Ok(resolution) => {
-                                    resolved_by =
-                                        resolution.resolved_by.map(|server| server.to_string());
-                                    resolution.addresses
-                                }
-                                Err(error) => {
-                                    resolution_error = Some(format!("{error:?}"));
-                                    Vec::new()
+                    } else {
+                        match hostname.parse::<IpAddr>() {
+                            Ok(ip) => {
+                                candidate_source = "literal".into();
+                                vec![ip]
+                            }
+                            Err(_) => {
+                                match BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
+                                    .and_then(|resolver| {
+                                        resolver.resolve_detailed_until(&hostname, shutdown)
+                                    }) {
+                                    Ok(resolution) => {
+                                        resolved_by =
+                                            resolution.resolved_by.map(|server| server.to_string());
+                                        resolution.addresses
+                                    }
+                                    Err(error) => {
+                                        resolution_error = Some(format!("{error:?}"));
+                                        Vec::new()
+                                    }
                                 }
                             }
                         }
-                    }};
+                    };
                     if shutdown.load(Ordering::Acquire) {
                         break;
                     }
@@ -191,7 +204,12 @@ where
                         .filter_map(|value| value.parse::<IpAddr>().ok())
                         .collect::<Vec<_>>();
                     let (endpoint_probes, selected_endpoint_ip) = probe_endpoint_ips_until(
-                        &endpoint.url, &probe_ips, timeout, &candidate_source, shutdown, probe,
+                        &endpoint.url,
+                        &probe_ips,
+                        timeout,
+                        &candidate_source,
+                        shutdown,
+                        probe,
                     );
                     // Keep failed endpoint-probe results so the selector can
                     // apply required-check hysteresis and SmartDNS can retain a
@@ -236,7 +254,14 @@ fn probe_endpoint_ips<F>(
 where
     F: Fn(&str, IpAddr, Duration) -> Result<Duration, String> + Sync,
 {
-    probe_endpoint_ips_until(endpoint_url, ips, timeout, source, &AtomicBool::new(false), probe)
+    probe_endpoint_ips_until(
+        endpoint_url,
+        ips,
+        timeout,
+        source,
+        &AtomicBool::new(false),
+        probe,
+    )
 }
 
 fn probe_endpoint_ips_until<F>(
