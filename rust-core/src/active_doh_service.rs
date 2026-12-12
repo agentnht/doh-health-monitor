@@ -1094,7 +1094,7 @@ impl ActiveDohService {
                             }
                             let started = std::time::Instant::now();
                             let result =
-                                crate::gemini::probe(data_dir, config, &candidate, probe_timeout);
+                                crate::gemini::probe_until(data_dir, config, &candidate, probe_timeout, shutdown);
                             gemini_results
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner())
