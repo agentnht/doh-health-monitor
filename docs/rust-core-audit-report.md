@@ -164,11 +164,11 @@
 - Документация ureq 2.12.1 подтверждает, что `Agent` держит connection pool для reuse ([README](https://docs.rs/crate/ureq/2.12.1/source/README.md#usage)).
 - Остающееся отличие от Go: `ForceAttemptHTTP2` не реализован; транспорт остаётся HTTP/1.1. Кэш полностью очищается при достижении 256 записей, чтобы ограничить число pools.
 
-### H5. Query-wide deadline и hedging реализованы; cancellation проигравшего запроса остаётся открытой
+### H5. Query-wide deadline, hedging и cancellation проигравших запросов реализованы
 
 - `handle_dns_query` создаёт единый `query_deadline` до single-flight; ожидание совпадающего запроса и каждая DoH-попытка ограничены оставшимся временем.
 - Реализованы delayed concurrent hedging по проверенным IP, адаптивная per-IP задержка на основе EWMA, retry для transport errors и SERVFAIL/REFUSED, отклонение TC-ответов и глобальный gate фоновых попыток на 512 permit-ов.
-- Остающееся отличие от Go: после получения победившего ответа проигравший синхронный `reqwest::blocking` вызов нельзя немедленно отменить. Он остаётся ограничен собственным timeout/deadline и глобальным gate; подробности реализации и регрессионного покрытия — §13.12.
+- Forwarding использует pooled async reqwest и общий multi-thread Tokio runtime. При выборе победителя проигравшие HTTP request futures отменяются; они не продолжают синхронный `reqwest::blocking` вызов до timeout. Gemini DNS/HTTPS также использует cancellable async transport. Текущая реализация и проверки CI описаны в §13.12 и §13.16.
 - SERVFAIL failure cache имеет короткий TTL; число HTTP workers и TCP queue ограничены конфигурацией сервера, а `dns_max_concurrent` управляет DNS gate.
 
 ### H6. `health.interval_seconds` игнорируется
