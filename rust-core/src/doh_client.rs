@@ -728,23 +728,6 @@ pub fn probe_endpoint_ip_cancellable(
     Ok(started.elapsed())
 }
 
-/// Probe a specific IP of the configured DoH endpoint itself.
-///
-/// Website IPs returned by health-check domains are deliberately not used here.
-pub fn probe_endpoint_ip(
-    endpoint_url: &str,
-    bootstrap_ip: IpAddr,
-    timeout: Duration,
-) -> Result<Duration, DohError> {
-    const QUERY: [u8; 29] = [
-        0x52, 0x54, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, b'e', b'x',
-        b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm', 0x00, 0x00, 0x01, 0x00, 0x01,
-    ];
-    let started = Instant::now();
-    send_dns_query(endpoint_url, bootstrap_ip, &QUERY, timeout)?;
-    Ok(started.elapsed())
-}
-
 /// Perform a GET request against a checked website hostname while pinning
 /// the TCP connection to one DNS-derived address. TLS SNI and certificate
 /// verification continue to use the URL hostname; redirects and proxies are off.
