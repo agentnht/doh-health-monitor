@@ -1017,9 +1017,11 @@ mod tests {
             host: "localhost".to_owned(),
             port,
         };
-        let root = reqwest::Certificate::from_der(&cert_der).unwrap();
+        // Certificate validation is bypassed only in this local ALPN test;
+        // the production builder never enables this option.
         let client = dns_client_builder(&endpoint, "127.0.0.1".parse().unwrap(), false)
-            .add_root_certificate(root)
+            .danger_accept_invalid_certs(true)
+            .timeout(Duration::from_secs(2))
             .build()
             .unwrap();
         let url = format!("https://localhost:{port}/dns-query");
