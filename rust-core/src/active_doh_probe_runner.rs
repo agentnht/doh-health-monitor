@@ -1043,6 +1043,4 @@ mod tests {
         assert!(results.is_empty());
         assert!(transport.dns_pairs.lock().unwrap().is_empty());
         assert!(transport.https_domains.lock().unwrap().is_empty());
-    }
-
-}
+    }}
