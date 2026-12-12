@@ -914,7 +914,7 @@ mod tests {
         );
         record_pooled_dns_latency(&endpoint, ips[0], Duration::from_millis(200));
         {
-            let entries = pool.lock().unwrap();
+            let mut entries = pool.lock().unwrap();
             let key = DnsPoolKey {
                 host: endpoint.host.clone(),
                 port: endpoint.port,
@@ -924,7 +924,34 @@ mod tests {
                 entries.get(&key).unwrap().latency_ewma,
                 Duration::from_millis(130)
             );
+            for ip in &ips {
+                let key = DnsPoolKey {
+                    host: endpoint.host.clone(),
+                    port: endpoint.port,
+                    bootstrap_ip: ip.to_canonical(),
+                };
+                entries.get_mut(&key).unwrap().latency_ewma = Duration::from_millis(20);
+            }
         }
+        assert_eq!(
+            pooled_dns_hedge_delay(&url, &ips, Duration::from_millis(250)),
+            Duration::from_millis(100)
+        );
+        {
+            let mut entries = pool.lock().unwrap();
+            for ip in &ips {
+                let key = DnsPoolKey {
+                    host: endpoint.host.clone(),
+                    port: endpoint.port,
+                    bootstrap_ip: ip.to_canonical(),
+                };
+                entries.get_mut(&key).unwrap().latency_ewma = Duration::from_secs(2);
+            }
+        }
+        assert_eq!(
+            pooled_dns_hedge_delay(&url, &ips, Duration::from_millis(250)),
+            Duration::from_millis(1500)
+        );
         let mut entries = pool.lock().unwrap();
         for ip in ips {
             entries.remove(&DnsPoolKey {
