@@ -223,9 +223,7 @@ fn pooled_dns_client(
     let pool = DNS_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut entries = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let now = Instant::now();
-    entries.retain(|_, entry| {
-        now.duration_since(entry.last_used) < DNS_POOL_ENTRY_MAX_IDLE_AGE
-    });
+    entries.retain(|_, entry| now.duration_since(entry.last_used) < DNS_POOL_ENTRY_MAX_IDLE_AGE);
     if let Some(entry) = entries.get_mut(&key) {
         entry.last_used = now;
         return Ok(Arc::clone(&entry.client));
