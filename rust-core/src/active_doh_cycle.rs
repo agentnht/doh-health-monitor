@@ -265,4 +265,5 @@ mod tests {
         assert!(cycle.candidates.is_empty());
         assert!(cycle.results.is_empty());
         assert!(cycle.selection.is_none());
-    }}
+    }
+}
