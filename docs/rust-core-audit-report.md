@@ -14,10 +14,10 @@
 
 ### Частично реализовано или остаётся открытым
 
-- **C4:** `/status` стал ближе к Go: ActiveDoH публикует `resolved_at`, `selected_at`, `fresh_until`, а group `last_check` — RFC3339. Но точная схема Go всё ещё не полностью совпадает: отсутствуют/отличаются `doh_bootstrap`, `last_reload`, `last_error` и часть Go-specific process metrics.
+- **C4:** `/status` публикует `doh_bootstrap`, `last_reload`, `last_error`, DNS counters, latency percentiles и реальные hedge metrics. Остаются различия Go-specific process metrics и неполная детализация bootstrap telemetry; см. §13.9.
 - **H3:** native OS trust store включён; приём локального/custom CA на целевом LucX VPS не подтверждён.
-- **H4:** bounded pool pinned `ureq::Agent` реализован; HTTP/2 parity с Go отсутствует.
-- **H5:** query-wide deadline и single-flight реализованы; Go hedge-delay/concurrent IP attempts пока не портированы, fallback остаётся последовательным.
+- **H4:** pinned `reqwest 0.12` pool выровнен по Go limits; HTTP/2 feature и TLS ALPN negotiation включены. Отдельная проверка фактически согласованного H2 протокола остаётся открытой; см. §13.13.
+- **H5:** query-wide deadline, single-flight, concurrent IP hedging, per-IP EWMA delay и глобальный предел фоновых попыток реализованы; немедленная cancellation проигравшего blocking call остаётся открытой; см. §13.12.
 - **H9:** добавлен общий timestamped level logger `RFC3339 [LEVEL] message` в stderr; timestamp, level и однострочная нормализация покрыты тестом. Полный Rust CI на HEAD `3b61437` прошёл.
 - **M1:** обнаружено противоречие между разделом 3.2 этого conformance-документа и целевой семантикой в `DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md`; уточнение внесено ниже.
 - **M2:** Builder использует pinned endpoint IP, но фактический peer address установленного TCP socket не считывается напрямую, как Go `GotConn`.
@@ -380,8 +380,8 @@
 |---|---|---|
 | H1 | **Исправлено** | `min_ttl_seconds` — admission threshold: положительный ответ ниже порога не кэшируется, исходный TTL не повышается. |
 | H2 | **Исправлено** | DoH response и DNS wire message ограничены 65535 байтами; есть граничные регрессионные тесты. |
-| H3 | **Код исправлен; приёмка pending** | `ureq/native-certs` использует OS trust store. Custom/local CA необходимо проверить на целевом LucX VPS. |
-| H4 | **Частично** | Повторно используется pinned `ureq::Agent` и connection pool. HTTP/2 parity с Go отсутствует. |
+| H3 | **Код исправлен; приёмка pending** | `reqwest/rustls-tls-native-roots` использует OS trust store. Custom/local CA необходимо проверить на целевом LucX VPS. |
+| H4 | **Частично; см. §13.13** | Pinned `reqwest 0.12` pool aligned с Go по лимитам/idle timeout; HTTP/2 feature включён через TLS ALPN. Отдельная проверка negotiated protocol остаётся открытой. |
 | H5 | **Частично** | Query-wide deadline и single-flight работают; fallback candidate/IP выполняется последовательно, Go hedge-delay и concurrent IP attempts не портированы. |
 | H6 | **Исправлено** | Scheduler использует `min(health.interval_seconds, 300)`; изменение интервала применяется динамически. |
 | H7 | **Исправлено** | `same_active_doh_generation_inputs` ограничивает смену поколения DNS/ActiveDoH значимыми полями. Изменение health interval и другие посторонние настройки не сбрасывают cache/resolver snapshot; это проверяет regression test `unrelated_health_interval_reload_preserves_dns_cache_and_resolver_snapshot`. |
@@ -394,7 +394,7 @@
 | ID | Актуальный статус | Повторная проверка |
 |---|---|---|
 | M1 | **Не разрешено на уровне нормативных документов** | Восстановленный исходный §3.2 conformance-документа и терминологический документ задают противоречивые правила для `groups.<g>.active_upstream`. В Rust оставлена проекция общего ActiveDoH selection. До отдельного согласованного изменения нормативных документов нельзя называть это документально закрытым; код самовольно не менять. |
-| M2 | **Частично** | Запросы привязаны к bootstrap endpoint IP, но фактический peer address установленного TCP socket не считывается напрямую как Go `GotConn`. |
+| M2 | **Исправлено; см. §13.13** | Builder получает `response.remote_addr()` из DoH socket и сверяет peer IP с pinned endpoint IP до DNS parsing и HTTPS probe; mismatch покрыт отрицательным тестом. |
 | M3 | **Исправлено** | Общие с Go пути `doh-health-monitor.lock` и `doh-health-monitor.pid`, flock, права и PID lifecycle реализованы. |
 | M4 | **Исправлено** | `/healthz` возвращает Go-compatible body/newline и поддерживает HEAD. |
 | M5 | **Исправлено** | Bearer scheme обрабатывается без учёта регистра. |
@@ -426,7 +426,7 @@
 - Реальный event delivery через `LUCX_PLUGIN_SOCKET`.
 - Custom/local CA в OS trust store целевого VPS.
 - Схема `/status`: либо реализовать недостающие Go fields, либо согласовать и документировать версионированное отличие.
-- HTTP/2, hedge attempts и фактический peer address — решить, являются ли обязательными требованиями parity.
+- Остаётся отдельный integration assertion фактически согласованного HTTP/2 ALPN протокола; H5 cancellation blocking call отражён в §13.12. Фактический peer observation Builder исправлен (M2).
 - Проверка содержимого candidate ZIP/manifest на целевой платформе.
 - Нормативное решение по M1; обновление M12/M13 запрещено текущим scope.
 - Текущий CI green на HEAD `62b93a4` не заменяет live acceptance и не означает готовность production switch.
@@ -483,7 +483,7 @@
 
 **Отложено по решению пользователя:** все проверки на целевом VPS (custom/local CA, Plugin Manager lifecycle/timeout, реальная доставка LucX events, candidate ZIP на целевой платформе) не входят в текущий этап и не считаются локальными кодовыми дефектами.
 
-**Не исправлять без отдельного разрешения/решения:** M1 требует выбора нормативного контракта для `active_upstream`; M12/M13 относятся к другим документам, которые в текущем разрешении только читаются. M2 требует транспорта, предоставляющего подтверждённый socket peer; текущий `ureq 2.x` pinned resolver не предоставляет достоверный peer API. H4 HTTP/2 также требует замены/расширения HTTP transport и отдельной оценки TLS trust/pinning; не заявлять его исправленным.
+**Не исправлять без отдельного разрешения/решения:** M1 требует выбора нормативного контракта для `active_upstream`; M12/M13 относятся к другим документам, которые в текущем разрешении только читаются. M2 исправлен и повторно подтверждён в §13.13. H4 transport pool/HTTP2 capability приведены к Go-конфигурации; остаётся отдельный integration assertion negotiated ALPN protocol.
 
 
 ### 13.11. Проверка H5 и финальный локальный CI — HEAD `bf1a594` (2026-12-11)
@@ -496,7 +496,7 @@ Go CI [48824551910](https://github.com/agentnht/doh-health-monitor/actions/runs/
 
 **L5 закрыт как неподтверждённая находка:** текущая политика `min_ttl_seconds` — admission threshold, исходный TTL не повышается; повторный аудит не обнаружил отдельного нарушения. **L3 остаётся низкоприоритетным условным пунктом:** расширять DNS label grammar для underscore нужно только если владелец конфигурационного контракта подтвердит такие check targets; HTTPS hostname validation отдельно остаётся ограничением.
 
-VPS acceptance остаётся отложенной по решению пользователя и не входит в эту CI оценку. Нормативный M1, HTTP/2 H4, direct peer observation M2 и документы M12/M13 не объявляются закрытыми.
+VPS acceptance остаётся отложенной по решению пользователя и не входит в эту CI оценку. Нормативный M1, live H2 ALPN assertion для H4 и документы M12/M13 остаются открытыми; M2 исправлен.
 
 
 ### 13.12. H5: адаптивная задержка и ограничение фоновых попыток — HEAD `6406e39` (2026-12-12)
