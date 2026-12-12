@@ -848,6 +848,7 @@ pub fn send_pinned_https_post(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn send_pinned_https_post_cancellable(
     url: &str,
     expected_host: &str,
