@@ -2910,12 +2910,12 @@ mod tests {
         let owner_deadline = Instant::now() + Duration::from_secs(1);
         let owner = service
             .resolver
-            .acquire_dns_flight(key, owner_deadline)
+            .acquire_dns_flight(key, owner_deadline, None)
             .expect("first request must become the flight owner");
 
         let started = Instant::now();
         let waiter_deadline = Instant::now() + Duration::from_millis(40);
-        let waiter = service.resolver.acquire_dns_flight(key, waiter_deadline);
+        let waiter = service.resolver.acquire_dns_flight(key, waiter_deadline, None);
         let elapsed = started.elapsed();
 
         assert!(
