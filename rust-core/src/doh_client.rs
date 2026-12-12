@@ -747,6 +747,40 @@ pub fn send_pinned_https_get(
     )
 }
 
+/// Cancellation-aware pinned HTTPS GET used by ActiveDoH shutdown-sensitive probes.
+pub fn send_pinned_https_get_cancellable(
+    url: &str,
+    expected_host: &str,
+    bootstrap_ip: IpAddr,
+    timeout: Duration,
+    max_response_bytes: usize,
+    shutdown: &AtomicBool,
+) -> Result<(u16, Vec<u8>), DohError> {
+    if timeout.is_zero() || max_response_bytes == 0 {
+        return Err(DohError::InvalidEndpoint);
+    }
+    let endpoint = parse_https_endpoint(url)?;
+    if endpoint.port != 443 || !endpoint.host.eq_ignore_ascii_case(expected_host) {
+        return Err(DohError::InvalidEndpoint);
+    }
+    validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
+    let client = async_dns_client(&endpoint, bootstrap_ip)?;
+    let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
+    run_async_cancellable(shutdown, async move {
+        let mut response = client
+            .get(url)
+            .timeout(timeout)
+            .header(reqwest::header::USER_AGENT, &user_agent)
+            .send()
+            .await
+            .map_err(|_| DohError::Transport)?;
+        validate_remote_peer(response.remote_addr(), bootstrap_ip)?;
+        let status = response.status().as_u16();
+        let body = read_async_limited_body(&mut response, max_response_bytes).await?;
+        Ok((status, body))
+    })
+}
+
 /// Bounded pinned HTTPS GET for catalogue downloads and other callers with
 /// an explicit response-size contract.
 #[derive(Clone, Debug, PartialEq, Eq)]
