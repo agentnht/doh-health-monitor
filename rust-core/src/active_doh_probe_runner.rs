@@ -904,6 +904,7 @@ mod tests {
             Duration::from_secs(1),
             1,
             now,
+            &AtomicBool::new(false),
             &transport,
         )
         .unwrap();
