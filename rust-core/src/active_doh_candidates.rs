@@ -93,8 +93,12 @@ where
                     };
 
                     let mut resolved_by = None;
+                    let mut candidate_source = "dns".to_string();
                     let resolved = match hostname.parse::<IpAddr>() {
-                        Ok(ip) => vec![ip],
+                        Ok(ip) => {
+                            candidate_source = "literal".into();
+                            vec![ip]
+                        },
                         Err(_) => BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
                             .and_then(|resolver| resolver.resolve_detailed(&hostname))
                             .map(|resolution| {
@@ -129,7 +133,8 @@ where
                         ipv4.extend(previous.ipv4.iter().cloned());
                         ipv6.extend(previous.ipv6.iter().cloned());
                         resolved_by = previous.resolved_by.clone();
-                        resolved_at = now;
+                        resolved_at = previous.resolved_at;
+                        candidate_source = "cache".into();
                     }
                     if ipv4.is_empty() && ipv6.is_empty() {
                         continue;
@@ -154,6 +159,8 @@ where
                         endpoint_probes,
                         selected_endpoint_ip,
                         resolved_by,
+                        candidate_source,
+                        last_probe_at: SystemTime::now(),
                         resolved_at,
                         config_generation,
                     };
@@ -375,6 +382,8 @@ mod tests {
             endpoint_probes: Vec::new(),
             selected_endpoint_ip: None,
             resolved_by: None,
+            candidate_source: "test".into(),
+            last_probe_at: now,
             resolved_at: now,
             config_generation: 1,
         };

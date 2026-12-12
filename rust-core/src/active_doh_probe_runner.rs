@@ -520,6 +520,8 @@ mod tests {
             }],
             selected_endpoint_ip: Some("192.0.2.1".into()),
             resolved_by: None,
+            candidate_source: "test".into(),
+            last_probe_at: SystemTime::now(),
             resolved_at: SystemTime::now(),
             config_generation: 1,
         }

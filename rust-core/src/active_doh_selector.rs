@@ -32,6 +32,8 @@ pub struct Candidate {
     pub selected_endpoint_ip: Option<String>,
     /// Bootstrap resolver that supplied the first usable address, when known.
     pub resolved_by: Option<String>,
+    pub candidate_source: String,
+    pub last_probe_at: SystemTime,
     pub resolved_at: SystemTime,
     pub config_generation: u64,
 }
@@ -443,6 +445,8 @@ mod tests {
             endpoint_probes: Vec::new(),
             selected_endpoint_ip: None,
             resolved_by: None,
+            candidate_source: "test".into(),
+            last_probe_at: now,
             resolved_at: now,
             config_generation: 1,
         }

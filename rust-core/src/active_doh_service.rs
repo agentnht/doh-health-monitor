@@ -560,13 +560,14 @@ fn doh_bootstrap_status_json(snapshot: &ResolverSnapshot) -> String {
                 .collect::<Vec<_>>()
                 .join(",");
             format!(
-                "{}:{{\"hostname\":{},\"resolved_ips\":{},\"resolved_by\":{},\"resolved_at\":{},\"last_probe_at\":{},\"selected_until\":{},\"candidate_ips\":{},\"selected_ip\":{},\"last_probe\":[{}]}}",
+                "{}:{{\"hostname\":{},\"resolved_ips\":{},\"resolved_by\":{},\"resolved_at\":{},\"candidate_source\":{},\"last_probe_at\":{},\"selected_until\":{},\"candidate_ips\":{},\"selected_ip\":{},\"last_probe\":[{}]}}",
                 json_quote(&candidate.server_id),
                 json_quote(&candidate.hostname),
                 json_string_array(&resolved_ips),
                 candidate.resolved_by.as_deref().map(json_quote).unwrap_or_else(|| "null".into()),
                 json_quote(&rfc3339_utc(candidate.resolved_at)),
-                "null".into(),
+                json_quote(&candidate.candidate_source),
+                json_quote(&rfc3339_utc(candidate.last_probe_at)),
                 snapshot
                     .selected
                     .as_ref()
@@ -2599,6 +2600,8 @@ mod tests {
             ],
             selected_endpoint_ip: Some("192.0.2.1".into()),
             resolved_by: None,
+            candidate_source: "test".into(),
+            last_probe_at: UNIX_EPOCH,
             resolved_at: UNIX_EPOCH,
             config_generation: 1,
         }
@@ -2854,6 +2857,8 @@ mod tests {
             }],
             selected_endpoint_ip: Some("1.1.1.1".into()),
             resolved_by: Some("1.1.1.1:53".into()),
+            candidate_source: "dns".into(),
+            last_probe_at: UNIX_EPOCH + Duration::from_secs(1_700_000_010),
             resolved_at: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
             config_generation: 7,
         };
@@ -2870,7 +2875,8 @@ mod tests {
         assert!(status.contains("\"hostname\":\"dns.example\""));
         assert!(status.contains("\"resolved_ips\":[\"1.1.1.1\",\"2606:4700:4700::1111\"]"));
         assert!(status.contains("\"selected_ip\":\"1.1.1.1\""));
-        assert!(status.contains("\"last_probe_at\":null"));
+        assert!(status.contains("\"last_probe_at\":\"2023-11-14T22:13:30Z\""));
+        assert!(status.contains("\"candidate_source\":\"dns\""));
         assert!(status.contains("\"resolved_by\":\"1.1.1.1:53\""));
         assert!(status.contains("\"selected_until\":\"2023-11-14T22:23:20Z\""));
         assert!(status.contains("\"result\":\"ok\""));
@@ -3206,6 +3212,8 @@ mod tests {
             ],
             selected_endpoint_ip: Some("1.1.1.1".into()),
             resolved_by: None,
+            candidate_source: "test".into(),
+            last_probe_at: SystemTime::now(),
             resolved_at: SystemTime::now(),
             config_generation: 1,
         }

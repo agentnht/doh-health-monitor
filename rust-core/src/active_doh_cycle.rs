@@ -131,6 +131,8 @@ mod tests {
             endpoint_probes: Vec::new(),
             selected_endpoint_ip: None,
             resolved_by: None,
+            candidate_source: "test".into(),
+            last_probe_at: now,
             resolved_at: now,
             config_generation: 1,
         };
