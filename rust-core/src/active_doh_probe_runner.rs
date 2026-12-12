@@ -403,7 +403,7 @@ fn probe_candidate(
                         *bootstrap_ip,
                         &query,
                         request_timeout,
-                    shutdown,
+                        shutdown,
                     ) else {
                         continue;
                     };
