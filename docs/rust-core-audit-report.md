@@ -497,23 +497,23 @@ Go CI [48824551910](https://github.com/agentnht/doh-health-monitor/actions/runs/
 VPS acceptance остаётся отложенной по решению пользователя и не входит в эту CI оценку. Нормативный M1, live H2 ALPN assertion для H4 и документы M12/M13 остаются открытыми; M2 исправлен.
 
 
-### 13.12. H5: адаптивная задержка и ограничение фоновых попыток — HEAD `6406e39` (2026-12-12)
+### 13.12. H5: adaptive hedging and cancellation of losing requests — HEAD 3a7b4bc (2026-12-12)
 
-Повторно сверены `rust-core/src/doh_client.rs` и `rust-core/src/active_doh_service.rs` с Go transport path (`active_doh_transport_pool.go`, `active_doh_forward.go`, `active_doh_dns.go`).
+Rechecked Rust forwarding against the Go transport path (active_doh_transport_pool.go, active_doh_forward.go, active_doh_dns.go).
 
-- **Адаптивная задержка перенесена по Go-семантике.** Для точной пары endpoint hostname/bootstrap IP DNS connection-pool entry хранит EWMA успешных forwarding latency: `new = old × 0.7 + sample × 0.3`. Ошибочные и quality-rejected ответы (SERVFAIL, REFUSED, TC) не обучают EWMA.
-- Hedge delay рассчитывается как 1.5 × медиана per-IP EWMA для IP текущего кандидата, ограничивается диапазоном 100–1500 мс; если наблюдений ещё нет, используется 250 мс. Это заменяет фиксированную задержку из §13.11.
-- **TC response теперь считается quality rejection**, не может выиграть гонку и запускает следующую проверенную bootstrap IP, если она доступна. SERVFAIL/REFUSED сохраняют прежнюю политику одной альтернативной попытки с возвратом исходного provider response, если альтернатива не дала usable response.
-- **Фоновые попытки ограничены глобально 512 permit-ами.** Permit удерживается до завершения синхронного HTTP/DNS вызова и освобождается при выходе потока. При насыщении gate новая попытка не запускается. Общий query deadline продолжает ограничивать timeout каждой попытки.
-- **Немедленная отмена проигравшего blocking request на этом историческом HEAD не была реализована.** Этот остаток закрыт последующим переходом на cancellable async reqwest transport; актуальное состояние и CI приведены ниже в этом разделе.
+- Per endpoint-hostname/bootstrap-IP pair, successful forwarding latency is recorded as EWMA: new = old × 0.7 + sample × 0.3. Transport errors and quality-rejected responses (SERVFAIL, REFUSED, TC) do not train the EWMA.
+- Hedge delay is 1.5 × the median per-IP EWMA, clamped to 100–1500 ms; without observations the fallback is 250 ms.
+- TC is rejected as a quality response and advances to another checked bootstrap IP. SERVFAIL/REFUSED retain the one-alternative retry policy while preserving the original provider response if the alternative is not usable.
+- Background forwarding attempts are globally limited to 512 permits. The query-wide deadline bounds each attempt.
+- The production forwarding path now uses pooled async reqwest clients on a shared two-worker Tokio multi-thread runtime. Each attempt has its own cancellation flag; once a usable winner is selected, the remaining flags are set and the losing async request futures are dropped. This cancels the HTTP request/HTTP2 stream rather than leaving a blocking call to run until timeout.
+- The adaptive latency map is attached to the async pool, so EWMA-based hedge timing remains active after the transport change.
+- Gemini DNS lookup and pinned HTTPS POST use cancellable async requests. ActiveDoH probe DNS/HTTPS GET and candidate endpoint refresh probes now use the same cancellation-aware transport, supporting H8 shutdown propagation.
 
-Регрессионные проверки добавлены для per-IP EWMA update, fallback без статистики, нижней/верхней границы задержки, исключения quality-rejected ответов из EWMA и retry после TC. Вместе с ранее добавленными delayed-hedge, fast-first-response, SERVFAIL/REFUSED и pool-isolation tests полный Rust suite на HEAD `6406e39` прошёл: **238 tests, 0 failures**.
+Regression coverage includes per-IP EWMA, fallback delay and clamp bounds, quality-response exclusion, TC retry, cancellation of the losing hedge, dropping a pending async future, and shutdown-aware probe paths. Rust suite on this HEAD: **248 passed, 0 failed**.
 
-Rust workflow [48968508801](https://github.com/agentnht/doh-health-monitor/actions/runs/48968508801) — **success**: committed rustfmt, `cargo check --all-targets --locked`, 238 unit tests, Clippy `--all-targets --locked -- -D warnings`, static Linux x86_64 build, daemon/Web UI/DNS runtime smoke, candidate ZIP и extracted release-layout smoke. Go CI [48968508800](https://github.com/agentnht/doh-health-monitor/actions/runs/48968508800) — **success**; production Go source не менялся.
+Rust workflow [48979469580](https://github.com/agentnht/doh-health-monitor/actions/runs/48979469580) — **success**: committed rustfmt, cargo check --all-targets --locked, 248 unit tests, Clippy --all-targets --locked -- -D warnings, Linux x86_64 release executable, embedded UI verification, daemon/Plugin Manager runtime smoke, candidate ZIP and extracted release-layout smoke. Go CI [48979469584](https://github.com/agentnht/doh-health-monitor/actions/runs/48979469584) — **success**; production Go source was not changed.
 
-**Итог H5 на текущем HEAD:** query-wide deadline, single-flight, delayed concurrent attempts, transport-error fast retry, SERVFAIL/REFUSED quality retry, TC rejection, per-IP adaptive delay, bounded background attempts и немедленная cancellation проигравшего async request подтверждены кодом/тестами.
-
-
+**H5 result:** the code-level gap for immediate cancellation of losing DoH forwarding requests is closed and covered by tests/CI. Provider-specific latency and external VPS acceptance remain separate operational checks.
 
 ### 13.13. H4/M2: DoH transport pool parity и фактический peer address — HEAD `d7cd46c` (2026-12-12)
 
@@ -563,16 +563,17 @@ Rust workflow [48969574513](https://github.com/agentnht/doh-health-monitor/actio
 
 **Итог H4:** pool parity и фактическая ALPN negotiation `h2` теперь покрыты кодом и CI. Внешняя проверка конкретного provider/VPS остаётся частью отложенной acceptance, но не блокирует закрытие этого code-level gap.
 
-### 13.16. H8: shutdown cancellation propagation — HEAD 2016ca0 (2026-12-12)
+### 13.16. H8: shutdown cancellation propagation — HEAD 3a7b4bc (2026-12-12)
 
-- Main daemon shares its stop Arc<AtomicBool> with the ActiveDoH service thread. The scheduler calls run_cycle_until; shutdown checks stop candidate refresh, the probe runner from starting further targets/IP attempts, and selector/snapshot publication.
-- Bootstrap DNS UDP receive polls the stop flag at 100 ms while preserving the configured overall resolver timeout. A blocked bootstrap lookup therefore exits promptly after the current polling interval; truncated-response TCP fallback remains bounded by its configured resolver timeout.
-- Gemini A lookup and pinned HTTPS POST use the same cancellable async reqwest transport as H5. Cancellation drops the in-flight request future; it is not merely a flag checked after the HTTP call returns.
-- DNS/TCP idle connection reads now poll stop every 100 ms and preserve partial length/query bytes between reads. The normal 10-second TCP idle timeout remains unchanged, so this does not shorten normal client keep-alive behavior. An idle TCP handler no longer holds the daemon join for the full idle timeout.
-- HTTP tests/run already uses a shutdown-aware child-process wait and terminates the child process group when the daemon stop flag is set; the temporary Web UI retains its bounded graceful shutdown.
-- Remaining synchronous in-flight DNS/endpoint probe operations are still bounded by their configured per-request/query deadlines. The exact process exit time under every runtime configuration has not been measured on the target VPS.
+- Main daemon shares its stop Arc<AtomicBool> with the ActiveDoH service thread. The scheduler calls run_cycle_until; shutdown stops candidate refresh, prevents the probe runner from starting further targets/IP attempts, and prevents selector/snapshot publication.
+- Regular ActiveDoH probe DNS requests and pinned HTTPS GET requests use cancellable async reqwest calls. Candidate endpoint refresh probes also use cancellable DNS/HTTPS requests; shutdown can drop an already-running request future rather than waiting for its full probe timeout.
+- Gemini A lookup and pinned HTTPS POST use the same cancellable async transport.
+- Bootstrap DNS UDP receive polls the stop flag at 100 ms while preserving the configured overall resolver timeout. A truncated-response TCP fallback remains bounded by its configured resolver timeout.
+- DNS/TCP idle connection reads poll stop every 100 ms and preserve partial length/query bytes between reads. The normal 10-second TCP idle timeout remains unchanged, so normal keep-alive behavior is not shortened.
+- HTTP tests/run uses a shutdown-aware child-process wait and terminates the child process group when the daemon stop flag is set; the temporary Web UI retains its bounded graceful shutdown.
+- Inbound client DNS queries already in progress do not yet receive the daemon stop token inside the resolver forwarding path; they remain bounded by their configured query deadline. Exact process exit time under every runtime configuration has not been measured on the target VPS.
 
-Added regression tests cover immediate cancellation before an ActiveDoH cycle, no probe transport start after cancellation, bootstrap UDP cancellation while waiting for a reply, pending async HTTP future drop, and prompt TCP idle-connection shutdown. Full Rust CI on this HEAD passed: 248 unit tests, strict Clippy, Linux release build, embedded UI verification, daemon/Plugin Manager smoke, and candidate ZIP/release-layout smoke.
+Regression tests cover cancellation before an ActiveDoH cycle, no probe transport start after cancellation, bootstrap UDP cancellation while waiting for a reply, dropping pending async HTTP futures, and prompt TCP idle-connection shutdown. Full Rust CI on this HEAD passed: **248 unit tests**, strict Clippy, Linux release build, embedded UI verification, daemon/Plugin Manager smoke, and candidate ZIP/release-layout smoke.
 
-Итог H8: the 60-second ActiveDoH cycle is no longer an uninterruptible shutdown section; cancellation now propagates through the cycle and its async Gemini HTTP work. The exact LucX Plugin Manager SIGTERM/SIGKILL timeout remains external acceptance and is not claimed as verified.
+**H8 result:** the uninterruptible 60-second ActiveDoH cycle and blocking ActiveDoH probe/endpoint-refresh HTTP calls have been addressed. The remaining in-flight inbound DNS query deadline and bootstrap TCP fallback are bounded but not externally measured. Exact LucX Plugin Manager SIGTERM/SIGKILL timeout remains external acceptance and is not claimed as verified.
 
