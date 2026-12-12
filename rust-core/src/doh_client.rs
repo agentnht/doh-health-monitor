@@ -301,8 +301,7 @@ pub fn pooled_dns_hedge_delay(
     }
     samples.sort_unstable();
     let median = samples[samples.len() / 2];
-    (median + median / 2)
-        .clamp(Duration::from_millis(100), Duration::from_millis(1500))
+    (median + median / 2).clamp(Duration::from_millis(100), Duration::from_millis(1500))
 }
 
 fn evict_pooled_dns_client(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr) {
@@ -880,7 +879,11 @@ mod tests {
             Duration::from_millis(300)
         );
         assert_eq!(
-            pooled_dns_hedge_delay(&url, &["192.0.2.24".parse().unwrap()], Duration::from_millis(250)),
+            pooled_dns_hedge_delay(
+                &url,
+                &["192.0.2.24".parse().unwrap()],
+                Duration::from_millis(250)
+            ),
             Duration::from_millis(250)
         );
         record_pooled_dns_latency(&endpoint, ips[0], Duration::from_millis(200));
