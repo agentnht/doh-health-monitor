@@ -85,8 +85,14 @@ where
     F: Fn(&str, IpAddr, Duration) -> Result<Duration, String> + Sync,
 {
     refresh_candidates_with_probe_until(
-        endpoints, bootstrap_resolvers, timeout, config_generation, now,
-        previous_active, &AtomicBool::new(false), probe,
+        endpoints,
+        bootstrap_resolvers,
+        timeout,
+        config_generation,
+        now,
+        previous_active,
+        &AtomicBool::new(false),
+        probe,
     )
 }
 
