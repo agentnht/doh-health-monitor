@@ -1010,8 +1010,19 @@ impl ActiveDohService {
         &self.endpoints
     }
     pub fn run_cycle(&mut self, now: SystemTime) -> Result<SelectionCycle, SelectionCycleError> {
+        self.run_cycle_until(now, &AtomicBool::new(false))
+    }
+
+    pub fn run_cycle_until(
+        &mut self,
+        now: SystemTime,
+        shutdown: &AtomicBool,
+    ) -> Result<SelectionCycle, SelectionCycleError> {
+        if shutdown.load(Ordering::Acquire) {
+            return Ok(SelectionCycle { candidates: Vec::new(), results: Vec::new(), selection: None });
+        }
         let previous = self.selector.last_selection();
-        let mut cycle = crate::active_doh_cycle::prepare_selection_cycle(
+        let mut cycle = crate::active_doh_cycle::prepare_selection_cycle_until(
             &self.endpoints,
             &self.bootstrap_resolvers,
             &self.targets,
@@ -1023,7 +1034,11 @@ impl ActiveDohService {
             self.config_generation,
             previous.as_ref().map(|selection| &selection.candidate),
             now,
+            shutdown,
         )?;
+        if shutdown.load(Ordering::Acquire) {
+            return Ok(cycle);
+        }
 
         let previous_snapshot = self
             .resolver
@@ -1039,7 +1054,7 @@ impl ActiveDohService {
         let group = &self.config.groups[0];
         let gemini_enabled_for_group = gemini_config.enabled && group.id == gemini_config.group_id;
 
-        if gemini_enabled_for_group {
+        if gemini_enabled_for_group && !shutdown.load(Ordering::Acquire) {
             if let Some(data_dir) = self.data_dir.as_deref() {
                 let mut due_candidates = Vec::new();
                 for candidate in &cycle.candidates {
@@ -1068,9 +1083,15 @@ impl ActiveDohService {
                     .saturating_add(Duration::from_secs(5));
                 thread::scope(|scope| {
                     for candidate in due_candidates {
+                        if shutdown.load(Ordering::Acquire) {
+                            break;
+                        }
                         let gemini_results = &gemini_results;
                         let config = &gemini_config;
                         scope.spawn(move || {
+                            if shutdown.load(Ordering::Acquire) {
+                                return;
+                            }
                             let started = std::time::Instant::now();
                             let result =
                                 crate::gemini::probe(data_dir, config, &candidate, probe_timeout);
@@ -1132,6 +1153,9 @@ impl ActiveDohService {
 
         // Gemini affects the group's health state according to RequiredForGroup,
         // but must not become a DNS ProbeResult or alter ActiveDoH scoring.
+        if shutdown.load(Ordering::Acquire) {
+            return Ok(cycle);
+        }
         cycle.selection = self.selector.select(&cycle.candidates, &cycle.results, now);
 
         let mut upstream_health = BTreeMap::new();
@@ -1333,7 +1357,7 @@ impl ActiveDohService {
 
     /// Run immediately and then follow the production retry cadence. A closed
     /// channel stops the service; sending a unit value requests an early cycle.
-    pub fn run(self, wake_or_stop: Receiver<()>) {
+    pub fn run(self, wake_or_stop: Receiver<()>, shutdown: Arc<AtomicBool>) {
         let service = std::cell::RefCell::new(self);
         let reload_interval = Duration::from_secs(service.borrow().config.reload_interval_seconds);
         let builder_resolver = Arc::clone(&service.borrow().resolver);
@@ -1411,7 +1435,10 @@ impl ActiveDohService {
             || Duration::from_secs(service.borrow().config.reload_interval_seconds),
             || Duration::from_secs(service.borrow().config.health.interval_seconds.min(300)),
             || {
-                let cycle = service.borrow_mut().run_cycle(SystemTime::now());
+                if shutdown.load(Ordering::Acquire) {
+                    return false;
+                }
+                let cycle = service.borrow_mut().run_cycle_until(SystemTime::now(), &shutdown);
                 let selected = cycle.as_ref().is_ok_and(|value| value.selection.is_some());
                 if selected {
                     let _ = builder_wake_tx.try_send(());
