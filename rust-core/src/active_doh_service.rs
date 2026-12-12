@@ -2660,16 +2660,21 @@ mod tests {
     }
 
     #[test]
-    fn delayed_hedge_uses_second_bootstrap_ip_when_first_is_slow() {
+    fn delayed_hedge_cancels_the_losing_bootstrap_request() {
         let candidate = forwarding_candidate();
+        let losing_request_cancelled = Arc::new(AtomicBool::new(false));
+        let observed_cancel = Arc::clone(&losing_request_cancelled);
         let outcome = forward_candidate_hedged_with(
             &candidate,
             &[0; 12],
             Instant::now() + Duration::from_secs(2),
             Duration::from_secs(1),
-            |ip, _query, _timeout, _cancel| {
+            move |ip, _query, _timeout, cancellation| {
                 if ip == "192.0.2.1".parse::<IpAddr>().unwrap() {
-                    thread::sleep(Duration::from_millis(450));
+                    while !cancellation.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    observed_cancel.store(true, Ordering::Release);
                 } else {
                     thread::sleep(Duration::from_millis(10));
                 }
@@ -2681,6 +2686,13 @@ mod tests {
         assert!(outcome.response.is_some());
         assert!(outcome.hedge_win);
         assert!(outcome.attempts >= 2);
+        for _ in 0..20 {
+            if losing_request_cancelled.load(Ordering::Acquire) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(losing_request_cancelled.load(Ordering::Acquire));
     }
 
     #[test]
