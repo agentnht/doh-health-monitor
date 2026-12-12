@@ -515,3 +515,15 @@ Rust workflow [48968508801](https://github.com/agentnht/doh-health-monitor/actio
 
 **Итог H5:** query-wide deadline, single-flight, delayed concurrent attempts, transport-error fast retry, SERVFAIL/REFUSED quality retry, TC rejection, per-IP adaptive delay и bounded background attempts подтверждены кодом/тестами. Остаётся только немедленная cancellation проигравшего blocking transport call и её полная parity с Go context cancellation.
 
+
+
+### 13.13. H4/M2: DoH transport pool parity и фактический peer address — HEAD `d7cd46c` (2026-12-12)
+
+**H4 — transport pool приведён ближе к Go.** Текущий Rust transport — `reqwest 0.12` с включёнными `blocking`, `http2` и `rustls-tls-native-roots`; HTTP/2 negotiation поддерживается через TLS ALPN, HTTP/1.1 остаётся fallback. Pinned client key сохраняет изоляцию по hostname/port/bootstrap IP. Параметры пула выровнены с Go `newPinnedHTTPTransport` / `activeDoHTransportPool`: максимум 64 pinned clients, entry retention 10 минут, idle connection timeout 10 секунд, максимум 1 idle connection на host. Redirects/proxies отключены, endpoint DNS resolution pinned к заданному IP.
+
+H4 пока отмечается **частично**: HTTP/2 capability включена и конфигурация transport согласована с Go `ForceAttemptHTTP2`, но отдельный live/integration assertion фактически согласованного ALPN протокола ещё не добавлен. Не утверждать, что конкретный DoH provider обязательно обслужил тестовый запрос по HTTP/2.
+
+**M2 — исправлено.** Builder использует `send_dns_query_observed`, получает фактический `response.remote_addr()` из установленного socket и проверяет его IP против pinned bootstrap endpoint IP до разбора DNS-ответа и до HTTPS probe. Сам transport также проверяет peer identity/port. Добавлен отрицательный regression test: если DoH socket сообщает чужой peer IP, Builder возвращает отказ и не начинает HTTPS probe.
+
+Rust workflow [48969574513](https://github.com/agentnht/doh-health-monitor/actions/runs/48969574513) завершился **success** на HEAD `d7cd46c`: committed fmt, `cargo check --all-targets --locked`, **239 unit tests**, Clippy `-D warnings`, Linux x86_64 static build и runtime/release-layout smoke. Go CI [48969574435](https://github.com/agentnht/doh-health-monitor/actions/runs/48969574435) также **success**; Go production source не менялся.
+
