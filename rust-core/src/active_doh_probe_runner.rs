@@ -96,10 +96,8 @@ impl ProbeTransport for DohProbeTransport {
         timeout: Duration,
         shutdown: &AtomicBool,
     ) -> Result<Vec<u8>, String> {
-        doh_client::send_dns_query_cancellable(
-            endpoint_url, bootstrap_ip, query, timeout, shutdown,
-        )
-        .map_err(|error| format!("{error:?}"))
+        doh_client::send_dns_query_cancellable(endpoint_url, bootstrap_ip, query, timeout, shutdown)
+            .map_err(|error| format!("{error:?}"))
     }
 
     fn send_pinned_https_get_until(
