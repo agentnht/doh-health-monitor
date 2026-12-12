@@ -35,7 +35,8 @@ pub struct Candidate {
     /// Bootstrap resolver that supplied the first usable address, when known.
     pub resolved_by: Option<String>,
     pub candidate_source: String,
-    pub last_probe_at: SystemTime,
+    pub last_probe_at: Option<SystemTime>,
+    pub resolution_error: Option<String>,
     pub resolved_at: SystemTime,
     pub config_generation: u64,
 }
@@ -448,7 +449,8 @@ mod tests {
             selected_endpoint_ip: None,
             resolved_by: None,
             candidate_source: "test".into(),
-            last_probe_at: now,
+            last_probe_at: Some(now),
+            resolution_error: None,
             resolved_at: now,
             config_generation: 1,
         }

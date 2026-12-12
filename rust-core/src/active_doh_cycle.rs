@@ -132,7 +132,8 @@ mod tests {
             selected_endpoint_ip: None,
             resolved_by: None,
             candidate_source: "test".into(),
-            last_probe_at: now,
+            last_probe_at: Some(now),
+            resolution_error: None,
             resolved_at: now,
             config_generation: 1,
         };

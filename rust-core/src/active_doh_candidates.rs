@@ -95,19 +95,25 @@ where
 
                     let mut resolved_by = None;
                     let mut candidate_source = "dns".to_string();
+                    let mut resolution_error = None;
                     let resolved = match hostname.parse::<IpAddr>() {
                         Ok(ip) => {
                             candidate_source = "literal".into();
                             vec![ip]
                         },
-                        Err(_) => BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
+                        Err(_) => match BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
                             .and_then(|resolver| resolver.resolve_detailed(&hostname))
-                            .map(|resolution| {
+                        {
+                            Ok(resolution) => {
                                 resolved_by =
                                     resolution.resolved_by.map(|server| server.to_string());
                                 resolution.addresses
-                            })
-                            .unwrap_or_default(),
+                            }
+                            Err(error) => {
+                                resolution_error = Some(format!("{error:?}"));
+                                Vec::new()
+                            }
+                        },
                     };
                     let mut ipv4 = BTreeSet::new();
                     let mut ipv6 = BTreeSet::new();
@@ -137,10 +143,6 @@ where
                         resolved_at = previous.resolved_at;
                         candidate_source = "cache".into();
                     }
-                    if ipv4.is_empty() && ipv6.is_empty() {
-                        continue;
-                    }
-
                     let probe_ips = ipv4
                         .iter()
                         .chain(ipv6.iter())
@@ -167,7 +169,8 @@ where
                         selected_endpoint_ip,
                         resolved_by,
                         candidate_source,
-                        last_probe_at: SystemTime::now(),
+                        last_probe_at: (!endpoint_probes.is_empty()).then(SystemTime::now),
+                        resolution_error,
                         resolved_at,
                         config_generation,
                     };
@@ -393,7 +396,8 @@ mod tests {
             selected_endpoint_ip: None,
             resolved_by: None,
             candidate_source: "test".into(),
-            last_probe_at: now,
+            last_probe_at: None,
+            resolution_error: None,
             resolved_at: now,
             config_generation: 1,
         };
@@ -417,6 +421,32 @@ mod tests {
             candidates[0].selected_endpoint_ip.as_deref(),
             Some("1.1.1.1")
         );
+    }
+
+
+    #[test]
+    fn keeps_unresolved_candidate_for_status_diagnostics_without_making_it_selectable() {
+        let now = SystemTime::now();
+        let candidates = refresh_candidates_with_probe(
+            &[UpstreamEndpoint {
+                server_id: "unresolved".into(),
+                url: "https://unresolved.example/dns-query".into(),
+            }],
+            &["127.0.0.1:1".parse().unwrap()],
+            Duration::from_millis(100),
+            3,
+            now,
+            None,
+            &|_, _, _| Ok(Duration::from_millis(1)),
+        )
+        .unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert!(candidates[0].ipv4.is_empty());
+        assert!(candidates[0].ipv6.is_empty());
+        assert_eq!(candidates[0].candidate_source, "dns");
+        assert!(candidates[0].resolution_error.is_some());
+        assert!(candidates[0].last_probe_at.is_none());
+        assert!(candidates[0].endpoint_probes.is_empty());
     }
 
     #[test]
