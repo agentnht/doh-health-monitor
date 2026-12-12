@@ -194,6 +194,7 @@ static DNS_CLIENTS: OnceLock<Mutex<HashMap<DnsPoolKey, DnsPoolEntry>>> = OnceLoc
 
 static ASYNC_DNS_CLIENTS: OnceLock<Mutex<HashMap<DnsPoolKey, Arc<reqwest::Client>>>> =
     OnceLock::new();
+static ASYNC_DNS_LATENCIES: OnceLock<Mutex<HashMap<DnsPoolKey, Duration>>> = OnceLock::new();
 
 fn async_dns_client(
     endpoint: &HttpsEndpoint,
@@ -468,18 +469,25 @@ fn record_pooled_dns_latency(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr, ela
         port: endpoint.port,
         bootstrap_ip: bootstrap_ip.to_canonical(),
     };
-    let Some(pool) = DNS_CLIENTS.get() else {
-        return;
-    };
-    let mut entries = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(entry) = entries.get_mut(&key) {
-        entry.latency_ewma = if entry.latency_ewma.is_zero() {
-            elapsed
-        } else {
-            (entry.latency_ewma * 7 + elapsed * 3) / 10
-        };
-        entry.last_used = Instant::now();
+    if let Some(pool) = DNS_CLIENTS.get() {
+        let mut entries = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = entries.get_mut(&key) {
+            entry.latency_ewma = if entry.latency_ewma.is_zero() {
+                elapsed
+            } else {
+                (entry.latency_ewma * 7 + elapsed * 3) / 10
+            };
+            entry.last_used = Instant::now();
+        }
     }
+    let latencies = ASYNC_DNS_LATENCIES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut latencies = latencies.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let previous = latencies.get(&key).copied().unwrap_or_default();
+    let next = if previous.is_zero() { elapsed } else { (previous * 7 + elapsed * 3) / 10 };
+    if latencies.len() >= DNS_POOL_MAX_ENTRIES && !latencies.contains_key(&key) {
+        latencies.clear();
+    }
+    latencies.insert(key, next);
 }
 
 /// Return the adaptive hedge delay from observed successful requests for this
@@ -492,22 +500,29 @@ pub fn pooled_dns_hedge_delay(
     let Ok(endpoint) = parse_https_endpoint(endpoint_url) else {
         return fallback;
     };
-    let Some(pool) = DNS_CLIENTS.get() else {
-        return fallback;
-    };
-    let entries = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut samples = bootstrap_ips
-        .iter()
-        .filter_map(|ip| {
+    let mut samples = Vec::new();
+    if let Some(pool) = DNS_CLIENTS.get() {
+        let entries = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        samples.extend(bootstrap_ips.iter().filter_map(|ip| {
             let key = DnsPoolKey {
                 host: endpoint.host.to_ascii_lowercase(),
                 port: endpoint.port,
                 bootstrap_ip: ip.to_canonical(),
             };
             entries.get(&key).map(|entry| entry.latency_ewma)
-        })
-        .filter(|sample| !sample.is_zero())
-        .collect::<Vec<_>>();
+        }).filter(|sample| !sample.is_zero()));
+    }
+    if let Some(latencies) = ASYNC_DNS_LATENCIES.get() {
+        let latencies = latencies.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        samples.extend(bootstrap_ips.iter().filter_map(|ip| {
+            let key = DnsPoolKey {
+                host: endpoint.host.to_ascii_lowercase(),
+                port: endpoint.port,
+                bootstrap_ip: ip.to_canonical(),
+            };
+            latencies.get(&key).copied()
+        }).filter(|sample| !sample.is_zero()));
+    }
     if samples.is_empty() {
         return fallback;
     }
