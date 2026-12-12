@@ -9,7 +9,7 @@ use crate::bootstrap_resolver::BootstrapResolver;
 use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const MAX_CANDIDATES: usize = 64;
@@ -35,13 +35,25 @@ pub fn refresh_candidates(
     now: SystemTime,
     previous_active: Option<&Candidate>,
 ) -> Result<Vec<Candidate>, RefreshError> {
-    refresh_candidates_with_probe(
-        endpoints,
-        bootstrap_resolvers,
-        timeout,
-        config_generation,
-        now,
-        previous_active,
+    refresh_candidates_until(
+        endpoints, bootstrap_resolvers, timeout, config_generation, now,
+        previous_active, &AtomicBool::new(false),
+    )
+}
+
+/// Cancellation-aware refresh used by the daemon shutdown path.
+pub fn refresh_candidates_until(
+    endpoints: &[UpstreamEndpoint],
+    bootstrap_resolvers: &[SocketAddr],
+    timeout: Duration,
+    config_generation: u64,
+    now: SystemTime,
+    previous_active: Option<&Candidate>,
+    shutdown: &AtomicBool,
+) -> Result<Vec<Candidate>, RefreshError> {
+    refresh_candidates_with_probe_until(
+        endpoints, bootstrap_resolvers, timeout, config_generation, now,
+        previous_active, shutdown,
         &|url, ip, probe_timeout| {
             crate::doh_client::probe_endpoint_ip(url, ip, probe_timeout)
                 .map_err(|error| format!("{error:?}"))
@@ -57,6 +69,26 @@ pub fn refresh_candidates_with_probe<F>(
     config_generation: u64,
     now: SystemTime,
     previous_active: Option<&Candidate>,
+    probe: &F,
+) -> Result<Vec<Candidate>, RefreshError>
+where
+    F: Fn(&str, IpAddr, Duration) -> Result<Duration, String> + Sync,
+{
+    refresh_candidates_with_probe_until(
+        endpoints, bootstrap_resolvers, timeout, config_generation, now,
+        previous_active, &AtomicBool::new(false), probe,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn refresh_candidates_with_probe_until<F>(
+    endpoints: &[UpstreamEndpoint],
+    bootstrap_resolvers: &[SocketAddr],
+    timeout: Duration,
+    config_generation: u64,
+    now: SystemTime,
+    previous_active: Option<&Candidate>,
+    shutdown: &AtomicBool,
     probe: &F,
 ) -> Result<Vec<Candidate>, RefreshError>
 where
@@ -85,6 +117,9 @@ where
         for _ in 0..workers {
             scope.spawn(|| {
                 loop {
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(endpoint) = ordered.get(index) else {
                         break;
@@ -96,7 +131,9 @@ where
                     let mut resolved_by = None;
                     let mut candidate_source = "dns".to_string();
                     let mut resolution_error = None;
-                    let resolved = match hostname.parse::<IpAddr>() {
+                    let resolved = if shutdown.load(Ordering::Acquire) {
+                        Vec::new()
+                    } else { match hostname.parse::<IpAddr>() {
                         Ok(ip) => {
                             candidate_source = "literal".into();
                             vec![ip]
@@ -116,7 +153,10 @@ where
                                 }
                             }
                         }
-                    };
+                    }};
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
                     let mut ipv4 = BTreeSet::new();
                     let mut ipv6 = BTreeSet::new();
                     for ip in resolved.into_iter().filter(|ip| is_public_ip(*ip)) {
@@ -150,12 +190,8 @@ where
                         .chain(ipv6.iter())
                         .filter_map(|value| value.parse::<IpAddr>().ok())
                         .collect::<Vec<_>>();
-                    let (endpoint_probes, selected_endpoint_ip) = probe_endpoint_ips(
-                        &endpoint.url,
-                        &probe_ips,
-                        timeout,
-                        &candidate_source,
-                        probe,
+                    let (endpoint_probes, selected_endpoint_ip) = probe_endpoint_ips_until(
+                        &endpoint.url, &probe_ips, timeout, &candidate_source, shutdown, probe,
                     );
                     // Keep failed endpoint-probe results so the selector can
                     // apply required-check hysteresis and SmartDNS can retain a
@@ -200,6 +236,20 @@ fn probe_endpoint_ips<F>(
 where
     F: Fn(&str, IpAddr, Duration) -> Result<Duration, String> + Sync,
 {
+    probe_endpoint_ips_until(endpoint_url, ips, timeout, source, &AtomicBool::new(false), probe)
+}
+
+fn probe_endpoint_ips_until<F>(
+    endpoint_url: &str,
+    ips: &[IpAddr],
+    timeout: Duration,
+    source: &str,
+    shutdown: &AtomicBool,
+    probe: &F,
+) -> (Vec<EndpointProbe>, Option<String>)
+where
+    F: Fn(&str, IpAddr, Duration) -> Result<Duration, String> + Sync,
+{
     if ips.is_empty() {
         return (Vec::new(), None);
     }
@@ -210,6 +260,9 @@ where
         for _ in 0..workers {
             scope.spawn(|| {
                 loop {
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(ip) = ips.get(index).copied() else {
                         break;
