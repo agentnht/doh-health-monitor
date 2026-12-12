@@ -712,6 +712,22 @@ pub fn send_dns_query(
         .map(|exchange| exchange.response)
 }
 
+/// Probe a specific IP of the configured DoH endpoint itself, with shutdown cancellation.
+pub fn probe_endpoint_ip_cancellable(
+    endpoint_url: &str,
+    bootstrap_ip: IpAddr,
+    timeout: Duration,
+    shutdown: &AtomicBool,
+) -> Result<Duration, DohError> {
+    const QUERY: [u8; 29] = [
+        0x52, 0x54, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, b'e', b'x',
+        b'a', b'm', b'p', b'l', b'e', 0x03, b'c', b'o', b'm', 0x00, 0x00, 0x01, 0x00, 0x01,
+    ];
+    let started = Instant::now();
+    send_dns_query_cancellable(endpoint_url, bootstrap_ip, &QUERY, timeout, shutdown)?;
+    Ok(started.elapsed())
+}
+
 /// Probe a specific IP of the configured DoH endpoint itself.
 ///
 /// Website IPs returned by health-check domains are deliberately not used here.
