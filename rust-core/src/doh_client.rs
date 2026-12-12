@@ -757,6 +757,26 @@ mod tests {
     }
 
     #[test]
+    fn pooled_dns_client_reuses_same_endpoint_and_separates_bootstrap_ips() {
+        let endpoint = HttpsEndpoint {
+            host: format!("dns-pool-{}.example", std::process::id()),
+            port: 443,
+        };
+        let first_ip = "192.0.2.10".parse::<IpAddr>().unwrap();
+        let second_ip = "192.0.2.11".parse::<IpAddr>().unwrap();
+
+        let first = pooled_dns_client(&endpoint, first_ip).unwrap();
+        let reused = pooled_dns_client(&endpoint, first_ip).unwrap();
+        assert!(Arc::ptr_eq(&first, &reused));
+
+        let separately_pinned = pooled_dns_client(&endpoint, second_ip).unwrap();
+        assert!(!Arc::ptr_eq(&first, &separately_pinned));
+
+        evict_pooled_dns_client(&endpoint, first_ip);
+        evict_pooled_dns_client(&endpoint, second_ip);
+    }
+
+    #[test]
     fn pinned_client_reuses_connection_pool_for_same_endpoint_and_pin() {
         let host = format!("reuse-{}.example", std::process::id());
         let endpoint = HttpsEndpoint { host, port: 443 };
