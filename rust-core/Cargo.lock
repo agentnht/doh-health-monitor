@@ -114,6 +114,7 @@ dependencies = [
  "libc",
  "reqwest",
  "ring",
+ "rustls",
 ]
 
 [[package]]
