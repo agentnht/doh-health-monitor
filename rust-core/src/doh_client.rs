@@ -1383,4 +1383,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn cancellation_drops_an_in_flight_async_request_future() {
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&shutdown);
+        let setter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            trigger.store(true, Ordering::Release);
+        });
+        let result = run_async_cancellable(
+            &shutdown,
+            std::future::pending::<Result<(), DohError>>(),
+        );
+        setter.join().unwrap();
+        assert_eq!(result, Err(DohError::Cancelled));
+    }
+
 }
