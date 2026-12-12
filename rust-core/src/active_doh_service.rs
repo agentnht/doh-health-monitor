@@ -2754,6 +2754,38 @@ mod tests {
     }
 
     #[test]
+    fn daemon_shutdown_cancels_an_inflight_dns_forwarding_attempt() {
+        let candidate = forwarding_candidate();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&shutdown);
+        let setter = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            trigger.store(true, Ordering::Release);
+        });
+        let request_cancelled = Arc::new(AtomicBool::new(false));
+        let observed_cancel = Arc::clone(&request_cancelled);
+        let started = Instant::now();
+        let outcome = forward_candidate_hedged_with(
+            &candidate,
+            &[0; 12],
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(1),
+            Some(&shutdown),
+            move |_ip, _query, _timeout, cancellation| {
+                while !cancellation.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                observed_cancel.store(true, Ordering::Release);
+                Err(doh_client::DohError::Cancelled)
+            },
+        );
+        setter.join().unwrap();
+        assert!(outcome.response.is_none());
+        assert!(request_cancelled.load(Ordering::Acquire));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
     fn fast_first_bootstrap_response_does_not_launch_a_hedge() {
         let candidate = forwarding_candidate();
         let outcome = forward_candidate_hedged_with(
