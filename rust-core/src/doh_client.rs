@@ -7,9 +7,11 @@
 //! Redirects and ambient proxy settings are disabled to preserve endpoint pinning.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const MAX_DOH_RESPONSE: usize = 65_535;
@@ -37,6 +39,7 @@ pub enum DohError {
     ResponseTooLarge,
     InvalidDnsResponse,
     PeerMismatch,
+    Cancelled,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,7 +189,197 @@ const DNS_POOL_MAX_ENTRIES: usize = 64;
 const DNS_POOL_IDLE_PER_HOST: usize = 1;
 const DNS_POOL_RETRY_MIN_BUDGET: Duration = Duration::from_millis(500);
 
+
 static DNS_CLIENTS: OnceLock<Mutex<HashMap<DnsPoolKey, DnsPoolEntry>>> = OnceLock::new();
+
+static ASYNC_DNS_CLIENTS: OnceLock<Mutex<HashMap<DnsPoolKey, Arc<reqwest::Client>>>> =
+    OnceLock::new();
+
+fn async_dns_client(
+    endpoint: &HttpsEndpoint,
+    bootstrap_ip: IpAddr,
+) -> Result<Arc<reqwest::Client>, DohError> {
+    let key = DnsPoolKey {
+        host: endpoint.host.to_ascii_lowercase(),
+        port: endpoint.port,
+        bootstrap_ip: bootstrap_ip.to_canonical(),
+    };
+    let clients = ASYNC_DNS_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut clients = clients.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = clients.get(&key) {
+        return Ok(Arc::clone(client));
+    }
+    if clients.len() >= DNS_POOL_MAX_ENTRIES {
+        clients.clear();
+    }
+    let resolver_address = SocketAddr::new(bootstrap_ip, 0);
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(10))
+        .resolve_to_addrs(&endpoint.host, &[resolver_address])
+        .pool_idle_timeout(Some(DNS_POOL_CONNECTION_IDLE_TIMEOUT))
+        .pool_max_idle_per_host(DNS_POOL_IDLE_PER_HOST)
+        .build()
+        .map_err(|_| DohError::Transport)?;
+    let client = Arc::new(client);
+    clients.insert(key, Arc::clone(&client));
+    Ok(client)
+}
+
+fn evict_async_dns_client(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr) {
+    let key = DnsPoolKey {
+        host: endpoint.host.to_ascii_lowercase(),
+        port: endpoint.port,
+        bootstrap_ip: bootstrap_ip.to_canonical(),
+    };
+    if let Some(clients) = ASYNC_DNS_CLIENTS.get() {
+        clients.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&key);
+    }
+}
+
+async fn read_async_limited_body(
+    response: &mut reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, DohError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| DohError::Transport)? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(DohError::ResponseTooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+async fn send_dns_exchange_async(
+    client: &reqwest::Client,
+    endpoint_url: &str,
+    endpoint: &HttpsEndpoint,
+    bootstrap_ip: IpAddr,
+    query: &[u8],
+    timeout: Duration,
+) -> Result<DohExchange, DohError> {
+    let mut response = client
+        .post(endpoint_url)
+        .timeout(timeout)
+        .header(reqwest::header::ACCEPT, "application/dns-message")
+        .header(reqwest::header::CONTENT_TYPE, "application/dns-message")
+        .body(query.to_vec())
+        .send()
+        .await
+        .map_err(|_| DohError::Transport)?;
+    let peer = validate_dns_peer(response.remote_addr(), endpoint, bootstrap_ip)?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(DohError::HttpStatus(status));
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if !content_type.split(';').next().unwrap_or_default().trim()
+        .eq_ignore_ascii_case("application/dns-message")
+    {
+        return Err(DohError::InvalidContentType);
+    }
+    let body = read_async_limited_body(&mut response, MAX_DOH_RESPONSE).await?;
+    if !validate_dns_response(query, &body) {
+        return Err(DohError::InvalidDnsResponse);
+    }
+    Ok(DohExchange { response: body, peer })
+}
+
+fn run_async_cancellable<F, T>(
+    shutdown: &AtomicBool,
+    future: F,
+) -> Result<T, DohError>
+where
+    F: Future<Output = Result<T, DohError>>,
+{
+    if shutdown.load(Ordering::Acquire) {
+        return Err(DohError::Cancelled);
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| DohError::Transport)?;
+    runtime.block_on(async {
+        tokio::pin!(future);
+        loop {
+            if shutdown.load(Ordering::Acquire) {
+                return Err(DohError::Cancelled);
+            }
+            tokio::select! {
+                result = &mut future => return result,
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+    })
+}
+
+/// Cancellation-aware DoH exchange. Dropping the async request future aborts
+/// connect/send/body polling instead of leaving a blocking worker behind.
+pub fn send_dns_query_cancellable(
+    endpoint_url: &str,
+    bootstrap_ip: IpAddr,
+    query: &[u8],
+    timeout: Duration,
+    shutdown: &AtomicBool,
+) -> Result<Vec<u8>, DohError> {
+    validate_dns_query(query, timeout)?;
+    let endpoint = parse_https_endpoint(endpoint_url)?;
+    validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
+    let client = async_dns_client(&endpoint, bootstrap_ip)?;
+    let exchange = run_async_cancellable(shutdown, send_dns_exchange_async(
+        &client, endpoint_url, &endpoint, bootstrap_ip, query, timeout,
+    ))?;
+    Ok(exchange.response)
+}
+
+/// Pooled DoH exchange with cancellation support for hedged forwarding attempts.
+pub fn send_dns_query_pooled_cancellable(
+    endpoint_url: &str,
+    bootstrap_ip: IpAddr,
+    query: &[u8],
+    timeout: Duration,
+    shutdown: &AtomicBool,
+) -> Result<Vec<u8>, DohError> {
+    validate_dns_query(query, timeout)?;
+    let endpoint = parse_https_endpoint(endpoint_url)?;
+    validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
+    let started = Instant::now();
+    let client = async_dns_client(&endpoint, bootstrap_ip)?;
+    let result = run_async_cancellable(shutdown, send_dns_exchange_async(
+        &client, endpoint_url, &endpoint, bootstrap_ip, query, timeout,
+    ));
+    let result = match result {
+        Ok(exchange) => Ok(exchange.response),
+        Err(error) => {
+            if matches!(&error, DohError::Transport | DohError::PeerMismatch) {
+                evict_async_dns_client(&endpoint, bootstrap_ip);
+            }
+            if error != DohError::Transport
+                || shutdown.load(Ordering::Acquire)
+                || timeout.saturating_sub(started.elapsed()) < DNS_POOL_RETRY_MIN_BUDGET
+            {
+                return Err(error);
+            }
+            let retry_client = async_dns_client(&endpoint, bootstrap_ip)?;
+            run_async_cancellable(shutdown, send_dns_exchange_async(
+                &retry_client, endpoint_url, &endpoint, bootstrap_ip, query,
+                timeout.saturating_sub(started.elapsed()),
+            )).map(|exchange| exchange.response)
+        }
+    };
+    if result.as_ref().is_ok_and(|response| dns_response_is_usable_for_latency(response)) {
+        record_pooled_dns_latency(&endpoint, bootstrap_ip, started.elapsed());
+    }
+    result
+}
+
 
 fn dns_client_builder(
     endpoint: &HttpsEndpoint,
@@ -447,49 +640,9 @@ pub fn send_dns_query_pooled(
     query: &[u8],
     timeout: Duration,
 ) -> Result<Vec<u8>, DohError> {
-    validate_dns_query(query, timeout)?;
-    let endpoint = parse_https_endpoint(endpoint_url)?;
-    validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
-    let started = Instant::now();
-    let client = pooled_dns_client(&endpoint, bootstrap_ip)?;
-    let result = match send_dns_exchange_with_client(
-        &client,
-        endpoint_url,
-        &endpoint,
-        bootstrap_ip,
-        query,
-        timeout,
-    ) {
-        Ok(exchange) => Ok(exchange.response),
-        Err(error) => {
-            if matches!(&error, DohError::Transport | DohError::PeerMismatch) {
-                evict_pooled_dns_client(&endpoint, bootstrap_ip);
-            }
-            if error != DohError::Transport
-                || timeout.saturating_sub(started.elapsed()) < DNS_POOL_RETRY_MIN_BUDGET
-            {
-                return Err(error);
-            }
-            let remaining = timeout.saturating_sub(started.elapsed());
-            let retry_client = build_dns_client(&endpoint, bootstrap_ip, false)?;
-            send_dns_exchange_with_client(
-                &retry_client,
-                endpoint_url,
-                &endpoint,
-                bootstrap_ip,
-                query,
-                remaining,
-            )
-            .map(|exchange| exchange.response)
-        }
-    };
-    if result
-        .as_ref()
-        .is_ok_and(|response| dns_response_is_usable_for_latency(response))
-    {
-        record_pooled_dns_latency(&endpoint, bootstrap_ip, started.elapsed());
-    }
-    result
+    send_dns_query_pooled_cancellable(
+        endpoint_url, bootstrap_ip, query, timeout, &AtomicBool::new(false),
+    )
 }
 
 /// Probe a specific IP of the configured DoH endpoint itself.
@@ -606,6 +759,49 @@ pub fn send_pinned_https_post(
         status,
         body,
         location,
+    })
+}
+
+
+pub fn send_pinned_https_post_cancellable(
+    url: &str,
+    expected_host: &str,
+    bootstrap_ip: IpAddr,
+    timeout: Duration,
+    headers: &[(&str, &str)],
+    request_body: &[u8],
+    max_response_bytes: usize,
+    shutdown: &AtomicBool,
+) -> Result<PinnedHttpsGetResponse, DohError> {
+    if timeout.is_zero() || max_response_bytes == 0 {
+        return Err(DohError::InvalidEndpoint);
+    }
+    let endpoint = parse_https_endpoint(url)?;
+    if endpoint.port != 443 || !endpoint.host.eq_ignore_ascii_case(expected_host) {
+        return Err(DohError::InvalidEndpoint);
+    }
+    validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
+    let client = async_dns_client(&endpoint, bootstrap_ip)?;
+    let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
+    let headers = headers.to_vec();
+    let body = request_body.to_vec();
+    run_async_cancellable(shutdown, async move {
+        let mut request = client
+            .post(url)
+            .timeout(timeout)
+            .header(reqwest::header::USER_AGENT, &user_agent)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::ACCEPT, "application/json");
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        let mut response = request.body(body).send().await.map_err(|_| DohError::Transport)?;
+        validate_remote_peer(response.remote_addr(), bootstrap_ip)?;
+        let status = response.status().as_u16();
+        let location = response.headers().get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()).map(str::to_owned);
+        let body = read_async_limited_body(&mut response, max_response_bytes).await?;
+        Ok(PinnedHttpsGetResponse { status, body, location })
     })
 }
 
