@@ -184,7 +184,7 @@
 
 ### H8. Остановка процесса: кодовая cancellation добавлена (историческая находка)
 
-Первоначальный аудит выявил отсутствие stop checks в ActiveDoH cycle и ожидание TCP idle connections. Эти кодовые пробелы исправлены; актуальная реализация и оставшиеся границы shutdown описаны в §13.16. Приёмка точного timeout через LucX Plugin Manager по-прежнему не выполнялась.
+Первоначальный аудит выявил отсутствие stop checks в ActiveDoH cycle и ожидание TCP idle connections. Дополнительно stop token теперь доходит до выполняющихся inbound DNS queries и bootstrap DNS TCP fallback; актуальная реализация и внешняя граница shutdown описаны в §13.16. Приёмка точного timeout через LucX Plugin Manager по-прежнему не выполнялась.
 
 ### H9. Журналирование почти отсутствует
 
@@ -323,7 +323,7 @@
 5. **C6.** Слушатель `LUCX_PLUGIN_SOCKET`.
 6. **H1.** Исправить семантику `min_ttl_seconds` (порог допуска, без повышения TTL).
 7. **H2, H3, H4.** Лимит DoH-ответа 65535; H3 использует `ureq/native-certs` (остался LucX VPS CA acceptance); H4 переиспользует `ureq::Agent` connection pools, но HTTP/2 всё ещё отсутствует.
-8. **H5, H6, H7, H8.** H5 cancellation is implemented in the async pinned DoH transport; verify hedging, EWMA, cancellation and bounded worker behavior. H8 now propagates shutdown through ActiveDoH cycles, bootstrap/Gemini checks and TCP idle reads; keep the exact LucX manager timeout as external acceptance. Also preserve health interval `min(health.interval, 5 min)` and narrow fields that invalidate selection.
+8. **H5, H6, H7, H8.** H5 cancellation is implemented in the async pinned DoH transport; verify hedging, EWMA, cancellation and bounded worker behavior. H8 now propagates shutdown through ActiveDoH cycles, inbound DNS forwarding, bootstrap UDP/TCP fallback, Gemini checks and TCP idle reads; keep the exact LucX manager timeout as external acceptance. Also preserve health interval `min(health.interval, 5 min)` and narrow fields that invalidate selection.
 9. **H9, H10.** Журналирование уровня Go; криптографически случайный ID и проверка owner-name в bootstrap.
 10. **M1–M14.** Согласовать `active_upstream` между документами; привести lock/PID, `/healthz`, регистр вопроса, ключ кэша, UDP-усечение; закоммитить результат `cargo fmt`, убрать автоформатирование из CI, снять `allow(dead_code)`; обновить `PLUGIN-MANAGEMENT-UI.md` и `RUST_CORE_MIGRATION.md`.
 11. **Тесты.** Закрыть пробелы из раздела 8 тестами внешнего инварианта.
@@ -383,7 +383,7 @@
 | H5 | **Исправлено** | Delayed concurrent hedging, per-IP EWMA, bounded attempts и cancellation проигравшего async HTTP future; 248 tests и полный Rust CI на HEAD `2016ca0`. |
 | H6 | **Исправлено** | Scheduler использует `min(health.interval_seconds, 300)`; изменение интервала применяется динамически. |
 | H7 | **Исправлено** | `same_active_doh_generation_inputs` ограничивает смену поколения DNS/ActiveDoH значимыми полями. Изменение health interval и другие посторонние настройки не сбрасывают cache/resolver snapshot; это проверяет regression test `unrelated_health_interval_reload_preserves_dns_cache_and_resolver_snapshot`. |
-| H8 | **Кодовая cancellation реализована; LucX timeout acceptance pending** | Stop token доходит до ActiveDoH scheduler/cycle, candidate refresh, probe runner и Gemini async DNS/HTTPS. Bootstrap UDP и TCP idle reads poll-ят stop с интервалом 100 мс; TCP сохраняет 10-секундный штатный idle timeout. HTTP `tests/run` завершает child process group при stop. Остаточные синхронные операции ограничены своими request deadlines; точный exit time и SIGTERM/SIGKILL совместимость на реальном LucX manager не проверены. |
+| H8 | **Кодовая cancellation реализована; LucX timeout acceptance pending** | Stop token доходит до ActiveDoH scheduler/cycle, candidate refresh, probe runner, Gemini async DNS/HTTPS и inbound DNS handler. Single-flight wait прерывается polling-ом до 10 мс без изменения исходного query deadline; активные hedged DoH futures отменяются, новые попытки не стартуют. Bootstrap UDP poll-ит stop каждые 100 мс; truncated-response TCP fallback использует cancellable Tokio connect/read/write и оставшееся время общего resolver deadline. TCP idle reads сохраняют 100-мс polling и штатный 10-секундный idle timeout. HTTP `tests/run` завершает child process group при stop. Точный exit time и SIGTERM/SIGKILL совместимость на реальном LucX manager не проверены. |
 | H9 | **Исправлено** | Единый logger пишет RFC3339 timestamp, level и сообщение в stderr; формат покрыт тестами, workflow прошёл. Полнота событийного покрытия по сравнению с Go — отдельная задача наблюдаемости, не исходный дефект отсутствия уровней/времени. |
 | H10 | **Исправлено** | Bootstrap query ID берётся из `/dev/urandom`; проверяются Question и owner-name A/AAAA с допустимой CNAME-цепочкой. |
 
@@ -424,7 +424,7 @@
 - Реальный event delivery через `LUCX_PLUGIN_SOCKET`.
 - Custom/local CA в OS trust store целевого VPS.
 - Схема `/status`: либо реализовать недостающие Go fields, либо согласовать и документировать версионированное отличие.
-- H5 cancellation проигравшего DoH request реализована и покрыта тестами (§13.12). H8 shutdown propagation реализована; остаётся внешний LucX timeout acceptance (§13.16). Фактический peer observation Builder исправлен (M2).
+- H5 cancellation проигравшего DoH request реализована и покрыта тестами (§13.12). H8 shutdown propagation теперь охватывает выполняющиеся inbound DNS forwarding и bootstrap TCP fallback; остаётся внешний LucX timeout acceptance (§13.16). Фактический peer observation Builder исправлен (M2).
 - Проверка содержимого candidate ZIP/manifest на целевой платформе.
 - Нормативное решение по M1; обновление M12/M13 запрещено текущим scope.
 - Текущий CI green на HEAD `62b93a4` не заменяет live acceptance и не означает готовность production switch.
@@ -563,17 +563,17 @@ Rust workflow [48969574513](https://github.com/agentnht/doh-health-monitor/actio
 
 **Итог H4:** pool parity и фактическая ALPN negotiation `h2` теперь покрыты кодом и CI. Внешняя проверка конкретного provider/VPS остаётся частью отложенной acceptance, но не блокирует закрытие этого code-level gap.
 
-### 13.16. H8: shutdown cancellation propagation — HEAD 3a7b4bc (2026-12-12)
+### 13.16. H8: shutdown cancellation propagation — HEAD 96f5134 (2026-12-12)
 
 - Main daemon shares its stop Arc<AtomicBool> with the ActiveDoH service thread. The scheduler calls run_cycle_until; shutdown stops candidate refresh, prevents the probe runner from starting further targets/IP attempts, and prevents selector/snapshot publication.
 - Regular ActiveDoH probe DNS requests and pinned HTTPS GET requests use cancellable async reqwest calls. Candidate endpoint refresh probes also use cancellable DNS/HTTPS requests; shutdown can drop an already-running request future rather than waiting for its full probe timeout.
 - Gemini A lookup and pinned HTTPS POST use the same cancellable async transport.
-- Bootstrap DNS UDP receive polls the stop flag at 100 ms while preserving the configured overall resolver timeout. A truncated-response TCP fallback remains synchronous: it is bounded by its configured resolver timeout but is not interrupted by the daemon stop token.
+- Bootstrap DNS UDP receive polls the stop flag at 100 ms while preserving the configured overall resolver timeout. A truncated-response TCP fallback now uses cancellable Tokio connect/write/read; cancellation drops the pending I/O future, and the fallback consumes only the time remaining in the original resolver deadline.
 - DNS/TCP idle connection reads poll stop every 100 ms and preserve partial length/query bytes between reads. The normal 10-second TCP idle timeout remains unchanged, so normal keep-alive behavior is not shortened.
+- The daemon shares its stop flag with the inbound DNS peer handler. In-flight DNS requests poll shutdown while waiting for single-flight ownership, cancel active hedged DoH attempts, stop launching retries, and return without publishing a stale/failure response after shutdown. The UDP worker and TCP connection thread can therefore leave a pending DoH forward without waiting for the full query deadline.
 - HTTP tests/run uses a shutdown-aware child-process wait and terminates the child process group when the daemon stop flag is set; the temporary Web UI retains its bounded graceful shutdown.
-- Inbound client DNS queries already in progress do not yet receive the daemon stop token inside the resolver forwarding path; they remain bounded by their configured query deadline. Exact process exit time under every runtime configuration has not been measured on the target VPS.
 
-Regression tests cover cancellation before an ActiveDoH cycle, no probe transport start after cancellation, bootstrap UDP cancellation while waiting for a reply, dropping pending async HTTP futures, and prompt TCP idle-connection shutdown. Full Rust CI on this HEAD passed: **248 unit tests**, strict Clippy, Linux release build, embedded UI verification, daemon/Plugin Manager smoke, and candidate ZIP/release-layout smoke.
+Regression tests cover cancellation before an ActiveDoH cycle, no probe transport start after cancellation, bootstrap UDP cancellation while waiting for a reply, cancellation of a bootstrap TCP fallback blocked on its response, dropping pending async HTTP futures, prompt TCP idle-connection shutdown, and cancellation of in-flight inbound DNS forwarding. On code HEAD `3cbd3d9`, formatting, `cargo check --all-targets --locked`, and **250 unit tests** passed. Strict Clippy initially identified two obsolete wrappers; they were removed in `96f5134`, and the complete workflow on that exact HEAD is pending.
 
-**H8 result:** the uninterruptible 60-second ActiveDoH cycle and blocking ActiveDoH probe/endpoint-refresh HTTP calls have been addressed. The remaining in-flight inbound DNS query deadline and synchronous bootstrap TCP fallback are bounded but not externally measured. Exact LucX Plugin Manager SIGTERM/SIGKILL timeout remains external acceptance and is not claimed as verified.
+**H8 result:** shutdown cancellation now reaches the ActiveDoH cycle, in-flight inbound DNS forwarding, bootstrap UDP and truncated-response TCP fallback, probe runner, endpoint refresh and Gemini transport. The remaining acceptance boundary is the exact process exit time and SIGTERM/SIGKILL behavior under the real LucX Plugin Manager; this is not claimed as verified.
 
