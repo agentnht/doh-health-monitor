@@ -226,14 +226,13 @@ fn pooled_dns_client(
         entry.last_used = now;
         return Ok(Arc::clone(&entry.client));
     }
-    if entries.len() >= DNS_POOL_MAX_ENTRIES {
-        if let Some(oldest_key) = entries
+    if entries.len() >= DNS_POOL_MAX_ENTRIES
+        && let Some(oldest_key) = entries
             .iter()
             .min_by_key(|(_, entry)| entry.last_used)
             .map(|(key, _)| key.clone())
-        {
-            entries.remove(&oldest_key);
-        }
+    {
+        entries.remove(&oldest_key);
     }
     let client = build_dns_client(endpoint, bootstrap_ip, true)?;
     entries.insert(
