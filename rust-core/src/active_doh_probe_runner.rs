@@ -99,8 +99,14 @@ pub fn run_probe_cycle(
     checked_at: SystemTime,
 ) -> Result<Vec<ProbeResult>, ProbeRunnerError> {
     run_probe_cycle_until(
-        candidates, targets, plan, configured_qtypes, timeout, max_parallel,
-        checked_at, &AtomicBool::new(false),
+        candidates,
+        targets,
+        plan,
+        configured_qtypes,
+        timeout,
+        max_parallel,
+        checked_at,
+        &AtomicBool::new(false),
     )
 }
 
@@ -119,8 +125,15 @@ pub fn run_probe_cycle_until(
     shutdown: &AtomicBool,
 ) -> Result<Vec<ProbeResult>, ProbeRunnerError> {
     run_probe_cycle_with_transport(
-        candidates, targets, plan, configured_qtypes, timeout, max_parallel,
-        checked_at, shutdown, &DohProbeTransport,
+        candidates,
+        targets,
+        plan,
+        configured_qtypes,
+        timeout,
+        max_parallel,
+        checked_at,
+        shutdown,
+        &DohProbeTransport,
     )
 }
 
