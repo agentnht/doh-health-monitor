@@ -556,7 +556,7 @@ Rust workflow [48969574513](https://github.com/agentnht/doh-health-monitor/actio
 - Общая конфигурация DoH HTTP client вынесена в `dns_client_builder()`; рабочий `build_dns_client()` использует этот же builder. Тест тем самым проходит через те же production настройки reqwest: HTTPS-only, redirect/proxy off, endpoint resolution pinned к bootstrap IP и HTTP/2 capability.
 - Тест поднимает локальный TLS server на loopback с ephemeral port. Server предлагает ALPN `h2` и `http/1.1`; reqwest client выполняет TLS handshake, а server считывает реально выбранный протокол через `ServerConnection::alpn_protocol()`.
 - Assertion требует именно `h2`. Это подтверждает фактическую TLS ALPN negotiation, а не только включённую compile-time feature.
-- Сертификат и его private key — тестовая localhost identity. `danger_accept_invalid_certs(true)` и короткий timeout применяются только к client instance внутри теста; production builder и системная проверка сертификатов не ослаблялись. `rustls` и `base64` добавлены только в dev-dependencies.
+- Сертификат и его private key — тестовая localhost identity. `danger_accept_invalid_certs(true)` и короткий timeout применяются только к client instance внутри теста; production builder не менялся; bypass сертификата изолирован внутри test-only client instance. `rustls` и `base64` добавлены только в dev-dependencies.
 - Тест проверяет negotiation с контролируемым TLS peer; он не утверждает, что любой внешний DoH provider или конкретный VPS обязательно выберет HTTP/2.
 
 **Проверки на кодовом HEAD `7f4ecb901d18a2183b1495b326551ca9638427f7`:**
