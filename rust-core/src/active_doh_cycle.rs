@@ -5,7 +5,7 @@
 
 use crate::active_doh_candidates::{RefreshError, UpstreamEndpoint, refresh_candidates_until};
 use crate::active_doh_probe::ProbePlan;
-use crate::active_doh_probe_runner::{ProbeRunnerError, ProbeTarget, run_probe_cycle};
+use crate::active_doh_probe_runner::{ProbeRunnerError, ProbeTarget};
 #[cfg(test)]
 use crate::active_doh_selector::Selector;
 use crate::active_doh_selector::{Candidate, ProbeResult, Selection};
@@ -228,4 +228,27 @@ mod tests {
             SelectionCycleError::Bootstrap(RefreshError::NoBootstrapResolvers)
         );
     }
+    #[test]
+    fn cancelled_selection_cycle_returns_without_bootstrap_or_network_io() {
+        let shutdown = AtomicBool::new(true);
+        let cycle = prepare_selection_cycle_until(
+            &[],
+            &[],
+            &[],
+            ProbePlan::new(false, true),
+            &[],
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            1,
+            1,
+            None,
+            SystemTime::now(),
+            &shutdown,
+        )
+        .unwrap();
+        assert!(cycle.candidates.is_empty());
+        assert!(cycle.results.is_empty());
+        assert!(cycle.selection.is_none());
+    }
+
 }
