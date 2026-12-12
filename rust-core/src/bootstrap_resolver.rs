@@ -532,6 +532,50 @@ mod tests {
     }
 
     #[test]
+    fn bootstrap_tcp_fallback_is_cancelled_during_pending_response() {
+        use std::io::Read;
+        use std::sync::mpsc;
+
+        let tcp_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = tcp_listener.local_addr().unwrap();
+        let udp_server = UdpSocket::bind(address).unwrap();
+        udp_server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let (accepted_tx, accepted_rx) = mpsc::channel();
+        let tcp_thread = std::thread::spawn(move || {
+            let (mut stream, _) = tcp_listener.accept().unwrap();
+            let mut prefix = [0u8; 2];
+            stream.read_exact(&mut prefix).unwrap();
+            let mut query = vec![0; u16::from_be_bytes(prefix) as usize];
+            stream.read_exact(&mut query).unwrap();
+            accepted_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(250));
+        });
+        let udp_thread = std::thread::spawn(move || {
+            let mut buffer = [0u8; 512];
+            let (length, peer) = udp_server.recv_from(&mut buffer).unwrap();
+            let mut truncated = buffer[..length].to_vec();
+            truncated[2] |= 0x82;
+            udp_server.send_to(&truncated, peer).unwrap();
+        });
+
+        let resolver = BootstrapResolver::new(vec![address], Duration::from_secs(2)).unwrap();
+        let shutdown = std::sync::Arc::new(AtomicBool::new(false));
+        let thread_shutdown = std::sync::Arc::clone(&shutdown);
+        let resolution = std::thread::spawn(move || {
+            resolver.resolve_detailed_until("dns.example", &thread_shutdown)
+        });
+        accepted_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let started = Instant::now();
+        shutdown.store(true, Ordering::Release);
+        assert_eq!(resolution.join().unwrap(), Err(BootstrapError::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        udp_thread.join().unwrap();
+        tcp_thread.join().unwrap();
+    }
+
+    #[test]
     fn resolver_requires_literal_bootstrap_servers() {
         assert_eq!(
             BootstrapResolver::new(vec![], Duration::from_secs(1)).err(),
