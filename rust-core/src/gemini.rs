@@ -170,9 +170,9 @@ fn resolve_api_ipv4(
         .filter(|probe| probe.success)
     {
         if shutdown.load(Ordering::Acquire) {
-            return Err(GeminiProbeError::transient(
-                "Gemini probe cancelled by shutdown",
-            ));
+        return Err(GeminiProbeError::transient(
+            "Gemini probe cancelled by shutdown",
+        ));
         }
         let Ok(ip) = endpoint.ip.parse::<IpAddr>() else {
             continue;
@@ -324,7 +324,9 @@ pub fn probe_until(
     let mut last_error = None;
     for address in addresses {
         if shutdown.load(Ordering::Acquire) {
-            return Err(GeminiProbeError::transient("Gemini probe cancelled by shutdown"));
+            return Err(GeminiProbeError::transient(
+                "Gemini probe cancelled by shutdown",
+            ));
         }
         let response = match doh_client::send_pinned_https_post_cancellable(
             &endpoint,
