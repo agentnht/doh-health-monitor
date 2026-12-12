@@ -43,7 +43,7 @@ pub fn refresh_candidates(
         now,
         previous_active,
         &|url, ip, probe_timeout| {
-            crate::doh_client::probe_endpoint_ip(url, ip, probe_timeout).map_err(|_| ())
+            crate::doh_client::probe_endpoint_ip(url, ip, probe_timeout).map_err(|error| format!("{error:?}"))
         },
     )
 }
@@ -59,7 +59,7 @@ pub fn refresh_candidates_with_probe<F>(
     probe: &F,
 ) -> Result<Vec<Candidate>, RefreshError>
 where
-    F: Fn(&str, IpAddr, Duration) -> Result<Duration, ()> + Sync,
+    F: Fn(&str, IpAddr, Duration) -> Result<Duration, String> + Sync,
 {
     if bootstrap_resolvers.is_empty() {
         return Err(RefreshError::NoBootstrapResolvers);
@@ -146,7 +146,7 @@ where
                         .filter_map(|value| value.parse::<IpAddr>().ok())
                         .collect::<Vec<_>>();
                     let (endpoint_probes, selected_endpoint_ip) =
-                        probe_endpoint_ips(&endpoint.url, &probe_ips, timeout, probe);
+                        probe_endpoint_ips(&endpoint.url, &probe_ips, timeout, &candidate_source, probe);
                     // Keep failed endpoint-probe results so the selector can
                     // apply required-check hysteresis and SmartDNS can retain a
                     // same-generation Last Known Good answer.
@@ -182,10 +182,11 @@ fn probe_endpoint_ips<F>(
     endpoint_url: &str,
     ips: &[IpAddr],
     timeout: Duration,
+    source: &str,
     probe: &F,
 ) -> (Vec<EndpointProbe>, Option<String>)
 where
-    F: Fn(&str, IpAddr, Duration) -> Result<Duration, ()> + Sync,
+    F: Fn(&str, IpAddr, Duration) -> Result<Duration, String> + Sync,
 {
     if ips.is_empty() {
         return (Vec::new(), None);
@@ -203,9 +204,9 @@ where
                     };
                     let started = Instant::now();
                     let result = probe(endpoint_url, ip, timeout.min(Duration::from_secs(5)));
-                    let (success, duration) = match result {
-                        Ok(duration) => (true, duration),
-                        Err(()) => (false, started.elapsed()),
+                    let (success, duration, error) = match result {
+                        Ok(duration) => (true, duration, None),
+                        Err(error) => (false, started.elapsed(), Some(error)),
                     };
                     output
                         .lock()
@@ -214,6 +215,8 @@ where
                             ip: ip.to_string(),
                             success,
                             duration,
+                            source: source.to_string(),
+                            error,
                         });
                 }
             });
@@ -420,10 +423,11 @@ mod tests {
             "https://resolver.example/dns-query",
             &ips,
             Duration::from_secs(2),
+            "dns",
             &|_, ip, _| match ip.to_string().as_str() {
                 "1.1.1.1" => Ok(Duration::from_millis(25)),
                 "8.8.8.8" => Ok(Duration::from_millis(10)),
-                _ => Err(()),
+                _ => Err("probe failed".into()),
             },
         );
         assert_eq!(selected.as_deref(), Some("8.8.8.8"));
@@ -432,5 +436,7 @@ mod tests {
         assert_eq!(probes[1].ip, "1.1.1.1");
         assert_eq!(probes[2].ip, "9.9.9.9");
         assert!(!probes[2].success);
+        assert_eq!(probes[2].source, "dns");
+        assert_eq!(probes[2].error.as_deref(), Some("probe failed"));
     }
 }

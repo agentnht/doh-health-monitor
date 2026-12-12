@@ -17,6 +17,8 @@ pub struct EndpointProbe {
     pub ip: String,
     pub success: bool,
     pub duration: Duration,
+    pub source: String,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

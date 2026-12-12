@@ -517,6 +517,8 @@ mod tests {
                 ip: "192.0.2.1".into(),
                 success: true,
                 duration: Duration::from_millis(5),
+                source: "dns".into(),
+                error: None,
             }],
             selected_endpoint_ip: Some("192.0.2.1".into()),
             resolved_by: None,

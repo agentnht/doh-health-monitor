@@ -551,11 +551,12 @@ fn doh_bootstrap_status_json(snapshot: &ResolverSnapshot) -> String {
                 .iter()
                 .map(|probe| {
                     format!(
-                        "{{\"ip\":{},\"result\":{},\"response_ms\":{}}}",
+                        "{{\"ip\":{},\"result\":{},\"response_ms\":{},\"source\":{},\"error\":{}}}",
                         json_quote(&probe.ip),
                         json_quote(if probe.success { "ok" } else { "failed" }),
                         probe.duration.as_millis().min(u64::MAX as u128) as u64,
-                    )
+                        json_quote(&probe.source),
+                        probe.error.as_deref().map(json_quote).unwrap_or_else(|| "null".into()),
                 })
                 .collect::<Vec<_>>()
                 .join(",");
@@ -2591,11 +2592,15 @@ mod tests {
                     ip: "192.0.2.1".into(),
                     success: true,
                     duration: Duration::from_millis(10),
+                    source: "dns".into(),
+                    error: None,
                 },
                 crate::active_doh_selector::EndpointProbe {
                     ip: "192.0.2.2".into(),
                     success: true,
                     duration: Duration::from_millis(10),
+                    source: "dns".into(),
+                    error: None,
                 },
             ],
             selected_endpoint_ip: Some("192.0.2.1".into()),
@@ -2854,6 +2859,8 @@ mod tests {
                 ip: "1.1.1.1".into(),
                 success: true,
                 duration: Duration::from_millis(23),
+                source: "dns".into(),
+                error: None,
             }],
             selected_endpoint_ip: Some("1.1.1.1".into()),
             resolved_by: Some("1.1.1.1:53".into()),
@@ -2877,6 +2884,8 @@ mod tests {
         assert!(status.contains("\"selected_ip\":\"1.1.1.1\""));
         assert!(status.contains("\"last_probe_at\":\"2023-11-14T22:13:30Z\""));
         assert!(status.contains("\"candidate_source\":\"dns\""));
+        assert!(status.contains("\"source\":\"dns\""));
+        assert!(status.contains("\"error\":null"));
         assert!(status.contains("\"resolved_by\":\"1.1.1.1:53\""));
         assert!(status.contains("\"selected_until\":\"2023-11-14T22:23:20Z\""));
         assert!(status.contains("\"result\":\"ok\""));
@@ -3198,16 +3207,22 @@ mod tests {
                     ip: "1.1.1.1".into(),
                     success: true,
                     duration: Duration::from_millis(20),
+                    source: "dns".into(),
+                    error: None,
                 },
                 crate::active_doh_selector::EndpointProbe {
                     ip: "8.8.8.8".into(),
                     success: true,
                     duration: Duration::from_millis(5),
+                    source: "dns".into(),
+                    error: None,
                 },
                 crate::active_doh_selector::EndpointProbe {
                     ip: "2606:4700:4700::1111".into(),
                     success: true,
                     duration: Duration::from_millis(10),
+                    source: "dns".into(),
+                    error: None,
                 },
             ],
             selected_endpoint_ip: Some("1.1.1.1".into()),
