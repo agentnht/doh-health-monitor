@@ -268,24 +268,6 @@ fn text_candidate(body: &[u8]) -> Result<String, String> {
     }
 }
 
-/// Call Gemini through the candidate's own healthy DoH endpoint, then pin
-/// HTTPS to the A address resolved through that same endpoint.
-#[cfg(test)]
-pub fn probe(
-    data_dir: &Path,
-    config: &GeminiApi,
-    candidate: &Candidate,
-    timeout: Duration,
-) -> Result<String, GeminiProbeError> {
-    probe_until(
-        data_dir,
-        config,
-        candidate,
-        timeout,
-        &AtomicBool::new(false),
-    )
-}
-
 pub fn probe_until(
     data_dir: &Path,
     config: &GeminiApi,
