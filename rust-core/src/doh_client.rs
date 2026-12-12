@@ -177,12 +177,14 @@ struct DnsPoolKey {
     bootstrap_ip: IpAddr,
 }
 
+#[cfg(test)]
 struct DnsPoolEntry {
     client: Arc<reqwest::blocking::Client>,
     last_used: Instant,
     latency_ewma: Duration,
 }
 
+#[cfg(test)]
 const DNS_POOL_ENTRY_MAX_IDLE_AGE: Duration = Duration::from_secs(10 * 60);
 const DNS_POOL_CONNECTION_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const DNS_POOL_MAX_ENTRIES: usize = 64;
@@ -190,6 +192,7 @@ const DNS_POOL_IDLE_PER_HOST: usize = 1;
 const DNS_POOL_RETRY_MIN_BUDGET: Duration = Duration::from_millis(500);
 
 
+#[cfg(test)]
 static DNS_CLIENTS: OnceLock<Mutex<HashMap<DnsPoolKey, DnsPoolEntry>>> = OnceLock::new();
 
 static ASYNC_DNS_CLIENTS: OnceLock<Mutex<HashMap<DnsPoolKey, Arc<reqwest::Client>>>> =
@@ -414,6 +417,7 @@ fn build_dns_client(
         .map_err(|_| DohError::Transport)
 }
 
+#[cfg(test)]
 fn pooled_dns_client(
     endpoint: &HttpsEndpoint,
     bootstrap_ip: IpAddr,
@@ -469,6 +473,7 @@ fn record_pooled_dns_latency(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr, ela
         port: endpoint.port,
         bootstrap_ip: bootstrap_ip.to_canonical(),
     };
+    #[cfg(test)]
     if let Some(pool) = DNS_CLIENTS.get() {
         let mut entries = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(entry) = entries.get_mut(&key) {
@@ -501,6 +506,7 @@ pub fn pooled_dns_hedge_delay(
         return fallback;
     };
     let mut samples = Vec::new();
+    #[cfg(test)]
     if let Some(pool) = DNS_CLIENTS.get() {
         let entries = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         samples.extend(bootstrap_ips.iter().filter_map(|ip| {
@@ -531,6 +537,7 @@ pub fn pooled_dns_hedge_delay(
     (median + median / 2).clamp(Duration::from_millis(100), Duration::from_millis(1500))
 }
 
+#[cfg(test)]
 fn evict_pooled_dns_client(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr) {
     let key = DnsPoolKey {
         host: endpoint.host.to_ascii_lowercase(),
