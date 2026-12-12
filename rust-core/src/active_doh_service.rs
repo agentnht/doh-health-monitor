@@ -1009,7 +1009,7 @@ impl ActiveDohService {
     pub fn endpoints(&self) -> &[UpstreamEndpoint] {
         &self.endpoints
     }
-#[cfg(test)]
+    #[cfg(test)]
     pub fn run_cycle(&mut self, now: SystemTime) -> Result<SelectionCycle, SelectionCycleError> {
         self.run_cycle_until(now, &AtomicBool::new(false))
     }
