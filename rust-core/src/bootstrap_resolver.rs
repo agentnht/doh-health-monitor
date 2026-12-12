@@ -22,6 +22,13 @@ pub enum BootstrapError {
     ServerFailure(u8),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BootstrapResolution {
+    pub addresses: Vec<IpAddr>,
+    /// Resolver that supplied the first usable A or AAAA answer.
+    pub resolved_by: Option<SocketAddr>,
+}
+
 pub struct BootstrapResolver {
     resolvers: Vec<SocketAddr>,
     timeout: Duration,
@@ -39,7 +46,17 @@ impl BootstrapResolver {
     }
 
     pub fn resolve(&self, hostname: &str) -> Result<Vec<IpAddr>, BootstrapError> {
+        self.resolve_detailed(hostname).map(|result| result.addresses)
+    }
+
+    /// Resolve addresses while retaining the actual bootstrap server that
+    /// supplied the first usable answer for status diagnostics.
+    pub fn resolve_detailed(
+        &self,
+        hostname: &str,
+    ) -> Result<BootstrapResolution, BootstrapError> {
         let mut addresses = BTreeSet::new();
+        let mut resolved_by = None;
         let mut last_error = BootstrapError::Transport;
         for qtype in [1u16, 28u16] {
             let query = build_query(hostname, qtype)?;
@@ -49,6 +66,7 @@ impl BootstrapResolver {
                     Ok(response) => match parse_response(&query, &response, qtype) {
                         Ok(found) if !found.is_empty() => {
                             addresses.extend(found);
+                            resolved_by.get_or_insert(*resolver);
                             answered = true;
                             break;
                         }
@@ -66,7 +84,10 @@ impl BootstrapResolver {
         if addresses.is_empty() {
             Err(last_error)
         } else {
-            Ok(addresses.into_iter().collect())
+            Ok(BootstrapResolution {
+                addresses: addresses.into_iter().collect(),
+                resolved_by,
+            })
         }
     }
 
