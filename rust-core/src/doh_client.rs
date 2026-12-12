@@ -180,9 +180,10 @@ struct DnsPoolEntry {
     latency_ewma: Duration,
 }
 
-const DNS_POOL_TTL: Duration = Duration::from_secs(5 * 60);
+const DNS_POOL_ENTRY_MAX_IDLE_AGE: Duration = Duration::from_secs(10 * 60);
+const DNS_POOL_CONNECTION_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const DNS_POOL_MAX_ENTRIES: usize = 64;
-const DNS_POOL_IDLE_PER_HOST: usize = 4;
+const DNS_POOL_IDLE_PER_HOST: usize = 1;
 const DNS_POOL_RETRY_MIN_BUDGET: Duration = Duration::from_millis(500);
 
 static DNS_CLIENTS: OnceLock<Mutex<HashMap<DnsPoolKey, DnsPoolEntry>>> = OnceLock::new();
@@ -201,7 +202,7 @@ fn build_dns_client(
         .resolve_to_addrs(&endpoint.host, &[resolver_address]);
     if pooled {
         builder = builder
-            .pool_idle_timeout(Some(DNS_POOL_TTL))
+            .pool_idle_timeout(Some(DNS_POOL_CONNECTION_IDLE_TIMEOUT))
             .pool_max_idle_per_host(DNS_POOL_IDLE_PER_HOST);
     }
     builder
@@ -222,7 +223,9 @@ fn pooled_dns_client(
     let pool = DNS_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut entries = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let now = Instant::now();
-    entries.retain(|_, entry| now.duration_since(entry.last_used) < DNS_POOL_TTL);
+    entries.retain(|_, entry| {
+        now.duration_since(entry.last_used) < DNS_POOL_ENTRY_MAX_IDLE_AGE
+    });
     if let Some(entry) = entries.get_mut(&key) {
         entry.last_used = now;
         return Ok(Arc::clone(&entry.client));
