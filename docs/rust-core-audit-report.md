@@ -16,7 +16,7 @@
 
 - **C4:** `/status` публикует `doh_bootstrap`, `last_reload`, `last_error`, DNS counters, latency percentiles и реальные hedge metrics. Bootstrap telemetry теперь сохраняет resolver/source/timestamps/probe diagnostics и не теряет запись при полном DNS failure; остаются различия Go-specific process metrics. Подробности и CI: §13.14.
 - **H3:** native OS trust store включён; приём локального/custom CA на целевом LucX VPS не подтверждён.
-- **H4:** pinned `reqwest 0.12` pool выровнен по Go limits; HTTP/2 feature и TLS ALPN negotiation включены. Отдельная проверка фактически согласованного H2 протокола остаётся открытой; см. §13.13.
+- **H4:** pinned `reqwest 0.12` pool выровнен по Go limits; добавлен локальный TLS integration test, который подтверждает фактический выбор `h2` сервером через ALPN с production `dns_client_builder`. Provider-specific поведение на внешнем DoH endpoint и VPS не заявляется; см. §13.15.
 - **H5:** query-wide deadline, single-flight, concurrent IP hedging, per-IP EWMA delay и глобальный предел фоновых попыток реализованы; немедленная cancellation проигравшего blocking call остаётся открытой; см. §13.12.
 - **H9:** добавлен общий timestamped level logger `RFC3339 [LEVEL] message` в stderr; timestamp, level и однострочная нормализация покрыты тестом. Полный Rust CI на HEAD `3b61437` прошёл.
 - **M1:** обнаружено противоречие между разделом 3.2 этого conformance-документа и целевой семантикой в `DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md`; уточнение внесено ниже.
@@ -547,3 +547,21 @@ Rust workflow [48969574513](https://github.com/agentnht/doh-health-monitor/actio
 - Go CI [48972893346](https://github.com/agentnht/doh-health-monitor/actions/runs/48972893346) — **success**: go vet, tests/coverage, race detector, DNS fuzz/resilience smoke, staticcheck, govulncheck и Linux amd64 test package.
 
 **Итог C4: bootstrap telemetry gap по перечисленным полям закрыт в коде и подтверждён CI. Общий C4 остаётся частично исправленным** из-за намеренно отличающихся Go-specific process metrics (Rust threads/RSS/virtual/CPU вместо Go allocator heap/goroutines) и оставшихся полей/контрактных различий, которые не следует заполнять выдуманными значениями. VPS acceptance по-прежнему отложена по решению пользователя.
+
+
+### 13.15. H4: фактическая TLS ALPN negotiation для HTTP/2 — HEAD `7f4ecb9` (2026-12-12)
+
+Добавлена отдельная интеграционная проверка negotiated ALPN, не ограничивающаяся наличием feature `http2` в Cargo manifest.
+
+- Общая конфигурация DoH HTTP client вынесена в `dns_client_builder()`; рабочий `build_dns_client()` использует этот же builder. Тест тем самым проходит через те же production настройки reqwest: HTTPS-only, redirect/proxy off, endpoint resolution pinned к bootstrap IP и HTTP/2 capability.
+- Тест поднимает локальный TLS server на loopback с ephemeral port. Server предлагает ALPN `h2` и `http/1.1`; reqwest client выполняет TLS handshake, а server считывает реально выбранный протокол через `ServerConnection::alpn_protocol()`.
+- Assertion требует именно `h2`. Это подтверждает фактическую TLS ALPN negotiation, а не только включённую compile-time feature.
+- Сертификат и его private key — тестовая localhost identity. `danger_accept_invalid_certs(true)` и короткий timeout применяются только к client instance внутри теста; production builder и системная проверка сертификатов не ослаблялись. `rustls` и `base64` добавлены только в dev-dependencies.
+- Тест проверяет negotiation с контролируемым TLS peer; он не утверждает, что любой внешний DoH provider или конкретный VPS обязательно выберет HTTP/2.
+
+**Проверки на кодовом HEAD `7f4ecb901d18a2183b1495b326551ca9638427f7`:**
+- Rust workflow [48974295251](https://github.com/agentnht/doh-health-monitor/actions/runs/48974295251) — **success**: committed rustfmt, `cargo check --all-targets --locked`, **242 unit tests**, Clippy `-D warnings`, Linux x86_64 executable, embedded UI, daemon/Plugin Manager runtime smoke, experimental sidecar ZIP и canonical release-layout candidate с extracted-plugin smoke.
+- Go CI [48974295238](https://github.com/agentnht/doh-health-monitor/actions/runs/48974295238) — **success**: go vet, Go tests/coverage, race detector, DNS fuzz/resilience smoke, staticcheck, govulncheck и Linux amd64 test package. Production Go source не менялся.
+
+**Итог H4:** pool parity и фактическая ALPN negotiation `h2` теперь покрыты кодом и CI. Внешняя проверка конкретного provider/VPS остаётся частью отложенной acceptance, но не блокирует закрытие этого code-level gap.
+
