@@ -3,13 +3,14 @@
 //! adapter responsibility so the Go-compatible JSON contract can be wired
 //! without coupling policy code to a particular config representation.
 
-use crate::active_doh_candidates::{RefreshError, UpstreamEndpoint, refresh_candidates};
+use crate::active_doh_candidates::{RefreshError, UpstreamEndpoint, refresh_candidates_until};
 use crate::active_doh_probe::ProbePlan;
 use crate::active_doh_probe_runner::{ProbeRunnerError, ProbeTarget, run_probe_cycle};
 #[cfg(test)]
 use crate::active_doh_selector::Selector;
 use crate::active_doh_selector::{Candidate, ProbeResult, Selection};
 use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,18 +53,44 @@ pub fn prepare_selection_cycle(
     preferred_candidate: Option<&Candidate>,
     now: SystemTime,
 ) -> Result<SelectionCycle, SelectionCycleError> {
-    let candidates = refresh_candidates(
+    prepare_selection_cycle_until(
+        endpoints, bootstrap_resolvers, targets, plan, configured_qtypes,
+        lookup_timeout, probe_timeout, max_parallel, config_generation,
+        preferred_candidate, now, &AtomicBool::new(false),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_selection_cycle_until(
+    endpoints: &[UpstreamEndpoint],
+    bootstrap_resolvers: &[SocketAddr],
+    targets: &[ProbeTarget],
+    plan: ProbePlan,
+    configured_qtypes: &[u16],
+    lookup_timeout: Duration,
+    probe_timeout: Duration,
+    max_parallel: usize,
+    config_generation: u64,
+    preferred_candidate: Option<&Candidate>,
+    now: SystemTime,
+    shutdown: &AtomicBool,
+) -> Result<SelectionCycle, SelectionCycleError> {
+    if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+        return Ok(SelectionCycle { candidates: Vec::new(), results: Vec::new(), selection: None });
+    }
+    let candidates = refresh_candidates_until(
         endpoints,
         bootstrap_resolvers,
         lookup_timeout,
         config_generation,
         now,
         preferred_candidate,
+        shutdown,
     )?;
-    let results = if candidates.is_empty() || targets.is_empty() {
+    let results = if candidates.is_empty() || targets.is_empty() || shutdown.load(std::sync::atomic::Ordering::Acquire) {
         Vec::new()
     } else {
-        run_probe_cycle(
+        crate::active_doh_probe_runner::run_probe_cycle_until(
             &candidates,
             targets,
             plan,
@@ -71,6 +98,7 @@ pub fn prepare_selection_cycle(
             probe_timeout,
             max_parallel,
             now,
+            shutdown,
         )?
     };
     Ok(SelectionCycle {
