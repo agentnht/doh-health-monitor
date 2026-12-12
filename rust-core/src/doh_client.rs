@@ -714,6 +714,7 @@ pub fn send_dns_query(
 
 /// Send a DNS query through a bounded, reusable HTTP connection pool.
 /// A failed transport gets one fresh-client retry if at least 500 ms remain.
+#[cfg(test)]
 pub fn send_dns_query_pooled(
     endpoint_url: &str,
     bootstrap_ip: IpAddr,
@@ -793,6 +794,7 @@ pub fn send_pinned_https_get_with_limit(
 /// Send a pinned HTTPS POST with explicit headers and bounded response body.
 /// The configured hostname remains the TLS name; the socket connects only to
 /// the supplied DNS-derived bootstrap IP. Redirects and proxy environment are disabled.
+#[cfg(test)]
 pub fn send_pinned_https_post(
     url: &str,
     expected_host: &str,
