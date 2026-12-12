@@ -15,6 +15,7 @@ strip = true
 opt-level = 3
 
 [dependencies]
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"] }
 libc = "0.2.191"
 # Keep TLS certificate validation on the host OS trust store, matching Go x509.SystemCertPool.
 # HTTP/2 is negotiated through TLS ALPN when supported; HTTP/1.1 remains available.
