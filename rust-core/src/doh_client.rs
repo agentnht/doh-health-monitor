@@ -125,7 +125,9 @@ fn pinned_client(
         timeout,
     };
     let clients = PINNED_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut clients = clients.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut clients = clients
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(client) = clients.get(&key) {
         return Ok(Arc::clone(client));
     }
@@ -264,9 +266,7 @@ fn validate_dns_peer(
 ) -> Result<SocketAddr, DohError> {
     let expected_ip = expected_ip.to_canonical();
     match remote_addr {
-        Some(peer)
-            if peer.ip().to_canonical() == expected_ip && peer.port() == endpoint.port =>
-        {
+        Some(peer) if peer.ip().to_canonical() == expected_ip && peer.port() == endpoint.port => {
             Ok(SocketAddr::new(expected_ip, endpoint.port))
         }
         Some(_) => Err(DohError::PeerMismatch),
@@ -714,11 +714,7 @@ mod tests {
             Ok(SocketAddr::new(expected, 8443))
         );
         assert_eq!(
-            validate_dns_peer(
-                Some(SocketAddr::new(expected, 443)),
-                &endpoint,
-                expected
-            ),
+            validate_dns_peer(Some(SocketAddr::new(expected, 443)), &endpoint, expected),
             Err(DohError::PeerMismatch)
         );
         assert_eq!(
@@ -772,7 +768,8 @@ mod tests {
         let second = pinned_client(&endpoint, bootstrap_ip, timeout).unwrap();
         assert!(Arc::ptr_eq(&first, &second));
 
-        let other_pin = pinned_client(&endpoint, "192.0.2.11".parse::<IpAddr>().unwrap(), timeout).unwrap();
+        let other_pin =
+            pinned_client(&endpoint, "192.0.2.11".parse::<IpAddr>().unwrap(), timeout).unwrap();
         assert!(!Arc::ptr_eq(&first, &other_pin));
     }
 
