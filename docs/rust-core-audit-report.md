@@ -17,7 +17,7 @@
 - **C4:** `/status` публикует `doh_bootstrap`, `last_reload`, `last_error`, DNS counters, latency percentiles и реальные hedge metrics. Bootstrap telemetry теперь сохраняет resolver/source/timestamps/probe diagnostics и не теряет запись при полном DNS failure; остаются различия Go-specific process metrics. Подробности и CI: §13.14.
 - **H3:** native OS trust store включён; приём локального/custom CA на целевом LucX VPS не подтверждён.
 - **H4:** pinned `reqwest 0.12` pool выровнен по Go limits; добавлен локальный TLS integration test, который подтверждает фактический выбор `h2` сервером через ALPN с production `dns_client_builder`. Provider-specific поведение на внешнем DoH endpoint и VPS не заявляется; см. §13.15.
-- **H5:** query-wide deadline, single-flight, concurrent IP hedging, per-IP EWMA delay и глобальный предел фоновых попыток реализованы; немедленная cancellation проигравшего blocking call остаётся открытой; см. §13.12.
+- **H5:** query-wide deadline, single-flight, concurrent IP hedging, per-IP EWMA delay, глобальный предел фоновых попыток и немедленная cancellation проигравших async HTTP requests реализованы; см. §13.12.
 - **H9:** добавлен общий timestamped level logger `RFC3339 [LEVEL] message` в stderr; timestamp, level и однострочная нормализация покрыты тестом. Полный Rust CI на HEAD `3b61437` прошёл.
 - **M1:** обнаружено противоречие между разделом 3.2 этого conformance-документа и целевой семантикой в `DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md`; уточнение внесено ниже.
 - **M2:** Builder использует pinned endpoint IP, но фактический peer address установленного TCP socket не считывается напрямую, как Go `GotConn`.
@@ -182,11 +182,9 @@
 - В Go поколение (`buildSnapshot`/`configGeneration`) считается по узкому набору: upstreams, DoH URL, bootstrap, cache, local-hosts, groups, SmartDNS, IPv6. Поля Smart Hosts, health, таймаутов, Gemini в него не входят.
 - В Rust, например, переключение `smart_hosts_enabled` из UI вызывает такой сброс.
 
-### H8. Остановка процесса может быть долгой
+### H8. Остановка процесса: кодовая cancellation добавлена (историческая находка)
 
-- После `SIGTERM` основной поток делает `join` всех потоков. Внутри `run_cycle` нет проверки флага остановки; ожидание конца цикла проб (DoH-проба до 9 с, Gemini до `doh_timeout+5` с).
-- HTTP-поток может быть занят `tests/run` до 35 с; TCP-соединения держатся до 10 с (`TCP_IDLE_TIMEOUT`).
-- Фактическое время остановки может достигать десятков секунд; выдержит ли это менеджер LucX без `SIGKILL`, не проверялось.
+Первоначальный аудит выявил отсутствие stop checks в ActiveDoH cycle и ожидание TCP idle connections. Эти кодовые пробелы исправлены; актуальная реализация и оставшиеся границы shutdown описаны в §13.16. Приёмка точного timeout через LucX Plugin Manager по-прежнему не выполнялась.
 
 ### H9. Журналирование почти отсутствует
 
@@ -325,7 +323,7 @@
 5. **C6.** Слушатель `LUCX_PLUGIN_SOCKET`.
 6. **H1.** Исправить семантику `min_ttl_seconds` (порог допуска, без повышения TTL).
 7. **H2, H3, H4.** Лимит DoH-ответа 65535; H3 использует `ureq/native-certs` (остался LucX VPS CA acceptance); H4 переиспользует `ureq::Agent` connection pools, но HTTP/2 всё ещё отсутствует.
-8. **H5, H6, H7, H8.** H5 now has the overall `dns_query_timeout_seconds` deadline and single-flight; remaining gap is parallel IP hedging. Also check health interval `min(health.interval, 5 min)`, narrow fields that invalidate selection, and observe stop flag within loops.
+8. **H5, H6, H7, H8.** H5 cancellation is implemented in the async pinned DoH transport; verify hedging, EWMA, cancellation and bounded worker behavior. H8 now propagates shutdown through ActiveDoH cycles, bootstrap/Gemini checks and TCP idle reads; keep the exact LucX manager timeout as external acceptance. Also preserve health interval `min(health.interval, 5 min)` and narrow fields that invalidate selection.
 9. **H9, H10.** Журналирование уровня Go; криптографически случайный ID и проверка owner-name в bootstrap.
 10. **M1–M14.** Согласовать `active_upstream` между документами; привести lock/PID, `/healthz`, регистр вопроса, ключ кэша, UDP-усечение; закоммитить результат `cargo fmt`, убрать автоформатирование из CI, снять `allow(dead_code)`; обновить `PLUGIN-MANAGEMENT-UI.md` и `RUST_CORE_MIGRATION.md`.
 11. **Тесты.** Закрыть пробелы из раздела 8 тестами внешнего инварианта.
@@ -382,10 +380,10 @@
 | H2 | **Исправлено** | DoH response и DNS wire message ограничены 65535 байтами; есть граничные регрессионные тесты. |
 | H3 | **Код исправлен; приёмка pending** | `reqwest/rustls-tls-native-roots` использует OS trust store. Custom/local CA необходимо проверить на целевом LucX VPS. |
 | H4 | **Частично; см. §13.13** | Pinned `reqwest 0.12` pool aligned с Go по лимитам/idle timeout; HTTP/2 feature включён через TLS ALPN. Отдельная проверка negotiated protocol остаётся открытой. |
-| H5 | **Частично** | Query-wide deadline и single-flight работают; fallback candidate/IP выполняется последовательно, Go hedge-delay и concurrent IP attempts не портированы. |
+| H5 | **Исправлено** | Delayed concurrent hedging, per-IP EWMA, bounded attempts и cancellation проигравшего async HTTP future; 248 tests и полный Rust CI на HEAD `2016ca0`. |
 | H6 | **Исправлено** | Scheduler использует `min(health.interval_seconds, 300)`; изменение интервала применяется динамически. |
 | H7 | **Исправлено** | `same_active_doh_generation_inputs` ограничивает смену поколения DNS/ActiveDoH значимыми полями. Изменение health interval и другие посторонние настройки не сбрасывают cache/resolver snapshot; это проверяет regression test `unrelated_health_interval_reload_preserves_dns_cache_and_resolver_snapshot`. |
-| H8 | **Частично; LucX timeout acceptance pending** | HTTP worker shutdown имеет 5-секундный предел для временного Web UI; preflight child process groups завершаются при shutdown; TCP handlers ограничены idle timeout. Однако daemon ждёт завершения текущего ActiveDoH probe cycle (общий budget до 60 секунд) и выполняет join потоков. Реальная совместимость длительности остановки с LucX manager не доказана. Не считать bounded shutdown полностью принятым. |
+| H8 | **Кодовая cancellation реализована; LucX timeout acceptance pending** | Stop token доходит до ActiveDoH scheduler/cycle, candidate refresh, probe runner и Gemini async DNS/HTTPS. Bootstrap UDP и TCP idle reads poll-ят stop с интервалом 100 мс; TCP сохраняет 10-секундный штатный idle timeout. HTTP `tests/run` завершает child process group при stop. Остаточные синхронные операции ограничены своими request deadlines; точный exit time и SIGTERM/SIGKILL совместимость на реальном LucX manager не проверены. |
 | H9 | **Исправлено** | Единый logger пишет RFC3339 timestamp, level и сообщение в stderr; формат покрыт тестами, workflow прошёл. Полнота событийного покрытия по сравнению с Go — отдельная задача наблюдаемости, не исходный дефект отсутствия уровней/времени. |
 | H10 | **Исправлено** | Bootstrap query ID берётся из `/dev/urandom`; проверяются Question и owner-name A/AAAA с допустимой CNAME-цепочкой. |
 
@@ -426,7 +424,7 @@
 - Реальный event delivery через `LUCX_PLUGIN_SOCKET`.
 - Custom/local CA в OS trust store целевого VPS.
 - Схема `/status`: либо реализовать недостающие Go fields, либо согласовать и документировать версионированное отличие.
-- Остаётся отдельный integration assertion фактически согласованного HTTP/2 ALPN протокола; H5 cancellation blocking call отражён в §13.12. Фактический peer observation Builder исправлен (M2).
+- H5 cancellation проигравшего DoH request реализована и покрыта тестами (§13.12). H8 shutdown propagation реализована; остаётся внешний LucX timeout acceptance (§13.16). Фактический peer observation Builder исправлен (M2).
 - Проверка содержимого candidate ZIP/manifest на целевой платформе.
 - Нормативное решение по M1; обновление M12/M13 запрещено текущим scope.
 - Текущий CI green на HEAD `62b93a4` не заменяет live acceptance и не означает готовность production switch.
@@ -507,13 +505,13 @@ VPS acceptance остаётся отложенной по решению пол�
 - Hedge delay рассчитывается как 1.5 × медиана per-IP EWMA для IP текущего кандидата, ограничивается диапазоном 100–1500 мс; если наблюдений ещё нет, используется 250 мс. Это заменяет фиксированную задержку из §13.11.
 - **TC response теперь считается quality rejection**, не может выиграть гонку и запускает следующую проверенную bootstrap IP, если она доступна. SERVFAIL/REFUSED сохраняют прежнюю политику одной альтернативной попытки с возвратом исходного provider response, если альтернатива не дала usable response.
 - **Фоновые попытки ограничены глобально 512 permit-ами.** Permit удерживается до завершения синхронного HTTP/DNS вызова и освобождается при выходе потока. При насыщении gate новая попытка не запускается. Общий query deadline продолжает ограничивать timeout каждой попытки.
-- **Немедленная отмена проигравшего blocking request по-прежнему не реализована.** Победивший ответ может быть возвращён до завершения проигравшего потока; тот остаётся ограничен переданным timeout/deadline и глобальным пределом 512. Поэтому H5 остаётся частичным, но прежний риск неограниченного накопления фоновых потоков устранён.
+- **Немедленная отмена проигравшего blocking request на этом историческом HEAD не была реализована.** Этот остаток закрыт последующим переходом на cancellable async reqwest transport; актуальное состояние и CI приведены ниже в этом разделе.
 
 Регрессионные проверки добавлены для per-IP EWMA update, fallback без статистики, нижней/верхней границы задержки, исключения quality-rejected ответов из EWMA и retry после TC. Вместе с ранее добавленными delayed-hedge, fast-first-response, SERVFAIL/REFUSED и pool-isolation tests полный Rust suite на HEAD `6406e39` прошёл: **238 tests, 0 failures**.
 
 Rust workflow [48968508801](https://github.com/agentnht/doh-health-monitor/actions/runs/48968508801) — **success**: committed rustfmt, `cargo check --all-targets --locked`, 238 unit tests, Clippy `--all-targets --locked -- -D warnings`, static Linux x86_64 build, daemon/Web UI/DNS runtime smoke, candidate ZIP и extracted release-layout smoke. Go CI [48968508800](https://github.com/agentnht/doh-health-monitor/actions/runs/48968508800) — **success**; production Go source не менялся.
 
-**Итог H5:** query-wide deadline, single-flight, delayed concurrent attempts, transport-error fast retry, SERVFAIL/REFUSED quality retry, TC rejection, per-IP adaptive delay и bounded background attempts подтверждены кодом/тестами. Остаётся только немедленная cancellation проигравшего blocking transport call и её полная parity с Go context cancellation.
+**Итог H5 на текущем HEAD:** query-wide deadline, single-flight, delayed concurrent attempts, transport-error fast retry, SERVFAIL/REFUSED quality retry, TC rejection, per-IP adaptive delay, bounded background attempts и немедленная cancellation проигравшего async request подтверждены кодом/тестами.
 
 
 
@@ -564,4 +562,17 @@ Rust workflow [48969574513](https://github.com/agentnht/doh-health-monitor/actio
 - Go CI [48974295238](https://github.com/agentnht/doh-health-monitor/actions/runs/48974295238) — **success**: go vet, Go tests/coverage, race detector, DNS fuzz/resilience smoke, staticcheck, govulncheck и Linux amd64 test package. Production Go source не менялся.
 
 **Итог H4:** pool parity и фактическая ALPN negotiation `h2` теперь покрыты кодом и CI. Внешняя проверка конкретного provider/VPS остаётся частью отложенной acceptance, но не блокирует закрытие этого code-level gap.
+
+### 13.16. H8: shutdown cancellation propagation — HEAD 2016ca0 (2026-12-12)
+
+- Main daemon shares its stop Arc<AtomicBool> with the ActiveDoH service thread. The scheduler calls run_cycle_until; shutdown checks stop candidate refresh, the probe runner from starting further targets/IP attempts, and selector/snapshot publication.
+- Bootstrap DNS UDP receive polls the stop flag at 100 ms while preserving the configured overall resolver timeout. A blocked bootstrap lookup therefore exits promptly after the current polling interval; truncated-response TCP fallback remains bounded by its configured resolver timeout.
+- Gemini A lookup and pinned HTTPS POST use the same cancellable async reqwest transport as H5. Cancellation drops the in-flight request future; it is not merely a flag checked after the HTTP call returns.
+- DNS/TCP idle connection reads now poll stop every 100 ms and preserve partial length/query bytes between reads. The normal 10-second TCP idle timeout remains unchanged, so this does not shorten normal client keep-alive behavior. An idle TCP handler no longer holds the daemon join for the full idle timeout.
+- HTTP tests/run already uses a shutdown-aware child-process wait and terminates the child process group when the daemon stop flag is set; the temporary Web UI retains its bounded graceful shutdown.
+- Remaining synchronous in-flight DNS/endpoint probe operations are still bounded by their configured per-request/query deadlines. The exact process exit time under every runtime configuration has not been measured on the target VPS.
+
+Added regression tests cover immediate cancellation before an ActiveDoH cycle, no probe transport start after cancellation, bootstrap UDP cancellation while waiting for a reply, pending async HTTP future drop, and prompt TCP idle-connection shutdown. Full Rust CI on this HEAD passed: 248 unit tests, strict Clippy, Linux release build, embedded UI verification, daemon/Plugin Manager smoke, and candidate ZIP/release-layout smoke.
+
+Итог H8: the 60-second ActiveDoH cycle is no longer an uninterruptible shutdown section; cancellation now propagates through the cycle and its async Gemini HTTP work. The exact LucX Plugin Manager SIGTERM/SIGKILL timeout remains external acceptance and is not claimed as verified.
 
