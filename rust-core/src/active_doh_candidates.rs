@@ -43,7 +43,8 @@ pub fn refresh_candidates(
         now,
         previous_active,
         &|url, ip, probe_timeout| {
-            crate::doh_client::probe_endpoint_ip(url, ip, probe_timeout).map_err(|error| format!("{error:?}"))
+            crate::doh_client::probe_endpoint_ip(url, ip, probe_timeout)
+                .map_err(|error| format!("{error:?}"))
         },
     )
 }
@@ -146,7 +147,13 @@ where
                         .filter_map(|value| value.parse::<IpAddr>().ok())
                         .collect::<Vec<_>>();
                     let (endpoint_probes, selected_endpoint_ip) =
-                        probe_endpoint_ips(&endpoint.url, &probe_ips, timeout, &candidate_source, probe);
+                        probe_endpoint_ips(
+                            &endpoint.url,
+                            &probe_ips,
+                            timeout,
+                            &candidate_source,
+                            probe,
+                        );
                     // Keep failed endpoint-probe results so the selector can
                     // apply required-check hysteresis and SmartDNS can retain a
                     // same-generation Last Known Good answer.
