@@ -7,7 +7,6 @@
 use futures_util::future::{Either, select};
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::future::Future;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::OnceLock;
