@@ -2776,8 +2776,9 @@ mod tests {
         let candidate = forwarding_candidate();
         let shutdown = Arc::new(AtomicBool::new(false));
         let trigger = Arc::clone(&shutdown);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
         let setter = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(30));
+            started_rx.recv().unwrap();
             trigger.store(true, Ordering::Release);
         });
         let request_cancelled = Arc::new(AtomicBool::new(false));
@@ -2790,6 +2791,7 @@ mod tests {
             Duration::from_secs(1),
             Some(&shutdown),
             move |_ip, _query, _timeout, cancellation| {
+                started_tx.send(()).unwrap();
                 while !cancellation.load(Ordering::Acquire) {
                     thread::sleep(Duration::from_millis(2));
                 }
@@ -2798,6 +2800,10 @@ mod tests {
             },
         );
         setter.join().unwrap();
+        let cancellation_deadline = Instant::now() + Duration::from_secs(1);
+        while !request_cancelled.load(Ordering::Acquire) && Instant::now() < cancellation_deadline {
+            thread::sleep(Duration::from_millis(2));
+        }
         assert!(outcome.response.is_none());
         assert!(request_cancelled.load(Ordering::Acquire));
         assert!(started.elapsed() < Duration::from_secs(1));
