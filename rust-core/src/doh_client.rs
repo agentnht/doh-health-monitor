@@ -6,12 +6,12 @@
 //! connected socket peer is checked against the bootstrap IP on every response.
 //! Redirects and ambient proxy settings are disabled to preserve endpoint pinning.
 
-use std::collections::HashMap;
 use futures_util::future::{Either, select};
+use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const MAX_DOH_RESPONSE: usize = 65_535;
@@ -191,7 +191,6 @@ const DNS_POOL_MAX_ENTRIES: usize = 64;
 const DNS_POOL_IDLE_PER_HOST: usize = 1;
 const DNS_POOL_RETRY_MIN_BUDGET: Duration = Duration::from_millis(500);
 
-
 #[cfg(test)]
 static DNS_CLIENTS: OnceLock<Mutex<HashMap<DnsPoolKey, DnsPoolEntry>>> = OnceLock::new();
 
@@ -209,7 +208,9 @@ fn async_dns_client(
         bootstrap_ip: bootstrap_ip.to_canonical(),
     };
     let clients = ASYNC_DNS_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut clients = clients.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut clients = clients
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(client) = clients.get(&key) {
         return Ok(Arc::clone(client));
     }
@@ -239,7 +240,10 @@ fn evict_async_dns_client(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr) {
         bootstrap_ip: bootstrap_ip.to_canonical(),
     };
     if let Some(clients) = ASYNC_DNS_CLIENTS.get() {
-        clients.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&key);
+        clients
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&key);
     }
 }
 
@@ -284,7 +288,11 @@ async fn send_dns_exchange_async(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    if !content_type.split(';').next().unwrap_or_default().trim()
+    if !content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
         .eq_ignore_ascii_case("application/dns-message")
     {
         return Err(DohError::InvalidContentType);
@@ -293,13 +301,13 @@ async fn send_dns_exchange_async(
     if !validate_dns_response(query, &body) {
         return Err(DohError::InvalidDnsResponse);
     }
-    Ok(DohExchange { response: body, peer })
+    Ok(DohExchange {
+        response: body,
+        peer,
+    })
 }
 
-fn run_async_cancellable<F, T>(
-    shutdown: &AtomicBool,
-    future: F,
-) -> Result<T, DohError>
+fn run_async_cancellable<F, T>(shutdown: &AtomicBool, future: F) -> Result<T, DohError>
 where
     F: Future<Output = Result<T, DohError>>,
 {
@@ -338,9 +346,17 @@ pub fn send_dns_query_cancellable(
     let endpoint = parse_https_endpoint(endpoint_url)?;
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
     let client = async_dns_client(&endpoint, bootstrap_ip)?;
-    let exchange = run_async_cancellable(shutdown, send_dns_exchange_async(
-        &client, endpoint_url, &endpoint, bootstrap_ip, query, timeout,
-    ))?;
+    let exchange = run_async_cancellable(
+        shutdown,
+        send_dns_exchange_async(
+            &client,
+            endpoint_url,
+            &endpoint,
+            bootstrap_ip,
+            query,
+            timeout,
+        ),
+    )?;
     Ok(exchange.response)
 }
 
@@ -357,9 +373,17 @@ pub fn send_dns_query_pooled_cancellable(
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
     let started = Instant::now();
     let client = async_dns_client(&endpoint, bootstrap_ip)?;
-    let result = run_async_cancellable(shutdown, send_dns_exchange_async(
-        &client, endpoint_url, &endpoint, bootstrap_ip, query, timeout,
-    ));
+    let result = run_async_cancellable(
+        shutdown,
+        send_dns_exchange_async(
+            &client,
+            endpoint_url,
+            &endpoint,
+            bootstrap_ip,
+            query,
+            timeout,
+        ),
+    );
     let result = match result {
         Ok(exchange) => Ok(exchange.response),
         Err(error) => {
@@ -373,18 +397,28 @@ pub fn send_dns_query_pooled_cancellable(
                 return Err(error);
             }
             let retry_client = async_dns_client(&endpoint, bootstrap_ip)?;
-            run_async_cancellable(shutdown, send_dns_exchange_async(
-                &retry_client, endpoint_url, &endpoint, bootstrap_ip, query,
-                timeout.saturating_sub(started.elapsed()),
-            )).map(|exchange| exchange.response)
+            run_async_cancellable(
+                shutdown,
+                send_dns_exchange_async(
+                    &retry_client,
+                    endpoint_url,
+                    &endpoint,
+                    bootstrap_ip,
+                    query,
+                    timeout.saturating_sub(started.elapsed()),
+                ),
+            )
+            .map(|exchange| exchange.response)
         }
     };
-    if result.as_ref().is_ok_and(|response| dns_response_is_usable_for_latency(response)) {
+    if result
+        .as_ref()
+        .is_ok_and(|response| dns_response_is_usable_for_latency(response))
+    {
         record_pooled_dns_latency(&endpoint, bootstrap_ip, started.elapsed());
     }
     result
 }
-
 
 fn dns_client_builder(
     endpoint: &HttpsEndpoint,
@@ -486,9 +520,15 @@ fn record_pooled_dns_latency(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr, ela
         }
     }
     let latencies = ASYNC_DNS_LATENCIES.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut latencies = latencies.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut latencies = latencies
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let previous = latencies.get(&key).copied().unwrap_or_default();
-    let next = if previous.is_zero() { elapsed } else { (previous * 7 + elapsed * 3) / 10 };
+    let next = if previous.is_zero() {
+        elapsed
+    } else {
+        (previous * 7 + elapsed * 3) / 10
+    };
     if latencies.len() >= DNS_POOL_MAX_ENTRIES && !latencies.contains_key(&key) {
         latencies.clear();
     }
@@ -509,25 +549,37 @@ pub fn pooled_dns_hedge_delay(
     #[cfg(test)]
     if let Some(pool) = DNS_CLIENTS.get() {
         let entries = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        samples.extend(bootstrap_ips.iter().filter_map(|ip| {
-            let key = DnsPoolKey {
-                host: endpoint.host.to_ascii_lowercase(),
-                port: endpoint.port,
-                bootstrap_ip: ip.to_canonical(),
-            };
-            entries.get(&key).map(|entry| entry.latency_ewma)
-        }).filter(|sample| !sample.is_zero()));
+        samples.extend(
+            bootstrap_ips
+                .iter()
+                .filter_map(|ip| {
+                    let key = DnsPoolKey {
+                        host: endpoint.host.to_ascii_lowercase(),
+                        port: endpoint.port,
+                        bootstrap_ip: ip.to_canonical(),
+                    };
+                    entries.get(&key).map(|entry| entry.latency_ewma)
+                })
+                .filter(|sample| !sample.is_zero()),
+        );
     }
     if let Some(latencies) = ASYNC_DNS_LATENCIES.get() {
-        let latencies = latencies.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        samples.extend(bootstrap_ips.iter().filter_map(|ip| {
-            let key = DnsPoolKey {
-                host: endpoint.host.to_ascii_lowercase(),
-                port: endpoint.port,
-                bootstrap_ip: ip.to_canonical(),
-            };
-            latencies.get(&key).copied()
-        }).filter(|sample| !sample.is_zero()));
+        let latencies = latencies
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        samples.extend(
+            bootstrap_ips
+                .iter()
+                .filter_map(|ip| {
+                    let key = DnsPoolKey {
+                        host: endpoint.host.to_ascii_lowercase(),
+                        port: endpoint.port,
+                        bootstrap_ip: ip.to_canonical(),
+                    };
+                    latencies.get(&key).copied()
+                })
+                .filter(|sample| !sample.is_zero()),
+        );
     }
     if samples.is_empty() {
         return fallback;
@@ -664,7 +716,11 @@ pub fn send_dns_query_pooled(
     timeout: Duration,
 ) -> Result<Vec<u8>, DohError> {
     send_dns_query_pooled_cancellable(
-        endpoint_url, bootstrap_ip, query, timeout, &AtomicBool::new(false),
+        endpoint_url,
+        bootstrap_ip,
+        query,
+        timeout,
+        &AtomicBool::new(false),
     )
 }
 
@@ -785,7 +841,6 @@ pub fn send_pinned_https_post(
     })
 }
 
-
 pub fn send_pinned_https_post_cancellable(
     url: &str,
     expected_host: &str,
@@ -818,13 +873,24 @@ pub fn send_pinned_https_post_cancellable(
         for (name, value) in headers {
             request = request.header(name, value);
         }
-        let mut response = request.body(body).send().await.map_err(|_| DohError::Transport)?;
+        let mut response = request
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| DohError::Transport)?;
         validate_remote_peer(response.remote_addr(), bootstrap_ip)?;
         let status = response.status().as_u16();
-        let location = response.headers().get(reqwest::header::LOCATION)
-            .and_then(|value| value.to_str().ok()).map(str::to_owned);
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         let body = read_async_limited_body(&mut response, max_response_bytes).await?;
-        Ok(PinnedHttpsGetResponse { status, body, location })
+        Ok(PinnedHttpsGetResponse {
+            status,
+            body,
+            location,
+        })
     })
 }
 
@@ -1413,10 +1479,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(30));
             trigger.store(true, Ordering::Release);
         });
-        let result = run_async_cancellable(
-            &shutdown,
-            std::future::pending::<Result<(), DohError>>(),
-        );
+        let result =
+            run_async_cancellable(&shutdown, std::future::pending::<Result<(), DohError>>());
         setter.join().unwrap();
         assert_eq!(result, Err(DohError::Cancelled));
     }
