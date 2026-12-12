@@ -1019,7 +1019,11 @@ impl ActiveDohService {
         shutdown: &AtomicBool,
     ) -> Result<SelectionCycle, SelectionCycleError> {
         if shutdown.load(Ordering::Acquire) {
-            return Ok(SelectionCycle { candidates: Vec::new(), results: Vec::new(), selection: None });
+            return Ok(SelectionCycle {
+                candidates: Vec::new(),
+                results: Vec::new(),
+                selection: None,
+            });
         }
         let previous = self.selector.last_selection();
         let mut cycle = crate::active_doh_cycle::prepare_selection_cycle_until(
@@ -1093,8 +1097,13 @@ impl ActiveDohService {
                                 return;
                             }
                             let started = std::time::Instant::now();
-                            let result =
-                                crate::gemini::probe_until(data_dir, config, &candidate, probe_timeout, shutdown);
+                            let result = crate::gemini::probe_until(
+                                data_dir,
+                                config,
+                                &candidate,
+                                probe_timeout,
+                                shutdown,
+                            );
                             gemini_results
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1441,7 +1450,9 @@ impl ActiveDohService {
                 if shutdown.load(Ordering::Acquire) {
                     return false;
                 }
-                let cycle = service.borrow_mut().run_cycle_until(SystemTime::now(), &shutdown);
+                let cycle = service
+                    .borrow_mut()
+                    .run_cycle_until(SystemTime::now(), &shutdown);
                 let selected = cycle.as_ref().is_ok_and(|value| value.selection.is_some());
                 if selected {
                     let _ = builder_wake_tx.try_send(());
@@ -1638,7 +1649,11 @@ where
     let mut quality_rejections = 0u64;
     let cancellation_flags = Arc::new(Mutex::new(Vec::<Arc<AtomicBool>>::new()));
     let cancel_attempts = || {
-        for flag in cancellation_flags.lock().unwrap_or_else(|p| p.into_inner()).iter() {
+        for flag in cancellation_flags
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+        {
             flag.store(true, Ordering::Release);
         }
     };
@@ -1653,7 +1668,10 @@ where
             return false;
         };
         let cancellation = Arc::new(AtomicBool::new(false));
-        cancellation_flags.lock().unwrap_or_else(|p| p.into_inner()).push(Arc::clone(&cancellation));
+        cancellation_flags
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(Arc::clone(&cancellation));
         thread::Builder::new()
             .name("doh-forward".into())
             .spawn(move || {
@@ -1874,7 +1892,11 @@ fn forward_candidate_hedged(
         timeout,
         move |ip, query, request_timeout, cancellation| {
             doh_client::send_dns_query_pooled_cancellable(
-                &endpoint_url, ip, &query, request_timeout, &cancellation,
+                &endpoint_url,
+                ip,
+                &query,
+                request_timeout,
+                &cancellation,
             )
         },
     )
