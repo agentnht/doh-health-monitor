@@ -1601,7 +1601,7 @@ fn forward_candidate_hedged_with<F>(
     send: F,
 ) -> CandidateForwardOutcome
 where
-    F: Fn(IpAddr, Vec<u8>, Duration) -> Result<Vec<u8>, doh_client::DohError>
+    F: Fn(IpAddr, Vec<u8>, Duration, Arc<AtomicBool>) -> Result<Vec<u8>, doh_client::DohError>
         + Send
         + Sync
         + 'static,
@@ -1633,6 +1633,12 @@ where
     let mut hedge_deadline = Instant::now() + hedge_delay;
     let mut last_quality_response: Option<(Vec<u8>, Duration)> = None;
     let mut quality_rejections = 0u64;
+    let cancellation_flags = Arc::new(Mutex::new(Vec::<Arc<AtomicBool>>::new()));
+    let cancel_attempts = || {
+        for flag in cancellation_flags.lock().unwrap_or_else(|p| p.into_inner()).iter() {
+            flag.store(true, Ordering::Release);
+        }
+    };
 
     let launch = |ip: IpAddr,
                   hedged: bool,
@@ -1643,12 +1649,14 @@ where
         let Some(permit) = DOH_FORWARD_ATTEMPT_GATE.try_acquire() else {
             return false;
         };
+        let cancellation = Arc::new(AtomicBool::new(false));
+        cancellation_flags.lock().unwrap_or_else(|p| p.into_inner()).push(Arc::clone(&cancellation));
         thread::Builder::new()
             .name("doh-forward".into())
             .spawn(move || {
                 let _permit = permit;
                 let started = Instant::now();
-                let response = send(ip, query, request_timeout);
+                let response = send(ip, query, request_timeout, cancellation);
                 let _ = tx.send(ForwardAttemptResult {
                     response,
                     elapsed: started.elapsed(),
@@ -1716,6 +1724,7 @@ where
                                     } else if let Some((response, elapsed)) =
                                         last_quality_response.take()
                                     {
+                                        cancel_attempts();
                                         return CandidateForwardOutcome {
                                             response: Some(response),
                                             elapsed,
@@ -1729,6 +1738,7 @@ where
                                 && (quality_retry_launched || next_ip >= ips.len())
                                 && let Some((response, elapsed)) = last_quality_response.take()
                             {
+                                cancel_attempts();
                                 return CandidateForwardOutcome {
                                     response: Some(response),
                                     elapsed,
@@ -1758,6 +1768,7 @@ where
                                 }
                             }
                         } else {
+                            cancel_attempts();
                             return CandidateForwardOutcome {
                                 response: Some(response),
                                 elapsed: result.elapsed,
@@ -1828,6 +1839,7 @@ where
         }
     }
 
+    cancel_attempts();
     if let Some((response, elapsed)) = last_quality_response {
         CandidateForwardOutcome {
             response: Some(response),
@@ -1857,8 +1869,10 @@ fn forward_candidate_hedged(
         query,
         deadline,
         timeout,
-        move |ip, query, request_timeout| {
-            doh_client::send_dns_query_pooled(&endpoint_url, ip, &query, request_timeout)
+        move |ip, query, request_timeout, cancellation| {
+            doh_client::send_dns_query_pooled_cancellable(
+                &endpoint_url, ip, &query, request_timeout, &cancellation,
+            )
         },
     )
 }
@@ -2653,7 +2667,7 @@ mod tests {
             &[0; 12],
             Instant::now() + Duration::from_secs(2),
             Duration::from_secs(1),
-            |ip, _query, _timeout| {
+            |ip, _query, _timeout, _cancel| {
                 if ip == "192.0.2.1".parse::<IpAddr>().unwrap() {
                     thread::sleep(Duration::from_millis(450));
                 } else {
@@ -2677,7 +2691,7 @@ mod tests {
             &[0; 12],
             Instant::now() + Duration::from_secs(2),
             Duration::from_secs(1),
-            |_ip, _query, _timeout| {
+            |_ip, _query, _timeout, _cancel| {
                 let mut response = vec![0; 12];
                 response[2] = 0x80;
                 Ok(response)
@@ -2698,7 +2712,7 @@ mod tests {
             &[0; 12],
             Instant::now() + Duration::from_secs(2),
             Duration::from_secs(1),
-            move |_ip, _query, _timeout| {
+            move |_ip, _query, _timeout, _cancel| {
                 let call = observed.fetch_add(1, Ordering::Relaxed);
                 let mut response = vec![0; 12];
                 response[2] = if call == 0 { 0x82 } else { 0x80 };
