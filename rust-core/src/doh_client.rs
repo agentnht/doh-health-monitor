@@ -1005,8 +1005,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let server = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            let mut connection =
-                rustls::ServerConnection::new(Arc::new(server_config)).unwrap();
+            let mut connection = rustls::ServerConnection::new(Arc::new(server_config)).unwrap();
             while connection.is_handshaking() {
                 connection.complete_io(&mut socket).unwrap();
             }
@@ -1019,14 +1018,10 @@ mod tests {
             port,
         };
         let root = reqwest::Certificate::from_der(&cert_der).unwrap();
-        let client = dns_client_builder(
-            &endpoint,
-            "127.0.0.1".parse().unwrap(),
-            false,
-        )
-        .add_root_certificate(root)
-        .build()
-        .unwrap();
+        let client = dns_client_builder(&endpoint, "127.0.0.1".parse().unwrap(), false)
+            .add_root_certificate(root)
+            .build()
+            .unwrap();
         let url = format!("https://localhost:{port}/dns-query");
         // The server intentionally closes after TLS negotiation; the HTTP request
         // is not needed to prove the ALPN protocol selected by both TLS peers.
