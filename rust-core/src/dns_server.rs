@@ -652,6 +652,4 @@ mod tests {
         stop.store(true, Ordering::Release);
         thread.join().unwrap().unwrap();
         assert!(started.elapsed() < Duration::from_secs(1));
-    }
-
-}
+    }}
