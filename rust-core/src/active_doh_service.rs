@@ -384,7 +384,7 @@ impl SharedResolver {
                 .wait_timeout(active, wait_for)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             active = next;
-            if wait.timed_out() && active.contains(key) {
+            if wait.timed_out() && Instant::now() >= deadline && active.contains(key) {
                 return None;
             }
         }
