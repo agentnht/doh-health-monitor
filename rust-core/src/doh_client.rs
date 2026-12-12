@@ -386,7 +386,9 @@ pub fn send_dns_query_pooled(
     ) {
         Ok(exchange) => Ok(exchange.response),
         Err(error) => {
-            evict_pooled_dns_client(&endpoint, bootstrap_ip);
+            if matches!(error, DohError::Transport | DohError::PeerMismatch) {
+                evict_pooled_dns_client(&endpoint, bootstrap_ip);
+            }
             if error != DohError::Transport
                 || timeout.saturating_sub(started.elapsed()) < DNS_POOL_RETRY_MIN_BUDGET
             {
@@ -698,6 +700,65 @@ mod tests {
             validate_remote_peer(None, expected),
             Err(DohError::Transport)
         );
+    }
+
+    #[test]
+    fn observed_peer_validation_checks_ip_and_port_and_canonicalizes_ipv4_mapped() {
+        let endpoint = HttpsEndpoint {
+            host: "resolver.example".into(),
+            port: 8443,
+        };
+        let expected = "192.0.2.10".parse::<IpAddr>().unwrap();
+        assert_eq!(
+            validate_dns_peer(Some(SocketAddr::new(expected, 8443)), &endpoint, expected),
+            Ok(SocketAddr::new(expected, 8443))
+        );
+        assert_eq!(
+            validate_dns_peer(
+                Some(SocketAddr::new(expected, 443)),
+                &endpoint,
+                expected
+            ),
+            Err(DohError::PeerMismatch)
+        );
+        assert_eq!(
+            validate_dns_peer(
+                Some(SocketAddr::new("192.0.2.11".parse().unwrap(), 8443)),
+                &endpoint,
+                expected
+            ),
+            Err(DohError::PeerMismatch)
+        );
+        let mapped = "::ffff:192.0.2.10".parse::<IpAddr>().unwrap();
+        assert_eq!(
+            validate_dns_peer(Some(SocketAddr::new(mapped, 8443)), &endpoint, expected),
+            Ok(SocketAddr::new(expected, 8443))
+        );
+        assert_eq!(
+            validate_dns_peer(None, &endpoint, expected),
+            Err(DohError::Transport)
+        );
+    }
+
+    #[test]
+    fn dns_pool_key_is_independent_of_request_timeout_and_normalizes_ip() {
+        let endpoint = HttpsEndpoint {
+            host: "Resolver.Example".into(),
+            port: 443,
+        };
+        let v4 = "192.0.2.10".parse::<IpAddr>().unwrap();
+        let mapped = "::ffff:192.0.2.10".parse::<IpAddr>().unwrap();
+        let first = DnsPoolKey {
+            host: endpoint.host.to_ascii_lowercase(),
+            port: endpoint.port,
+            bootstrap_ip: v4.to_canonical(),
+        };
+        let second = DnsPoolKey {
+            host: endpoint.host.to_ascii_lowercase(),
+            port: endpoint.port,
+            bootstrap_ip: mapped.to_canonical(),
+        };
+        assert_eq!(first, second);
     }
 
     #[test]
