@@ -101,19 +101,21 @@ where
                             candidate_source = "literal".into();
                             vec![ip]
                         }
-                        Err(_) => match BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
-                            .and_then(|resolver| resolver.resolve_detailed(&hostname))
-                        {
-                            Ok(resolution) => {
-                                resolved_by =
-                                    resolution.resolved_by.map(|server| server.to_string());
-                                resolution.addresses
+                        Err(_) => {
+                            match BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
+                                .and_then(|resolver| resolver.resolve_detailed(&hostname))
+                            {
+                                Ok(resolution) => {
+                                    resolved_by =
+                                        resolution.resolved_by.map(|server| server.to_string());
+                                    resolution.addresses
+                                }
+                                Err(error) => {
+                                    resolution_error = Some(format!("{error:?}"));
+                                    Vec::new()
+                                }
                             }
-                            Err(error) => {
-                                resolution_error = Some(format!("{error:?}"));
-                                Vec::new()
-                            }
-                        },
+                        }
                     };
                     let mut ipv4 = BTreeSet::new();
                     let mut ipv6 = BTreeSet::new();
