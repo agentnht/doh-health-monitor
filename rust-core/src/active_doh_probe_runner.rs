@@ -89,6 +89,7 @@ enum QueryBuildError {
 /// A domain succeeds when any configured QType succeeds against any pinned
 /// bootstrap address. Every configured target is measured for selector scoring;
 /// `stop_at_first_success` only short-circuits address attempts within one target.
+#[cfg(test)]
 pub fn run_probe_cycle(
     candidates: &[Candidate],
     targets: &[ProbeTarget],
