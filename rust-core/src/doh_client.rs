@@ -1489,5 +1489,4 @@ mod tests {
         setter.join().unwrap();
         assert_eq!(result, Err(DohError::Cancelled));
     }
-
 }
