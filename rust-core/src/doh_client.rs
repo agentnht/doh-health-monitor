@@ -198,7 +198,7 @@ fn build_dns_client(
         .resolve_to_addrs(&endpoint.host, &[resolver_address]);
     if pooled {
         builder = builder
-            .pool_idle_timeout(DNS_POOL_TTL)
+            .pool_idle_timeout(Some(DNS_POOL_TTL))
             .pool_max_idle_per_host(DNS_POOL_IDLE_PER_HOST);
     }
     builder
@@ -386,7 +386,7 @@ pub fn send_dns_query_pooled(
     ) {
         Ok(exchange) => Ok(exchange.response),
         Err(error) => {
-            if matches!(error, DohError::Transport | DohError::PeerMismatch) {
+            if matches!(&error, DohError::Transport | DohError::PeerMismatch) {
                 evict_pooled_dns_client(&endpoint, bootstrap_ip);
             }
             if error != DohError::Transport
