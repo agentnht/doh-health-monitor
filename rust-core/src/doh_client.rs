@@ -7,7 +7,7 @@
 //! Redirects and ambient proxy settings are disabled to preserve endpoint pinning.
 
 use std::collections::HashMap;
-use std::future::Future;
+use futures_util::future::{Either, select};
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -307,14 +307,15 @@ where
         .build()
         .map_err(|_| DohError::Transport)?;
     runtime.block_on(async {
-        tokio::pin!(future);
+        let mut pending = Box::pin(future);
         loop {
             if shutdown.load(Ordering::Acquire) {
                 return Err(DohError::Cancelled);
             }
-            tokio::select! {
-                result = &mut future => return result,
-                _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+            let timer = Box::pin(tokio::time::sleep(Duration::from_millis(10)));
+            match select(pending, timer).await {
+                Either::Left((result, _)) => return result,
+                Either::Right(((), still_pending)) => pending = still_pending,
             }
         }
     })
