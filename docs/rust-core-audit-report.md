@@ -153,8 +153,8 @@
 
 ### H3. Другое хранилище доверенных корней TLS — устранено в текущей ветке
 
-- В `rust-core/Cargo.toml` `ureq 2.12.1` включён с `features = ["tls", "native-certs"]`; `rust-core/Cargo.lock` подтверждает включение `rustls-native-certs`.
-- Для ureq 2.12.1 feature `native-certs` переключает TLS implementation на системное хранилище сертификатов ОС; см. [ureq 2.12.1 README, features and Trusted Roots](https://docs.rs/crate/ureq/2.12.1/source/README.md#features). Это соответствует использованию Go `x509.SystemCertPool`; статический `webpki-roots` больше не является выбранным runtime trust store.
+- Production DoH transport использует `reqwest 0.12` с `features = ["blocking", "http2", "rustls-tls-native-roots"]` в `rust-core/Cargo.toml`. Это включает загрузку системных trust roots для rustls backend; `rust-core/Cargo.lock` содержит `rustls-native-certs 0.8.5`, а пакет `webpki-roots` в lockfile отсутствует.
+- По смыслу это соответствует Go `x509.SystemCertPool`: production client опирается на системное хранилище сертификатов, а не на зашитый в приложение Mozilla bundle. Локальный TLS/ALPN test использует отдельный test-only client с отключённой проверкой сертификата; production builder эту настройку не включает.
 - Остаточный acceptance: проверить CA корпоративного/локального доверенного хранилища на целевом LucX VPS. Само использование OS trust store задано manifest feature и подтверждено сборкой Rust CI.
 
 ### H4. Переиспользование соединений реализовано; HTTP/2 остаётся отличием
