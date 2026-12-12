@@ -247,6 +247,15 @@ fn pooled_dns_client(
     Ok(client)
 }
 
+fn dns_response_is_usable_for_latency(response: &[u8]) -> bool {
+    if response.len() < 4 {
+        return false;
+    }
+    let flags = u16::from_be_bytes([response[2], response[3]]);
+    let rcode = flags & 0x000f;
+    rcode != 2 && rcode != 5 && flags & 0x0200 == 0
+}
+
 fn record_pooled_dns_latency(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr, elapsed: Duration) {
     if elapsed.is_zero() {
         return;
@@ -465,7 +474,10 @@ pub fn send_dns_query_pooled(
             .map(|exchange| exchange.response)
         }
     };
-    if result.is_ok() {
+    if result
+        .as_ref()
+        .is_ok_and(|response| dns_response_is_usable_for_latency(response))
+    {
         record_pooled_dns_latency(&endpoint, bootstrap_ip, started.elapsed());
     }
     result
@@ -837,6 +849,20 @@ mod tests {
 
         evict_pooled_dns_client(&endpoint, first_ip);
         evict_pooled_dns_client(&endpoint, second_ip);
+    }
+
+    #[test]
+    fn quality_rejected_dns_responses_do_not_train_hedge_latency() {
+        let mut response = vec![0u8; 12];
+        response[2] = 0x80;
+        assert!(dns_response_is_usable_for_latency(&response));
+        response[3] = 2;
+        assert!(!dns_response_is_usable_for_latency(&response));
+        response[3] = 5;
+        assert!(!dns_response_is_usable_for_latency(&response));
+        response[3] = 0;
+        response[2] |= 0x02;
+        assert!(!dns_response_is_usable_for_latency(&response));
     }
 
     #[test]
