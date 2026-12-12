@@ -2915,7 +2915,9 @@ mod tests {
 
         let started = Instant::now();
         let waiter_deadline = Instant::now() + Duration::from_millis(40);
-        let waiter = service.resolver.acquire_dns_flight(key, waiter_deadline, None);
+        let waiter = service
+            .resolver
+            .acquire_dns_flight(key, waiter_deadline, None);
         let elapsed = started.elapsed();
 
         assert!(
