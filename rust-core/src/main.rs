@@ -505,8 +505,9 @@ fn run_daemon() -> Result<(), String> {
         .map_err(|error| format!("start LucX event listener: {error}"))?;
     let dns_config = DnsServerConfig::default();
     let (_wake_tx, wake_rx) = mpsc::channel();
+    let service_shutdown = Arc::clone(&stop);
 
-    let service_thread = thread::spawn(move || service.run(wake_rx));
+    let service_thread = thread::spawn(move || service.run(wake_rx, service_shutdown));
 
     let udp_stop = Arc::clone(&stop);
     let udp_counters = Arc::clone(&counters);
