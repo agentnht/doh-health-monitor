@@ -467,7 +467,8 @@ fn run_daemon() -> Result<(), String> {
     install_shutdown_handlers()?;
     let mut service = ActiveDohService::load(data_path)?;
     let config = service.config().clone();
-    let handler = service.peer_dns_handler();
+    let stop = Arc::new(AtomicBool::new(false));
+    let handler = service.peer_dns_handler(Arc::clone(&stop));
     let counters = Arc::new(DnsServerCounters::default());
     service.attach_dns_counters(Arc::clone(&counters));
     let status_handler = service.status_handler();
@@ -487,7 +488,6 @@ fn run_daemon() -> Result<(), String> {
     // The Web UI is served only by the separate temporary `web` process.
     // The daemon listener exposes /healthz and bearer-protected /status only.
 
-    let stop = Arc::new(AtomicBool::new(false));
     let event_thread = std::env::var_os("LUCX_PLUGIN_SOCKET")
         .map(|raw_path| {
             let event_stop = Arc::clone(&stop);
