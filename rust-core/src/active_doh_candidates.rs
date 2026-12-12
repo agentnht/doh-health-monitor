@@ -424,7 +424,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn keeps_unresolved_candidate_for_status_diagnostics_without_making_it_selectable() {
         let now = SystemTime::now();
