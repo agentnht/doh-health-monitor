@@ -160,8 +160,7 @@ where
                     // Keep failed endpoint-probe results so the selector can
                     // apply required-check hysteresis and SmartDNS can retain a
                     // same-generation Last Known Good answer.
-                    let last_probe_at =
-                        (!endpoint_probes.is_empty()).then(SystemTime::now);
+                    let last_probe_at = (!endpoint_probes.is_empty()).then(SystemTime::now);
                     let candidate = Candidate {
                         server_id: endpoint.server_id.clone(),
                         url: endpoint.url.clone(),
