@@ -180,7 +180,8 @@ impl BootstrapResolver {
             return Err(BootstrapError::Timeout);
         }
         let runtime = TCP_RUNTIME.get_or_init(|| {
-            tokio::runtime::Builder::new_current_thread()
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
                 .enable_all()
                 .build()
                 .map_err(|_| ())
