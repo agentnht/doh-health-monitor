@@ -100,7 +100,7 @@ where
                         Ok(ip) => {
                             candidate_source = "literal".into();
                             vec![ip]
-                        },
+                        }
                         Err(_) => match BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
                             .and_then(|resolver| resolver.resolve_detailed(&hostname))
                         {
@@ -148,14 +148,13 @@ where
                         .chain(ipv6.iter())
                         .filter_map(|value| value.parse::<IpAddr>().ok())
                         .collect::<Vec<_>>();
-                    let (endpoint_probes, selected_endpoint_ip) =
-                        probe_endpoint_ips(
-                            &endpoint.url,
-                            &probe_ips,
-                            timeout,
-                            &candidate_source,
-                            probe,
-                        );
+                    let (endpoint_probes, selected_endpoint_ip) = probe_endpoint_ips(
+                        &endpoint.url,
+                        &probe_ips,
+                        timeout,
+                        &candidate_source,
+                        probe,
+                    );
                     // Keep failed endpoint-probe results so the selector can
                     // apply required-check hysteresis and SmartDNS can retain a
                     // same-generation Last Known Good answer.
