@@ -220,6 +220,11 @@ struct SharedResolver {
 
 const DOH_FORWARD_LATENCY_BOUNDS_MS: [u64; 8] = [50, 100, 200, 400, 800, 1600, 3200, 60_000];
 const DOH_HEDGE_DELAY: Duration = Duration::from_millis(250);
+const DOH_FORWARD_ATTEMPT_LIMIT: usize = 512;
+static DOH_FORWARD_ATTEMPT_GATE: DnsRequestGate = DnsRequestGate {
+    limit: DOH_FORWARD_ATTEMPT_LIMIT,
+    active: Mutex::new(0),
+};
 
 #[derive(Default)]
 struct FixedLatencyHistogram {
@@ -1591,29 +1596,38 @@ where
                   send: Arc<F>,
                   query: Vec<u8>,
                   request_timeout: Duration| {
-        let _ = thread::spawn(move || {
-            let started = Instant::now();
-            let response = send(ip, query, request_timeout);
-            let _ = tx.send(ForwardAttemptResult {
-                response,
-                elapsed: started.elapsed(),
-                hedged,
-            });
-        });
+        let Some(permit) = DOH_FORWARD_ATTEMPT_GATE.try_acquire() else {
+            return false;
+        };
+        thread::Builder::new()
+            .name("doh-forward".into())
+            .spawn(move || {
+                let _permit = permit;
+                let started = Instant::now();
+                let response = send(ip, query, request_timeout);
+                let _ = tx.send(ForwardAttemptResult {
+                    response,
+                    elapsed: started.elapsed(),
+                    hedged,
+                });
+            })
+            .is_ok()
     };
 
     let first_timeout = timeout.min(deadline.saturating_duration_since(Instant::now()));
     if first_timeout.is_zero() {
         return CandidateForwardOutcome::default();
     }
-    launch(
+    if !launch(
         ips[next_ip],
         false,
         tx.clone(),
         Arc::clone(&send),
         query.to_vec(),
         first_timeout,
-    );
+    ) {
+        return CandidateForwardOutcome::default();
+    }
     next_ip += 1;
     active += 1;
     attempts += 1;
@@ -1644,17 +1658,28 @@ where
                                 let request_timeout =
                                     timeout.min(deadline.saturating_duration_since(Instant::now()));
                                 if !request_timeout.is_zero() {
-                                    launch(
+                                    if launch(
                                         ips[next_ip],
                                         false,
                                         tx.clone(),
                                         Arc::clone(&send),
                                         query.to_vec(),
                                         request_timeout,
-                                    );
-                                    next_ip += 1;
-                                    active += 1;
-                                    attempts += 1;
+                                    ) {
+                                        next_ip += 1;
+                                        active += 1;
+                                        attempts += 1;
+                                    } else if let Some((response, elapsed)) =
+                                        last_quality_response.take()
+                                    {
+                                        return CandidateForwardOutcome {
+                                            response: Some(response),
+                                            elapsed,
+                                            quality_rejections,
+                                            attempts,
+                                            ..CandidateForwardOutcome::default()
+                                        };
+                                    }
                                 }
                             } else if active == 0
                                 && (quality_retry_launched || next_ip >= ips.len())
@@ -1684,20 +1709,25 @@ where
                                 timeout.min(deadline.saturating_duration_since(Instant::now()));
                             if !request_timeout.is_zero() {
                                 let hedged = active > 0;
-                                launch(
+                                if launch(
                                     ips[next_ip],
                                     hedged,
                                     tx.clone(),
                                     Arc::clone(&send),
                                     query.to_vec(),
                                     request_timeout,
-                                );
-                                next_ip += 1;
-                                active += 1;
-                                attempts += 1;
-                                if !hedged {
-                                    hedge_deadline = Instant::now() + DOH_HEDGE_DELAY;
-                                    hedge_launched = false;
+                                ) {
+                                    next_ip += 1;
+                                    active += 1;
+                                    attempts += 1;
+                                    if !hedged {
+                                        hedge_deadline = Instant::now() + DOH_HEDGE_DELAY;
+                                        hedge_launched = false;
+                                    }
+                                } else if hedged {
+                                    hedge_launched = true;
+                                } else {
+                                    break;
                                 }
                             }
                         }
@@ -1709,17 +1739,18 @@ where
                     let request_timeout =
                         timeout.min(deadline.saturating_duration_since(Instant::now()));
                     if !request_timeout.is_zero() {
-                        launch(
+                        if launch(
                             ips[next_ip],
                             active > 0,
                             tx.clone(),
                             Arc::clone(&send),
                             query.to_vec(),
                             request_timeout,
-                        );
-                        next_ip += 1;
-                        active += 1;
-                        attempts += 1;
+                        ) {
+                            next_ip += 1;
+                            active += 1;
+                            attempts += 1;
+                        }
                         hedge_launched = true;
                     }
                 } else if Instant::now() >= deadline {
