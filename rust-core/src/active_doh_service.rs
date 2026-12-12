@@ -560,11 +560,19 @@ fn doh_bootstrap_status_json(snapshot: &ResolverSnapshot) -> String {
                 .collect::<Vec<_>>()
                 .join(",");
             format!(
-                "{}:{{\"hostname\":{},\"resolved_ips\":{},\"resolved_at\":{},\"candidate_ips\":{},\"selected_ip\":{},\"last_probe\":[{}]}}",
+                "{}:{{\"hostname\":{},\"resolved_ips\":{},\"resolved_at\":{},\"last_probe_at\":{},\"selected_until\":{},\"candidate_ips\":{},\"selected_ip\":{},\"last_probe\":[{}]}}",
                 json_quote(&candidate.server_id),
                 json_quote(&candidate.hostname),
                 json_string_array(&resolved_ips),
                 json_quote(&rfc3339_utc(candidate.resolved_at)),
+                json_quote(&rfc3339_utc(candidate.resolved_at)),
+                snapshot
+                    .selected
+                    .as_ref()
+                    .filter(|selected| selected.server_id == candidate.server_id)
+                    .and(snapshot.fresh_until)
+                    .map(|until| json_quote(&rfc3339_utc(until)))
+                    .unwrap_or_else(|| "null".into()),
                 json_string_array(&resolved_ips),
                 candidate
                     .selected_endpoint_ip
