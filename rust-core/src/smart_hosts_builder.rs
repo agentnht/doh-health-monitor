@@ -1921,6 +1921,53 @@ mod tests {
     }
 
     #[test]
+    fn builder_rejects_dns_response_when_connected_peer_differs_from_pinned_endpoint() {
+        use crate::active_doh_selector::{Candidate, EndpointProbe};
+        use std::sync::atomic::AtomicBool;
+
+        let now = SystemTime::now();
+        let candidate = Candidate {
+            server_id: "peer-check".into(),
+            url: "https://peer-check.example/dns-query".into(),
+            hostname: "peer-check.example".into(),
+            ipv4: vec!["8.8.8.8".into()],
+            ipv6: Vec::new(),
+            endpoint_probes: vec![EndpointProbe {
+                ip: "8.8.8.8".into(),
+                success: true,
+                duration: Duration::from_millis(10),
+            }],
+            selected_endpoint_ip: Some("8.8.8.8".into()),
+            resolved_at: now,
+            config_generation: 1,
+        };
+        let stop = AtomicBool::new(false);
+        let https_called = AtomicBool::new(false);
+        let result = lookup_domain_via_resolver_with(
+            "ready.example",
+            &candidate,
+            std::time::Instant::now(),
+            &stop,
+            |_candidate, _endpoint_ip, _query, _timeout| {
+                Some((
+                    vec![0; 12],
+                    "1.1.1.1".parse::<std::net::IpAddr>().unwrap(),
+                ))
+            },
+            |_, _, _, _| {
+                https_called.store(true, std::sync::atomic::Ordering::Relaxed);
+                Some((200, Vec::new(), None))
+            },
+        );
+
+        assert!(result.is_none());
+        assert!(
+            !https_called.load(std::sync::atomic::Ordering::Relaxed),
+            "Builder must reject an unexpected connected peer before probing the site IP"
+        );
+    }
+
+    #[test]
     fn builder_prewarms_positive_candidates_and_publishes_pinned_endpoint_ips() {
         use crate::active_doh_selector::{Candidate, EndpointProbe};
         use crate::smart_hosts::{PairProbe, SmartHostsRuntime};
