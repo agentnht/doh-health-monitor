@@ -625,4 +625,33 @@ mod tests {
         thread.join().unwrap().unwrap();
         assert_eq!(calls.load(Ordering::Relaxed), 0);
     }
+    #[test]
+    fn tcp_listener_shutdown_interrupts_idle_connection_promptly() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let counters = Arc::new(DnsServerCounters::default());
+        let thread_counters = Arc::clone(&counters);
+        let thread = thread::spawn(move || {
+            serve_tcp(
+                listener,
+                echo_handler(),
+                thread_stop,
+                DnsServerConfig::default(),
+                thread_counters,
+            )
+        });
+        let _idle_client = TcpStream::connect(address).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while counters.snapshot().tcp_accepted == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(counters.snapshot().tcp_accepted, 1);
+        let started = Instant::now();
+        stop.store(true, Ordering::Release);
+        thread.join().unwrap().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
 }
