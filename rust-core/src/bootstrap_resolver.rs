@@ -4,14 +4,20 @@
 //! depends on the system resolver (and therefore cannot recurse through the
 //! DoH endpoint it is trying to bootstrap). Truncated UDP replies retry over TCP.
 
+use futures_util::future::{Either, select};
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
+use std::future::Future;
+use std::io::Read;
+use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MAX_DNS_PACKET: usize = 65_535;
+
+static TCP_RUNTIME: OnceLock<Result<tokio::runtime::Runtime, ()>> = OnceLock::new();
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BootstrapError {
@@ -156,38 +162,74 @@ impl BootstrapResolver {
         if buffer.len() < 4 || buffer[2] & 0x02 == 0 {
             return Ok(buffer);
         }
-        self.exchange_tcp(resolver, query)
+        self.exchange_tcp_until(resolver, query, shutdown, deadline)
     }
 
-    fn exchange_tcp(&self, resolver: SocketAddr, query: &[u8]) -> Result<Vec<u8>, BootstrapError> {
-        let mut stream = TcpStream::connect_timeout(&resolver, self.timeout)
-            .map_err(|_| BootstrapError::Transport)?;
-        stream
-            .set_read_timeout(Some(self.timeout))
-            .map_err(|_| BootstrapError::Transport)?;
-        stream
-            .set_write_timeout(Some(self.timeout))
-            .map_err(|_| BootstrapError::Transport)?;
-        let length = u16::try_from(query.len()).map_err(|_| BootstrapError::InvalidName)?;
-        stream
-            .write_all(&length.to_be_bytes())
-            .map_err(|_| BootstrapError::Transport)?;
-        stream
-            .write_all(query)
-            .map_err(|_| BootstrapError::Transport)?;
-        let mut prefix = [0u8; 2];
-        stream
-            .read_exact(&mut prefix)
-            .map_err(|_| BootstrapError::Transport)?;
-        let response_length = u16::from_be_bytes(prefix) as usize;
-        if !(12..=MAX_DNS_PACKET).contains(&response_length) {
-            return Err(BootstrapError::InvalidResponse);
+    fn exchange_tcp_until(
+        &self,
+        resolver: SocketAddr,
+        query: &[u8],
+        shutdown: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, BootstrapError> {
+        if shutdown.load(Ordering::Acquire) {
+            return Err(BootstrapError::Cancelled);
         }
-        let mut response = vec![0u8; response_length];
-        stream
-            .read_exact(&mut response)
-            .map_err(|_| BootstrapError::Transport)?;
-        Ok(response)
+        let length = u16::try_from(query.len()).map_err(|_| BootstrapError::InvalidName)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(BootstrapError::Timeout);
+        }
+        let runtime = TCP_RUNTIME.get_or_init(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| ())
+        });
+        let runtime = runtime.as_ref().map_err(|_| BootstrapError::Transport)?;
+        runtime.block_on(async {
+            let operation = async {
+                let mut stream = tokio::net::TcpStream::connect(resolver)
+                    .await
+                    .map_err(|_| BootstrapError::Transport)?;
+                stream
+                    .write_all(&length.to_be_bytes())
+                    .await
+                    .map_err(|_| BootstrapError::Transport)?;
+                stream
+                    .write_all(query)
+                    .await
+                    .map_err(|_| BootstrapError::Transport)?;
+                let mut prefix = [0u8; 2];
+                stream
+                    .read_exact(&mut prefix)
+                    .await
+                    .map_err(|_| BootstrapError::Transport)?;
+                let response_length = u16::from_be_bytes(prefix) as usize;
+                if !(12..=MAX_DNS_PACKET).contains(&response_length) {
+                    return Err(BootstrapError::InvalidResponse);
+                }
+                let mut response = vec![0u8; response_length];
+                stream
+                    .read_exact(&mut response)
+                    .await
+                    .map_err(|_| BootstrapError::Transport)?;
+                Ok(response)
+            };
+            let mut pending = Box::pin(tokio::time::timeout(remaining, operation));
+            loop {
+                if shutdown.load(Ordering::Acquire) {
+                    return Err(BootstrapError::Cancelled);
+                }
+                let timer = Box::pin(tokio::time::sleep(Duration::from_millis(10)));
+                match select(pending, timer).await {
+                    Either::Left((result, _)) => {
+                        return result.unwrap_or(Err(BootstrapError::Timeout));
+                    }
+                    Either::Right(((), still_pending)) => pending = still_pending,
+                }
+            }
+        })
     }
 }
 
