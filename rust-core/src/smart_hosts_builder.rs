@@ -1949,10 +1949,7 @@ mod tests {
             std::time::Instant::now(),
             &stop,
             |_candidate, _endpoint_ip, _query, _timeout| {
-                Some((
-                    vec![0; 12],
-                    "1.1.1.1".parse::<std::net::IpAddr>().unwrap(),
-                ))
+                Some((vec![0; 12], "1.1.1.1".parse::<std::net::IpAddr>().unwrap()))
             },
             |_, _, _, _| {
                 https_called.store(true, std::sync::atomic::Ordering::Relaxed);
