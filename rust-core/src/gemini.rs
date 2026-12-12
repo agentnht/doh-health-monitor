@@ -170,9 +170,9 @@ fn resolve_api_ipv4(
         .filter(|probe| probe.success)
     {
         if shutdown.load(Ordering::Acquire) {
-        return Err(GeminiProbeError::transient(
-            "Gemini probe cancelled by shutdown",
-        ));
+            return Err(GeminiProbeError::transient(
+                "Gemini probe cancelled by shutdown",
+            ));
         }
         let Ok(ip) = endpoint.ip.parse::<IpAddr>() else {
             continue;
