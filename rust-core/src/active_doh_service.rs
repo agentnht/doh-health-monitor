@@ -565,7 +565,7 @@ fn doh_bootstrap_status_json(snapshot: &ResolverSnapshot) -> String {
                 json_quote(&candidate.hostname),
                 json_string_array(&resolved_ips),
                 json_quote(&rfc3339_utc(candidate.resolved_at)),
-                json_quote(&rfc3339_utc(candidate.resolved_at)),
+                "null".into(),
                 snapshot
                     .selected
                     .as_ref()
@@ -2867,7 +2867,7 @@ mod tests {
         assert!(status.contains("\"hostname\":\"dns.example\""));
         assert!(status.contains("\"resolved_ips\":[\"1.1.1.1\",\"2606:4700:4700::1111\"]"));
         assert!(status.contains("\"selected_ip\":\"1.1.1.1\""));
-        assert!(status.contains("\"last_probe_at\":\"2023-11-14T22:13:20Z\""));
+        assert!(status.contains("\"last_probe_at\":null"));
         assert!(status.contains("\"selected_until\":\"2023-11-14T22:23:20Z\""));
         assert!(status.contains("\"result\":\"ok\""));
         assert!(status.contains("\"response_ms\":23"));
