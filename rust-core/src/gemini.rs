@@ -170,13 +170,19 @@ fn resolve_api_ipv4(
         .filter(|probe| probe.success)
     {
         if shutdown.load(Ordering::Acquire) {
-            return Err(GeminiProbeError::transient("Gemini probe cancelled by shutdown"));
+            return Err(GeminiProbeError::transient(
+                "Gemini probe cancelled by shutdown",
+            ));
         }
         let Ok(ip) = endpoint.ip.parse::<IpAddr>() else {
             continue;
         };
         let response = match doh_client::send_dns_query_cancellable(
-            &candidate.url, ip, &query, timeout, shutdown,
+            &candidate.url,
+            ip,
+            &query,
+            timeout,
+            shutdown,
         ) {
             Ok(response) => response,
             Err(error) => {
@@ -270,7 +276,13 @@ pub fn probe(
     candidate: &Candidate,
     timeout: Duration,
 ) -> Result<String, GeminiProbeError> {
-    probe_until(data_dir, config, candidate, timeout, &AtomicBool::new(false))
+    probe_until(
+        data_dir,
+        config,
+        candidate,
+        timeout,
+        &AtomicBool::new(false),
+    )
 }
 
 pub fn probe_until(
