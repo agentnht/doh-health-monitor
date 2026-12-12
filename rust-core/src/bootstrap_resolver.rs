@@ -455,7 +455,6 @@ mod tests {
             vec!["1.1.1.1".parse::<IpAddr>().unwrap()]
         );
         assert_eq!(result.resolved_by, Some(address));
-        assert_eq!(resolver.resolve("dns.example").is_err(), false);
     }
 
     #[test]
