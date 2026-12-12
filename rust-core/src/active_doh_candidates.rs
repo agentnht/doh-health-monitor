@@ -27,6 +27,7 @@ pub enum RefreshError {
     InvalidTimeout,
 }
 
+#[cfg(test)]
 pub fn refresh_candidates(
     endpoints: &[UpstreamEndpoint],
     bootstrap_resolvers: &[SocketAddr],
@@ -72,6 +73,7 @@ pub fn refresh_candidates_until(
 }
 
 /// Injectable refresh variant for deterministic tests.
+#[cfg(test)]
 pub fn refresh_candidates_with_probe<F>(
     endpoints: &[UpstreamEndpoint],
     bootstrap_resolvers: &[SocketAddr],
@@ -250,6 +252,7 @@ where
     Ok(candidates)
 }
 
+#[cfg(test)]
 fn probe_endpoint_ips<F>(
     endpoint_url: &str,
     ips: &[IpAddr],
