@@ -164,12 +164,12 @@
 - Документация ureq 2.12.1 подтверждает, что `Agent` держит connection pool для reuse ([README](https://docs.rs/crate/ureq/2.12.1/source/README.md#usage)).
 - Остающееся отличие от Go: `ForceAttemptHTTP2` не реализован; транспорт остаётся HTTP/1.1. Кэш полностью очищается при достижении 256 записей, чтобы ограничить число pools.
 
-### H5. Общий deadline и single-flight реализованы; hedging пока отсутствует
+### H5. Query-wide deadline и hedging реализованы; cancellation проигравшего запроса остаётся открытой
 
-- В `handle_dns_query` создаётся один `query_deadline = now + dns_query_timeout` до входа в single-flight. Ожидание совпадающего DNS-запроса использует оставшийся deadline через `Condvar::wait_timeout`; отдельная попытка получает `min(doh_timeout, remaining)`. После истечения deadline перебор прекращается.
-- Добавлен regression `dns_single_flight_wait_respects_query_deadline`: пока первый запрос удерживает flight, duplicate waiter завершается в пределах собственного 40 ms deadline и учитывается как coalesced.
-- Оставшееся отличие от Go: Rust опрашивает fallback candidate/IP последовательно и не использует hedge delay/concurrent IP attempts; Go запускает следующий pinned IP по таймеру и допускает параллельные попытки. Это влияет на tail latency, но не отменяет общий Rust deadline.
-- SERVFAIL failure cache реализован с коротким TTL; число HTTP workers и TCP queue ограничены конфигурацией сервера, а `dns_max_concurrent` управляет DNS gate.
+- `handle_dns_query` создаёт единый `query_deadline` до single-flight; ожидание совпадающего запроса и каждая DoH-попытка ограничены оставшимся временем.
+- Реализованы delayed concurrent hedging по проверенным IP, адаптивная per-IP задержка на основе EWMA, retry для transport errors и SERVFAIL/REFUSED, отклонение TC-ответов и глобальный gate фоновых попыток на 512 permit-ов.
+- Остающееся отличие от Go: после получения победившего ответа проигравший синхронный `reqwest::blocking` вызов нельзя немедленно отменить. Он остаётся ограничен собственным timeout/deadline и глобальным gate; подробности реализации и регрессионного покрытия — §13.12.
+- SERVFAIL failure cache имеет короткий TTL; число HTTP workers и TCP queue ограничены конфигурацией сервера, а `dns_max_concurrent` управляет DNS gate.
 
 ### H6. `health.interval_seconds` игнорируется
 
