@@ -293,7 +293,9 @@ pub fn probe_until(
     shutdown: &AtomicBool,
 ) -> Result<String, GeminiProbeError> {
     if shutdown.load(Ordering::Acquire) {
-        return Err(GeminiProbeError::transient("Gemini probe cancelled by shutdown"));
+        return Err(GeminiProbeError::transient(
+                "Gemini probe cancelled by shutdown",
+            ));
     }
     if timeout.is_zero() {
         return Err(GeminiProbeError::transient("Gemini API timeout is zero"));
