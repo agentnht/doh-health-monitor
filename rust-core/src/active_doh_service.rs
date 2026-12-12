@@ -725,9 +725,7 @@ impl ActiveDohService {
     #[cfg(test)]
     pub fn dns_handler(&self) -> Arc<DnsHandler> {
         let resolver = Arc::clone(&self.resolver);
-        Arc::new(move |query: &[u8]| {
-            handle_dns_query_counted_until(&resolver, query, None, None)
-        })
+        Arc::new(move |query: &[u8]| handle_dns_query_counted_until(&resolver, query, None, None))
     }
 
     pub fn peer_dns_handler(&self, shutdown: Arc<AtomicBool>) -> Arc<PeerDnsHandler> {
