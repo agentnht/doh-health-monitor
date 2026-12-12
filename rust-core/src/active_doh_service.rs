@@ -2854,8 +2854,11 @@ mod tests {
             resolved_at: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
             config_generation: 7,
         };
+        let fresh_until = UNIX_EPOCH + Duration::from_secs(1_700_000_600);
         let snapshot = ResolverSnapshot {
-            candidates: vec![candidate],
+            candidates: vec![candidate.clone()],
+            selected: Some(candidate),
+            fresh_until: Some(fresh_until),
             ..ResolverSnapshot::default()
         };
 
@@ -2864,6 +2867,8 @@ mod tests {
         assert!(status.contains("\"hostname\":\"dns.example\""));
         assert!(status.contains("\"resolved_ips\":[\"1.1.1.1\",\"2606:4700:4700::1111\"]"));
         assert!(status.contains("\"selected_ip\":\"1.1.1.1\""));
+        assert!(status.contains("\"last_probe_at\":\"2023-11-14T22:13:20Z\""));
+        assert!(status.contains("\"selected_until\":\"2023-11-14T22:23:20Z\""));
         assert!(status.contains("\"result\":\"ok\""));
         assert!(status.contains("\"response_ms\":23"));
     }
