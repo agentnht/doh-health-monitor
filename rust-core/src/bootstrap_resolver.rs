@@ -488,4 +488,21 @@ mod tests {
             Some(BootstrapError::Timeout)
         );
     }
+    #[test]
+    fn bootstrap_resolution_observes_shutdown_while_waiting_for_udp_reply() {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let resolver = BootstrapResolver::new(vec![server.local_addr().unwrap()], Duration::from_secs(5)).unwrap();
+        let shutdown = std::sync::Arc::new(AtomicBool::new(false));
+        let trigger = std::sync::Arc::clone(&shutdown);
+        let setter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            trigger.store(true, Ordering::Release);
+        });
+        let started = Instant::now();
+        let result = resolver.resolve_detailed_until("dns.example", &shutdown);
+        setter.join().unwrap();
+        assert_eq!(result, Err(BootstrapError::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
 }
