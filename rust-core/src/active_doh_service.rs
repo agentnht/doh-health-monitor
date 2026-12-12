@@ -1586,7 +1586,12 @@ where
     let mut attempts = 0u64;
     let mut hedge_launched = false;
     let mut quality_retry_launched = false;
-    let mut hedge_deadline = Instant::now() + DOH_HEDGE_DELAY;
+    let hedge_delay = doh_client::pooled_dns_hedge_delay(
+        &candidate.url,
+        &ips,
+        DOH_HEDGE_DELAY,
+    );
+    let mut hedge_deadline = Instant::now() + hedge_delay;
     let mut last_quality_response: Option<(Vec<u8>, Duration)> = None;
     let mut quality_rejections = 0u64;
 
@@ -1721,7 +1726,7 @@ where
                                     active += 1;
                                     attempts += 1;
                                     if !hedged {
-                                        hedge_deadline = Instant::now() + DOH_HEDGE_DELAY;
+                                        hedge_deadline = Instant::now() + hedge_delay;
                                         hedge_launched = false;
                                     }
                                 } else if hedged {
