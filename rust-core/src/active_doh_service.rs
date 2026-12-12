@@ -719,10 +719,10 @@ impl ActiveDohService {
         Arc::new(move |query: &[u8]| handle_dns_query_counted(&resolver, query, None))
     }
 
-    pub fn peer_dns_handler(&self) -> Arc<PeerDnsHandler> {
+    pub fn peer_dns_handler(&self, shutdown: Arc<AtomicBool>) -> Arc<PeerDnsHandler> {
         let resolver = Arc::clone(&self.resolver);
         Arc::new(move |query: &[u8], peer: SocketAddr| {
-            handle_dns_query_counted(&resolver, query, Some(peer))
+            handle_dns_query_counted_until(&resolver, query, Some(peer), Some(&shutdown))
         })
     }
 
@@ -1608,6 +1608,7 @@ fn forward_candidate_hedged_with<F>(
     query: &[u8],
     deadline: Instant,
     timeout: Duration,
+    shutdown: Option<&AtomicBool>,
     send: F,
 ) -> CandidateForwardOutcome
 where
@@ -1628,7 +1629,7 @@ where
             ips.push(ip);
         }
     }
-    if ips.is_empty() || timeout.is_zero() {
+    if ips.is_empty() || timeout.is_zero() || shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return CandidateForwardOutcome::default();
     }
 
@@ -1702,6 +1703,10 @@ where
     attempts += 1;
 
     while active > 0 || next_ip < ips.len() {
+        if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            cancel_attempts();
+            break;
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
@@ -1713,6 +1718,7 @@ where
         } else {
             remaining
         };
+        let wait = shutdown.map_or(wait, |_| wait.min(Duration::from_millis(10)));
         match rx.recv_timeout(wait) {
             Ok(result) => {
                 active = active.saturating_sub(1);
@@ -1879,6 +1885,7 @@ fn forward_candidate_hedged(
     query: &[u8],
     deadline: Instant,
     timeout: Duration,
+    shutdown: Option<&AtomicBool>,
 ) -> CandidateForwardOutcome {
     let endpoint_url = candidate.url.clone();
     forward_candidate_hedged_with(
@@ -1886,6 +1893,7 @@ fn forward_candidate_hedged(
         query,
         deadline,
         timeout,
+        shutdown,
         move |ip, query, request_timeout, cancellation| {
             doh_client::send_dns_query_pooled_cancellable(
                 &endpoint_url,
@@ -1903,7 +1911,16 @@ fn handle_dns_query_counted(
     query: &[u8],
     peer: Option<SocketAddr>,
 ) -> Vec<u8> {
-    let response = handle_dns_query(resolver, query, peer);
+    handle_dns_query_counted_until(resolver, query, peer, None)
+}
+
+fn handle_dns_query_counted_until(
+    resolver: &Arc<SharedResolver>,
+    query: &[u8],
+    peer: Option<SocketAddr>,
+    shutdown: Option<&AtomicBool>,
+) -> Vec<u8> {
+    let response = handle_dns_query_until(resolver, query, peer, shutdown);
     if response.get(3).is_some_and(|flags| flags & 0x0f == 2) {
         resolver.failures.fetch_add(1, Ordering::Relaxed);
     }
@@ -1915,6 +1932,18 @@ fn handle_dns_query(
     query: &[u8],
     peer: Option<SocketAddr>,
 ) -> Vec<u8> {
+    handle_dns_query_until(resolver, query, peer, None)
+}
+
+fn handle_dns_query_until(
+    resolver: &Arc<SharedResolver>,
+    query: &[u8],
+    peer: Option<SocketAddr>,
+    shutdown: Option<&AtomicBool>,
+) -> Vec<u8> {
+    if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Vec::new();
+    }
     if query.len() < 12 || query[2] & 0x80 != 0 {
         return Vec::new();
     }
@@ -2014,7 +2043,11 @@ fn handle_dns_query(
             query,
             query_deadline,
             settings.timeout.min(remaining),
+            shutdown,
         );
+        if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Vec::new();
+        }
         let extra_attempts = if forward_attempts == 0 {
             outcome.attempts.saturating_sub(1)
         } else {
@@ -2048,6 +2081,9 @@ fn handle_dns_query(
         if query_deadline <= Instant::now() {
             break;
         }
+    }
+    if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Vec::new();
     }
     if !diagnostic
         && let Some(mut stale) = stale_response(resolver, &settings, key.as_deref(), request_id)
@@ -2690,6 +2726,7 @@ mod tests {
             &[0; 12],
             Instant::now() + Duration::from_secs(2),
             Duration::from_secs(1),
+            None,
             move |ip, _query, _timeout, cancellation| {
                 if ip == "192.0.2.1".parse::<IpAddr>().unwrap() {
                     while !cancellation.load(Ordering::Acquire) {
@@ -2724,6 +2761,7 @@ mod tests {
             &[0; 12],
             Instant::now() + Duration::from_secs(2),
             Duration::from_secs(1),
+            None,
             |_ip, _query, _timeout, _cancel| {
                 let mut response = vec![0; 12];
                 response[2] = 0x80;
@@ -2745,6 +2783,7 @@ mod tests {
             &[0; 12],
             Instant::now() + Duration::from_secs(2),
             Duration::from_secs(1),
+            None,
             move |_ip, _query, _timeout, _cancel| {
                 let call = observed.fetch_add(1, Ordering::Relaxed);
                 let mut response = vec![0; 12];
@@ -2767,6 +2806,7 @@ mod tests {
             &[0; 12],
             Instant::now() + Duration::from_secs(2),
             Duration::from_secs(1),
+            None,
             move |_ip, _query, _timeout, _cancel| {
                 let call = observed.fetch_add(1, Ordering::Relaxed);
                 let mut response = vec![0; 12];
