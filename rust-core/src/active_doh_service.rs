@@ -349,13 +349,21 @@ impl Drop for DnsFlightGuard<'_> {
 }
 
 impl SharedResolver {
-    fn acquire_dns_flight(&self, key: &str, deadline: Instant) -> Option<DnsFlightGuard<'_>> {
+    fn acquire_dns_flight(
+        &self,
+        key: &str,
+        deadline: Instant,
+        shutdown: Option<&AtomicBool>,
+    ) -> Option<DnsFlightGuard<'_>> {
         let mut active = self
             .inflight
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut counted_coalesced = false;
         loop {
+            if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return None;
+            }
             if active.insert(key.to_owned()) {
                 return Some(DnsFlightGuard {
                     resolver: self,
@@ -370,9 +378,10 @@ impl SharedResolver {
             if remaining.is_zero() {
                 return None;
             }
+            let wait_for = shutdown.map_or(remaining, |_| remaining.min(Duration::from_millis(10)));
             let (next, wait) = self
                 .inflight_changed
-                .wait_timeout(active, remaining)
+                .wait_timeout(active, wait_for)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             active = next;
             if wait.timed_out() && active.contains(key) {
@@ -2012,10 +2021,13 @@ fn handle_dns_query_until(
     let query_deadline = Instant::now() + settings.dns_query_timeout;
     let _flight = if !diagnostic && settings.cache_limits.enabled {
         key.as_deref()
-            .and_then(|cache_key| resolver.acquire_dns_flight(cache_key, query_deadline))
+            .and_then(|cache_key| resolver.acquire_dns_flight(cache_key, query_deadline, shutdown))
     } else {
         None
     };
+    if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Vec::new();
+    }
     if !diagnostic && settings.cache_limits.enabled {
         if let Some(mut cached) = cached_response(resolver, &settings, key.as_deref(), request_id) {
             restore_question_wire_case(&mut cached, query);
