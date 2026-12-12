@@ -33,6 +33,34 @@ trait ProbeTransport: Sync {
         bootstrap_ip: IpAddr,
         timeout: Duration,
     ) -> Result<(u16, Vec<u8>), String>;
+
+    fn send_dns_query_until(
+        &self,
+        endpoint_url: &str,
+        bootstrap_ip: IpAddr,
+        query: &[u8],
+        timeout: Duration,
+        shutdown: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        if shutdown.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
+        self.send_dns_query(endpoint_url, bootstrap_ip, query, timeout)
+    }
+
+    fn send_pinned_https_get_until(
+        &self,
+        url: &str,
+        expected_host: &str,
+        bootstrap_ip: IpAddr,
+        timeout: Duration,
+        shutdown: &AtomicBool,
+    ) -> Result<(u16, Vec<u8>), String> {
+        if shutdown.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
+        self.send_pinned_https_get(url, expected_host, bootstrap_ip, timeout)
+    }
 }
 
 struct DohProbeTransport;
@@ -58,6 +86,39 @@ impl ProbeTransport for DohProbeTransport {
     ) -> Result<(u16, Vec<u8>), String> {
         doh_client::send_pinned_https_get(url, expected_host, bootstrap_ip, timeout)
             .map_err(|error| format!("{error:?}"))
+    }
+
+    fn send_dns_query_until(
+        &self,
+        endpoint_url: &str,
+        bootstrap_ip: IpAddr,
+        query: &[u8],
+        timeout: Duration,
+        shutdown: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        doh_client::send_dns_query_cancellable(
+            endpoint_url, bootstrap_ip, query, timeout, shutdown,
+        )
+        .map_err(|error| format!("{error:?}"))
+    }
+
+    fn send_pinned_https_get_until(
+        &self,
+        url: &str,
+        expected_host: &str,
+        bootstrap_ip: IpAddr,
+        timeout: Duration,
+        shutdown: &AtomicBool,
+    ) -> Result<(u16, Vec<u8>), String> {
+        doh_client::send_pinned_https_get_cancellable(
+            url,
+            expected_host,
+            bootstrap_ip,
+            timeout,
+            doh_client::MAX_HTTPS_RESPONSE,
+            shutdown,
+        )
+        .map_err(|error| format!("{error:?}"))
     }
 }
 
@@ -111,9 +172,8 @@ pub fn run_probe_cycle(
     )
 }
 
-/// Cancellation-aware production entry point. In-flight blocking HTTP calls
-/// remain bounded by their request timeout; no new target/IP attempts start
-/// after shutdown is requested.
+/// Cancellation-aware production entry point. In-flight async HTTP requests are
+/// dropped on shutdown; no new target/IP attempts start after shutdown is requested.
 #[allow(clippy::too_many_arguments)]
 pub fn run_probe_cycle_until(
     candidates: &[Candidate],
@@ -276,11 +336,12 @@ fn probe_candidate(
                     last_error = "probe cycle deadline exceeded".into();
                     break;
                 };
-                let response = match transport.send_dns_query(
+                let response = match transport.send_dns_query_until(
                     &candidate.url,
                     *bootstrap_ip,
                     &query,
                     request_timeout,
+                    shutdown,
                 ) {
                     Ok(response) => response,
                     Err(error) => {
@@ -337,11 +398,12 @@ fn probe_candidate(
                         last_error = "probe cycle deadline exceeded".into();
                         break;
                     };
-                    let Ok(response) = transport.send_dns_query(
+                    let Ok(response) = transport.send_dns_query_until(
                         &candidate.url,
                         *bootstrap_ip,
                         &query,
                         request_timeout,
+                    shutdown,
                     ) else {
                         continue;
                     };
@@ -388,11 +450,12 @@ fn probe_candidate(
                         break;
                     };
                     http_checked = true;
-                    let (status, body) = match transport.send_pinned_https_get(
+                    let (status, body) = match transport.send_pinned_https_get_until(
                         probe_url,
                         &target.domain,
                         *ip,
                         request_timeout,
+                        shutdown,
                     ) {
                         Ok(response) => response,
                         Err(error) => {
