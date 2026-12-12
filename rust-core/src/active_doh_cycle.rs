@@ -54,9 +54,18 @@ pub fn prepare_selection_cycle(
     now: SystemTime,
 ) -> Result<SelectionCycle, SelectionCycleError> {
     prepare_selection_cycle_until(
-        endpoints, bootstrap_resolvers, targets, plan, configured_qtypes,
-        lookup_timeout, probe_timeout, max_parallel, config_generation,
-        preferred_candidate, now, &AtomicBool::new(false),
+        endpoints,
+        bootstrap_resolvers,
+        targets,
+        plan,
+        configured_qtypes,
+        lookup_timeout,
+        probe_timeout,
+        max_parallel,
+        config_generation,
+        preferred_candidate,
+        now,
+        &AtomicBool::new(false),
     )
 }
 
@@ -76,7 +85,11 @@ pub fn prepare_selection_cycle_until(
     shutdown: &AtomicBool,
 ) -> Result<SelectionCycle, SelectionCycleError> {
     if shutdown.load(std::sync::atomic::Ordering::Acquire) {
-        return Ok(SelectionCycle { candidates: Vec::new(), results: Vec::new(), selection: None });
+        return Ok(SelectionCycle {
+            candidates: Vec::new(),
+            results: Vec::new(),
+            selection: None,
+        });
     }
     let candidates = refresh_candidates_until(
         endpoints,
@@ -87,7 +100,10 @@ pub fn prepare_selection_cycle_until(
         preferred_candidate,
         shutdown,
     )?;
-    let results = if candidates.is_empty() || targets.is_empty() || shutdown.load(std::sync::atomic::Ordering::Acquire) {
+    let results = if candidates.is_empty()
+        || targets.is_empty()
+        || shutdown.load(std::sync::atomic::Ordering::Acquire)
+    {
         Vec::new()
     } else {
         crate::active_doh_probe_runner::run_probe_cycle_until(
