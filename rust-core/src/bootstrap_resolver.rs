@@ -326,6 +326,7 @@ pub fn parse_response(
         || response.len() < 12
         || query[..2] != response[..2]
         || response[2] & 0x80 == 0
+        || response[2] & 0x02 != 0
         || response[2] & 0x78 != query[2] & 0x78
         || read_u16(response, 4) != Some(1)
     {
@@ -499,6 +500,17 @@ mod tests {
         response[owner_offset + 1] = unrelated_offset as u8;
         assert_eq!(
             parse_response(&query, &response, 1),
+            Err(BootstrapError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn rejects_truncated_response_after_tcp_fallback() {
+        let query = build_query("dns.example", 1).unwrap();
+        let mut truncated = answer(&query, 1, &[192, 0, 2, 1]);
+        truncated[2] |= 0x02;
+        assert_eq!(
+            parse_response(&query, &truncated, 1),
             Err(BootstrapError::InvalidResponse)
         );
     }
