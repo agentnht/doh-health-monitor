@@ -2621,19 +2621,30 @@ fn handle_dns_query_until(
         return dns_server::servfail_response(query);
     };
     resolver.queries.fetch_add(1, Ordering::Relaxed);
-    let settings = resolver
-        .settings
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
+    // Settings and resolver selection form one published runtime view.
+    // Read them under the same lock used by hot reload and selector publication
+    // so a DNS request cannot combine settings from one generation with a
+    // snapshot from another.
+    let (settings, snapshot) = {
+        let _cache_scope_guard = resolver
+            .cache_scope_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let settings = resolver
+            .settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let snapshot = resolver
+            .snapshot
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        (settings, snapshot)
+    };
     if let Some(response) = local_hosts::response(query, &settings.local_hosts) {
         return response;
     }
-    let snapshot = resolver
-        .snapshot
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
     let failure_scope = FailureScope::of(&snapshot);
     if !diagnostic
         && settings.smart_hosts_enabled
