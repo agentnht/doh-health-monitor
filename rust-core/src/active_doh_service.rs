@@ -212,6 +212,14 @@ fn publication_log_lines(
         .flat_map(|candidate| candidate.endpoint_probes.iter());
     let endpoint_probe_total = endpoint_probes.clone().count();
     let endpoint_probe_successes = endpoint_probes.filter(|probe| probe.success).count();
+    let previous_endpoint_probes = previous
+        .candidates
+        .iter()
+        .flat_map(|candidate| candidate.endpoint_probes.iter());
+    let previous_endpoint_probe_total = previous_endpoint_probes.clone().count();
+    let previous_endpoint_probe_successes = previous_endpoint_probes
+        .filter(|probe| probe.success)
+        .count();
     let check_successes = published
         .probe_results
         .iter()
@@ -221,19 +229,31 @@ fn publication_log_lines(
         .probe_results
         .len()
         .saturating_sub(check_successes);
-    lines.push((
-        "INFO",
-        format!(
-            "ACTIVE_DOH probe summary candidates={} endpoint_probes={} endpoint_probe_successes={} endpoint_probe_failures={} check_targets={} check_successes={} check_failures={}",
-            published.candidates.len(),
-            endpoint_probe_total,
-            endpoint_probe_successes,
-            endpoint_probe_total.saturating_sub(endpoint_probe_successes),
-            check_targets,
-            check_successes,
-            check_failures
-        ),
-    ));
+    let previous_check_successes = previous
+        .probe_results
+        .iter()
+        .filter(|result| result.success)
+        .count();
+    if published.candidates.len() != previous.candidates.len()
+        || endpoint_probe_total != previous_endpoint_probe_total
+        || endpoint_probe_successes != previous_endpoint_probe_successes
+        || published.probe_results.len() != previous.probe_results.len()
+        || check_successes != previous_check_successes
+    {
+        lines.push((
+            "INFO",
+            format!(
+                "ACTIVE_DOH probe summary candidates={} endpoint_probes={} endpoint_probe_successes={} endpoint_probe_failures={} check_targets={} check_successes={} check_failures={}",
+                published.candidates.len(),
+                endpoint_probe_total,
+                endpoint_probe_successes,
+                endpoint_probe_total.saturating_sub(endpoint_probe_successes),
+                check_targets,
+                check_successes,
+                check_failures
+            ),
+        ));
+    }
     let old = previous.selected.as_ref().map(|c| c.server_id.as_str());
     match published.selected.as_ref() {
         Some(selected) => {
