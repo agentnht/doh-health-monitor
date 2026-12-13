@@ -57,6 +57,10 @@ with open(path, encoding="utf-8") as stream:
 config["dns_listen_udp"] = f"127.0.0.1:{dns_port}"
 config["dns_listen_tcp"] = f"127.0.0.1:{dns_port}"
 config["http_listen"] = f"127.0.0.1:{http_port}"
+# Keep the fixture stable during this smoke test. It deliberately rewrites
+# tst-domen.txt after the initial DoH probe; a short reload interval could
+# race the feature CLI assertions by normalizing config.json mid-test.
+config["reload_interval_seconds"] = 300
 config["upstreams"] = [
     {"id": "valid", "name": "Valid bootstrap endpoint"},
     {"id": "truncated", "name": "Truncated bootstrap endpoint"},
