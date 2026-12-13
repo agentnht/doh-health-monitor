@@ -225,7 +225,26 @@ for attempt in range(20):
         break
 assert upstream_ok, "selected DoH upstream did not answer upstream.audit.test"
 
-# 9. Sustained valid DNS and health checks after fault injection.
+# 9. A DoH response with a mismatched DNS transaction ID must be rejected.
+# The resulting short-lived SERVFAIL cache must ignore the request ID in its
+# key but restore the current request ID when serving the cached failure.
+def query_dns_once(name, identifier):
+    query = dns_query(name, identifier)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.settimeout(2)
+        udp.sendto(query, ("127.0.0.1", dns_port))
+        response, _ = udp.recvfrom(4096)
+    return query, response
+
+bad_query, bad_response = query_dns_once("bad-response.audit.test", 0xD001)
+assert bad_response[:2] == bad_query[:2], (bad_query.hex(), bad_response.hex())
+assert bad_response[2] & 0x80 and (bad_response[3] & 0x0F) == 2, bad_response.hex()
+
+cached_query, cached_response = query_dns_once("bad-response.audit.test", 0xD002)
+assert cached_response[:2] == cached_query[:2], (cached_query.hex(), cached_response.hex())
+assert cached_response[2] & 0x80 and (cached_response[3] & 0x0F) == 2, cached_response.hex()
+
+# 10. Sustained valid DNS and health checks after fault injection.
 for _ in range(20):
     assert_dns_alive()
     elapsed = health()
@@ -233,4 +252,4 @@ for _ in range(20):
 
 print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
       f"{len(tcp_cases)} TCP edge streams, 32 idle DNS/TCP peers, 32 stalled HTTP headers and bodies, "
-      "32 concurrent DNS/UDP queries, 1 DNS/TCP query, 1 end-to-end DoH query and 20 valid DNS/health rounds.")
+      "32 concurrent DNS/UDP queries, 1 DNS/TCP query, end-to-end DoH success and invalid-response/failure-cache checks, and 20 valid DNS/health rounds.")
