@@ -150,7 +150,21 @@ fi
 # TC=1 (despite carrying an A record) must be rejected.
 BOOTSTRAP_OK=0
 for _ in $(seq 1 200); do
-    if grep -q '^TCP valid.bootstrap-audit.invalid qtype=1 response=complete
+    if grep -q '^TCP valid.bootstrap-audit.invalid qtype=1 response=complete$' "$TMP/bootstrap-dns.log" \
+        && grep -q '^TCP truncated.bootstrap-audit.invalid qtype=1 response=TC$' "$TMP/bootstrap-dns.log" \
+        && grep -q 'ACTIVE_DOH bootstrap refresh completed configured=2 .*resolved=1 .*resolution_failed=1' "$LOG"; then
+        BOOTSTRAP_OK=1
+        break
+    fi
+    sleep 0.1
+done
+if [[ "$BOOTSTRAP_OK" != "1" ]]; then
+    cat "$TMP/bootstrap-dns.log" >&2
+    cat "$LOG" >&2
+    echo "Rust bootstrap DNS UDP/TCP fallback or TC rejection was not observed" >&2
+    exit 1
+fi
+
 for endpoint in / /app.js /api/v1/status /api/v1/config; do
     CODE="$(curl --connect-timeout 1 --max-time 2 -sS -o /dev/null -w '%{http_code}' \
         "http://127.0.0.1:$HTTP_PORT$endpoint" 2>/dev/null || true)"
