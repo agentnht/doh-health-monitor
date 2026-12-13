@@ -3673,6 +3673,37 @@ mod tests {
     }
 
     #[test]
+    fn in_flight_response_cannot_repopulate_cache_after_resolver_scope_changes() {
+        let service = failure_test_service();
+        let mut query = failure_query(&["race", "scope", "test"]);
+        let mut response = query.clone();
+        response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        response[6..8].copy_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        response.extend_from_slice(&60u32.to_be_bytes());
+        response.extend_from_slice(&[0, 4, 192, 0, 2, 44]);
+        query[0..2].copy_from_slice(&0x1234u16.to_be_bytes());
+        let key = cache_key(&query).expect("valid cache key");
+        let settings = ResolverSettings::from_config(service.config());
+        let old_scope = FailureScope { config_generation: 1, selection_generation: 1 };
+        {
+            let mut snapshot = service.resolver.snapshot.write().unwrap();
+            snapshot.config_generation = 2;
+            snapshot.selection_generation = 3;
+        }
+        assert!(!service.resolver.store_response_if_scope_current(
+            &settings, &key, &response, old_scope
+        ));
+        assert_eq!(service.resolver.cache.stats().entries, 0);
+
+        let current_scope = FailureScope { config_generation: 2, selection_generation: 3 };
+        assert!(service.resolver.store_response_if_scope_current(
+            &settings, &key, &response, current_scope
+        ));
+        assert_eq!(service.resolver.cache.stats().entries, 1);
+    }
+
+    #[test]
     fn cached_failure_is_served_only_within_the_scope_that_produced_it() {
         let service = failure_test_service();
         let scope = FailureScope {
