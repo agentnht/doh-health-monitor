@@ -392,6 +392,9 @@ fn is_public_ip(ip: IpAddr) -> bool {
                 && !(o[0] == 0x20 && o[1] == 0x01 && o[2] <= 0x01)
                 && !(o[0] == 0x20 && o[1] == 0x01 && o[2] == 0x0d && o[3] == 0xb8)
                 && !(o[0] == 0x20 && o[1] == 0x02)
+                // 3f00::/8 is reserved; 5f00::/16 is non-globally-reachable SRv6 space.
+                && o[0] != 0x3f
+                && !(o[0] == 0x5f && o[1] == 0x00)
         }
     }
 }
@@ -446,6 +449,14 @@ mod tests {
             .unwrap()
             .is_empty()
         );
+    }
+
+    #[test]
+    fn rejects_reserved_and_non_global_ipv6_ranges() {
+        for raw in ["3f00::1", "3fff::1", "5f00::1"] {
+            assert!(!is_public_ip(raw.parse().unwrap()), "{raw}");
+        }
+        assert!(is_public_ip("2606:4700:4700::1111".parse().unwrap()));
     }
 
     #[test]
