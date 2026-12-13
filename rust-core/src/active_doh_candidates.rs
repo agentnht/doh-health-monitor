@@ -392,9 +392,8 @@ fn is_public_ip(ip: IpAddr) -> bool {
                 && !(o[0] == 0x20 && o[1] == 0x01 && o[2] <= 0x01)
                 && !(o[0] == 0x20 && o[1] == 0x01 && o[2] == 0x0d && o[3] == 0xb8)
                 && !(o[0] == 0x20 && o[1] == 0x02)
-                // 3f00::/8 is reserved; 5f00::/16 is non-globally-reachable SRv6 space.
+                // 3f00::/8 is reserved, including the 3fff::/20 documentation prefix.
                 && o[0] != 0x3f
-                && !(o[0] == 0x5f && o[1] == 0x00)
         }
     }
 }
