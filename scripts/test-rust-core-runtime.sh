@@ -221,9 +221,9 @@ for _ in $(seq 1 200); do
         && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=3' "$LOG" | grep -Fq 'endpoint_probe_successes=1' \
         && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=3' "$LOG" | grep -Fq 'endpoint_probe_failures=1' \
         && grep -Fq 'ACTIVE_DOH selected server=valid' "$LOG" \
-        && grep -Fq 'GET host=valid.bootstrap-audit.invalid path=/dns-query status=200' "$TMP/doh-https.log" \
-        && grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=probe.bootstrap-audit.invalid qtype=1 status=200' "$TMP/doh-https.log" \
-        && grep -Fq 'GET host=probe.bootstrap-audit.invalid path=/ status=200' "$TMP/doh-https.log"; then
+        && grep -Fq 'GET host=valid.bootstrap-audit.invalid:8443 path=/dns-query status=200' "$TMP/doh-https.log" \
+        && grep -Fq 'POST host=valid.bootstrap-audit.invalid:8443 qname=probe.bootstrap-audit.invalid qtype=1 status=200' "$TMP/doh-https.log" \
+        && grep -Fq 'GET host=probe.bootstrap-audit.invalid:8443 path=/ status=200' "$TMP/doh-https.log"; then
         BOOTSTRAP_OK=1
         break
     fi
