@@ -413,10 +413,19 @@ fn records_in_section(packet: &[u8], wanted: usize) -> Option<Vec<Record>> {
         }
     }
     let mut found = Vec::new();
+    let mut opt_seen = false;
     for (section, count) in counts.into_iter().enumerate() {
         for _ in 0..count {
             let fixed = skip_name(packet, offset)?;
             let kind = read_u16(packet, fixed)?;
+            if kind == 41 {
+                // EDNS OPT is a pseudo-record: exactly one, in Additional,
+                // with the uncompressed root owner name.
+                if section != 2 || opt_seen || packet.get(offset) != Some(&0) || fixed != offset + 1 {
+                    return None;
+                }
+                opt_seen = true;
+            }
             let rdlength = read_u16(packet, fixed + 8)? as usize;
             let rdata_offset = fixed.checked_add(10)?;
             let end = rdata_offset.checked_add(rdlength)?;
@@ -680,6 +689,28 @@ mod tests {
             valid.extend_from_slice(&rdata);
             assert!(validate_dns_sections(&valid));
         }
+    }
+
+    #[test]
+    fn dns_section_validator_enforces_opt_record_placement_and_uniqueness() {
+        let opt = [0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0];
+
+        let mut answer_opt = base_packet(0x8180, 1, 1, 0);
+        answer_opt.extend_from_slice(&opt);
+        assert!(!validate_dns_sections(&answer_opt));
+
+        let mut duplicate_opt = base_packet(0x8180, 1, 0, 2);
+        duplicate_opt.extend_from_slice(&opt);
+        duplicate_opt.extend_from_slice(&opt);
+        assert!(!validate_dns_sections(&duplicate_opt));
+
+        let mut non_root_opt = base_packet(0x8180, 1, 0, 1);
+        non_root_opt.extend_from_slice(&[1, b'x', 0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0]);
+        assert!(!validate_dns_sections(&non_root_opt));
+
+        let mut valid_opt = base_packet(0x8180, 1, 0, 1);
+        valid_opt.extend_from_slice(&opt);
+        assert!(validate_dns_sections(&valid_opt));
     }
 
     #[test]
