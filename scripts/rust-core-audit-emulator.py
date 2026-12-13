@@ -261,13 +261,32 @@ assert bad_rdata_response[2] & 0x80 and (bad_rdata_response[3] & 0x0F) == 2, (
     "invalid A-record RDLENGTH was forwarded instead of rejected: " + bad_rdata_response.hex()
 )
 
-# 12. Sustained valid DNS and health checks after fault injection.
+# 12. A one-second positive answer must remain available as stale data after
+# the DoH server starts returning 503, and repeated queries must not hammer it.
+stale_first_query, stale_first_response = query_dns_once("stale.audit.test", 0xD005)
+assert stale_first_response[:2] == stale_first_query[:2]
+assert stale_first_response[2] & 0x80 and (stale_first_response[3] & 0x0F) == 0
+assert b"\xc0\x00\x02\x7b" in stale_first_response, stale_first_response.hex()
+assert int.from_bytes(stale_first_response[-10:-6], "big") == 1
+time.sleep(1.15)
+stale_second_query, stale_second_response = query_dns_once("stale.audit.test", 0xD006)
+assert stale_second_response[:2] == stale_second_query[:2]
+assert stale_second_response[2] & 0x80 and (stale_second_response[3] & 0x0F) == 0
+assert b"\xc0\x00\x02\x7b" in stale_second_response, stale_second_response.hex()
+assert int.from_bytes(stale_second_response[-10:-6], "big") == 1
+stale_third_query, stale_third_response = query_dns_once("stale.audit.test", 0xD007)
+assert stale_third_response[:2] == stale_third_query[:2]
+assert stale_third_response[2] & 0x80 and (stale_third_response[3] & 0x0F) == 0
+assert b"\xc0\x00\x02\x7b" in stale_third_response, stale_third_response.hex()
+assert int.from_bytes(stale_third_response[-10:-6], "big") == 1
+
+# 13. Sustained valid DNS and health checks after fault injection.
 for _ in range(20):
     assert_dns_alive()
     elapsed = health()
     assert elapsed < 1.5, f"/healthz latency regression: {elapsed:.3f}s"
 
-# 13. Many simultaneous clients asking the same uncached question must be
+# 14. Many simultaneous clients asking the same uncached question must be
 # coalesced into one upstream DoH transaction while preserving each DNS ID.
 from concurrent.futures import ThreadPoolExecutor
 
