@@ -1665,6 +1665,14 @@ impl ActiveDohService {
         if shutdown.load(Ordering::Acquire) {
             return Ok(cycle);
         }
+        // Selector generation and the published resolver snapshot must move
+        // atomically from the DNS cache's point of view. Otherwise a cache hit
+        // could observe the old snapshot after the selector has already switched.
+        let _cache_scope_guard = self
+            .resolver
+            .cache_scope_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         cycle.selection = self.selector.select(&cycle.candidates, &cycle.results, now);
 
         let mut upstream_health = BTreeMap::new();
@@ -1882,11 +1890,6 @@ impl ActiveDohService {
             crate::logging::emit(level, format_args!("{line}"));
         }
         let probe_scope = (published.config_generation, published.selection_generation);
-        let _cache_scope_guard = self
-            .resolver
-            .cache_scope_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         *self
             .resolver
             .snapshot
