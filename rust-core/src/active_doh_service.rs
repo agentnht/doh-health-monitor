@@ -3450,7 +3450,10 @@ mod tests {
             "google",
             5,
         ));
-        assert!(first.last().unwrap().ends_with("old=none new=b"), "{first:?}");
+        assert!(
+            first.last().unwrap().ends_with("old=none new=b"),
+            "{first:?}"
+        );
     }
 
     #[test]
