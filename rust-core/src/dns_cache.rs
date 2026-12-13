@@ -703,16 +703,19 @@ mod tests {
         answer_opt.extend_from_slice(&opt);
         assert!(!validate_dns_sections(&answer_opt));
 
-        let mut duplicate_opt = base_packet(0x8180, 1, 0, 2);
+        let mut duplicate_opt = base_packet(0x8180, 1, 0, 0);
+        duplicate_opt[10..12].copy_from_slice(&2u16.to_be_bytes());
         duplicate_opt.extend_from_slice(&opt);
         duplicate_opt.extend_from_slice(&opt);
         assert!(!validate_dns_sections(&duplicate_opt));
 
-        let mut non_root_opt = base_packet(0x8180, 1, 0, 1);
+        let mut non_root_opt = base_packet(0x8180, 1, 0, 0);
+        non_root_opt[10..12].copy_from_slice(&1u16.to_be_bytes());
         non_root_opt.extend_from_slice(&[1, b'x', 0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0]);
         assert!(!validate_dns_sections(&non_root_opt));
 
-        let mut valid_opt = base_packet(0x8180, 1, 0, 1);
+        let mut valid_opt = base_packet(0x8180, 1, 0, 0);
+        valid_opt[10..12].copy_from_slice(&1u16.to_be_bytes());
         valid_opt.extend_from_slice(&opt);
         assert!(validate_dns_sections(&valid_opt));
     }
