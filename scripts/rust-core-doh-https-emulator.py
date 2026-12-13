@@ -88,6 +88,15 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             # Keep ANCOUNT=1 but truncate the answer section completely.
             # Header/question-only validators incorrectly accept this packet.
             response = response[:parsed[3]]
+        elif name == "malformed-rdata.audit.test":
+            # The RR is complete on the wire, but an A record with RDLENGTH=5
+            # violates the DNS type's fixed four-octet RDATA contract.
+            response = (
+                response[:parsed[3] + 10]
+                + b"\x00\x05"
+                + response[parsed[3] + 12:]
+                + b"\x99"
+            )
         self.send_response(200)
         self.send_header("Content-Type", "application/dns-message")
         self.send_header("Content-Length", str(len(response)))
