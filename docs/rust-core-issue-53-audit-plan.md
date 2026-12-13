@@ -117,3 +117,59 @@
 - `rust-core/src/active_doh_service.rs`: scope SERVFAIL по поколениям, регистр DNS-вопроса и логирование selection/health/reload (`04197dc9`, `2b82cda9`, `836c5700`).
 - `rust-core/src/main.rs`, `lucx_events.rs`, `smart_hosts_builder.rs`: lifecycle и Builder logging (`15bb2bb0`, `a7affee4`, `d47babf2`).
 - Все четыре патча перенесены. CI подтверждён: Rust run [49089040772](https://github.com/agentnht/doh-health-monitor/actions/runs/49089040772) и Go run [49089040756](https://github.com/agentnht/doh-health-monitor/actions/runs/49089040756) — success на HEAD `525a075a8dc0af1e6e88d218dd5f928015621b68`. PR #52 остаётся open/Draft. Уборка временных входных файлов выполняется отдельным commit.
+
+
+## H9: сверка Go/Rust-журналирования
+
+Сверка выполнена по исходному инвентарю H9 в `docs/rust-core-audit-report.md` и текущему коду ветки `experiment/rust-core`.
+
+### Метод и количественная оценка
+
+- Исходный аудит зафиксировал около **107 вызовов `logLine` в Go**: `main.go` — 41, `active_doh.go` — 10, `smart_hosts.go` — 28, `smart_hosts_builder.go` — 28.
+- В текущем Rust найдено около **31 непосредственной точки вызова `crate::logging::emit`** в daemon/ActiveDoH/Builder-пути (около 12 в `main.rs`, 16 в `active_doh_service.rs`, 3 в `smart_hosts_builder.rs`; helper `publication_log_lines` формирует несколько сообщений). Это согласуется с прежней оценкой «около 30», но **не является точным процентом паритета**: один Rust helper может формировать несколько событий, а один Go callsite может покрывать несколько ветвей.
+- Rust logger уже добавляет RFC3339 UTC timestamp, level и нормализует CR/LF в одну строку. Проблема сейчас не в формате logger, а в неполном наборе диагностических событий и контекста.
+- CLI-выводы `fmt.Printf`/`println!`, сообщения Web UI и диагностические ответы API не считались daemon log events, если они не шли через общий daemon logger.
+
+### Матрица соответствия
+
+| Область | Что есть в Go | Что есть в Rust сейчас | Оценка |
+|---|---|---|---|
+| Daemon lifecycle | START, CONFIG, READY, STOP, ошибки HTTP/runtime, shutdown и cleanup | START, CONFIG, READY, STOP, ошибки runtime/worker, часть Web UI lifecycle | **В основном перенесено**. Нужно проверить полноту ошибок graceful shutdown и socket lifecycle; точное совпадение формулировок не требуется. |
+| CLI и plugin checks | Ошибки/результаты WEB, CHECK, HEALTHCHECK, FEATURES | Ошибки runtime/Web UI; часть CLI сообщает ошибки через stderr, не daemon logger; CHECK имеет отдельный путь | **Частично**. Не следует превращать обычный CLI stdout в daemon events; проверить только эксплуатационно важные ошибки Plugin Manager. |
+| Event socket | Не настроен, start/identity/listening, полученное событие, serve error, shutdown/cleanup | Не настроен, ошибка socket и часть shutdown | **Частично**. Не хватает явных listening/identity/result событий и безопасной диагностики принятых событий. |
+| ActiveDoH selection | Цикл отбора, отсутствие bootstrap/check domains, отсутствие здорового endpoint, выбранный сервер/score/latency/freshness, лимиты и bootstrap fallback | Публикация/снятие selection, health transitions, generation, ошибка цикла, retry cadence | **Частично**. Не хватает диагностики причин по кандидатам, bootstrap refresh/revalidation и итогов проверок endpoint. |
+| DoH endpoint/IP transport | Результаты IP probes, выбранный IP, alternate IP, retry на alternate IP | Отдельных эквивалентных событий в daemon logger не найдено | **Не перенесено**. Добавить агрегированные probe/selection/retry события без логирования каждого запроса или чувствительных payloads. |
+| DNS listeners и forwarding | UDP read/TCP accept errors, DoH retry и DNS upstream selection changed/cleared | Есть события публикации ActiveDoH selection; прямых эквивалентов listener/forwarding errors и retry не найдено | **Не перенесено частично**. Нужны WARN для устойчивых ошибок listener и важнейших retry/fallback переходов, без шума на каждый DNS query. |
+| Gemini health | Ошибка Gemini API probe с group/upstream/error | Ошибка Gemini probe с group/upstream/error | **Перенесено**; проверить sanitization error text и отсутствие секретов. |
+| Smart Hosts source/runtime cache | Source URL change; загрузка/отклонение source; typed/legacy cache load/reject; migration; enable/disable summary; refresh skip/cancel/incomplete/success; сохранение предыдущего cache; source unchanged/updated/rollback; cache limits и probe retry | В Rust есть часть публикации Source и Builder lifecycle; отдельного сопоставимого журнала Runtime cache lifecycle в `smart_hosts.rs` не найдено | **Крупный пробел**. Приоритет: migration/reject/rollback, refresh outcome и причина сохранения старого cache; затем краткая сводка enabled/source/cache counts. Не логировать cache contents или доменные списки. |
+| Smart Hosts Builder | start/stop, migration, state rejection, ожидание готового DoH pool, source availability/skip/checkpoint, retained last-known state, limits, deferred/discarded build, validation/publication/metadata errors, итоговые counts | start/stop, source skipped, retained snapshot, format validation failure, published summary, cycle unchanged/deferred | **Частично**. Не хватает причин deferred/discarded, migration outcomes, checkpoint/persist errors, source catalog/limit diagnostics и подробного итогового результата. |
+| Source commit metadata | Go Builder хранит `last_commit_sha`/`source_commits`; в `logLine` сообщениях этих четырёх файлов GitHub commit URL/sha не найдено | Rust Builder также хранит `last_commit_sha`/`source_commits` и использует SHA при fetch/fingerprint, но не выводит их в журнал | **Данные не потеряны, но не наблюдаемы в логах**. Добавить короткий commit SHA и source ID в событие успешного обновления/unchanged; URL необязателен и в Go logger не был parity-контрактом. |
+| Cache migration provenance | Go пишет отдельные WARN об ошибках миграции Smart Hosts cache/Builder cache; миграционный state сохраняется | Rust выполняет совместимую работу со state/cache, но журнал не даёт полного результата/версии миграции | **Частично/не подтверждено по журналу**. Логировать тип миграции, source/cache version, success/failure и факт сохранения старого состояния; не печатать содержимое cache. |
+
+### Уточнение по source commits
+
+Формулировка прежней заметки «не перенесены ссылки на коммиты источников» слишком сильная и неточная. Go Builder хранит SHA коммита в state, но среди проверенных 107 вызовов `logLine` нет вывода GitHub commit URL или commit SHA. Rust Builder тоже сохраняет SHA в `source_commits` и `last_commit_sha`; следовательно, это не потеря механизма обновления, а недостающая наблюдаемость в логах. Рекомендация — логировать `source_id` и короткий commit SHA при изменении/подтверждении источника; URL можно формировать при необходимости из repository + SHA + path, но это не обязательный Go-parity пункт.
+
+### Рекомендуемый остаточный объём H9
+
+**P1 — добавить в первую очередь:**
+1. Smart Hosts cache/source migration: начало/успех/ошибка, причина отказа, сохранён ли last-known-good state.
+2. Smart Hosts refresh: skipped/cancelled/incomplete/failed/published, counts и причина сохранения прежнего cache.
+3. Builder: source commit SHA при обновлении, source checkpoint/persist errors, build deferred/discarded с безопасной причиной, publication/metadata outcome.
+4. ActiveDoH/DoH: bootstrap/probe итог по endpoint и причина исключения кандидатов; выбранный IP/alternate-IP retry — агрегированно.
+5. DNS listener/forwarding: устойчивые ошибки UDP/TCP accept/read и значимые retry/fallback переходы.
+
+**P2 — после P1:**
+1. Event socket: listening/identity verified, serve failure, shutdown outcome; не писать полный payload события.
+2. Краткая сводка Smart Hosts enabled/disabled, source/cache counts и fingerprint; не раскрывать содержимое источников.
+3. Уточнить CLI/Plugin Manager CHECK/HEALTHCHECK сообщения только там, где stderr сейчас скрывает критическую причину отказа.
+
+**Не переносить механически:**
+- INFO на каждый DNS query, cache hit или probe attempt; это создаст шум и может раскрывать пользовательские домены.
+- Go-specific внутренние детали, которые не имеют смысла в Rust.
+- Полные DNS payloads, токены, API keys, Authorization headers, полные source/cache contents и несанитизированные upstream errors.
+- GitHub URL на каждый source commit как обязательный контракт: достаточно source ID + short SHA, а URL можно получить из metadata при необходимости.
+
+### Статус H9 после сверки
+
+**H9 — частично закрыт.** Общий logger и основные daemon lifecycle/selection/health/reload/Builder events реализованы и прошли Rust CI. Полного диагностического паритета нет. Основной остаток — Smart Hosts cache/source lifecycle и миграции, подробности Builder, ActiveDoH bootstrap/IP diagnostics, DNS listener/forwarding errors и видимость уже сохраняемых source commit SHA. Это отдельный follow-up объём; в рамках завершённой серии Issue #53 новые кодовые изменения не выполнялись.
