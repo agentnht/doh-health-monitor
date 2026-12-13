@@ -4113,7 +4113,6 @@ mod tests {
             selection_generation: 2,
         };
         let response = dns_server::servfail_response(&failure_query(&["ttl", "test"]));
-        let started = Instant::now();
         service
             .resolver
             .store_failure("ttl.test A", &response, scope, Duration::from_secs(15));
@@ -4125,7 +4124,7 @@ mod tests {
             .get(&scope.failure_cache_key("ttl.test A"))
             .unwrap()
             .expires;
-        let remaining = expires.duration_since(started);
+        let remaining = expires.saturating_duration_since(Instant::now());
         assert!(remaining <= Duration::from_secs(5));
         assert!(remaining >= Duration::from_secs(4));
 
