@@ -419,8 +419,9 @@ mod tests {
 
     #[test]
     fn bootstrap_name_parser_rejects_pointers_into_dns_header() {
-        let header_pointer = [0xc0, 0x00];
-        assert!(decode_name(&header_pointer, 0).is_none());
+        let mut packet = vec![0u8; 12];
+        packet.extend_from_slice(&[0xc0, 0x00]);
+        assert!(decode_name(&packet, 12).is_none());
     }
 
     #[test]
