@@ -296,7 +296,20 @@ assert bad_svcb_response[2] & 0x80 and (bad_svcb_response[3] & 0x0F) == 2, (
     + bad_svcb_response.hex()
 )
 
-# 13. A one-second positive answer must remain available as stale data after
+# 13. Malformed ECS and nonzero EDNS padding must be rejected end-to-end.
+for name, identifier in (
+    ("malformed-ecs.audit.test", 0xD009),
+    ("malformed-padding.audit.test", 0xD00A),
+):
+    invalid_query, invalid_response = query_dns_once(name, identifier)
+    assert invalid_response[:2] == invalid_query[:2], (
+        invalid_query.hex(), invalid_response.hex()
+    )
+    assert invalid_response[2] & 0x80 and (invalid_response[3] & 0x0F) == 2, (
+        f"malformed EDNS data for {name} was forwarded: " + invalid_response.hex()
+    )
+
+# 14. A one-second positive answer must remain available as stale data after
 # the DoH server starts returning 503, and repeated queries must not hammer it.
 stale_first_query, stale_first_response = query_dns_once("stale.audit.test", 0xD005)
 assert stale_first_response[:2] == stale_first_query[:2]
