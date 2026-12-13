@@ -173,3 +173,31 @@
 ### Статус H9 после сверки
 
 **H9 — частично закрыт.** Общий logger и основные daemon lifecycle/selection/health/reload/Builder events реализованы и прошли Rust CI. Полного диагностического паритета нет. Основной остаток — Smart Hosts cache/source lifecycle и миграции, подробности Builder, ActiveDoH bootstrap/IP diagnostics, DNS listener/forwarding errors и видимость уже сохраняемых source commit SHA. Это отдельный follow-up объём; в рамках завершённой серии Issue #53 новые кодовые изменения не выполнялись.
+
+
+### H9 P1/P2 implementation follow-up — 2026-12-13
+
+По разрешению владельца выполнена кодовая часть P1/P2 в ветке experiment/rust-core (PR #52). Существующие документы не менялись; эта запись добавлена только в разрешённый audit plan.
+
+**P1 — реализовано:**
+1. rust-core/src/smart_hosts.rs: журналирование загрузки typed/legacy cache и исхода чтения (typed_loaded, typed_rejected, typed_unreadable, legacy_loaded), включения/отключения Runtime, fingerprint и агрегированных source/cache counts. Refresh сообщает о skip, timeout/generation change, неполных результатах, полном outage, persist failure и успешной публикации. При неуспешном refresh явно фиксируется сохранение last-known-good cache; содержимое cache и доменные списки не журналируются.
+2. rust-core/src/smart_hosts_builder.rs: source ID + короткий commit SHA при обновлении, итоги Builder cycle/publication, counts и fingerprint; ошибки checkpoint persistence классифицируются отдельно. При ошибке после публикации журнал не утверждает, что предыдущий runtime source остался неизменным.
+3. rust-core/src/active_doh_service.rs: агрегированная сводка endpoint/domain probes (пишется при изменении результата, не на каждом цикле), selected endpoint IP, resolver/source и агрегированный счётчик попыток через альтернативные endpoint IP между циклами.
+4. rust-core/src/dns_server.rs: ERROR при фатальной ошибке UDP receive/TCP accept; на остановке агрегируются UDP receive/drop/send errors и TCP accepted/rejected/connection errors. Нет журнала на каждый DNS packet или соединение.
+
+**P2 — реализовано/проверено:**
+1. rust-core/src/lucx_events.rs: identity/permissions verified, listening, accept failure, агрегированные client I/O errors и результат удаления socket при shutdown. Payload события не журналируется.
+2. Smart Hosts Runtime load/disable summary включает enabled state, source/cache counts и короткий fingerprint.
+3. CLI/Plugin Manager CHECK/HEALTHCHECK output не менялся: критические ошибки этих команд уже выводятся в stderr; добавление второго timestamped сообщения создало бы дублирование без повышения наблюдаемости.
+
+**HTTP server — два оставшихся замечания закрыты кодом:**
+- Чтение ограниченного request body перенесено в non-blocking accept/poll loop. Полный HTTP request передаётся worker pool только после получения заголовков и тела; slow body clients больше не занимают worker. Сохранены header/body size limits и общий request deadline.
+- На shutdown неполные запросы (в том числе не приславшие все заголовки) закрываются и учитываются в HTTP shutdown closed incomplete_requests=N. Полностью буферизованные запросы уже переданы worker pool и обрабатываются в рамках существующего graceful drain. Это намеренное поведение: не ждать бесконечно клиентов с незавершённым запросом.
+- Добавлены regression tests: 16 одновременно зависших body requests не блокируют admin /status; остановка временного Web UI закрывает соединение с неполным header.
+
+**Проверка CI на HEAD 4d57895ff5f54fd7e269abadcd2fa11b98b38065:**
+- Rust workflow run 49107013293 — success: cargo fmt --check, cargo check --all-targets --locked, 261 unit tests, Clippy -D warnings, Linux x86_64 musl build, embedded UI/ELF verification, daemon + temporary Web UI + DNS UDP/TCP + SIGTERM smoke, canonical release archive и extracted-package smoke.
+- Go CI run 49107013333 — success: Go vet/tests/coverage/race, fuzz and benchmark smoke, staticcheck, govulncheck, Linux amd64 package.
+- HEAD: 4d57895ff5f54fd7e269abadcd2fa11b98b38065. PR #52 остаётся open/Draft; merge не выполнялся, main не изменялся.
+
+**Остаток H9 после P1/P2:** полный Go/Rust diagnostic parity всё ещё не заявляется. В Rust есть агрегаты, а не подробная per-candidate exclusion timeline; bootstrap refresh/revalidation diagnostics не полностью сопоставимы; DNS forwarding retry/fallback не журналируется на уровне каждого запроса (альтернативные IP attempts агрегированы); migration version/begin не выделены в отдельные события. Эти детали оставлены за рамками, чтобы не создавать шум и не раскрывать домены/данные запросов. Статус H9 — **частично закрыт, P1/P2 follow-up выполнен**.
