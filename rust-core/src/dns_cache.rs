@@ -32,9 +32,25 @@ fn read_u32(packet: &[u8], at: usize) -> Option<u32> {
 }
 
 /// Skip a possibly compressed DNS name and return the first byte after its
-/// on-wire representation. Compression pointers are followed only for
-/// validation; the returned offset remains in the original stream.
+/// on-wire representation. When a name-offset set is supplied, compression
+/// pointers must target a label boundary parsed earlier in this DNS message.
 fn skip_name(packet: &[u8], start: usize) -> Option<usize> {
+    skip_name_internal(packet, start, None)
+}
+
+fn skip_name_with_known_offsets(
+    packet: &[u8],
+    start: usize,
+    known_offsets: &mut HashSet<usize>,
+) -> Option<usize> {
+    skip_name_internal(packet, start, Some(known_offsets))
+}
+
+fn skip_name_internal(
+    packet: &[u8],
+    start: usize,
+    mut known_offsets: Option<&mut HashSet<usize>>,
+) -> Option<usize> {
     if start >= packet.len() {
         return None;
     }
@@ -48,13 +64,15 @@ fn skip_name(packet: &[u8], start: usize) -> Option<usize> {
             0xc0 => {
                 let second = *packet.get(cursor + 1)?;
                 let target = (((length & 0x3f) as usize) << 8) | second as usize;
-                // RFC 1035 compression pointers refer to a prior occurrence.
-                // Reject forward references rather than interpreting arbitrary
-                // bytes later in the packet as a compressed domain name.
+                // RFC 1035 pointers must target a previously parsed label
+                // boundary, not merely any byte at a lower packet offset.
                 if target < DNS_HEADER_LEN
                     || target >= cursor
                     || target >= packet.len()
                     || !visited.insert(target)
+                    || known_offsets
+                        .as_deref()
+                        .is_some_and(|offsets| !offsets.contains(&target))
                 {
                     return None;
                 }
@@ -62,6 +80,9 @@ fn skip_name(packet: &[u8], start: usize) -> Option<usize> {
                 cursor = target;
             }
             0x00 => {
+                if let Some(offsets) = known_offsets.as_deref_mut() {
+                    offsets.insert(cursor);
+                }
                 cursor += 1;
                 if length == 0 {
                     return (expanded_len < 255).then_some(next.unwrap_or(cursor));
@@ -272,10 +293,15 @@ fn parse_question(packet: &[u8]) -> Option<Question> {
 
 /// Validate an uncompressed DNS name whose wire representation ends at `end`.
 /// SRV and SVCB/HTTPS explicitly prohibit compression in their target names.
-fn uncompressed_name_end(packet: &[u8], start: usize) -> Option<usize> {
+fn uncompressed_name_end(
+    packet: &[u8],
+    start: usize,
+    known_offsets: &mut HashSet<usize>,
+) -> Option<usize> {
     let mut cursor = start;
     let mut expanded_len = 0usize;
     loop {
+        known_offsets.insert(cursor);
         let length = *packet.get(cursor)?;
         if length & 0xc0 != 0 || length > 63 {
             return None;
@@ -295,7 +321,13 @@ fn uncompressed_name_end(packet: &[u8], start: usize) -> Option<usize> {
     }
 }
 
-fn valid_rdata(packet: &[u8], kind: u16, start: usize, end: usize) -> bool {
+fn valid_rdata(
+    packet: &[u8],
+    kind: u16,
+    start: usize,
+    end: usize,
+    known_offsets: &mut HashSet<usize>,
+) -> bool {
     if start > end || end > packet.len() {
         return false;
     }
@@ -303,12 +335,14 @@ fn valid_rdata(packet: &[u8], kind: u16, start: usize, end: usize) -> bool {
     match kind {
         1 => length == 4,                                         // A
         28 => length == 16,                                       // AAAA
-        2 | 5 | 12 | 39 => skip_name(packet, start) == Some(end), // NS/CNAME/PTR/DNAME
+        2 | 5 | 12 | 39 => {
+            skip_name_with_known_offsets(packet, start, known_offsets) == Some(end)
+        } // NS/CNAME/PTR/DNAME
         TYPE_SOA => {
-            let Some(mname_end) = skip_name(packet, start) else {
+            let Some(mname_end) = skip_name_with_known_offsets(packet, start, known_offsets) else {
                 return false;
             };
-            let Some(rname_end) = skip_name(packet, mname_end) else {
+            let Some(rname_end) = skip_name_with_known_offsets(packet, mname_end, known_offsets) else {
                 return false;
             };
             rname_end.checked_add(20) == Some(end)
@@ -316,7 +350,7 @@ fn valid_rdata(packet: &[u8], kind: u16, start: usize, end: usize) -> bool {
         15 => {
             start
                 .checked_add(2)
-                .and_then(|name_start| skip_name(packet, name_start))
+                .and_then(|name_start| skip_name_with_known_offsets(packet, name_start, known_offsets))
                 == Some(end)
         } // MX
         16 => {
@@ -344,7 +378,7 @@ fn valid_rdata(packet: &[u8], kind: u16, start: usize, end: usize) -> bool {
         33 => {
             start
                 .checked_add(6)
-                .and_then(|name_start| uncompressed_name_end(packet, name_start))
+                .and_then(|name_start| uncompressed_name_end(packet, name_start, known_offsets))
                 == Some(end)
         } // SRV
         41 => {
@@ -369,7 +403,7 @@ fn valid_rdata(packet: &[u8], kind: u16, start: usize, end: usize) -> bool {
         64 | 65 => {
             let Some(params_start) = start
                 .checked_add(2)
-                .and_then(|name_start| uncompressed_name_end(packet, name_start))
+                .and_then(|name_start| uncompressed_name_end(packet, name_start, known_offsets))
             else {
                 return false;
             };
@@ -406,8 +440,10 @@ fn records_in_section(packet: &[u8], wanted: usize) -> Option<Vec<Record>> {
         read_u16(packet, 10)? as usize,
     ];
     let mut offset = DNS_HEADER_LEN;
+    let mut known_name_offsets = HashSet::new();
     for _ in 0..qd {
-        offset = skip_name(packet, offset)?.checked_add(4)?;
+        offset = skip_name_with_known_offsets(packet, offset, &mut known_name_offsets)?
+            .checked_add(4)?;
         if offset > packet.len() {
             return None;
         }
@@ -416,7 +452,7 @@ fn records_in_section(packet: &[u8], wanted: usize) -> Option<Vec<Record>> {
     let mut opt_seen = false;
     for (section, count) in counts.into_iter().enumerate() {
         for _ in 0..count {
-            let fixed = skip_name(packet, offset)?;
+            let fixed = skip_name_with_known_offsets(packet, offset, &mut known_name_offsets)?;
             let kind = read_u16(packet, fixed)?;
             if kind == 41 {
                 // EDNS OPT is a pseudo-record: exactly one, in Additional,
@@ -433,7 +469,9 @@ fn records_in_section(packet: &[u8], wanted: usize) -> Option<Vec<Record>> {
             let rdlength = read_u16(packet, fixed + 8)? as usize;
             let rdata_offset = fixed.checked_add(10)?;
             let end = rdata_offset.checked_add(rdlength)?;
-            if end > packet.len() || !valid_rdata(packet, kind, rdata_offset, end) {
+            if end > packet.len()
+                || !valid_rdata(packet, kind, rdata_offset, end, &mut known_name_offsets)
+            {
                 return None;
             }
             if section == wanted {
@@ -663,6 +701,19 @@ mod tests {
         invalid_aaaa.extend_from_slice(&[0; 15]);
         assert!(!validate_dns_sections(&invalid_aaaa));
         assert_eq!(question_end + 27, invalid_aaaa.len());
+    }
+
+    #[test]
+    fn dns_section_validator_rejects_compression_pointer_into_question_type() {
+        let mut packet = base_packet(0x8180, 1, 1, 0);
+        // Offset 15 is the first QTYPE byte (zero), not a DNS-name boundary.
+        packet.extend_from_slice(&[0xc0, 0x0f]);
+        packet.extend_from_slice(&1u16.to_be_bytes());
+        packet.extend_from_slice(&1u16.to_be_bytes());
+        packet.extend_from_slice(&60u32.to_be_bytes());
+        packet.extend_from_slice(&4u16.to_be_bytes());
+        packet.extend_from_slice(&[192, 0, 2, 1]);
+        assert!(!validate_dns_sections(&packet));
     }
 
     #[test]
