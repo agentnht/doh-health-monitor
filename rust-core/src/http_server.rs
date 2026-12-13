@@ -3226,7 +3226,7 @@ fn read_pending(connection: &mut PendingConnection) -> PendingState {
                 let header_end = connection
                     .buffer
                     .windows(4)
-                    .position(|window| window == b"\\r\\n\\r\\n");
+                    .position(|window| window == b"\r\n\r\n");
                 let header_too_large = match header_end {
                     Some(end) => end > MAX_HTTP_HEADER_BYTES,
                     None => connection.buffer.len() > MAX_HTTP_HEADER_BYTES,
@@ -3898,11 +3898,11 @@ mod tests {
         std::fs::create_dir_all(&data_dir).unwrap();
         std::fs::create_dir_all(&scripts).unwrap();
         let script = scripts.join("check-dns-integration.sh");
-        std::fs::write(&script, b"printf 'safe\\n'\n").unwrap();
+        std::fs::write(&script, b"printf 'safe\n'\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
             read_trusted_xray_policy_script(&data_dir).unwrap(),
-            b"printf 'safe\\n'\n"
+            b"printf 'safe\n'\n"
         );
 
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o666)).unwrap();
@@ -3928,7 +3928,7 @@ mod tests {
         std::fs::create_dir_all(&data_dir).unwrap();
         let config = crate::config::Config::default_config();
         let (ok, output) = run_trusted_xray_policy_script(
-            b"printf 'port=%s\\n' \"$DOH_PLUGIN_PORT\"; exit 0\n",
+            b"printf 'port=%s\n' \"$DOH_PLUGIN_PORT\"; exit 0\n",
             &data_dir,
             &config,
             &NEVER_SHUTDOWN,
@@ -3938,7 +3938,7 @@ mod tests {
         assert_eq!(output, format!("port={}", config.dns_listen_udp.port()));
 
         let (ok, output) = run_trusted_xray_policy_script(
-            b"printf 'expected failure\\n'; exit 7\n",
+            b"printf 'expected failure\n'; exit 7\n",
             &data_dir,
             &config,
             &NEVER_SHUTDOWN,
@@ -5249,7 +5249,7 @@ mod tests {
         let mut stalled = TcpStream::connect(address).unwrap();
         stalled.write_all(
             format!(
-                "GET /status HTTP/1.1\\r\\nHost: {address}\\r\\nAuthorization: Bearer status-secret\\r\\nContent-Length: 128\\r\\nConnection: keep-alive\\r\\n\\r\\nx"
+                "GET /status HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer status-secret\r\nContent-Length: 128\r\nConnection: keep-alive\r\n\r\nx"
             ).as_bytes()
         ).unwrap();
 
@@ -5258,7 +5258,7 @@ mod tests {
         admin.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         write!(
             admin,
-            "GET /status HTTP/1.1\\r\\nHost: {address}\\r\\nAuthorization: Bearer status-secret\\r\\nConnection: close\\r\\n\\r\\n"
+            "GET /status HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer status-secret\r\nConnection: close\r\n\r\n"
         ).unwrap();
         let mut admin_response = Vec::new();
         admin.read_to_end(&mut admin_response).unwrap();
@@ -5298,7 +5298,7 @@ mod tests {
         });
         let mut stalled = TcpStream::connect(address).unwrap();
         stalled
-            .write_all(b"GET /healthz HTTP/1.1\\r\\nHost: incomplete\\r\\n")
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: incomplete\r\n")
             .unwrap();
         stalled.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         thread::sleep(Duration::from_millis(50));
