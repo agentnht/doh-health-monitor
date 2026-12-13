@@ -5271,6 +5271,9 @@ mod tests {
             ).unwrap();
             stalled.push(stream);
         }
+        // Let the accept/poll loop observe every incomplete request before
+        // measuring the health probe latency.
+        thread::sleep(Duration::from_millis(100));
 
         let (response, elapsed) = healthz_roundtrip(address);
         let mut admin = TcpStream::connect(address).unwrap();
