@@ -87,11 +87,16 @@ BOOTSTRAP_PID=""
 BOOTSTRAP_LAUNCH_PID=""
 HTTPS_PID=""
 HTTPS_LAUNCH_PID=""
+SLOW_QUERY_PID=""
 cleanup() {
     local status=$?
     if [[ -n "$WEB_WRITE_FD" ]]; then
         eval "exec ${WEB_WRITE_FD}>&-" || true
         WEB_WRITE_FD=""
+    fi
+    if [[ -n "$SLOW_QUERY_PID" ]]; then
+        kill -TERM "$SLOW_QUERY_PID" 2>/dev/null || true
+        wait "$SLOW_QUERY_PID" 2>/dev/null || true
     fi
     if [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null; then
         kill -TERM "$PID" 2>/dev/null || true
@@ -476,7 +481,87 @@ grep -q 'WEB_UI supervisor control pipe closed' "$TMP/web.log" || {
     echo "temporary Web UI did not handle supervisor pipe EOF" >&2
     exit 1
 }
+# Start an uncached DNS query whose DoH upstream deliberately stalls.
+# SIGTERM must cancel the in-flight request instead of waiting for the HTTP timeout.
+python3 - "$DNS_PORT" >"$TMP/slow-query.log" 2>&1 <<'PY' &
+import socket
+import struct
+import sys
+
+port = int(sys.argv[1])
+labels = ("slow-shutdown", "audit", "test")
+qname = b"".join(bytes((len(label),)) + label.encode("ascii") for label in labels) + b"\x00"
+query = struct.pack("!HHHHHH", 0xD055, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 1, 1)
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+udp.settimeout(3)
+udp.sendto(query, ("127.0.0.1", port))
+try:
+    response, _ = udp.recvfrom(4096)
+    print("SLOW_QUERY_RESPONSE", response.hex(), flush=True)
+except socket.timeout:
+    print("SLOW_QUERY_TIMEOUT", flush=True)
+finally:
+    udp.close()
+PY
+SLOW_QUERY_PID=$!
+for _ in $(seq 1 100); do
+    if grep -Fq 'qname=slow-shutdown.audit.test qtype=1 status=slow-start' "$TMP/doh-https.log"; then
+        break
+    fi
+    if ! kill -0 "$SLOW_QUERY_PID" 2>/dev/null; then
+        cat "$TMP/slow-query.log" >&2
+        echo "slow DNS client exited before reaching the DoH emulator" >&2
+        exit 1
+    fi
+    sleep 0.05
+done
+grep -Fq 'qname=slow-shutdown.audit.test qtype=1 status=slow-start' "$TMP/doh-https.log" || {
+    cat "$TMP/doh-https.log" >&2
+    echo "slow DNS query never reached the deliberately stalled DoH upstream" >&2
+    exit 1
+}
+
+SHUTDOWN_STARTED_MS="$(date +%s%3N)"
 kill -TERM "$PID"
+for _ in $(seq 1 60); do
+    PROCESS_STATE="$(ps -o stat= -p "$PID" 2>/dev/null | tr -d '[:space:]')"
+    if [[ -z "$PROCESS_STATE" || "$PROCESS_STATE" == Z* ]]; then
+        break
+    fi
+    sleep 0.05
+done
+PROCESS_STATE="$(ps -o stat= -p "$PID" 2>/dev/null | tr -d '[:space:]')"
+if [[ -n "$PROCESS_STATE" && "$PROCESS_STATE" != Z* ]]; then
+    cat "$LOG" >&2
+    kill -KILL "$PID" 2>/dev/null || true
+    wait "$PID" 2>/dev/null || true
+    PID=""
+    echo "Rust daemon did not cancel its in-flight DoH query promptly on SIGTERM" >&2
+    exit 1
+fi
 wait "$PID"
 PID=""
-echo "Rust runtime smoke passed: daemon health, temporary Web UI process/session, DNS UDP/TCP and SIGTERM shutdown."
+SHUTDOWN_ELAPSED_MS=$(( $(date +%s%3N) - SHUTDOWN_STARTED_MS ))
+[[ "$SHUTDOWN_ELAPSED_MS" -lt 2000 ]] || {
+    echo "Rust daemon shutdown took ${SHUTDOWN_ELAPSED_MS}ms with a stalled DoH request" >&2
+    exit 1
+}
+
+for _ in $(seq 1 70); do
+    SLOW_STATE="$(ps -o stat= -p "$SLOW_QUERY_PID" 2>/dev/null | tr -d '[:space:]')"
+    if [[ -z "$SLOW_STATE" || "$SLOW_STATE" == Z* ]]; then
+        break
+    fi
+    sleep 0.05
+done
+SLOW_STATE="$(ps -o stat= -p "$SLOW_QUERY_PID" 2>/dev/null | tr -d '[:space:]')"
+if [[ -n "$SLOW_STATE" && "$SLOW_STATE" != Z* ]]; then
+    kill -KILL "$SLOW_QUERY_PID" 2>/dev/null || true
+    wait "$SLOW_QUERY_PID" 2>/dev/null || true
+    SLOW_QUERY_PID=""
+    echo "Python slow DNS client did not finish after daemon shutdown" >&2
+    exit 1
+fi
+wait "$SLOW_QUERY_PID" 2>/dev/null || true
+SLOW_QUERY_PID=""
+echo "Rust runtime smoke passed: DNS/HTTP stress, DoH validation, bootstrap fallback, TLS verification and prompt SIGTERM cancellation of an in-flight DoH request."
