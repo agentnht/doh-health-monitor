@@ -272,7 +272,7 @@ fn emit_forward_diagnostics() {
         crate::logging::emit(
             if fallback_failures > 0 { "WARN" } else { "INFO" },
             format_args!(
-                "DNS forwarding summary retry_transport={} retry_http={} retry_invalid_response={} retry_servfail_refused={} retry_truncated={} hedge_attempts={} alternate_ip_attempts={} upstream_fallback_successes={} upstream_fallback_failures={}",
+                "DNS forwarding summary retry_transport={} retry_http={} retry_invalid_response={} servfail_refused_responses={} truncated_responses={} hedge_attempts={} alternate_ip_attempts={} upstream_fallback_successes={} upstream_fallback_failures={}",
                 transport,
                 http,
                 response,
