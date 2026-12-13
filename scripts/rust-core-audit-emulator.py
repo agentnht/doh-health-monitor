@@ -42,6 +42,8 @@ def assert_dns_alive():
 corpus = [
     b"", b"\x00", bytes(11), bytes(12),
     struct.pack("!HHHHHH", 1, 0x0100, 1, 0, 0, 0) + b"\xc0\x0c" + b"\x00\x01\x00\x01",
+    # Forward compression pointer into QTYPE: forbidden by RFC 1035.
+    struct.pack("!HHHHHH", 4, 0x0100, 1, 0, 0, 0) + b"\\xc0\\x0e\\x00\\x01\\x00\\x01",
     struct.pack("!HHHHHH", 2, 0x0100, 1, 0, 0, 0) + b"\xff" * 32,
     struct.pack("!HHHHHH", 3, 0x0100, 0, 1, 0, 0) + b"\x00" * 4,
 ]
