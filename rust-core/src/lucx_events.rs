@@ -242,24 +242,56 @@ pub fn serve(path: PathBuf, stop: Arc<AtomicBool>) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     crate::logging::emit(
         "INFO",
+        format_args!(
+            "EVENT_SOCKET identity verified path={} permissions=0600",
+            path.display()
+        ),
+    );
+    crate::logging::emit(
+        "INFO",
         format_args!("EVENT_SOCKET listening path={}", path.display()),
     );
+    let mut request_errors = 0usize;
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
-                let _ = handle_event(stream);
+                if handle_event(stream).is_err() {
+                    request_errors = request_errors.saturating_add(1);
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(10))
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => {
+                crate::logging::emit(
+                    "ERROR",
+                    format_args!("EVENT_SOCKET accept failed: {error}"),
+                );
                 let _ = remove_if_same(&path, &identity);
                 return Err(error);
             }
         }
     }
-    remove_if_same(&path, &identity)
+    if request_errors > 0 {
+        crate::logging::emit(
+            "WARN",
+            format_args!("EVENT_SOCKET client_io_errors={request_errors}"),
+        );
+    }
+    match remove_if_same(&path, &identity) {
+        Ok(()) => {
+            crate::logging::emit("INFO", format_args!("EVENT_SOCKET stopped socket_removed=true"));
+            Ok(())
+        }
+        Err(error) => {
+            crate::logging::emit(
+                "ERROR",
+                format_args!("EVENT_SOCKET shutdown cleanup failed: {error}"),
+            );
+            Err(error)
+        }
+    }
 }
 
 fn remove_if_same(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
