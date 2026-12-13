@@ -76,6 +76,11 @@ fn skip_name_internal(
                 {
                     return None;
                 }
+                if let Some(offsets) = known_offsets.as_deref_mut() {
+                    // A compressed name is itself a valid prior occurrence;
+                    // later names may point to this pointer and follow its chain.
+                    offsets.insert(cursor);
+                }
                 next.get_or_insert(cursor + 2);
                 cursor = target;
             }
@@ -699,6 +704,23 @@ mod tests {
         invalid_aaaa.extend_from_slice(&[0; 15]);
         assert!(!validate_dns_sections(&invalid_aaaa));
         assert_eq!(question_end + 27, invalid_aaaa.len());
+    }
+
+    #[test]
+    fn dns_section_validator_accepts_pointer_to_prior_compressed_name() {
+        let mut packet = base_packet(0x8180, 1, 2, 0);
+        let first_owner = packet.len();
+        append_a(&mut packet, 60);
+        packet.extend_from_slice(&[
+            0xc0 | ((first_owner >> 8) as u8 & 0x3f),
+            first_owner as u8,
+        ]);
+        packet.extend_from_slice(&1u16.to_be_bytes());
+        packet.extend_from_slice(&1u16.to_be_bytes());
+        packet.extend_from_slice(&60u32.to_be_bytes());
+        packet.extend_from_slice(&4u16.to_be_bytes());
+        packet.extend_from_slice(&[192, 0, 2, 2]);
+        assert!(validate_dns_sections(&packet));
     }
 
     #[test]
