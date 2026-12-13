@@ -186,7 +186,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         if len(response) >= 12 and response[:2] in {
             identifier.to_bytes(2, "big") for identifier in expected_ids
         }:
-            assert response[2] & 0x80 and b"\\xc0\\x00\\x02\\x7b" in response
+            assert response[2] & 0x80 and b"\xc0\x00\x02\x7b" in response
             received_ids.add(int.from_bytes(response[:2], "big"))
 assert received_ids == expected_ids, f"lost DNS/UDP responses: {expected_ids - received_ids}"
 
@@ -198,7 +198,7 @@ with socket.create_connection(("127.0.0.1", dns_port), timeout=1) as conn:
     response_length = int.from_bytes(recv_exact(conn, 2), "big")
     response = recv_exact(conn, response_length)
 assert response[:2] == query[:2] and response[2] & 0x80
-assert b"\\xc0\\x00\\x02\\x7b" in response
+assert b"\xc0\x00\x02\x7b" in response
 
 # 8. Sustained valid DNS and health checks after fault injection.
 for _ in range(20):
