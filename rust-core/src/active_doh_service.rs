@@ -1482,7 +1482,10 @@ impl ActiveDohService {
         for (level, line) in publication_log_lines(
             &previous_snapshot,
             &published,
-            self.config.groups.first().map_or("", |group| group.id.as_str()),
+            self.config
+                .groups
+                .first()
+                .map_or("", |group| group.id.as_str()),
             self.targets.len(),
         ) {
             crate::logging::emit(level, format_args!("{line}"));
