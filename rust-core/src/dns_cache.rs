@@ -270,6 +270,31 @@ fn parse_question(packet: &[u8]) -> Option<Question> {
     })
 }
 
+/// Validate an uncompressed DNS name whose wire representation ends at `end`.
+/// SRV and SVCB/HTTPS explicitly prohibit compression in their target names.
+fn uncompressed_name_end(packet: &[u8], start: usize) -> Option<usize> {
+    let mut cursor = start;
+    let mut expanded_len = 0usize;
+    loop {
+        let length = *packet.get(cursor)?;
+        if length & 0xc0 != 0 || length > 63 {
+            return None;
+        }
+        cursor = cursor.checked_add(1)?;
+        if length == 0 {
+            return (expanded_len < 255).then_some(cursor);
+        }
+        expanded_len = expanded_len.checked_add(length as usize + 1)?;
+        if expanded_len > 255 {
+            return None;
+        }
+        cursor = cursor.checked_add(length as usize)?;
+        if cursor > packet.len() {
+            return None;
+        }
+    }
+}
+
 fn valid_rdata(packet: &[u8], kind: u16, start: usize, end: usize) -> bool {
     if start > end || end > packet.len() {
         return false;
@@ -319,7 +344,7 @@ fn valid_rdata(packet: &[u8], kind: u16, start: usize, end: usize) -> bool {
         33 => {
             start
                 .checked_add(6)
-                .and_then(|name_start| skip_name(packet, name_start))
+                .and_then(|name_start| uncompressed_name_end(packet, name_start))
                 == Some(end)
         } // SRV
         41 => {
@@ -344,7 +369,7 @@ fn valid_rdata(packet: &[u8], kind: u16, start: usize, end: usize) -> bool {
         64 | 65 => {
             let Some(params_start) = start
                 .checked_add(2)
-                .and_then(|name_start| skip_name(packet, name_start))
+                .and_then(|name_start| uncompressed_name_end(packet, name_start))
             else {
                 return false;
             };
@@ -625,6 +650,39 @@ mod tests {
         invalid_aaaa.extend_from_slice(&[0; 15]);
         assert!(!validate_dns_sections(&invalid_aaaa));
         assert_eq!(question_end + 27, invalid_aaaa.len());
+    }
+
+    #[test]
+    fn dns_section_validator_rejects_compressed_srv_and_svcb_target_names() {
+        for (kind, prefix) in [(33u16, vec![0, 0, 0, 0, 0, 0]), (64u16, vec![0, 1])] {
+            let mut packet = base_packet(0x8180, 1, 1, 0);
+            packet.extend_from_slice(&[0xc0, 0x0c]);
+            packet.extend_from_slice(&kind.to_be_bytes());
+            packet.extend_from_slice(&1u16.to_be_bytes());
+            packet.extend_from_slice(&60u32.to_be_bytes());
+            let mut rdata = prefix;
+            rdata.extend_from_slice(&[0xc0, 0x0c]);
+            if kind == 64 {
+                // SVCB has no parameters in this fixture.
+            }
+            packet.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+            packet.extend_from_slice(&rdata);
+            assert!(
+                !validate_dns_sections(&packet),
+                "compressed target name unexpectedly accepted for RR type {kind}"
+            );
+
+            let mut valid = base_packet(0x8180, 1, 1, 0);
+            valid.extend_from_slice(&[0xc0, 0x0c]);
+            valid.extend_from_slice(&kind.to_be_bytes());
+            valid.extend_from_slice(&1u16.to_be_bytes());
+            valid.extend_from_slice(&60u32.to_be_bytes());
+            let mut rdata = prefix;
+            rdata.extend_from_slice(&[1, b'a', 0]);
+            valid.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+            valid.extend_from_slice(&rdata);
+            assert!(validate_dns_sections(&valid));
+        }
     }
 
     #[test]
