@@ -375,8 +375,7 @@ fn publication_log_lines(
     let current_diagnostics = candidate_diagnostic_counts(published);
     let previous_diagnostics = candidate_diagnostic_counts(previous);
     if current_diagnostics != previous_diagnostics {
-        let eligible =
-            usize::from(published.selected.is_some()) + published.fallbacks.len();
+        let eligible = usize::from(published.selected.is_some()) + published.fallbacks.len();
         let excluded = published.candidates.len().saturating_sub(eligible);
         lines.push((
             "INFO",
@@ -1396,11 +1395,7 @@ impl ActiveDohService {
             .filter(|probe| !probe.success)
             .count();
         crate::logging::emit(
-            if bootstrap_failed > 0 {
-                "WARN"
-            } else {
-                "INFO"
-            },
+            if bootstrap_failed > 0 { "WARN" } else { "INFO" },
             format_args!(
                 "ACTIVE_DOH bootstrap refresh completed configured={} candidates={} not_refreshed_or_invalid={} resolved={} cached_ip_fallback={} resolution_failed={} endpoint_probe_successes={} endpoint_probe_failures={} duration_ms={}",
                 self.endpoints.len(),
