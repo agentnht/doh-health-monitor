@@ -589,7 +589,7 @@ mod tests {
         // OPT with one 500-byte EDNS option: the complete RR exceeds 512,
         // but its 11-byte fixed pseudo-record fits after the question.
         response.extend_from_slice(&[
-            0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0x01, 0xf8, 0, 15, 0x01, 0xf4,
+            0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0x01, 0xf8, 0, 15, 0x01, 0xf4,
         ]);
         response.extend(std::iter::repeat_n(0xaa, 500));
         assert!(response.len() > UDP_RESPONSE_LIMIT);
