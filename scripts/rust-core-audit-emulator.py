@@ -24,10 +24,14 @@ def health(timeout=2.5):
         assert response.status == 200 and body.rstrip(b"\n") == b"ok", (response.status, body)
     return time.monotonic() - started
 
+def dns_query(name, identifier):
+    qname = b"".join(bytes((len(label),)) + label.encode("ascii") for label in name.split(".")) + b"\x00"
+    question = qname + struct.pack("!HH", 1, 1)
+    return struct.pack("!HHHHHH", identifier, 0x0100, 1, 0, 0, 0) + question
+
 def valid_dns_query(identifier=None):
-    question = b"\x05smoke\x04test\x00" + struct.pack("!HH", 1, 1)
     transaction_id = rng.randrange(65536) if identifier is None else identifier
-    return struct.pack("!HHHHHH", transaction_id, 0x0100, 1, 0, 0, 0) + question
+    return dns_query("smoke.test", transaction_id)
 
 def recv_exact(sock, size):
     data = bytearray()
@@ -200,7 +204,28 @@ with socket.create_connection(("127.0.0.1", dns_port), timeout=1) as conn:
 assert response[:2] == query[:2] and response[2] & 0x80
 assert b"\xc0\x00\x02\x7b" in response
 
-# 8. Sustained valid DNS and health checks after fault injection.
+# 8. The selected TLS DoH upstream must answer an uncached query end-to-end.
+upstream_ok = False
+for attempt in range(20):
+    query = dns_query("upstream.audit.test", 0xCAFE + attempt)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.settimeout(0.75)
+        udp.sendto(query, ("127.0.0.1", dns_port))
+        try:
+            response, _ = udp.recvfrom(4096)
+        except socket.timeout:
+            continue
+    if (
+        response[:2] == query[:2]
+        and response[2] & 0x80
+        and (response[3] & 0x0F) == 0
+        and b"\\xc0\\x00\\x02\\x7b" in response
+    ):
+        upstream_ok = True
+        break
+assert upstream_ok, "selected DoH upstream did not answer upstream.audit.test"
+
+# 9. Sustained valid DNS and health checks after fault injection.
 for _ in range(20):
     assert_dns_alive()
     elapsed = health()
@@ -208,4 +233,4 @@ for _ in range(20):
 
 print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
       f"{len(tcp_cases)} TCP edge streams, 32 idle DNS/TCP peers, 32 stalled HTTP headers and bodies, "
-      "32 concurrent DNS/UDP queries, 1 DNS/TCP query and 20 valid DNS/health rounds.")
+      "32 concurrent DNS/UDP queries, 1 DNS/TCP query, 1 end-to-end DoH query and 20 valid DNS/health rounds.")
