@@ -271,6 +271,16 @@ done
 }
 STATUS_TOKEN="$(cat "$DATA/status-api.token")"
 python3 "$ROOT/scripts/rust-core-audit-emulator.py" "$DNS_PORT" "$HTTP_PORT"
+for spec in "nxdomain.audit.test:1" "nodata.audit.test:1" "negative-no-soa.audit.test:2"; do
+    name="${spec%%:*}"
+    expected="${spec##*:}"
+    actual="$(grep -Fc "POST host=valid.bootstrap-audit.invalid qname=$name qtype=1 status=200" "$TMP/doh-https.log" || true)"
+    [[ "$actual" == "$expected" ]] || {
+        cat "$TMP/doh-https.log" >&2
+        echo "negative DNS cache forwarding count for $name was $actual, expected $expected" >&2
+        exit 1
+    }
+done
 STALE_FORWARDS="$(grep -Ec 'POST host=valid.bootstrap-audit.invalid qname=stale.audit.test qtype=1 status=(200|503)' "$TMP/doh-https.log" || true)"
 [[ "$STALE_FORWARDS" == "2" ]] || {
     cat "$TMP/doh-https.log" >&2
