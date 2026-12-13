@@ -12,6 +12,8 @@ import urllib.parse
 
 
 PROBE_NAME = "probe.bootstrap-audit.invalid"
+STALE_QUERY_COUNT = 0
+STALE_QUERY_LOCK = threading.Lock()
 
 
 def parse_dns_query(packet):
@@ -79,7 +81,18 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
         if parsed is None:
             self.send_error(400)
             return
-        name, qtype, _, _ = parsed
+        name, qtype, _, question_end = parsed
+        global STALE_QUERY_COUNT
+        if name == "stale.audit.test":
+            with STALE_QUERY_LOCK:
+                STALE_QUERY_COUNT += 1
+                stale_count = STALE_QUERY_COUNT
+            if stale_count > 1:
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                print(f"POST host={host} qname={name} qtype={qtype} status=503", flush=True)
+                return
         if name == "slow-shutdown.audit.test":
             print(
                 f"POST host={host} qname={name} qtype={qtype} status=slow-start",
@@ -87,6 +100,13 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             )
             time.sleep(8)
         response = make_dns_response(query, parsed)
+        if name == "stale.audit.test" and qtype == 1:
+            ttl_offset = question_end + 6
+            response = (
+                response[:ttl_offset]
+                + (1).to_bytes(4, "big")
+                + response[ttl_offset + 4:]
+            )
         if name == "bad-response.audit.test":
             # A syntactically valid HTTP DoH response carrying the wrong DNS ID
             # must be rejected by the Rust client, not forwarded or cached.
