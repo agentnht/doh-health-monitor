@@ -24,9 +24,19 @@ def health(timeout=2.5):
         assert response.status == 200 and body.rstrip(b"\n") == b"ok", (response.status, body)
     return time.monotonic() - started
 
-def valid_dns_query():
+def valid_dns_query(identifier=None):
     question = b"\x05smoke\x04test\x00" + struct.pack("!HH", 1, 1)
-    return struct.pack("!HHHHHH", rng.randrange(65536), 0x0100, 1, 0, 0, 0) + question
+    transaction_id = rng.randrange(65536) if identifier is None else identifier
+    return struct.pack("!HHHHHH", transaction_id, 0x0100, 1, 0, 0, 0) + question
+
+def recv_exact(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise AssertionError("DNS/TCP connection closed before the full frame arrived")
+        data.extend(chunk)
+    return bytes(data)
 
 def assert_dns_alive():
     query = valid_dns_query()
@@ -159,7 +169,38 @@ finally:
         except OSError:
             pass
 
-# 6. Sustained valid DNS and health checks after fault injection.
+# 6. Concurrent valid DNS/UDP requests must all receive matching answers.
+expected_ids = set(range(32))
+received_ids = set()
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+    udp.settimeout(2)
+    for identifier in expected_ids:
+        udp.sendto(valid_dns_query(identifier), ("127.0.0.1", dns_port))
+    deadline = time.monotonic() + 2
+    while received_ids != expected_ids and time.monotonic() < deadline:
+        udp.settimeout(max(0.01, deadline - time.monotonic()))
+        try:
+            response, _ = udp.recvfrom(4096)
+        except socket.timeout:
+            break
+        if len(response) >= 12 and response[:2] in {
+            identifier.to_bytes(2, "big") for identifier in expected_ids
+        }:
+            assert response[2] & 0x80 and b"\\xc0\\x00\\x02\\x7b" in response
+            received_ids.add(int.from_bytes(response[:2], "big"))
+assert received_ids == expected_ids, f"lost DNS/UDP responses: {expected_ids - received_ids}"
+
+# 7. A valid DNS/TCP query must return one complete length-prefixed response.
+query = valid_dns_query(0xBEEF)
+with socket.create_connection(("127.0.0.1", dns_port), timeout=1) as conn:
+    conn.settimeout(2)
+    conn.sendall(struct.pack("!H", len(query)) + query)
+    response_length = int.from_bytes(recv_exact(conn, 2), "big")
+    response = recv_exact(conn, response_length)
+assert response[:2] == query[:2] and response[2] & 0x80
+assert b"\\xc0\\x00\\x02\\x7b" in response
+
+# 8. Sustained valid DNS and health checks after fault injection.
 for _ in range(20):
     assert_dns_alive()
     elapsed = health()
@@ -167,4 +208,4 @@ for _ in range(20):
 
 print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
       f"{len(tcp_cases)} TCP edge streams, 32 idle DNS/TCP peers, 32 stalled HTTP headers and bodies, "
-      "20 valid DNS/health rounds.")
+      "32 concurrent DNS/UDP queries, 1 DNS/TCP query and 20 valid DNS/health rounds.")
