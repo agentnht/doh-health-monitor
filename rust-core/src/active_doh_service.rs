@@ -2638,13 +2638,22 @@ fn handle_dns_query_until(
         return smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled);
     }
     let key = if diagnostic { None } else { cache_key(query) };
+    let cache_keys = key
+        .as_deref()
+        .map(|cache_key| ResolverCacheKeys::new(cache_key, failure_scope));
     let request_id = query
         .get(..2)
         .and_then(|bytes| bytes.try_into().ok())
         .map(u16::from_be_bytes)
         .unwrap_or_default();
     if !diagnostic
-        && let Some(mut cached) = cached_response(resolver, &settings, key.as_deref(), request_id)
+        && let Some(cache_keys) = cache_keys.as_ref()
+        && let Some(mut cached) = resolver.cached_response_if_scope_current(
+            &settings,
+            Some(&cache_keys.fresh),
+            request_id,
+            failure_scope,
+        )
     {
         restore_question_wire_case(&mut cached, query);
         return cached;
@@ -2652,15 +2661,17 @@ fn handle_dns_query_until(
     if !diagnostic
         && settings.cache_limits.enabled
         && let Some(cache_key) = key.as_deref()
-        && let Some(mut failure) = resolver.cached_failure(cache_key, request_id, failure_scope)
+        && let Some(mut failure) =
+            resolver.cached_failure_if_scope_current(cache_key, request_id, failure_scope)
     {
         restore_question_wire_case(&mut failure, query);
         return failure;
     }
     let query_deadline = Instant::now() + settings.dns_query_timeout;
     let _flight = if !diagnostic && settings.cache_limits.enabled {
-        key.as_deref()
-            .and_then(|cache_key| resolver.acquire_dns_flight(cache_key, query_deadline, shutdown))
+        cache_keys.as_ref().and_then(|cache_keys| {
+            resolver.acquire_dns_flight(&cache_keys.flight, query_deadline, shutdown)
+        })
     } else {
         None
     };
@@ -2668,12 +2679,20 @@ fn handle_dns_query_until(
         return Vec::new();
     }
     if !diagnostic && settings.cache_limits.enabled {
-        if let Some(mut cached) = cached_response(resolver, &settings, key.as_deref(), request_id) {
+        if let Some(cache_keys) = cache_keys.as_ref()
+            && let Some(mut cached) = resolver.cached_response_if_scope_current(
+                &settings,
+                Some(&cache_keys.fresh),
+                request_id,
+                failure_scope,
+            )
+        {
             restore_question_wire_case(&mut cached, query);
             return cached;
         }
         if let Some(cache_key) = key.as_deref()
-            && let Some(mut failure) = resolver.cached_failure(cache_key, request_id, failure_scope)
+            && let Some(mut failure) =
+                resolver.cached_failure_if_scope_current(cache_key, request_id, failure_scope)
         {
             restore_question_wire_case(&mut failure, query);
             return failure;
@@ -2731,16 +2750,21 @@ fn handle_dns_query_until(
             }
             resolver.forward_latency.record(outcome.elapsed);
             restore_question_wire_case(&mut response, query);
-            if !diagnostic && let Some(cache_key) = key.as_deref() {
+            if !diagnostic
+                && let (Some(cache_key), Some(cache_keys)) = (key.as_deref(), cache_keys.as_ref())
+            {
                 // A request may finish after a hot reload or ActiveDoH
-                // publication. Never let that old result repopulate the cache
-                // after the new resolver scope has been installed.
-                resolver.store_response_if_scope_current(
+                // publication. Never return or cache a response from an
+                // upstream selection that is no longer current.
+                if !resolver.store_response_if_scope_current(
                     &settings,
                     cache_key,
+                    Some(&cache_keys.stale),
                     &response,
                     failure_scope,
-                );
+                ) {
+                    return dns_server::servfail_response(query);
+                }
             }
             return response;
         }
@@ -2755,7 +2779,13 @@ fn handle_dns_query_until(
         return Vec::new();
     }
     if !diagnostic
-        && let Some(mut stale) = stale_response(resolver, &settings, key.as_deref(), request_id)
+        && let Some(cache_keys) = cache_keys.as_ref()
+        && let Some(mut stale) = resolver.stale_response_if_config_current(
+            &settings,
+            Some(&cache_keys.stale),
+            request_id,
+            failure_scope.config_generation,
+        )
     {
         restore_question_wire_case(&mut stale, query);
         return stale;
