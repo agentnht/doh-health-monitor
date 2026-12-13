@@ -292,7 +292,8 @@ impl Selector {
     pub fn last_selection(&self) -> Option<Selection> {
         self.current.clone()
     }
-    #[cfg(test)]
+    /// Monotonic generation of the published selection, including clears.
+    /// Callers must retain this value when no endpoint is currently selected.
     pub fn generation(&self) -> u64 {
         self.generation
     }
