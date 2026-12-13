@@ -347,7 +347,8 @@ fn probe_candidate(
                         continue;
                     }
                 };
-                if response.get(3).is_none_or(|rcode| rcode & 0x0f != 0)
+                if response.get(2).is_some_and(|flags| flags & 0x02 != 0)
+                    || response.get(3).is_none_or(|rcode| rcode & 0x0f != 0)
                     || response.get(6..8).is_none_or(|count| count == [0, 0])
                 {
                     last_error = format!("DNS QType {qtype} returned no successful answer");
@@ -405,7 +406,8 @@ fn probe_candidate(
                     ) else {
                         continue;
                     };
-                    if response.get(3).is_none_or(|rcode| rcode & 0x0f != 0)
+                    if response.get(2).is_some_and(|flags| flags & 0x02 != 0)
+                        || response.get(3).is_none_or(|rcode| rcode & 0x0f != 0)
                         || response.get(6..8).is_none_or(|count| count == [0, 0])
                     {
                         continue;
@@ -860,6 +862,7 @@ mod tests {
         dns_pairs: Mutex<Vec<(String, String)>>,
         https_domains: Mutex<Vec<String>>,
         fail_dns_pair: Option<(String, String)>,
+        truncated_dns: bool,
     }
 
     impl ProbeTransport for RecordingSuccessTransport {
@@ -916,6 +919,9 @@ mod tests {
             }
             let mut response = query.to_vec();
             response[2] |= 0x80;
+            if self.truncated_dns {
+                response[2] |= 0x02;
+            }
             response[6..8].copy_from_slice(&1u16.to_be_bytes());
             response.extend_from_slice(&[0xc0, 0x0c]);
             response.extend_from_slice(&1u16.to_be_bytes());
@@ -939,6 +945,40 @@ mod tests {
                 .push(expected_host.to_string());
             Ok((200, b"ok".to_vec()))
         }
+    }
+
+    #[test]
+    fn truncated_dns_probe_responses_are_not_counted_as_success() {
+        let candidates = [candidate("one")];
+        let now = SystemTime::now();
+        let targets = [ProbeTarget {
+            domain: "health.example".into(),
+            qtypes: vec![1],
+            required: true,
+            http_url: None,
+            expected_status: Vec::new(),
+            verify_oidc: false,
+        }];
+        let transport = RecordingSuccessTransport {
+            truncated_dns: true,
+            ..Default::default()
+        };
+        let results = run_probe_cycle_with_transport(
+            &candidates,
+            &targets,
+            ProbePlan::new(false, true),
+            &[1],
+            Duration::from_secs(1),
+            1,
+            now,
+            &AtomicBool::new(false),
+            &transport,
+        )
+        .unwrap();
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].dns_ok);
+        assert!(!results[0].success);
+        assert!(transport.https_domains.lock().unwrap().is_empty());
     }
 
     #[test]
