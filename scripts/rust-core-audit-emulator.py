@@ -33,6 +33,31 @@ def valid_dns_query(identifier=None):
     transaction_id = rng.randrange(65536) if identifier is None else identifier
     return dns_query("smoke.test", transaction_id)
 
+def parse_dns_query(packet):
+    if len(packet) < 17 or struct.unpack_from("!H", packet, 4)[0] != 1:
+        return None
+    offset = 12
+    labels = []
+    while True:
+        if offset >= len(packet):
+            return None
+        length = packet[offset]
+        offset += 1
+        if length == 0:
+            break
+        if length & 0xC0 or length > 63 or offset + length > len(packet):
+            return None
+        try:
+            labels.append(packet[offset:offset + length].decode("ascii").lower())
+        except UnicodeDecodeError:
+            return None
+        offset += length
+    if offset + 4 > len(packet):
+        return None
+    qtype, qclass = struct.unpack_from("!HH", packet, offset)
+    return ".".join(labels), qtype, qclass, offset + 4
+
+
 def recv_exact(sock, size):
     data = bytearray()
     while len(data) < size:
