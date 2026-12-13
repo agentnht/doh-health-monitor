@@ -4283,6 +4283,8 @@ mod tests {
             3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1,
         ]);
         let key = cache_key(&query).unwrap();
+        let snapshot = service.resolver.snapshot.read().unwrap().clone();
+        let cache_keys = ResolverCacheKeys::new(&key, FailureScope::of(&snapshot));
         let ttl_offset = query.len() + 6;
         let mut response = query.clone();
         response[..2].copy_from_slice(&[0x12, 0x34]);
@@ -4293,7 +4295,7 @@ mod tests {
         response.extend_from_slice(&4u16.to_be_bytes());
         response.extend_from_slice(&[1, 1, 1, 1]);
         assert!(service.resolver.cache.store_with_ttl(
-            &key,
+            &cache_keys.fresh,
             &response,
             Duration::from_secs(30),
             service.resolver.settings.read().unwrap().cache_limits,
@@ -4305,7 +4307,7 @@ mod tests {
         assert_eq!(&answer[answer.len() - 4..], &[1, 1, 1, 1]);
 
         assert!(service.resolver.cache.store_with_ttl(
-            &key,
+            &cache_keys.stale,
             &response,
             Duration::from_millis(10),
             service.resolver.settings.read().unwrap().cache_limits,
