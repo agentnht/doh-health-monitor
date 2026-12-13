@@ -1747,11 +1747,15 @@ impl ActiveDohService {
         ) {
             crate::logging::emit(level, format_args!("{line}"));
         }
+        let probe_scope = (published.config_generation, published.selection_generation);
         *self
             .resolver
             .snapshot
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = published;
+        self.resolver
+            .smart_hosts
+            .set_probe_scope(probe_scope.0, probe_scope.1);
         Ok(cycle)
     }
 
@@ -2701,6 +2705,10 @@ fn smart_hosts_dns_response(
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
+    resolver.smart_hosts.set_probe_scope(
+        initial_snapshot.config_generation,
+        initial_snapshot.selection_generation,
+    );
     let initial_identity = if smartdns_enabled {
         current_smartdns_fallback_identity(&initial_snapshot)
     } else {
