@@ -244,7 +244,15 @@ cached_query, cached_response = query_dns_once("bad-response.audit.test", 0xD002
 assert cached_response[:2] == cached_query[:2], (cached_query.hex(), cached_response.hex())
 assert cached_response[2] & 0x80 and (cached_response[3] & 0x0F) == 2, cached_response.hex()
 
-# 10. Sustained valid DNS and health checks after fault injection.
+# 10. A matching ID/question is not enough: reject a truncated answer section
+# even when the upstream forgot to set DNS TC=1.
+malformed_query, malformed_response = query_dns_once("malformed-record.audit.test", 0xD003)
+assert malformed_response[:2] == malformed_query[:2], (malformed_query.hex(), malformed_response.hex())
+assert malformed_response[2] & 0x80 and (malformed_response[3] & 0x0F) == 2, (
+    "malformed upstream answer was forwarded instead of rejected: " + malformed_response.hex()
+)
+
+# 11. Sustained valid DNS and health checks after fault injection.
 for _ in range(20):
     assert_dns_alive()
     elapsed = health()
@@ -252,4 +260,4 @@ for _ in range(20):
 
 print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
       f"{len(tcp_cases)} TCP edge streams, 32 idle DNS/TCP peers, 32 stalled HTTP headers and bodies, "
-      "32 concurrent DNS/UDP queries, 1 DNS/TCP query, end-to-end DoH success and invalid-response/failure-cache checks, and 20 valid DNS/health rounds.")
+      "32 concurrent DNS/UDP queries, 1 DNS/TCP query, end-to-end DoH success and invalid-response/failure-cache and malformed-answer checks, and 20 valid DNS/health rounds.")
