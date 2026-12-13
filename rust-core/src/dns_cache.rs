@@ -1010,7 +1010,7 @@ mod tests {
         let mut padded = base_packet(0x0100, 1, 0, 0);
         padded[10..12].copy_from_slice(&1u16.to_be_bytes());
         padded.extend_from_slice(&[
-            0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 8, 0, 12, 0, 4, 1, 2, 3, 4,
+            0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 8, 0, 12, 0, 4, 0, 0, 0, 0,
         ]);
 
         let mut unpadded = base_packet(0x0100, 1, 0, 0);
