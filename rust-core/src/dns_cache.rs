@@ -855,7 +855,7 @@ mod tests {
             let mut packet = base_packet(0x8180, 1, 0, 0);
             packet[10..12].copy_from_slice(&1u16.to_be_bytes());
             packet.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0]);
-            let option_length = (4 + ecs.len()) as u16;
+            let option_length = ecs.len() as u16;
             packet.extend_from_slice(&(4 + option_length).to_be_bytes());
             packet.extend_from_slice(&8u16.to_be_bytes());
             packet.extend_from_slice(&option_length.to_be_bytes());
