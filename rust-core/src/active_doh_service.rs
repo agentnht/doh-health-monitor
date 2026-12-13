@@ -3701,7 +3701,11 @@ mod tests {
         assert!(selector.select(&[candidate], &[result], now).is_some());
         let selected_generation = selector.generation();
 
-        assert!(selector.select(&[], &[], now + Duration::from_secs(1)).is_none());
+        assert!(
+            selector
+                .select(&[], &[], now + Duration::from_secs(1))
+                .is_none()
+        );
         let cleared_generation = selector.generation();
         assert!(cleared_generation > selected_generation);
 
@@ -3726,7 +3730,6 @@ mod tests {
             "a SERVFAIL cached before selection loss must not reappear after selection clears"
         );
     }
-
 
     #[test]
     fn cached_servfail_keeps_the_question_case_of_the_current_client() {
