@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Local TLS DoH emulator for the Rust ActiveDoH integration smoke test."""
+import http.server
+import socket
+import ssl
+import struct
+import sys
+import threading
+import urllib.parse
+
+
+PROBE_NAME = "probe.bootstrap-audit.invalid"
+
+
+def parse_dns_query(packet):
+    if len(packet) < 17 or struct.unpack_from("!H", packet, 4)[0] != 1:
+        return None
+    offset = 12
+    labels = []
+    while True:
+        if offset >= len(packet):
+            return None
+        length = packet[offset]
+        offset += 1
+        if length == 0:
+            break
+        if length & 0xC0 or length > 63 or offset + length > len(packet):
+            return None
+        labels.append(packet[offset:offset + length].decode("ascii", "strict").lower())
+        offset += length
+    if offset + 4 > len(packet):
+        return None
+    qtype, qclass = struct.unpack_from("!HH", packet, offset)
+    return ".".join(labels), qtype, qclass, offset + 4
+
+
+def make_dns_response(query, parsed):
+    name, qtype, qclass, question_end = parsed
+    answer = b""
+    answer_count = 0
+    if qclass == 1 and qtype == 1:
+        address = "1.1.1.1" if name == PROBE_NAME else "192.0.2.123"
+        answer = (
+            b"\xC0\x0C"
+            + struct.pack("!HHIH", 1, 1, 60, 4)
+            + socket.inet_aton(address)
+        )
+        answer_count = 1
+    query_flags = struct.unpack_from("!H", query, 2)[0]
+    flags = 0x8000 | (query_flags & 0x0100) | 0x0080
+    header = query[:2] + struct.pack("!HHHHH", flags, 1, answer_count, 0, 0)
+    return header + query[12:question_end] + answer
+
+
+class DoHHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        host = self.headers.get("Host", "")
+        body = b"ok"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        print(f"GET host={host} path={self.path} status=200", flush=True)
+
+    def do_POST(self):
+        host = self.headers.get("Host", "")
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        length = int(self.headers.get("Content-Length", "0"))
+        if content_type != "application/dns-message" or length < 12 or length > 65535:
+            self.send_error(415)
+            return
+        query = self.rfile.read(length)
+        parsed = parse_dns_query(query)
+        if parsed is None:
+            self.send_error(400)
+            return
+        name, qtype, _, _ = parsed
+        response = make_dns_response(query, parsed)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/dns-message")
+        self.send_header("Content-Length", str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+        print(f"POST host={host} qname={name} qtype={qtype} status=200", flush=True)
+
+    def log_message(self, _format, *_args):
+        return
+
+
+def main():
+    if len(sys.argv) != 4:
+        raise SystemExit("usage: rust-core-doh-https-emulator.py CERT KEY PORT")
+    cert, key, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    server = http.server.ThreadingHTTPServer(("1.1.1.1", port), DoHHandler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.set_alpn_protocols(["http/1.1"])
+    context.load_cert_chain(certfile=cert, keyfile=key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.daemon_threads = True
+    print("DOH_HTTPS_EMULATOR_READY", flush=True)
+    try:
+        server.serve_forever(poll_interval=0.2)
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
