@@ -989,7 +989,7 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
                 let second = *packet.get(cursor + 1)?;
                 let target = (((length & 0x3f) as usize) << 8) | second as usize;
                 // RFC 1035 pointers must refer to a prior occurrence.
-                if target >= cursor || target >= packet.len() || !visited.insert(target) {
+                if target < 12 || target >= cursor || target >= packet.len() || !visited.insert(target) {
                     return None;
                 }
                 next.get_or_insert(cursor + 2);
@@ -1077,6 +1077,16 @@ mod tests {
         malformed.extend_from_slice(&1u16.to_be_bytes());
         assert!(question(&malformed).is_none());
         assert!(!validate_dns_response(&query(), &malformed));
+    }
+
+    #[test]
+    fn dns_response_validator_rejects_compression_pointer_into_header() {
+        let mut malformed = vec![0u8; 12];
+        malformed[0..2].copy_from_slice(&0x1234u16.to_be_bytes());
+        malformed[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        malformed[4..6].copy_from_slice(&1u16.to_be_bytes());
+        malformed.extend_from_slice(&[0xc0, 0x00, 0x00, 0x01, 0x00, 0x01]);
+        assert!(question(&malformed).is_none());
     }
 
     #[test]
