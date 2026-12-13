@@ -299,14 +299,14 @@ impl SmartHostsRuntime {
             crate::logging::emit(
                 "INFO",
                 format_args!(
-                    "SMART_HOSTS cache migration started from=legacy_text to=runtime_json version={} domains={} ipv4={}",
+                    "SMART_HOSTS cache migration started from=legacy_text to=runtime_json version={} domains={} ipv4={} persistence=deferred_until_live_verification",
                     RUNTIME_CACHE_VERSION,
                     cache_domains,
                     cache_ipv4
                 ),
             );
         }
-        if !typed_present || source_changed {
+        if cache_load_outcome != "legacy_loaded" && (!typed_present || source_changed) {
             self.schedule_persist();
         }
         crate::logging::emit(
@@ -1812,6 +1812,9 @@ mod tests {
         let manager = SmartHostsRuntime::new(probe);
         manager.reload(&dir, true).unwrap();
         assert_eq!(manager.status().cache_ipv4, 1);
+        let (addresses, _, ready) = manager.resolve_a("alpha.example", true);
+        assert!(ready);
+        assert_eq!(addresses, vec!["1.1.1.1"]);
 
         let cache_path = dir.join(RUNTIME_CACHE_FILE);
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
