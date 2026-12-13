@@ -80,6 +80,7 @@ WEB_READ_FD=""
 WEB_WRITE_FD=""
 BOOTSTRAP_PID=""
 BOOTSTRAP_LAUNCH_PID=""
+HTTPS_PID=""
 cleanup() {
     local status=$?
     if [[ -n "$WEB_WRITE_FD" ]]; then
@@ -101,6 +102,10 @@ cleanup() {
         kill -TERM "$WEB_PID" 2>/dev/null || true
         wait "$WEB_PID" 2>/dev/null || true
     fi
+    if [[ -n "$HTTPS_PID" ]] && kill -0 "$HTTPS_PID" 2>/dev/null; then
+        kill -TERM "$HTTPS_PID" 2>/dev/null || true
+        wait "$HTTPS_PID" 2>/dev/null || true
+    fi
     if [[ -n "$BOOTSTRAP_PID" ]]; then
         sudo -n kill -TERM "$BOOTSTRAP_PID" 2>/dev/null || true
     elif [[ -n "$BOOTSTRAP_LAUNCH_PID" ]]; then
@@ -109,10 +114,54 @@ cleanup() {
     if [[ -n "$BOOTSTRAP_LAUNCH_PID" ]]; then
         wait "$BOOTSTRAP_LAUNCH_PID" 2>/dev/null || true
     fi
+    sudo -n ip addr del 1.1.1.1/32 dev lo 2>/dev/null || true
+    sudo -n rm -f /usr/local/share/ca-certificates/rust-core-audit-ca.crt 2>/dev/null || true
+    sudo -n update-ca-certificates >/dev/null 2>&1 || true
     rm -rf "$TMP"
     exit "$status"
 }
 trap cleanup EXIT INT TERM
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+    -keyout "$TMP/audit-ca.key" -out "$TMP/audit-ca.crt" \
+    -subj "/CN=Rust Core Audit CA" \
+    -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign"
+openssl req -new -newkey rsa:2048 -nodes \
+    -keyout "$TMP/doh-server.key" -out "$TMP/doh-server.csr" \
+    -subj "/CN=valid.bootstrap-audit.invalid"
+cat > "$TMP/doh-server.ext" <<'EOF'
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:valid.bootstrap-audit.invalid,DNS:probe.bootstrap-audit.invalid
+EOF
+openssl x509 -req -in "$TMP/doh-server.csr" \
+    -CA "$TMP/audit-ca.crt" -CAkey "$TMP/audit-ca.key" -CAcreateserial \
+    -out "$TMP/doh-server.crt" -days 1 -sha256 -extfile "$TMP/doh-server.ext"
+sudo -n install -m 0644 "$TMP/audit-ca.crt" /usr/local/share/ca-certificates/rust-core-audit-ca.crt
+sudo -n update-ca-certificates >/dev/null
+sudo -n ip addr add 1.1.1.1/32 dev lo
+
+python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \
+    "$TMP/doh-server.crt" "$TMP/doh-server.key" 8443 >"$TMP/doh-https.log" 2>&1 &
+HTTPS_PID=$!
+for _ in $(seq 1 50); do
+    if grep -Fq 'DOH_HTTPS_EMULATOR_READY' "$TMP/doh-https.log" 2>/dev/null; then
+        break
+    fi
+    if ! kill -0 "$HTTPS_PID" 2>/dev/null; then
+        cat "$TMP/doh-https.log" >&2
+        echo "Python TLS DoH emulator failed to start" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+grep -Fq 'DOH_HTTPS_EMULATOR_READY' "$TMP/doh-https.log" || {
+    cat "$TMP/doh-https.log" >&2
+    echo "Python TLS DoH emulator did not become ready" >&2
+    exit 1
+}
 
 sudo -n env BOOTSTRAP_PID_FILE="$TMP/bootstrap-dns.pid" python3 "$ROOT/scripts/rust-core-bootstrap-dns-emulator.py" >"$TMP/bootstrap-dns.log" 2>&1 &
 BOOTSTRAP_LAUNCH_PID=$!
