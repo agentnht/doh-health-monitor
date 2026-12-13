@@ -4307,6 +4307,12 @@ mod tests {
         assert_eq!(&answer[answer.len() - 4..], &[1, 1, 1, 1]);
 
         assert!(service.resolver.cache.store_with_ttl(
+            &cache_keys.fresh,
+            &response,
+            Duration::from_millis(10),
+            service.resolver.settings.read().unwrap().cache_limits,
+        ));
+        assert!(service.resolver.cache.store_with_ttl(
             &cache_keys.stale,
             &response,
             Duration::from_millis(10),
