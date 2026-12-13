@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Black-box protocol stress harness for the Rust daemon.
+
+Runs against the real daemon started by test-rust-core-runtime.sh. It deliberately
+sends malformed DNS datagrams/streams and holds incomplete HTTP headers open while
+checking that /healthz remains responsive and the process keeps serving valid DNS.
+"""
+import random
+import socket
+import struct
+import sys
+import time
+import urllib.error
+import urllib.request
+
+if len(sys.argv) != 3:
+    raise SystemExit("usage: rust-core-audit-emulator.py DNS_PORT HTTP_PORT")
+dns_port, http_port = map(int, sys.argv[1:])
+rng = random.Random(0xD0_4E_53)
+
+def health(timeout=2.5):
+    started = time.monotonic()
+    with urllib.request.urlopen(f"http://127.0.0.1:{http_port}/healthz", timeout=timeout) as response:
+        body = response.read()
+        assert response.status == 200 and body == b"ok", (response.status, body)
+    return time.monotonic() - started
+
+def valid_dns_query():
+    question = b"\x05smoke\x04test\x00" + struct.pack("!HH", 1, 1)
+    return struct.pack("!HHHHHH", rng.randrange(65536), 0x0100, 1, 0, 0, 0) + question
+
+def assert_dns_alive():
+    query = valid_dns_query()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(2)
+        sock.sendto(query, ("127.0.0.1", dns_port))
+        response, _ = sock.recvfrom(4096)
+    assert response[:2] == query[:2] and len(response) >= 12 and response[2] & 0x80
+    assert b"\xc0\x00\x02\x7b" in response, response.hex()
+
+# 1. Deterministic malformed/edge DNS packet corpus plus seeded random packets.
+corpus = [
+    b"", b"\x00", bytes(11), bytes(12),
+    struct.pack("!HHHHHH", 1, 0x0100, 1, 0, 0, 0) + b"\xc0\x0c" + b"\x00\x01\x00\x01",
+    struct.pack("!HHHHHH", 2, 0x0100, 1, 0, 0, 0) + b"\xff" * 32,
+    struct.pack("!HHHHHH", 3, 0x0100, 0, 1, 0, 0) + b"\x00" * 4,
+]
+for _ in range(1200):
+    size = rng.randrange(0, 1400)
+    packet = rng.randbytes(size)
+    if size >= 12 and rng.random() < 0.35:
+        packet = packet[:2] + struct.pack("!H", rng.choice([0, 1, 0x0100, 0x8000, 0xffff])) + packet[4:]
+    corpus.append(packet)
+
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+    udp.settimeout(0.03)
+    for packet in corpus:
+        try:
+            udp.sendto(packet, ("127.0.0.1", dns_port))
+            try:
+                udp.recvfrom(4096)
+            except socket.timeout:
+                pass
+        except OSError:
+            pass
+
+# 2. DNS-over-TCP framing: truncated prefixes, zero-length frames and malformed
+# payloads must not crash the listener or poison subsequent connections.
+tcp_cases = [b"", b"\x00", b"\x00\x00", b"\x00\x0b" + bytes(11),
+             b"\xff\xff" + rng.randbytes(1024)]
+for payload in tcp_cases:
+    try:
+        with socket.create_connection(("127.0.0.1", dns_port), timeout=1) as conn:
+            conn.settimeout(0.2)
+            conn.sendall(payload)
+            try:
+                conn.recv(512)
+            except (socket.timeout, ConnectionError):
+                pass
+    except OSError:
+        pass
+
+# 3. Keep 32 HTTP connections stalled before completing request headers.
+# /healthz must remain independent of clients that have not sent a full request.
+stalled = []
+try:
+    for _ in range(32):
+        sock = socket.create_connection(("127.0.0.1", http_port), timeout=1)
+        sock.settimeout(0.2)
+        sock.sendall(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nX-Audit: ")
+        stalled.append(sock)
+    elapsed = health()
+    assert elapsed < 1.5, f"/healthz took {elapsed:.3f}s with 32 stalled headers"
+finally:
+    for sock in stalled:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+# 4. Sustained valid DNS and health checks after fault injection.
+for _ in range(20):
+    assert_dns_alive()
+    elapsed = health()
+    assert elapsed < 1.5, f"/healthz latency regression: {elapsed:.3f}s"
+
+print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
+      f"{len(tcp_cases)} TCP edge streams, 32 stalled HTTP clients, "
+      "20 valid DNS/health rounds.")
