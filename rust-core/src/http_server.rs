@@ -2494,9 +2494,7 @@ fn http_request_ready(request: &[u8]) -> bool {
     if request.len() > MAX_HTTP_HEADER_BYTES + MAX_HTTP_BODY_BYTES {
         return true;
     }
-    let header_end = request
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n");
+    let header_end = request.windows(4).position(|window| window == b"\r\n\r\n");
     if header_end.is_some_and(|end| end > MAX_HTTP_HEADER_BYTES)
         || (header_end.is_none() && request.len() > MAX_HTTP_HEADER_BYTES)
     {
@@ -3414,9 +3412,7 @@ fn serve_inner(
     if incomplete_requests > 0 {
         crate::logging::emit(
             "INFO",
-            format_args!(
-                "HTTP shutdown closed incomplete_requests={incomplete_requests}"
-            ),
+            format_args!("HTTP shutdown closed incomplete_requests={incomplete_requests}"),
         );
     }
     drop(sender);
