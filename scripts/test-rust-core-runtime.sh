@@ -61,6 +61,8 @@ config["http_listen"] = f"127.0.0.1:{http_port}"
 # tst-domen.txt after the initial DoH probe; a short reload interval could
 # race the feature CLI assertions by normalizing config.json mid-test.
 config["reload_interval_seconds"] = 300
+# Permit the one-second stale-cache fixture used by the live DoH emulator.
+config["cache"]["min_ttl_seconds"] = 0
 config["upstreams"] = [
     {"id": "valid", "name": "Valid bootstrap endpoint"},
     {"id": "truncated", "name": "Truncated bootstrap endpoint"},
