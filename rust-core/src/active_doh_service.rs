@@ -37,6 +37,8 @@ pub const DEFAULT_PROBE_WORKERS: usize = 6;
 const SMARTDNS_ANSWER_TTL_SECONDS: u32 = 60;
 const SMARTDNS_LAST_KNOWN_GOOD_MAX_AGE: Duration = Duration::from_secs(30 * 60);
 
+static DOH_ALTERNATE_IP_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Clone, Debug)]
 struct SmartDnsAddress {
     ipv4: Option<String>,
@@ -1510,6 +1512,16 @@ impl ActiveDohService {
             probe_results: cycle.results.clone(),
             upstream_health,
         };
+        let alternate_ip_attempts =
+            DOH_ALTERNATE_IP_ATTEMPTS.swap(0, Ordering::Relaxed);
+        if alternate_ip_attempts > 0 {
+            crate::logging::emit(
+                "INFO",
+                format_args!(
+                    "DOH alternate_endpoint_ip_attempts_since_last_cycle={alternate_ip_attempts}"
+                ),
+            );
+        }
         for (level, line) in publication_log_lines(
             &previous_snapshot,
             &published,
@@ -2010,6 +2022,7 @@ where
                                         next_ip += 1;
                                         active += 1;
                                         attempts += 1;
+                                    DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
                                     } else if let Some((response, elapsed)) =
                                         last_quality_response.take()
                                     {
@@ -2054,6 +2067,7 @@ where
                                     next_ip += 1;
                                     active += 1;
                                     attempts += 1;
+                                    DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
                                 }
                             }
                         } else {
@@ -2084,6 +2098,7 @@ where
                                     next_ip += 1;
                                     active += 1;
                                     attempts += 1;
+                                    DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
                                     if !hedged {
                                         hedge_deadline = Instant::now() + hedge_delay;
                                         hedge_launched = false;
@@ -2114,6 +2129,7 @@ where
                             next_ip += 1;
                             active += 1;
                             attempts += 1;
+                                    DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
                         }
                         hedge_launched = true;
                     }
