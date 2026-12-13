@@ -5,7 +5,7 @@
 //! DoH endpoint it is trying to bootstrap). Truncated UDP replies retry over TCP.
 
 use futures_util::future::{Either, select};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
@@ -357,10 +357,8 @@ pub fn parse_response(
     let mut cursor = question_end
         .checked_add(4)
         .ok_or(BootstrapError::InvalidResponse)?;
-    let mut accepted_names = BTreeSet::from([query_name]);
-    let mut cname_owners = BTreeSet::new();
-    let mut address_owners = BTreeSet::new();
-    let mut addresses = BTreeSet::new();
+    let mut cname_targets: BTreeMap<Vec<u8>, Vec<Vec<u8>>> = BTreeMap::new();
+    let mut addresses: BTreeMap<Vec<u8>, BTreeSet<IpAddr>> = BTreeMap::new();
     for _ in 0..answer_count {
         let (owner, owner_end) =
             decode_name(response, cursor).ok_or(BootstrapError::InvalidResponse)?;
@@ -378,38 +376,50 @@ pub fn parse_response(
         let data = response
             .get(data_start..data_end)
             .ok_or(BootstrapError::InvalidResponse)?;
-        if rr_class == 1 && rr_type == 5 && accepted_names.contains(&owner) {
-            // A CNAME owner cannot also carry the requested address RRset, and
-            // it cannot publish multiple competing aliases or form a cycle.
-            if address_owners.contains(&owner) || !cname_owners.insert(owner.clone()) {
-                return Err(BootstrapError::InvalidResponse);
-            }
+        if rr_class == 1 && rr_type == 5 {
             let (target, target_end) =
                 decode_name(response, data_start).ok_or(BootstrapError::InvalidResponse)?;
-            if target_end != data_end || !accepted_names.insert(target) {
+            if target_end != data_end {
                 return Err(BootstrapError::InvalidResponse);
             }
+            cname_targets.entry(owner).or_default().push(target);
         } else if rr_class == 1 && rr_type == qtype {
-            if cname_owners.contains(&owner) || !accepted_names.contains(&owner) {
-                return Err(BootstrapError::InvalidResponse);
-            }
-            address_owners.insert(owner.clone());
-            match (qtype, data.len()) {
-                (1, 4) => {
-                    addresses.insert(IpAddr::from([data[0], data[1], data[2], data[3]]));
-                }
+            let address = match (qtype, data.len()) {
+                (1, 4) => IpAddr::from([data[0], data[1], data[2], data[3]]),
                 (28, 16) => {
                     let octets: [u8; 16] = data
                         .try_into()
                         .map_err(|_| BootstrapError::InvalidResponse)?;
-                    addresses.insert(IpAddr::from(octets));
+                    IpAddr::from(octets)
                 }
                 _ => return Err(BootstrapError::InvalidResponse),
-            }
+            };
+            addresses.entry(owner).or_default().insert(address);
         }
         cursor = data_end;
     }
-    Ok(addresses.into_iter().collect())
+
+    // Answer RR order is not significant. Resolve the CNAME chain only after
+    // collecting every owner/target and address RRset from the full section.
+    let mut current = query_name.clone();
+    let mut visited = BTreeSet::from([current.clone()]);
+    loop {
+        let Some(targets) = cname_targets.get(&current) else {
+            break;
+        };
+        if targets.len() != 1 || addresses.contains_key(&current) {
+            return Err(BootstrapError::InvalidResponse);
+        }
+        let target = targets[0].clone();
+        if !visited.insert(target.clone()) {
+            return Err(BootstrapError::InvalidResponse);
+        }
+        current = target;
+    }
+    if addresses.keys().any(|owner| !visited.contains(owner)) {
+        return Err(BootstrapError::InvalidResponse);
+    }
+    Ok(addresses.remove(&current).unwrap_or_default().into_iter().collect())
 }
 
 #[cfg(test)]
@@ -547,6 +557,39 @@ mod tests {
         assert_eq!(
             parse_response(&query, &response, 1),
             Err(BootstrapError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn resolves_cname_chain_when_answer_records_are_reordered() {
+        let query = build_query("dns.example", 1).unwrap();
+        let mut response = query.clone();
+        response[2] |= 0x80;
+        response[6..8].copy_from_slice(&2u16.to_be_bytes());
+
+        // The target's A RR intentionally appears before the CNAME that
+        // introduces the target name in the chain.
+        response.extend_from_slice(&[
+            5, b'a', b'l', b'i', b'a', b's', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0,
+        ]);
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&60u32.to_be_bytes());
+        response.extend_from_slice(&4u16.to_be_bytes());
+        response.extend_from_slice(&[192, 0, 2, 10]);
+
+        response.extend_from_slice(&[0xc0, 0x0c]);
+        response.extend_from_slice(&5u16.to_be_bytes());
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&60u32.to_be_bytes());
+        response.extend_from_slice(&15u16.to_be_bytes());
+        response.extend_from_slice(&[
+            5, b'a', b'l', b'i', b'a', b's', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0,
+        ]);
+
+        assert_eq!(
+            parse_response(&query, &response, 1).unwrap(),
+            vec!["192.0.2.10".parse::<IpAddr>().unwrap()]
         );
     }
 
