@@ -269,6 +269,12 @@ BAD_RESPONSE_FORWARDS="$(grep -Fc 'POST host=valid.bootstrap-audit.invalid qname
     echo "Invalid DoH response was not rejected/cached exactly once (forwarded=$BAD_RESPONSE_FORWARDS)" >&2
     exit 1
 }
+MALFORMED_RESPONSE_FORWARDS="$(grep -Fc 'POST host=valid.bootstrap-audit.invalid qname=malformed-record.audit.test qtype=1 status=200' "$TMP/doh-https.log" || true)"
+[[ "$MALFORMED_RESPONSE_FORWARDS" == "1" ]] || {
+    cat "$TMP/doh-https.log" >&2
+    echo "Malformed DoH answer was not exercised exactly once (forwarded=$MALFORMED_RESPONSE_FORWARDS)" >&2
+    exit 1
+}
 # Restore the deliberately check-free fixture used by the feature-toggle
 # validation below; the DoH probe fixture above is only for this integration test.
 printf 'smoke.test;A;0;;;0\n' > "$DATA/tst-domen.txt"
