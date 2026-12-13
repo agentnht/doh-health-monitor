@@ -5254,17 +5254,21 @@ mod tests {
     #[test]
     fn stalled_request_bodies_do_not_occupy_http_workers() {
         let (address, stop, server) = spawn_status_only_server(None);
-        let mut stalled = TcpStream::connect(address).unwrap();
-        stalled.write_all(
-            format!(
-                "GET /status HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer status-secret\r\nContent-Length: 128\r\nConnection: keep-alive\r\n\r\nx"
-            ).as_bytes()
-        ).unwrap();
+        let mut stalled = Vec::new();
+        for _ in 0..16 {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.write_all(
+                format!(
+                    "GET /status HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer status-secret\r\nContent-Length: 128\r\nConnection: keep-alive\r\n\r\nx"
+                ).as_bytes()
+            ).unwrap();
+            stalled.push(stream);
+        }
 
         let (response, elapsed) = healthz_roundtrip(address);
         let mut admin = TcpStream::connect(address).unwrap();
         admin
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_millis(750)))
             .unwrap();
         write!(
             admin,
@@ -5282,6 +5286,7 @@ mod tests {
             String::from_utf8_lossy(&admin_response)
         );
         assert!(elapsed < Duration::from_millis(500));
+        drop(stalled);
     }
 
     #[test]
