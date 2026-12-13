@@ -411,7 +411,15 @@ fn valid_rdata(
                 return false;
             };
             let mut cursor = params_start;
+            let mut previous_key = None;
             while cursor < end {
+                let Some(key) = read_u16(packet, cursor) else {
+                    return false;
+                };
+                if previous_key.is_some_and(|previous| key <= previous) {
+                    return false;
+                }
+                previous_key = Some(key);
                 let Some(parameter_length) = read_u16(packet, cursor.saturating_add(2)) else {
                     return false;
                 };
@@ -761,6 +769,32 @@ mod tests {
             valid.extend_from_slice(&rdata);
             assert!(validate_dns_sections(&valid));
         }
+    }
+
+    #[test]
+    fn dns_section_validator_enforces_svcb_parameter_order_and_uniqueness() {
+        let make_packet = |params: &[u8]| {
+            let mut packet = base_packet(0x8180, 65, 1, 0);
+            packet.extend_from_slice(&[0xc0, 0x0c]);
+            packet.extend_from_slice(&65u16.to_be_bytes());
+            packet.extend_from_slice(&1u16.to_be_bytes());
+            packet.extend_from_slice(&60u32.to_be_bytes());
+            let mut rdata = vec![0, 1, 0]; // priority 1, root target name
+            rdata.extend_from_slice(params);
+            packet.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+            packet.extend_from_slice(&rdata);
+            packet
+        };
+
+        // Unknown parameter keys are valid, but must still be strictly ordered.
+        let ascending = make_packet(&[0xff, 0x00, 0, 0, 0xff, 0x01, 0, 0]);
+        assert!(validate_dns_sections(&ascending));
+
+        let descending = make_packet(&[0xff, 0x01, 0, 0, 0xff, 0x00, 0, 0]);
+        assert!(!validate_dns_sections(&descending));
+
+        let duplicate = make_packet(&[0xff, 0x00, 0, 0, 0xff, 0x00, 0, 0]);
+        assert!(!validate_dns_sections(&duplicate));
     }
 
     #[test]
