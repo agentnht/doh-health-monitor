@@ -987,7 +987,8 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
             0xc0 => {
                 let second = *packet.get(cursor + 1)?;
                 let target = (((length & 0x3f) as usize) << 8) | second as usize;
-                if target >= packet.len() || !visited.insert(target) {
+                // RFC 1035 pointers must refer to a prior occurrence.
+                if target >= cursor || target >= packet.len() || !visited.insert(target) {
                     return None;
                 }
                 next.get_or_insert(cursor + 2);
@@ -1057,6 +1058,16 @@ mod tests {
         let mut packet = query();
         packet[2] |= 0x80;
         packet
+    }
+
+    #[test]
+    fn dns_response_validator_rejects_forward_compression_pointer() {
+        let mut malformed = vec![0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0];
+        // The QNAME pointer points forward into the QTYPE field.
+        malformed.extend_from_slice(&[0xc0, 0x0e, 0x00, 0x01, 0x00, 0x01]);
+        assert!(question(&query()).is_some());
+        assert!(question(&malformed).is_none());
+        assert!(!validate_dns_response(&query(), &malformed));
     }
 
     #[test]
