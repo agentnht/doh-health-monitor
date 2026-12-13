@@ -271,6 +271,12 @@ done
 }
 STATUS_TOKEN="$(cat "$DATA/status-api.token")"
 python3 "$ROOT/scripts/rust-core-audit-emulator.py" "$DNS_PORT" "$HTTP_PORT"
+STALE_FORWARDS="$(grep -Ec 'POST host=valid.bootstrap-audit.invalid qname=stale.audit.test qtype=1 status=(200|503)' "$TMP/doh-https.log" || true)"
+[[ "$STALE_FORWARDS" == "2" ]] || {
+    cat "$TMP/doh-https.log" >&2
+    echo "stale DNS fallback should issue exactly one initial DoH request and one failed recheck (forwarded=$STALE_FORWARDS)" >&2
+    exit 1
+}
 COALESCED_FORWARDS="$(grep -Fc 'POST host=valid.bootstrap-audit.invalid qname=coalesce.audit.test qtype=1 status=200' "$TMP/doh-https.log" || true)"
 [[ "$COALESCED_FORWARDS" == "1" ]] || {
     cat "$TMP/doh-https.log" >&2
