@@ -1073,7 +1073,7 @@ mod tests {
         let mut ecs = base_packet(0x0100, 1, 0, 0);
         ecs[10..12].copy_from_slice(&1u16.to_be_bytes());
         ecs.extend_from_slice(&[
-            0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 12, 0, 8, 0, 8, 0, 1, 24, 0, 192, 0, 2, 0,
+            0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 11, 0, 8, 0, 7, 0, 1, 24, 0, 192, 0, 2,
         ]);
         let ecs_key = cache_key(&ecs).unwrap();
         *ecs.last_mut().unwrap() = 1;
