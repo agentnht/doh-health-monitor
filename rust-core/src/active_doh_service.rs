@@ -193,6 +193,97 @@ impl Drop for DnsRequestPermit<'_> {
     }
 }
 
+/// Operator-facing lines describing what a published snapshot changed compared
+/// with the previous one: selection changes, loss of a usable endpoint and
+/// upstream health transitions. Pure so the wording is unit-tested.
+fn publication_log_lines(
+    previous: &ResolverSnapshot,
+    published: &ResolverSnapshot,
+    group_id: &str,
+    check_targets: usize,
+) -> Vec<(&'static str, String)> {
+    let mut lines = Vec::new();
+    let old = previous.selected.as_ref().map(|c| c.server_id.as_str());
+    match published.selected.as_ref() {
+        Some(selected) => {
+            let new = Some(selected.server_id.as_str());
+            if old != new || previous.selection_generation != published.selection_generation {
+                lines.push((
+                    "INFO",
+                    format!(
+                        "ACTIVE_DOH selected server={} score={}/{} latency={}ms ipv4={} ipv6={} generation={} freshness_until={}",
+                        selected.server_id,
+                        published.score,
+                        published.check_count,
+                        published.latency_ms,
+                        selected.ipv4.len(),
+                        selected.ipv6.len(),
+                        published.selection_generation,
+                        published.fresh_until.map(rfc3339_utc).unwrap_or_default()
+                    ),
+                ));
+            }
+            if old != new {
+                lines.push((
+                    "INFO",
+                    format!(
+                        "DNS upstream selection changed group={group_id} old={} new={}",
+                        old.unwrap_or("none"),
+                        selected.server_id
+                    ),
+                ));
+            }
+        }
+        None => {
+            let successes = published.probe_results.iter().filter(|r| r.success).count();
+            let reason = if published.candidates.is_empty() {
+                "ACTIVE_DOH no fresh bootstrap endpoints are eligible".to_owned()
+            } else if check_targets == 0 {
+                "ACTIVE_DOH no configured check domains are available".to_owned()
+            } else {
+                format!(
+                    "ACTIVE_DOH no healthy endpoint selected candidates={} successful_checks={successes}",
+                    published.candidates.len()
+                )
+            };
+            lines.push(("WARN", reason));
+            if let Some(old) = old {
+                lines.push((
+                    "WARN",
+                    format!(
+                        "DNS upstream selection cleared group={group_id} old={old} reason=no_usable_upstream"
+                    ),
+                ));
+            }
+        }
+    }
+    for (id, health) in &published.upstream_health {
+        let before = previous
+            .upstream_health
+            .get(id)
+            .map_or("", |entry| entry.state.as_str());
+        if health.state.is_empty() || health.state == before {
+            continue;
+        }
+        let level = if health.state == "down" {
+            "WARN"
+        } else {
+            "INFO"
+        };
+        let mut line = format!(
+            "HEALTH upstream={id} state={} previous={} failures={}",
+            health.state,
+            if before.is_empty() { "none" } else { before },
+            health.failure_streak
+        );
+        if !health.last_error.is_empty() {
+            line.push_str(&format!(" error={}", health.last_error));
+        }
+        lines.push((level, line));
+    }
+    lines
+}
+
 /// Identity of the resolver state a cached failure belongs to. A failure is only
 /// served while both generations still match, so a newly published selection
 /// (or a changed configuration) is never answered from a failure produced under
@@ -1389,6 +1480,14 @@ impl ActiveDohService {
             probe_results: cycle.results.clone(),
             upstream_health,
         };
+        for (level, line) in publication_log_lines(
+            &previous_snapshot,
+            &published,
+            &self.config.groups[0].id,
+            self.targets.len(),
+        ) {
+            crate::logging::emit(level, format_args!("{line}"));
+        }
         *self
             .resolver
             .snapshot
@@ -1434,13 +1533,48 @@ impl ActiveDohService {
         let health_interval =
             Duration::from_secs(service.borrow().config.health.interval_seconds.min(300));
         let retry_base = Duration::from_secs(15);
+        let cycle_failures = std::cell::Cell::new(0u32);
         ProbeSchedule::new(health_interval, retry_base).run_with_dynamic_intervals(
             wake_or_stop,
             reload_interval,
             || {
+                let before = {
+                    let current = service.borrow();
+                    (
+                        current.config.smart_hosts_enabled,
+                        current.config.smartdns_enabled,
+                    )
+                };
                 let reload_result = service.borrow_mut().reload_from_disk();
                 match reload_result {
                     Ok(changed) => {
+                        if changed {
+                            let current = service.borrow();
+                            crate::logging::emit(
+                                "INFO",
+                                format_args!(
+                                    "CONFIG reloaded upstreams={} groups={} checks={} local_hosts={}",
+                                    current.config.upstreams.len(),
+                                    current.config.groups.len(),
+                                    current.targets.len(),
+                                    current.config.local_hosts.len()
+                                ),
+                            );
+                            for (name, was, now) in [
+                                ("SMART_HOSTS", before.0, current.config.smart_hosts_enabled),
+                                ("SMARTDNS", before.1, current.config.smartdns_enabled),
+                            ] {
+                                if was != now {
+                                    crate::logging::emit(
+                                        "INFO",
+                                        format_args!(
+                                            "{name} {}",
+                                            if now { "enabled" } else { "disabled" }
+                                        ),
+                                    );
+                                }
+                            }
+                        }
                         *service
                             .borrow()
                             .resolver
@@ -1484,8 +1618,31 @@ impl ActiveDohService {
                     .borrow_mut()
                     .run_cycle_until(SystemTime::now(), &shutdown);
                 let selected = cycle.as_ref().is_ok_and(|value| value.selection.is_some());
+                if let Err(error) = &cycle
+                    && !shutdown.load(Ordering::Acquire)
+                {
+                    crate::logging::emit(
+                        "WARN",
+                        format_args!("ACTIVE_DOH selection cycle failed: {error:?}"),
+                    );
+                }
                 if selected {
+                    if cycle_failures.replace(0) > 0 {
+                        crate::logging::emit(
+                            "INFO",
+                            format_args!("CHECK_EXECUTOR selection recovered; shared cadence restored"),
+                        );
+                    }
                     let _ = builder_wake_tx.try_send(());
+                } else if !shutdown.load(Ordering::Acquire) {
+                    let failures = cycle_failures.get().saturating_add(1);
+                    cycle_failures.set(failures);
+                    crate::logging::emit(
+                        "WARN",
+                        format_args!(
+                            "CHECK_EXECUTOR no active selection; shared cycle retry scheduled failures={failures}"
+                        ),
+                    );
                 }
                 selected
             },
@@ -1505,6 +1662,35 @@ impl ActiveDohService {
 }
 
 fn smart_hosts_builder_worker(
+    wake: Receiver<()>,
+    shutdown: Arc<AtomicBool>,
+    resolver: Arc<SharedResolver>,
+    data_dir: PathBuf,
+) {
+    let (mode, poll_minutes) = {
+        let settings = resolver
+            .settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (
+            settings.smart_hosts_source_mode.clone(),
+            crate::smart_hosts_builder::normalize_poll_interval(
+                settings.smart_hosts_source_poll_interval_minutes,
+            ),
+        )
+    };
+    crate::logging::emit(
+        "INFO",
+        format_args!("SMART_HOSTS_BUILDER started mode={mode} poll_interval={poll_minutes}m"),
+    );
+    smart_hosts_builder_loop(wake, shutdown, resolver, data_dir);
+    crate::logging::emit(
+        "INFO",
+        format_args!("SMART_HOSTS_BUILDER stopped mode={mode}"),
+    );
+}
+
+fn smart_hosts_builder_loop(
     wake: Receiver<()>,
     shutdown: Arc<AtomicBool>,
     resolver: Arc<SharedResolver>,
@@ -1585,7 +1771,14 @@ fn smart_hosts_builder_worker(
                     ),
                 );
             }
-            Ok(_) => {}
+            Ok(_) => {
+                crate::logging::emit(
+                    "INFO",
+                    format_args!(
+                        "SMART_HOSTS_BUILDER cycle finished without publication; sources and warmed DoH endpoints unchanged"
+                    ),
+                );
+            }
             Err(error) => {
                 crate::logging::emit(
                     "WARN",
@@ -3126,6 +3319,122 @@ mod tests {
             &second[12..mixed.len()],
             &mixed[12..],
             "the cached failure must echo this client's question verbatim"
+        );
+    }
+
+    fn log_candidate(id: &str) -> Candidate {
+        Candidate {
+            server_id: id.into(),
+            url: format!("https://{id}.example/dns-query"),
+            hostname: format!("{id}.example"),
+            ipv4: vec!["192.0.2.1".into(), "192.0.2.2".into()],
+            ipv6: vec![],
+            endpoint_probes: vec![],
+            selected_endpoint_ip: None,
+            resolved_by: None,
+            candidate_source: "dns".into(),
+            last_probe_at: None,
+            resolution_error: None,
+            resolved_at: UNIX_EPOCH,
+            config_generation: 1,
+        }
+    }
+
+    fn log_snapshot(selected: Option<&str>, generation: u64) -> ResolverSnapshot {
+        ResolverSnapshot {
+            selected: selected.map(log_candidate),
+            selection_generation: generation,
+            score: 3,
+            check_count: 4,
+            latency_ms: 25,
+            fresh_until: selected.map(|_| UNIX_EPOCH + Duration::from_secs(600)),
+            candidates: vec![log_candidate("a"), log_candidate("b")],
+            ..ResolverSnapshot::default()
+        }
+    }
+
+    fn rendered(lines: &[(&'static str, String)]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|(level, text)| format!("{level} {text}"))
+            .collect()
+    }
+
+    #[test]
+    fn publication_logs_a_selection_change_once_and_stays_quiet_when_nothing_changed() {
+        let before = log_snapshot(Some("a"), 1);
+        let after = log_snapshot(Some("b"), 2);
+        let lines = rendered(&publication_log_lines(&before, &after, "google", 5));
+        assert_eq!(
+            lines,
+            vec![
+                "INFO ACTIVE_DOH selected server=b score=3/4 latency=25ms ipv4=2 ipv6=0 generation=2 freshness_until=1970-01-01T00:10:00Z",
+                "INFO DNS upstream selection changed group=google old=a new=b",
+            ]
+        );
+        assert!(publication_log_lines(&after, &after.clone(), "google", 5).is_empty());
+        let first = rendered(&publication_log_lines(
+            &ResolverSnapshot::default(),
+            &after,
+            "google",
+            5,
+        ));
+        assert!(first[1].ends_with("old=none new=b"), "{first:?}");
+    }
+
+    #[test]
+    fn publication_logs_why_no_endpoint_is_usable() {
+        let before = log_snapshot(Some("a"), 1);
+        let none = log_snapshot(None, 0);
+        let lines = rendered(&publication_log_lines(&before, &none, "google", 5));
+        assert_eq!(
+            lines,
+            vec![
+                "WARN ACTIVE_DOH no healthy endpoint selected candidates=2 successful_checks=0",
+                "WARN DNS upstream selection cleared group=google old=a reason=no_usable_upstream",
+            ]
+        );
+        let no_targets = rendered(&publication_log_lines(&none, &none, "google", 0));
+        assert_eq!(
+            no_targets,
+            vec!["WARN ACTIVE_DOH no configured check domains are available"]
+        );
+        let mut empty = none.clone();
+        empty.candidates.clear();
+        let no_endpoints = rendered(&publication_log_lines(&none, &empty, "google", 5));
+        assert_eq!(
+            no_endpoints,
+            vec!["WARN ACTIVE_DOH no fresh bootstrap endpoints are eligible"]
+        );
+    }
+
+    #[test]
+    fn publication_logs_only_upstream_health_transitions() {
+        let health = |state: &str, failures: u64, error: &str| UpstreamHealthStatus {
+            state: state.into(),
+            failure_streak: failures,
+            last_error: error.into(),
+            ..UpstreamHealthStatus::default()
+        };
+        let mut previous = log_snapshot(Some("a"), 1);
+        previous
+            .upstream_health
+            .insert("a".into(), health("up", 0, ""));
+        previous
+            .upstream_health
+            .insert("b".into(), health("up", 0, ""));
+        let mut next = previous.clone();
+        next.upstream_health
+            .insert("a".into(), health("down", 2, "gemini.google.com: timeout"));
+        next.upstream_health.insert("c".into(), health("up", 0, ""));
+        let lines = rendered(&publication_log_lines(&previous, &next, "google", 5));
+        assert_eq!(
+            lines,
+            vec![
+                "WARN HEALTH upstream=a state=down previous=up failures=2 error=gemini.google.com: timeout",
+                "INFO HEALTH upstream=c state=up previous=none failures=0",
+            ],
+            "unchanged upstream b must not be logged"
         );
     }
 
