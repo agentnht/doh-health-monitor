@@ -24,7 +24,7 @@
 
 **Commit:** `8e75e58fa220adb68c4ba5c279ccddf2e344b0c9`.
 
-**Проверка:** требуется прогнать release script на чистом окружении и Rust CI. Проверки пока не заявляются как выполненные.
+**Проверка:** Rust CI run [49089040772](https://github.com/agentnht/doh-health-monitor/actions/runs/49089040772) успешно выполнил canonical release script на чистом checkout: перед запуском `dist/` отсутствовал; сборка release-layout archive и smoke-test извлечённого архива прошли.
 
 ### 2. HTTP: `/healthz` не должен зависеть от медленных клиентов
 
@@ -38,7 +38,7 @@
 
 **Commit:** `72e83c7e629b5dde3245215e07495be848ccea36`.
 
-**Статус:** исправление внесено; ожидает CI.
+**Статус:** исправление внесено; Rust CI run [49089040772](https://github.com/agentnht/doh-health-monitor/actions/runs/49089040772) успешно прошёл все три regression tests и остальные Rust CI stages.
 
 ### 3. SERVFAIL cache: привязать к опубликованному состоянию selection
 
@@ -54,7 +54,7 @@
 
 **Commits:** `04197dc9831ee29e1c3cd7935eae5dd060ad0d14`, `2b82cda987d3a9aea43a8a301c07ce7f966ec90f`.
 
-**Статус:** исправление внесено; ожидает CI.
+**Статус:** исправление внесено; Rust CI run [49089040772](https://github.com/agentnht/doh-health-monitor/actions/runs/49089040772) успешно прошёл `cargo check`, unit tests и Clippy.
 
 ### 4. Lifecycle/selection/health/reload logging
 
@@ -73,15 +73,15 @@
 
 **Commits:** `836c570074887173b8b9964f6883537d2bf131ac`, `15bb2bb09245857cbc1060299cbf358f70b52f5e`, `d47babf2bccb32efec46a3b59e0a4816ae14e572`, `a7affee44b9e5de9851b76e9f61284d935f97f74`.
 
-**Статус:** исправление внесено; H9 остаётся частичным относительно полного паритета Go, как указано в описании патчей.
+**Статус:** внесённые lifecycle/selection/health/reload события прошли Rust CI run [49089040772](https://github.com/agentnht/doh-health-monitor/actions/runs/49089040772). Это не закрывает полный Go logging parity: в исходном аудите отмечено ориентировочно 30 из ~107 Go-событий; подробности кэша, ссылки на source commits и события миграции кэша не перенесены. Это отдельный остаточный объём, не входивший в четыре патча Issue #53; перед реализацией нужен инвентарь событий с разделением Go-specific и обязательных для Rust диагностических событий.
 
 ## Последовательность выполнения
 
 1. Сверка всех четырёх патчей с актуальным кодом завершена; патчи перенесены в соответствующие Rust-файлы и release CI.
 2. Regression tests из патчей перенесены вместе с изменениями.
-3. Выполнить и дождаться `cargo fmt --check`, `cargo check --all-targets --locked`, `cargo test --locked`, `cargo clippy --all-targets --locked -- -D warnings` и release smoke через GitHub Actions.
-4. Проверить итоги Go CI, release-layout archive и статус PR #52.
-5. После успешной проверки удалить шесть временных входных файлов отдельным commit; сохранить этот план до финальной сверки.
+3. Rust CI на HEAD `525a075a8dc0af1e6e88d218dd5f928015621b68` завершился success: `cargo fmt --check`, `cargo check --all-targets --locked`, `cargo test --locked`, `cargo clippy --all-targets --locked -- -D warnings`, Linux x86_64 musl build, daemon/Plugin Manager smoke, canonical release-layout build и оба archive smoke tests.
+4. Go CI на том же HEAD завершился success: `go vet`, Go tests/coverage, race detector, fuzz/benchmark smoke, staticcheck, govulncheck и Linux amd64 test package.
+5. Удалить шесть временных входных файлов отдельным commit; сохранить этот план и проверить итоговый diff PR #52.
 
 ## Исходные материалы Issue #53 и обязательная очистка
 
@@ -116,4 +116,4 @@
 - `rust-core/src/http_server.rs`: header-phase через `poll(2)`, быстрый `/healthz`, три regression tests (`72e83c7e`).
 - `rust-core/src/active_doh_service.rs`: scope SERVFAIL по поколениям, регистр DNS-вопроса и логирование selection/health/reload (`04197dc9`, `2b82cda9`, `836c5700`).
 - `rust-core/src/main.rs`, `lucx_events.rs`, `smart_hosts_builder.rs`: lifecycle и Builder logging (`15bb2bb0`, `a7affee4`, `d47babf2`).
-- Все четыре патча перенесены. Результаты CI ещё ожидаются; временные файлы пока не удалять.
+- Все четыре патча перенесены. CI подтверждён: Rust run [49089040772](https://github.com/agentnht/doh-health-monitor/actions/runs/49089040772) и Go run [49089040756](https://github.com/agentnht/doh-health-monitor/actions/runs/49089040756) — success на HEAD `525a075a8dc0af1e6e88d218dd5f928015621b68`. PR #52 остаётся open/Draft. Уборка временных входных файлов выполняется отдельным commit.
