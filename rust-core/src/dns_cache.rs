@@ -660,11 +660,8 @@ mod tests {
             packet.extend_from_slice(&kind.to_be_bytes());
             packet.extend_from_slice(&1u16.to_be_bytes());
             packet.extend_from_slice(&60u32.to_be_bytes());
-            let mut rdata = prefix;
+            let mut rdata = prefix.clone();
             rdata.extend_from_slice(&[0xc0, 0x0c]);
-            if kind == 64 {
-                // SVCB has no parameters in this fixture.
-            }
             packet.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
             packet.extend_from_slice(&rdata);
             assert!(
