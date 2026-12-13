@@ -276,8 +276,8 @@ fn valid_rdata(packet: &[u8], kind: u16, start: usize, end: usize) -> bool {
     }
     let length = end - start;
     match kind {
-        1 => length == 4,  // A
-        28 => length == 16, // AAAA
+        1 => length == 4,                                         // A
+        28 => length == 16,                                       // AAAA
         2 | 5 | 12 | 39 => skip_name(packet, start) == Some(end), // NS/CNAME/PTR/DNAME
         TYPE_SOA => {
             let Some(mname_end) = skip_name(packet, start) else {
@@ -288,10 +288,12 @@ fn valid_rdata(packet: &[u8], kind: u16, start: usize, end: usize) -> bool {
             };
             rname_end.checked_add(20) == Some(end)
         }
-        15 => start
-            .checked_add(2)
-            .and_then(|name_start| skip_name(packet, name_start))
-            == Some(end), // MX
+        15 => {
+            start
+                .checked_add(2)
+                .and_then(|name_start| skip_name(packet, name_start))
+                == Some(end)
+        } // MX
         16 => {
             if length == 0 {
                 return false;
@@ -314,10 +316,12 @@ fn valid_rdata(packet: &[u8], kind: u16, start: usize, end: usize) -> bool {
             }
             cursor == end
         }
-        33 => start
-            .checked_add(6)
-            .and_then(|name_start| skip_name(packet, name_start))
-            == Some(end), // SRV
+        33 => {
+            start
+                .checked_add(6)
+                .and_then(|name_start| skip_name(packet, name_start))
+                == Some(end)
+        } // SRV
         41 => {
             let mut cursor = start;
             while cursor < end {
@@ -607,8 +611,7 @@ mod tests {
         let mut invalid_a = base_packet(0x8180, 1, 1, 0);
         let question_end = invalid_a.len();
         append_a(&mut invalid_a, 60);
-        invalid_a[question_end + 10..question_end + 12]
-            .copy_from_slice(&5u16.to_be_bytes());
+        invalid_a[question_end + 10..question_end + 12].copy_from_slice(&5u16.to_be_bytes());
         invalid_a.push(0x99);
         assert!(!validate_dns_sections(&invalid_a));
 
