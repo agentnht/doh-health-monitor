@@ -598,6 +598,54 @@ mod tests {
     }
 
     #[test]
+    fn rejects_address_records_for_cname_owners() {
+        let query = build_query("dns.example", 1).unwrap();
+        let mut response = answer(&query, 1, &[192, 0, 2, 1]);
+        response[6..8].copy_from_slice(&2u16.to_be_bytes());
+        response.extend_from_slice(&[0xc0, 0x0c]);
+        response.extend_from_slice(&5u16.to_be_bytes());
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&60u32.to_be_bytes());
+        response.extend_from_slice(&3u16.to_be_bytes());
+        response.extend_from_slice(&[1, b'a', 0]);
+        assert_eq!(
+            parse_response(&query, &response, 1),
+            Err(BootstrapError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn rejects_cname_cycles() {
+        let query = build_query("dns.example", 1).unwrap();
+        let mut response = query.clone();
+        response[2] |= 0x80;
+        response[6..8].copy_from_slice(&2u16.to_be_bytes());
+
+        response.extend_from_slice(&[0xc0, 0x0c]);
+        response.extend_from_slice(&5u16.to_be_bytes());
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&60u32.to_be_bytes());
+        response.extend_from_slice(&3u16.to_be_bytes());
+        let alias_offset = response.len();
+        response.extend_from_slice(&[1, b'a', 0]);
+
+        response.extend_from_slice(&[
+            0xc0 | ((alias_offset >> 8) as u8 & 0x3f),
+            alias_offset as u8,
+        ]);
+        response.extend_from_slice(&5u16.to_be_bytes());
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&60u32.to_be_bytes());
+        response.extend_from_slice(&2u16.to_be_bytes());
+        response.extend_from_slice(&[0xc0, 0x0c]);
+
+        assert_eq!(
+            parse_response(&query, &response, 1),
+            Err(BootstrapError::InvalidResponse)
+        );
+    }
+
+    #[test]
     fn rejects_cname_rdata_with_trailing_octets() {
         let query = build_query("dns.example", 1).unwrap();
         let mut response = query.clone();
