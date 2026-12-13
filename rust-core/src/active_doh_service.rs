@@ -507,6 +507,8 @@ struct SharedResolver {
     snapshot: RwLock<ResolverSnapshot>,
     settings: RwLock<ResolverSettings>,
     cache: DnsCache,
+    // Serializes cache writes against config/selection snapshot publication.
+    cache_scope_lock: Mutex<()>,
     queries: AtomicU64,
     dns_coalesced: AtomicU64,
     failures: AtomicU64,
@@ -736,6 +738,32 @@ impl SharedResolver {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(key);
+    }
+
+    fn store_response_if_scope_current(
+        &self,
+        settings: &ResolverSettings,
+        key: &str,
+        response: &[u8],
+        expected_scope: FailureScope,
+    ) -> bool {
+        let _guard = self
+            .cache_scope_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let current_scope = {
+            let snapshot = self
+                .snapshot
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            FailureScope::of(&snapshot)
+        };
+        if current_scope != expected_scope {
+            return false;
+        }
+        self.clear_failure(key);
+        store_response(self, settings, Some(key), response);
+        true
     }
 }
 
@@ -990,6 +1018,7 @@ impl ActiveDohService {
                 snapshot: RwLock::new(ResolverSnapshot::default()),
                 settings: RwLock::new(settings),
                 cache: DnsCache::default(),
+                cache_scope_lock: Mutex::new(()),
                 queries: AtomicU64::new(0),
                 dns_coalesced: AtomicU64::new(0),
                 failures: AtomicU64::new(0),
@@ -1109,6 +1138,11 @@ impl ActiveDohService {
         Config::persist_snapshot(&data_dir, &persisted_config)?;
         let bootstrap_resolvers = config.bootstrap_sockets();
         let settings = ResolverSettings::from_config(&config);
+        let _cache_scope_guard = self
+            .resolver
+            .cache_scope_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.resolver.cache.clear();
         *self
             .resolver
@@ -1134,6 +1168,7 @@ impl ActiveDohService {
         self.targets = targets;
         self.bootstrap_resolvers = bootstrap_resolvers;
         self.config_generation = self.config_generation.saturating_add(1);
+        drop(_cache_scope_guard);
         Ok(true)
     }
 
@@ -1748,11 +1783,17 @@ impl ActiveDohService {
             crate::logging::emit(level, format_args!("{line}"));
         }
         let probe_scope = (published.config_generation, published.selection_generation);
+        let _cache_scope_guard = self
+            .resolver
+            .cache_scope_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         *self
             .resolver
             .snapshot
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = published;
+        drop(_cache_scope_guard);
         self.resolver
             .smart_hosts
             .set_probe_scope(probe_scope.0, probe_scope.1);
@@ -2604,11 +2645,18 @@ fn handle_dns_query_until(
             }
             resolver.forward_latency.record(outcome.elapsed);
             restore_question_wire_case(&mut response, query);
-            if !diagnostic {
-                if let Some(cache_key) = key.as_deref() {
-                    resolver.clear_failure(cache_key);
-                }
-                store_response(resolver, &settings, key.as_deref(), &response);
+            if !diagnostic
+                && let Some(cache_key) = key.as_deref()
+            {
+                // A request may finish after a hot reload or ActiveDoH
+                // publication. Never let that old result repopulate the cache
+                // after the new resolver scope has been installed.
+                resolver.store_response_if_scope_current(
+                    &settings,
+                    cache_key,
+                    &response,
+                    failure_scope,
+                );
             }
             return response;
         }
