@@ -280,13 +280,33 @@ assert stale_third_response[2] & 0x80 and (stale_third_response[3] & 0x0F) == 0
 assert b"\xc0\x00\x02\x7b" in stale_third_response, stale_third_response.hex()
 assert int.from_bytes(stale_third_response[-10:-6], "big") == 1
 
-# 13. Sustained valid DNS and health checks after fault injection.
+# 13. NXDOMAIN and NOERROR/NODATA require SOA-derived negative TTLs;
+# NXDOMAIN without SOA must never enter the response cache.
+for name, expected_rcode, expected_forwards in (
+    ("nxdomain.audit.test", 3, 1),
+    ("nodata.audit.test", 0, 1),
+    ("negative-no-soa.audit.test", 3, 2),
+):
+    first_query, first_response = query_dns_once(name, 0xD100)
+    second_query, second_response = query_dns_once(name, 0xD101)
+    assert first_response[:2] == first_query[:2]
+    assert second_response[:2] == second_query[:2]
+    assert first_response[2] & 0x80 and (first_response[3] & 0x0F) == expected_rcode
+    assert second_response[2] & 0x80 and (second_response[3] & 0x0F) == expected_rcode
+    if expected_forwards == 1:
+        parsed_response = parse_dns_query(first_response)
+        assert parsed_response is not None
+        soa_ttl_offset = parsed_response[3] + 6
+        assert int.from_bytes(first_response[soa_ttl_offset:soa_ttl_offset + 4], "big") == 15
+        assert int.from_bytes(second_response[soa_ttl_offset:soa_ttl_offset + 4], "big") <= 15
+
+# 14. Sustained valid DNS and health checks after fault injection.
 for _ in range(20):
     assert_dns_alive()
     elapsed = health()
     assert elapsed < 1.5, f"/healthz latency regression: {elapsed:.3f}s"
 
-# 14. Many simultaneous clients asking the same uncached question must be
+# 15. Many simultaneous clients asking the same uncached question must be
 # coalesced into one upstream DoH transaction while preserving each DNS ID.
 from concurrent.futures import ThreadPoolExecutor
 
