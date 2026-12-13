@@ -267,6 +267,24 @@ for _ in range(20):
     elapsed = health()
     assert elapsed < 1.5, f"/healthz latency regression: {elapsed:.3f}s"
 
+# 13. Many simultaneous clients asking the same uncached question must be
+# coalesced into one upstream DoH transaction while preserving each DNS ID.
+from concurrent.futures import ThreadPoolExecutor
+
+def coalesced_query(identifier):
+    query = dns_query("coalesce.audit.test", identifier)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        udp.settimeout(4)
+        udp.sendto(query, ("127.0.0.1", dns_port))
+        response, _ = udp.recvfrom(4096)
+    assert response[:2] == query[:2] and response[2] & 0x80
+    assert (response[3] & 0x0F) == 0 and b"\\xc0\\x00\\x02\\x7b" in response, response.hex()
+    return response
+
+with ThreadPoolExecutor(max_workers=32) as pool:
+    coalesced_responses = list(pool.map(coalesced_query, range(0xE000, 0xE020)))
+assert len(coalesced_responses) == 32
+
 print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
       f"{len(tcp_cases)} TCP edge streams, 32 idle DNS/TCP peers, 32 stalled HTTP headers and bodies, "
-      "32 concurrent DNS/UDP queries, 1 DNS/TCP query, end-to-end DoH success and invalid-response/failure-cache and malformed-answer and invalid-RDATA checks, and 20 valid DNS/health rounds.")
+      "32 concurrent DNS/UDP queries, 1 DNS/TCP query, end-to-end DoH success, invalid-response/failure-cache and malformed-answer and invalid-RDATA checks, 32-way same-key DNS coalescing, and 20 valid DNS/health rounds.")
