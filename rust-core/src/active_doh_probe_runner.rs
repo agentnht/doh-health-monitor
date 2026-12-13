@@ -221,14 +221,20 @@ fn run_probe_cycle_with_transport(
     if shutdown.load(Ordering::Acquire) {
         return Ok(Vec::new());
     }
-    let cycle_budget = timeout
-        .saturating_mul(targets.len().min(64) as u32)
-        .min(MAX_PROBE_CYCLE_DURATION);
-    let cycle_deadline = Instant::now() + cycle_budget;
     let worker_count = max_parallel.min(candidates.len());
     if worker_count == 0 {
         return Ok(Vec::new());
     }
+    // The shared deadline must include every candidate-worker wave. Without
+    // this factor, candidates queued behind the first batch receive only the
+    // tail of that batch's budget and can be marked unhealthy spuriously.
+    let candidate_waves = candidates.len().div_ceil(worker_count);
+    let candidate_waves = candidate_waves.min(u32::MAX as usize) as u32;
+    let cycle_budget = timeout
+        .saturating_mul(targets.len().min(64) as u32)
+        .saturating_mul(candidate_waves)
+        .min(MAX_PROBE_CYCLE_DURATION);
+    let cycle_deadline = Instant::now() + cycle_budget;
 
     let next_candidate = AtomicUsize::new(0);
     let results = Mutex::new(Vec::with_capacity(candidates.len() * targets.len()));
@@ -863,6 +869,8 @@ mod tests {
         https_domains: Mutex<Vec<String>>,
         fail_dns_pair: Option<(String, String)>,
         truncated_dns: bool,
+        dns_delay: Duration,
+        https_delay: Duration,
     }
 
     impl ProbeTransport for RecordingSuccessTransport {
@@ -871,8 +879,15 @@ mod tests {
             endpoint_url: &str,
             _bootstrap_ip: IpAddr,
             query: &[u8],
-            _timeout: Duration,
+            timeout: Duration,
         ) -> Result<Vec<u8>, String> {
+            if !self.dns_delay.is_zero() {
+                if self.dns_delay >= timeout {
+                    std::thread::sleep(timeout);
+                    return Err("synthetic DNS timeout".into());
+                }
+                std::thread::sleep(self.dns_delay);
+            }
             let mut labels = Vec::new();
             let mut offset = 12;
             loop {
@@ -937,14 +952,55 @@ mod tests {
             _url: &str,
             expected_host: &str,
             _bootstrap_ip: IpAddr,
-            _timeout: Duration,
+            timeout: Duration,
         ) -> Result<(u16, Vec<u8>), String> {
+            if !self.https_delay.is_zero() {
+                if self.https_delay >= timeout {
+                    std::thread::sleep(timeout);
+                    return Err("synthetic HTTPS timeout".into());
+                }
+                std::thread::sleep(self.https_delay);
+            }
             self.https_domains
                 .lock()
                 .unwrap()
                 .push(expected_host.to_string());
             Ok((200, b"ok".to_vec()))
         }
+    }
+
+    #[test]
+    fn queued_candidate_waves_receive_a_full_probe_budget() {
+        let candidates = (0..7)
+            .map(|index| candidate(&format!("server-{index}")))
+            .collect::<Vec<_>>();
+        let target = ProbeTarget {
+            domain: "health.example".into(),
+            qtypes: vec![1],
+            required: true,
+            http_url: None,
+            expected_status: Vec::new(),
+            verify_oidc: false,
+        };
+        let transport = RecordingSuccessTransport {
+            dns_delay: Duration::from_millis(20),
+            https_delay: Duration::from_millis(10),
+            ..Default::default()
+        };
+        let results = run_probe_cycle_with_transport(
+            &candidates,
+            &[target],
+            ProbePlan::new(false, true),
+            &[1],
+            Duration::from_millis(50),
+            6,
+            SystemTime::now(),
+            &AtomicBool::new(false),
+            &transport,
+        )
+        .unwrap();
+        assert_eq!(results.len(), 7);
+        assert!(results.iter().all(|result| result.success && result.dns_ok && result.http_ok));
     }
 
     #[test]
