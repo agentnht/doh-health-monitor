@@ -3811,7 +3811,7 @@ mod tests {
         assert!(
             !service
                 .resolver
-                .store_response_if_scope_current(&settings, &key, &response, old_scope),
+                .store_response_if_scope_current(&settings, &key, None, &response, old_scope),
             "a changed selection generation rejects the old response"
         );
         assert_eq!(service.resolver.cache.stats().entries, 0);
@@ -3828,6 +3828,7 @@ mod tests {
             !service.resolver.store_response_if_scope_current(
                 &settings,
                 &key,
+                None,
                 &response,
                 stale_config_scope
             ),
@@ -3839,13 +3840,66 @@ mod tests {
             config_generation: 2,
             selection_generation: 3,
         };
+        let cache_keys = ResolverCacheKeys::new(&key, current_scope);
         assert!(service.resolver.store_response_if_scope_current(
             &settings,
-            &key,
+            &cache_keys.fresh,
+            Some(&cache_keys.stale),
             &response,
             current_scope
         ));
-        assert_eq!(service.resolver.cache.stats().entries, 1);
+        assert_eq!(service.resolver.cache.stats().entries, 2);
+        assert!(
+            service
+                .resolver
+                .cached_response_if_scope_current(
+                    &settings,
+                    Some(&cache_keys.fresh),
+                    0x1234,
+                    current_scope
+                )
+                .is_some()
+        );
+        {
+            let mut snapshot = service.resolver.snapshot.write().unwrap();
+            snapshot.selection_generation = 4;
+        }
+        assert!(
+            service
+                .resolver
+                .cached_response_if_scope_current(
+                    &settings,
+                    Some(&cache_keys.fresh),
+                    0x1234,
+                    current_scope
+                )
+                .is_none(),
+            "fresh entries from an old selection are not served"
+        );
+    }
+
+    #[test]
+    fn resolver_cache_keys_keep_fresh_and_stale_entries_in_distinct_scopes() {
+        let first = FailureScope {
+            config_generation: 4,
+            selection_generation: 7,
+        };
+        let switched = FailureScope {
+            selection_generation: 8,
+            ..first
+        };
+        let reconfigured = FailureScope {
+            config_generation: 5,
+            ..first
+        };
+        let first_keys = ResolverCacheKeys::new("dns-key", first);
+        let switched_keys = ResolverCacheKeys::new("dns-key", switched);
+        let reconfigured_keys = ResolverCacheKeys::new("dns-key", reconfigured);
+
+        assert_ne!(first_keys.fresh, switched_keys.fresh);
+        assert_ne!(first_keys.flight, switched_keys.flight);
+        assert_eq!(first_keys.stale, switched_keys.stale);
+        assert_ne!(first_keys.stale, reconfigured_keys.stale);
     }
 
     #[test]
