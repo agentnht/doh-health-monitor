@@ -467,6 +467,31 @@ fn run_daemon() -> Result<(), String> {
     install_shutdown_handlers()?;
     let mut service = ActiveDohService::load(data_path)?;
     let config = service.config().clone();
+    crate::logging::emit(
+        "INFO",
+        format_args!(
+            "START id={} version={} arch={} data={}",
+            std::env::var("LUCX_PLUGIN_ID").unwrap_or_else(|_| "doh-health-monitor".into()),
+            std::env::var("LUCX_PLUGIN_VERSION")
+                .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").into()),
+            std::env::consts::ARCH,
+            data_dir
+        ),
+    );
+    crate::logging::emit(
+        "INFO",
+        format_args!(
+            "CONFIG loaded upstreams={} groups={} dns_udp={} dns_tcp={} http={} smart_hosts={} smartdns={} gemini_api={}",
+            config.upstreams.len(),
+            config.groups.len(),
+            config.dns_listen_udp,
+            config.dns_listen_tcp,
+            config.http_listen,
+            config.smart_hosts_enabled,
+            config.smartdns_enabled,
+            config.gemini_api.enabled
+        ),
+    );
     let stop = Arc::new(AtomicBool::new(false));
     let handler = service.peer_dns_handler(Arc::clone(&stop));
     let counters = Arc::new(DnsServerCounters::default());
@@ -488,6 +513,9 @@ fn run_daemon() -> Result<(), String> {
     // The Web UI is served only by the separate temporary `web` process.
     // The daemon listener exposes /healthz and bearer-protected /status only.
 
+    if std::env::var_os("LUCX_PLUGIN_SOCKET").is_none() {
+        crate::logging::emit("WARN", format_args!("EVENT_SOCKET not configured"));
+    }
     let event_thread = std::env::var_os("LUCX_PLUGIN_SOCKET")
         .map(|raw_path| {
             let event_stop = Arc::clone(&stop);
@@ -552,6 +580,16 @@ fn run_daemon() -> Result<(), String> {
         result
     });
 
+    crate::logging::emit(
+        "INFO",
+        format_args!(
+            "READY DNS={}/{} HTTP={} pid={}",
+            config.dns_listen_udp,
+            config.dns_listen_tcp,
+            config.http_listen,
+            std::process::id()
+        ),
+    );
     // Wait for an explicit termination signal or a listener/scheduler failure.
     while !SHUTDOWN_REQUESTED.load(Ordering::Acquire)
         && !udp_thread.is_finished()
@@ -563,6 +601,23 @@ fn run_daemon() -> Result<(), String> {
             .is_none_or(|handle| !handle.is_finished())
     {
         thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
+        crate::logging::emit("INFO", format_args!("STOP signal received"));
+    } else {
+        crate::logging::emit(
+            "ERROR",
+            format_args!(
+                "STOP requested because a worker exited: udp={} tcp={} http={} scheduler={} event_socket={}",
+                udp_thread.is_finished(),
+                tcp_thread.is_finished(),
+                http_thread.is_finished(),
+                service_thread.is_finished(),
+                event_thread
+                    .as_ref()
+                    .is_some_and(|handle| handle.is_finished())
+            ),
+        );
     }
     // Stop the DNS/HTTP loops and disconnect the recurring scheduler together.
     stop.store(true, Ordering::Release);
@@ -588,6 +643,7 @@ fn run_daemon() -> Result<(), String> {
     udp_result.map_err(|error| format!("DNS/UDP listener: {error}"))?;
     tcp_result.map_err(|error| format!("DNS/TCP listener: {error}"))?;
     http_result.map_err(|error| format!("status HTTP listener: {error}"))?;
+    crate::logging::emit("INFO", format_args!("STOP clean=true"));
     Ok(())
 }
 
