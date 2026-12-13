@@ -539,7 +539,15 @@ if [[ -n "$PROCESS_STATE" && "$PROCESS_STATE" != Z* ]]; then
     echo "Rust daemon did not cancel its in-flight DoH query promptly on SIGTERM" >&2
     exit 1
 fi
-wait "$PID"
+if wait "$PID"; then
+    DAEMON_EXIT_CODE=0
+else
+    DAEMON_EXIT_CODE=$?
+    cat "$LOG" >&2
+    echo "Rust daemon exited with status $DAEMON_EXIT_CODE during SIGTERM shutdown" >&2
+    PID=""
+    exit 1
+fi
 PID=""
 SHUTDOWN_ELAPSED_MS=$(( $(date +%s%3N) - SHUTDOWN_STARTED_MS ))
 [[ "$SHUTDOWN_ELAPSED_MS" -lt 2000 ]] || {
