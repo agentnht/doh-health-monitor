@@ -84,6 +84,10 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             # A syntactically valid HTTP DoH response carrying the wrong DNS ID
             # must be rejected by the Rust client, not forwarded or cached.
             response = bytes((response[0] ^ 0x01,)) + response[1:]
+        elif name == "malformed-record.audit.test":
+            # Keep ANCOUNT=1 but truncate the answer section completely.
+            # Header/question-only validators incorrectly accept this packet.
+            response = response[:parsed[3]]
         self.send_response(200)
         self.send_header("Content-Type", "application/dns-message")
         self.send_header("Content-Length", str(len(response)))
