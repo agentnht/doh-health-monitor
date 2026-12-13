@@ -384,6 +384,15 @@ fn valid_rdata(
                 .and_then(|name_start| uncompressed_name_end(packet, name_start, known_offsets))
                 == Some(end)
         } // SRV
+        46 => {
+            let Some(name_start) = start.checked_add(18) else {
+                return false;
+            };
+            uncompressed_name_end(packet, name_start, known_offsets)
+                .is_some_and(|name_end| name_end < end)
+        } // RRSIG signer name is uncompressed; signature follows it.
+        47 => uncompressed_name_end(packet, start, known_offsets)
+            .is_some_and(|name_end| name_end <= end), // NSEC next-domain name
         41 => {
             let mut cursor = start;
             while cursor < end {
@@ -769,6 +778,31 @@ mod tests {
             valid.extend_from_slice(&rdata);
             assert!(validate_dns_sections(&valid));
         }
+    }
+
+    #[test]
+    fn dns_section_validator_allows_compression_to_prior_rrsig_signer_name() {
+        let mut packet = base_packet(0x8180, 1, 2, 0);
+        packet.extend_from_slice(&[0xc0, 0x0c]);
+        packet.extend_from_slice(&46u16.to_be_bytes());
+        packet.extend_from_slice(&1u16.to_be_bytes());
+        packet.extend_from_slice(&60u32.to_be_bytes());
+        packet.extend_from_slice(&22u16.to_be_bytes());
+        packet.extend_from_slice(&[0; 18]);
+        let signer_name_offset = packet.len();
+        packet.extend_from_slice(&[1, b'a', 0, 0xaa]);
+
+        packet.extend_from_slice(&[
+            0xc0 | ((signer_name_offset >> 8) as u8 & 0x3f),
+            signer_name_offset as u8,
+        ]);
+        packet.extend_from_slice(&1u16.to_be_bytes());
+        packet.extend_from_slice(&1u16.to_be_bytes());
+        packet.extend_from_slice(&60u32.to_be_bytes());
+        packet.extend_from_slice(&4u16.to_be_bytes());
+        packet.extend_from_slice(&[192, 0, 2, 1]);
+
+        assert!(validate_dns_sections(&packet));
     }
 
     #[test]
