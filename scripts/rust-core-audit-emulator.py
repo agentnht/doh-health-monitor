@@ -44,6 +44,9 @@ corpus = [
     struct.pack("!HHHHHH", 1, 0x0100, 1, 0, 0, 0) + b"\xc0\x0c" + b"\x00\x01\x00\x01",
     # Forward compression pointer into QTYPE: forbidden by RFC 1035.
     struct.pack("!HHHHHH", 4, 0x0100, 1, 0, 0, 0) + b"\\xc0\\x0e\\x00\\x01\\x00\\x01",
+    # Expanded QNAME exceeds the DNS 255-octet limit.
+    struct.pack("!HHHHHH", 5, 0x0100, 1, 0, 0, 0)
+    + (b"\\x3f" + b"a" * 63) * 4 + b"\\x00\\x00\\x01\\x00\\x01",
     struct.pack("!HHHHHH", 2, 0x0100, 1, 0, 0, 0) + b"\xff" * 32,
     struct.pack("!HHHHHH", 3, 0x0100, 0, 1, 0, 0) + b"\x00" * 4,
 ]
