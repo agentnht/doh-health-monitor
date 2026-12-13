@@ -981,6 +981,7 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
     let mut cursor = start;
     let mut next = None;
     let mut visited = std::collections::HashSet::new();
+    let mut expanded_len = 0usize;
     loop {
         let length = *packet.get(cursor)?;
         match length & 0xc0 {
@@ -997,9 +998,13 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
             0x00 => {
                 cursor += 1;
                 if length == 0 {
-                    return Some((labels, next.unwrap_or(cursor)));
+                    return (expanded_len < 255).then_some((labels, next.unwrap_or(cursor)));
                 }
                 if length > 63 {
+                    return None;
+                }
+                expanded_len = expanded_len.checked_add(length as usize + 1)?;
+                if expanded_len > 255 {
                     return None;
                 }
                 let end = cursor.checked_add(length as usize)?;
@@ -1058,6 +1063,20 @@ mod tests {
         let mut packet = query();
         packet[2] |= 0x80;
         packet
+    }
+
+    #[test]
+    fn dns_response_validator_rejects_expanded_names_over_255_octets() {
+        let mut malformed = vec![0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0];
+        for _ in 0..4 {
+            malformed.push(63);
+            malformed.extend(std::iter::repeat_n(b'a', 63));
+        }
+        malformed.push(0);
+        malformed.extend_from_slice(&1u16.to_be_bytes());
+        malformed.extend_from_slice(&1u16.to_be_bytes());
+        assert!(question(&malformed).is_none());
+        assert!(!validate_dns_response(&query(), &malformed));
     }
 
     #[test]
