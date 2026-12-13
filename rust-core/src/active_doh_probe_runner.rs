@@ -1000,7 +1000,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(results.len(), 7);
-        assert!(results.iter().all(|result| result.success && result.dns_ok && result.http_ok));
+        assert!(
+            results
+                .iter()
+                .all(|result| result.success && result.dns_ok && result.http_ok)
+        );
     }
 
     #[test]
