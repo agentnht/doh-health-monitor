@@ -240,6 +240,10 @@ pub fn serve(path: PathBuf, stop: Arc<AtomicBool>) -> io::Result<()> {
         ));
     }
     listener.set_nonblocking(true)?;
+    crate::logging::emit(
+        "INFO",
+        format_args!("EVENT_SOCKET listening path={}", path.display()),
+    );
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
