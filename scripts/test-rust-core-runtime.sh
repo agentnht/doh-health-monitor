@@ -269,6 +269,12 @@ done
 }
 STATUS_TOKEN="$(cat "$DATA/status-api.token")"
 python3 "$ROOT/scripts/rust-core-audit-emulator.py" "$DNS_PORT" "$HTTP_PORT"
+COALESCED_FORWARDS="$(grep -Fc 'POST host=valid.bootstrap-audit.invalid qname=coalesce.audit.test qtype=1 status=200' "$TMP/doh-https.log" || true)"
+[[ "$COALESCED_FORWARDS" == "1" ]] || {
+    cat "$TMP/doh-https.log" >&2
+    echo "32 same-key DNS requests were not coalesced into exactly one DoH transaction (forwarded=$COALESCED_FORWARDS)" >&2
+    exit 1
+}
 grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=upstream.audit.test qtype=1 status=200' "$TMP/doh-https.log" || {
     cat "$TMP/doh-https.log" >&2
     echo "Rust daemon did not forward upstream.audit.test through the selected TLS DoH endpoint" >&2
