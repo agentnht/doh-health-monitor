@@ -588,8 +588,8 @@ fn is_public_ip(ip: &IpAddr) -> bool {
                 && !(octets[0] == 0x20 && octets[1] == 0x01 && octets[2] <= 0x01)
                 && !(octets[0] == 0x20 && octets[1] == 0x01 && octets[2] == 0x0d && octets[3] == 0xb8)
                 && !(octets[0] == 0x20 && octets[1] == 0x02)
+                // 3f00::/8 is reserved, including the 3fff::/20 documentation prefix.
                 && octets[0] != 0x3f
-                && !(octets[0] == 0x5f && octets[1] == 0x00)
         }
     }
 }
