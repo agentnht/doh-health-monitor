@@ -251,9 +251,10 @@ fn emit_forward_diagnostics() {
     let servfail_refused = DOH_RETRY_SERVFAIL_REFUSED.swap(0, Ordering::Relaxed);
     let truncated = DOH_RETRY_TRUNCATED.swap(0, Ordering::Relaxed);
     let hedges = DOH_HEDGE_ATTEMPTS.swap(0, Ordering::Relaxed);
+    let alternate_ip_attempts = DOH_ALTERNATE_IP_ATTEMPTS.swap(0, Ordering::Relaxed);
     let fallback_successes = DOH_UPSTREAM_FALLBACK_SUCCESSES.swap(0, Ordering::Relaxed);
     let fallback_failures = DOH_UPSTREAM_FALLBACK_FAILURES.swap(0, Ordering::Relaxed);
-    if transport + http + response + servfail_refused + truncated + hedges + fallback_successes + fallback_failures > 0 {
+    if transport + http + response + servfail_refused + truncated + hedges + alternate_ip_attempts + fallback_successes + fallback_failures > 0 {
         crate::logging::emit(
             if fallback_failures > 0 { "WARN" } else { "INFO" },
             format_args!(
@@ -264,13 +265,12 @@ fn emit_forward_diagnostics() {
                 servfail_refused,
                 truncated,
                 hedges,
-                DOH_ALTERNATE_IP_ATTEMPTS.swap(0, Ordering::Relaxed),
+                alternate_ip_attempts,
                 fallback_successes,
                 fallback_failures
             ),
         );
     } else {
-        DOH_ALTERNATE_IP_ATTEMPTS.store(0, Ordering::Relaxed);
     }
 }
 
@@ -1989,6 +1989,25 @@ struct CandidateForwardOutcome {
     attempts: u64,
 }
 
+fn record_doh_retry_error(error: &doh_client::DohError) {
+    match error {
+        doh_client::DohError::Transport => {
+            DOH_RETRY_TRANSPORT.fetch_add(1, Ordering::Relaxed);
+        }
+        doh_client::DohError::HttpStatus(_) => {
+            DOH_RETRY_HTTP.fetch_add(1, Ordering::Relaxed);
+        }
+        doh_client::DohError::InvalidDnsResponse
+        | doh_client::DohError::InvalidContentType
+        | doh_client::DohError::ResponseTooLarge
+        | doh_client::DohError::PeerMismatch
+        | doh_client::DohError::InvalidEndpoint => {
+            DOH_RETRY_RESPONSE.fetch_add(1, Ordering::Relaxed);
+        }
+        doh_client::DohError::Cancelled => {}
+    }
+}
+
 fn forward_candidate_hedged_with<F>(
     candidate: &Candidate,
     query: &[u8],
@@ -2061,7 +2080,7 @@ where
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(Arc::clone(&cancellation));
-        thread::Builder::new()
+        let launched = thread::Builder::new()
             .name("doh-forward".into())
             .spawn(move || {
                 let _permit = permit;
@@ -2073,7 +2092,11 @@ where
                     hedged,
                 });
             })
-            .is_ok()
+            .is_ok();
+        if launched && hedged {
+            DOH_HEDGE_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+        }
+        launched
     };
 
     let first_timeout = timeout.min(deadline.saturating_duration_since(Instant::now()));
@@ -2119,6 +2142,7 @@ where
                         let rcode = response.get(3).map_or(0, |flags| flags & 0x0f);
                         if rcode == 2 || rcode == 5 {
                             quality_rejections = quality_rejections.saturating_add(1);
+                            DOH_RETRY_SERVFAIL_REFUSED.fetch_add(1, Ordering::Relaxed);
                             last_quality_response = Some((response, result.elapsed));
                             if !quality_retry_launched && active == 0 && next_ip < ips.len() {
                                 quality_retry_launched = true;
@@ -2165,6 +2189,7 @@ where
                             }
                         } else if response.get(2).is_some_and(|flags| flags & 0x02 != 0) {
                             quality_rejections = quality_rejections.saturating_add(1);
+                            DOH_RETRY_TRUNCATED.fetch_add(1, Ordering::Relaxed);
                             if next_ip < ips.len() {
                                 let request_timeout =
                                     timeout.min(deadline.saturating_duration_since(Instant::now()));
@@ -2195,7 +2220,7 @@ where
                             };
                         }
                     }
-                    Err(_) => {
+                    Err(error) => {
                         if next_ip < ips.len() {
                             let request_timeout =
                                 timeout.min(deadline.saturating_duration_since(Instant::now()));
@@ -2213,6 +2238,7 @@ where
                                     active += 1;
                                     attempts += 1;
                                     DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                                    record_doh_retry_error(&error);
                                     if !hedged {
                                         hedge_deadline = Instant::now() + hedge_delay;
                                         hedge_launched = false;
@@ -2419,7 +2445,7 @@ fn handle_dns_query_until(
     }
     candidates.extend(snapshot.fallbacks);
     let mut forward_attempts = 0u64;
-    for candidate in candidates {
+    for (candidate_index, candidate) in candidates.into_iter().enumerate() {
         let remaining = query_deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
@@ -2454,6 +2480,9 @@ fn handle_dns_query_until(
                 .fetch_add(outcome.quality_rejections, Ordering::Relaxed);
         }
         if let Some(mut response) = outcome.response {
+            if candidate_index > 0 {
+                DOH_UPSTREAM_FALLBACK_SUCCESSES.fetch_add(1, Ordering::Relaxed);
+            }
             resolver.forward_latency.record(outcome.elapsed);
             restore_question_wire_case(&mut response, query);
             if !diagnostic {
@@ -2463,6 +2492,9 @@ fn handle_dns_query_until(
                 store_response(resolver, &settings, key.as_deref(), &response);
             }
             return response;
+        }
+        if candidate_index > 0 {
+            DOH_UPSTREAM_FALLBACK_FAILURES.fetch_add(1, Ordering::Relaxed);
         }
         if query_deadline <= Instant::now() {
             break;
