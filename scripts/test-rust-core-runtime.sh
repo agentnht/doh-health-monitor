@@ -522,7 +522,18 @@ grep -Fq 'qname=slow-shutdown.audit.test qtype=1 status=slow-start' "$TMP/doh-ht
 }
 
 SHUTDOWN_STARTED_MS="$(date +%s%3N)"
-kill -TERM "$PID"
+if ! kill -0 "$PID" 2>/dev/null; then
+    cat "$LOG" >&2
+    echo "Rust daemon exited before SIGTERM was sent during the stalled DoH request" >&2
+    wait "$PID" 2>/dev/null || true
+    PID=""
+    exit 1
+fi
+if ! kill -TERM "$PID"; then
+    cat "$LOG" >&2
+    echo "Could not deliver SIGTERM to Rust daemon during the stalled DoH request" >&2
+    exit 1
+fi
 for _ in $(seq 1 60); do
     PROCESS_STATE="$(ps -o stat= -p "$PID" 2>/dev/null | tr -d '[:space:]')"
     if [[ -z "$PROCESS_STATE" || "$PROCESS_STATE" == Z* ]]; then
