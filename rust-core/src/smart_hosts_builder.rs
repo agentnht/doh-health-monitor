@@ -539,7 +539,11 @@ fn load_state_detailed(data_dir: &Path) -> (BuilderState, &'static str) {
                 || !text.contains("\"cache_population_version\"");
             (
                 state,
-                if legacy { "legacy_compatible" } else { "current" },
+                if legacy {
+                    "legacy_compatible"
+                } else {
+                    "current"
+                },
             )
         }
         Err(_) => (BuilderState::default(), "invalid"),
@@ -2368,10 +2372,8 @@ mod tests {
         let state = parse_state(bytes).unwrap();
         assert_eq!(state.last_build_fingerprint, "old-fingerprint");
         assert_eq!(state.last_build_mode, "");
-        let dir = std::env::temp_dir().join(format!(
-            "builder-legacy-checkpoint-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("builder-legacy-checkpoint-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(STATE_FILE), bytes).unwrap();
