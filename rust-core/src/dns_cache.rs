@@ -41,6 +41,7 @@ fn skip_name(packet: &[u8], start: usize) -> Option<usize> {
     let mut cursor = start;
     let mut next = None;
     let mut visited = HashSet::new();
+    let mut expanded_len = 0usize;
     loop {
         let length = *packet.get(cursor)?;
         match length & 0xc0 {
@@ -59,9 +60,13 @@ fn skip_name(packet: &[u8], start: usize) -> Option<usize> {
             0x00 => {
                 cursor += 1;
                 if length == 0 {
-                    return Some(next.unwrap_or(cursor));
+                    return (expanded_len < 255).then_some(next.unwrap_or(cursor));
                 }
                 if length > 63 {
+                    return None;
+                }
+                expanded_len = expanded_len.checked_add(length as usize + 1)?;
+                if expanded_len > 255 {
                     return None;
                 }
                 cursor = cursor.checked_add(length as usize)?;
@@ -100,9 +105,13 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<Vec<u8>>, usize)> {
             0x00 => {
                 cursor += 1;
                 if length == 0 {
-                    return Some((labels, next.unwrap_or(cursor)));
+                    return (expanded_len < 255).then_some((labels, next.unwrap_or(cursor)));
                 }
                 if length > 63 {
+                    return None;
+                }
+                expanded_len = expanded_len.checked_add(length as usize + 1)?;
+                if expanded_len > 255 {
                     return None;
                 }
                 let end = cursor.checked_add(length as usize)?;
@@ -480,6 +489,21 @@ mod tests {
         p.extend_from_slice(&ttl.to_be_bytes());
         p.extend_from_slice(&4u16.to_be_bytes());
         p.extend_from_slice(&[192, 0, 2, 1]);
+    }
+
+    #[test]
+    fn question_parser_rejects_names_longer_than_255_octets() {
+        let mut packet = vec![0u8; DNS_HEADER_LEN];
+        packet[4..6].copy_from_slice(&1u16.to_be_bytes());
+        for _ in 0..4 {
+            packet.push(63);
+            packet.extend(std::iter::repeat_n(b'a', 63));
+        }
+        packet.push(0);
+        packet.extend_from_slice(&1u16.to_be_bytes());
+        packet.extend_from_slice(&1u16.to_be_bytes());
+        assert!(question_info(&packet).is_none());
+        assert!(cache_key(&packet).is_none());
     }
 
     #[test]
