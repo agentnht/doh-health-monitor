@@ -866,6 +866,10 @@ mod tests {
         let valid_ipv4 = make_packet(&[0, 1, 24, 0, 192, 0, 2]);
         assert!(validate_dns_sections(&valid_ipv4));
 
+        // Response scope may be nonzero when it is no more specific than source.
+        let valid_response_scope = make_packet(&[0, 1, 24, 16, 192, 0, 2]);
+        assert!(validate_dns_sections(&valid_response_scope));
+
         let valid_ipv6 = make_packet(&[0, 2, 64, 0, 0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0]);
         assert!(validate_dns_sections(&valid_ipv6));
 
