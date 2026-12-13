@@ -263,6 +263,12 @@ grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=upstream.audit.test qtyp
     echo "Rust daemon did not forward upstream.audit.test through the selected TLS DoH endpoint" >&2
     exit 1
 }
+BAD_RESPONSE_FORWARDS="$(grep -Fc 'POST host=valid.bootstrap-audit.invalid qname=bad-response.audit.test qtype=1 status=200' "$TMP/doh-https.log" || true)"
+[[ "$BAD_RESPONSE_FORWARDS" == "1" ]] || {
+    cat "$TMP/doh-https.log" >&2
+    echo "Invalid DoH response was not rejected/cached exactly once (forwarded=$BAD_RESPONSE_FORWARDS)" >&2
+    exit 1
+}
 # Restore the deliberately check-free fixture used by the feature-toggle
 # validation below; the DoH probe fixture above is only for this integration test.
 printf 'smoke.test;A;0;;;0\n' > "$DATA/tst-domen.txt"
