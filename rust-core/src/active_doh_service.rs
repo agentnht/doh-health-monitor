@@ -3990,8 +3990,16 @@ mod tests {
         let now = Instant::now();
         assert!(!service.resolver.stale_recheck_suppressed("stale-a", now));
         service.resolver.mark_stale_recheck("stale-a", now);
-        assert!(service.resolver.stale_recheck_suppressed("stale-a", now + Duration::from_secs(1)));
-        assert!(!service.resolver.stale_recheck_suppressed("stale-b", now + Duration::from_secs(1)));
+        assert!(
+            service
+                .resolver
+                .stale_recheck_suppressed("stale-a", now + Duration::from_secs(1))
+        );
+        assert!(
+            !service
+                .resolver
+                .stale_recheck_suppressed("stale-b", now + Duration::from_secs(1))
+        );
         assert!(!service.resolver.stale_recheck_suppressed(
             "stale-a",
             now + STALE_RECHECK_INTERVAL + Duration::from_millis(1)
