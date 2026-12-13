@@ -264,10 +264,7 @@ pub fn serve(path: PathBuf, stop: Arc<AtomicBool>) -> io::Result<()> {
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => {
-                crate::logging::emit(
-                    "ERROR",
-                    format_args!("EVENT_SOCKET accept failed: {error}"),
-                );
+                crate::logging::emit("ERROR", format_args!("EVENT_SOCKET accept failed: {error}"));
                 let _ = remove_if_same(&path, &identity);
                 return Err(error);
             }
@@ -281,7 +278,10 @@ pub fn serve(path: PathBuf, stop: Arc<AtomicBool>) -> io::Result<()> {
     }
     match remove_if_same(&path, &identity) {
         Ok(()) => {
-            crate::logging::emit("INFO", format_args!("EVENT_SOCKET stopped socket_removed=true"));
+            crate::logging::emit(
+                "INFO",
+                format_args!("EVENT_SOCKET stopped socket_removed=true"),
+            );
             Ok(())
         }
         Err(error) => {
