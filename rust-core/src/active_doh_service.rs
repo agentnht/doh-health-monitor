@@ -3689,13 +3689,33 @@ mod tests {
         };
         {
             let mut snapshot = service.resolver.snapshot.write().unwrap();
-            snapshot.config_generation = 2;
+            snapshot.config_generation = 1;
             snapshot.selection_generation = 3;
         }
         assert!(
             !service
                 .resolver
-                .store_response_if_scope_current(&settings, &key, &response, old_scope)
+                .store_response_if_scope_current(&settings, &key, &response, old_scope),
+            "a changed selection generation rejects the old response"
+        );
+        assert_eq!(service.resolver.cache.stats().entries, 0);
+
+        {
+            let mut snapshot = service.resolver.snapshot.write().unwrap();
+            snapshot.config_generation = 2;
+        }
+        let stale_config_scope = FailureScope {
+            config_generation: 1,
+            selection_generation: 3,
+        };
+        assert!(
+            !service.resolver.store_response_if_scope_current(
+                &settings,
+                &key,
+                &response,
+                stale_config_scope
+            ),
+            "a changed config generation rejects the old response"
         );
         assert_eq!(service.resolver.cache.stats().entries, 0);
 
