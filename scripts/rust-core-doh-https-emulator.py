@@ -7,6 +7,7 @@ import ssl
 import struct
 import sys
 import threading
+import time
 import urllib.parse
 
 
@@ -79,6 +80,12 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(400)
             return
         name, qtype, _, _ = parsed
+        if name == "slow-shutdown.audit.test":
+            print(
+                f"POST host={host} qname={name} qtype={qtype} status=slow-start",
+                flush=True,
+            )
+            time.sleep(8)
         response = make_dns_response(query, parsed)
         if name == "bad-response.audit.test":
             # A syntactically valid HTTP DoH response carrying the wrong DNS ID
