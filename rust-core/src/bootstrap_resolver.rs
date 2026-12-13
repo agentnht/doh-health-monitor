@@ -580,10 +580,7 @@ mod tests {
             (first_target, [192, 0, 2, 1]),
             (second_target, [192, 0, 2, 2]),
         ] {
-            response.extend_from_slice(&[
-                0xc0 | ((target >> 8) as u8 & 0x3f),
-                target as u8,
-            ]);
+            response.extend_from_slice(&[0xc0 | ((target >> 8) as u8 & 0x3f), target as u8]);
             response.extend_from_slice(&1u16.to_be_bytes());
             response.extend_from_slice(&1u16.to_be_bytes());
             response.extend_from_slice(&60u32.to_be_bytes());
