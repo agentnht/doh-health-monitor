@@ -93,6 +93,8 @@ impl SmartDnsFallbackEntry {
 pub struct SmartHostsLease {
     generation: u64,
     source_generation: u64,
+    active_doh_generation: u64,
+    selection_generation: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -150,6 +152,8 @@ struct RuntimeState {
     enabled: bool,
     generation: u64,
     source_generation: u64,
+    active_doh_generation: u64,
+    selection_generation: u64,
     source: SmartHostsSource,
     cache: BTreeMap<String, Vec<String>>,
     fallbacks: BTreeMap<String, SmartDnsFallbackEntry>,
@@ -410,6 +414,8 @@ impl SmartHostsRuntime {
                 SmartHostsLease {
                     generation: state.generation,
                     source_generation: state.source_generation,
+                    active_doh_generation: state.active_doh_generation,
+                    selection_generation: state.selection_generation,
                 },
                 pairs,
             )
@@ -696,6 +702,8 @@ impl SmartHostsRuntime {
         let lease = SmartHostsLease {
             generation: state.generation,
             source_generation: state.source_generation,
+            active_doh_generation: state.active_doh_generation,
+            selection_generation: state.selection_generation,
         };
         if !state.enabled || !valid_host(&host) {
             return (Vec::new(), lease, false);
@@ -784,11 +792,41 @@ impl SmartHostsRuntime {
         }
     }
 
+    /// Update the resolver identity used by Smart Hosts pair probes. A failed
+    /// check against an old ActiveDoH selection must not suppress a retry after
+    /// the published resolver changes. Successful verification remains reusable.
+    pub fn set_probe_scope(&self, active_doh_generation: u64, selection_generation: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.active_doh_generation == active_doh_generation
+            && state.selection_generation == selection_generation
+        {
+            return;
+        }
+        let previous_failed = state
+            .probe_states
+            .values()
+            .filter(|pair| !pair.verified)
+            .count();
+        state.active_doh_generation = active_doh_generation;
+        state.selection_generation = selection_generation;
+        state.probe_states.retain(|_, pair| pair.verified);
+        state.operations.clear();
+        crate::logging::emit(
+            "INFO",
+            format_args!(
+                "SMART_HOSTS probe scope changed active_doh_generation={} selection_generation={} invalidated_failures={}",
+                active_doh_generation, selection_generation, previous_failed
+            ),
+        );
+    }
+
     pub fn lease_current(&self, lease: SmartHostsLease) -> bool {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.enabled
             && state.generation == lease.generation
             && state.source_generation == lease.source_generation
+            && state.active_doh_generation == lease.active_doh_generation
+            && state.selection_generation == lease.selection_generation
     }
 
     /// Build an A response while holding the source-generation read lease.
@@ -807,6 +845,8 @@ impl SmartHostsRuntime {
         if !state.enabled
             || state.generation != lease.generation
             || state.source_generation != lease.source_generation
+            || state.active_doh_generation != lease.active_doh_generation
+            || state.selection_generation != lease.selection_generation
             || addresses.is_empty()
         {
             return None;
@@ -902,6 +942,8 @@ impl SmartHostsRuntime {
         if !state.enabled
             || state.generation != lease.generation
             || state.source_generation != lease.source_generation
+            || state.active_doh_generation != lease.active_doh_generation
+            || state.selection_generation != lease.selection_generation
         {
             return None;
         }
@@ -1902,6 +1944,68 @@ mod tests {
             1
         );
         drop(state);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_pair_backoff_is_invalidated_when_active_doh_selection_changes() {
+        let dir = temporary_directory();
+        fs::write(
+            dir.join(SOURCE_FILE),
+            "1.1.1.1 alpha.example\n8.8.8.8 alpha.example\n",
+        )
+        .unwrap();
+        let failed_probe_calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&failed_probe_calls);
+        let probe: Arc<PairProbe> = Arc::new(move |ip, _, _| {
+            if ip == "1.1.1.1" {
+                observed.fetch_add(1, Ordering::Relaxed);
+                false
+            } else {
+                true
+            }
+        });
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        manager.set_probe_scope(4, 10);
+
+        let (addresses, old_lease, ready) = manager.resolve_a("alpha.example", true);
+        assert!(ready);
+        assert_eq!(addresses, vec!["8.8.8.8"]);
+        wait_until_idle(&manager);
+        assert!(manager.lease_current(old_lease));
+        assert_eq!(failed_probe_calls.load(Ordering::Relaxed), 1);
+
+        manager.set_probe_scope(4, 11);
+        assert!(!manager.lease_current(old_lease));
+        {
+            let state = manager.state.lock().unwrap();
+            assert!(
+                !state.probe_states.contains_key(&PairKey {
+                    host: "alpha.example".into(),
+                    ip: "1.1.1.1".into(),
+                }),
+                "failure backoff from the previous selection must be discarded"
+            );
+            assert!(
+                state.probe_states.contains_key(&PairKey {
+                    host: "alpha.example".into(),
+                    ip: "8.8.8.8".into(),
+                }),
+                "successful verification can be retained across selection changes"
+            );
+        }
+
+        let (addresses, new_lease, ready) = manager.resolve_a("alpha.example", false);
+        assert!(ready);
+        assert_eq!(addresses, vec!["8.8.8.8"]);
+        wait_until_idle(&manager);
+        assert!(manager.lease_current(new_lease));
+        assert_eq!(
+            failed_probe_calls.load(Ordering::Relaxed),
+            2,
+            "the failed pair is retried against the newly published resolver selection"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
