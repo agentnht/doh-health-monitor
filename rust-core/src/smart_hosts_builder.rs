@@ -1099,6 +1099,51 @@ pub fn run_cycle<F>(
 where
     F: Fn() -> ResolverPool,
 {
+    let result = run_cycle_inner(
+        data_dir, mode, bootstrap_resolvers, manager, initial_pool, current_pool, stop,
+    );
+    match &result {
+        Ok(cycle) => crate::logging::emit(
+            "INFO",
+            format_args!(
+                "SMART_HOSTS_BUILDER cycle complete published={} domains={} candidate_domains={} checked_pairs={} resolvers={}",
+                cycle.published, cycle.domain_count, cycle.candidate_domain_count,
+                cycle.checked_pairs, cycle.resolver_count
+            ),
+        ),
+        Err(error) => {
+            let reason = if error.contains("cancelled") || error.contains("shutdown") {
+                "cancelled"
+            } else if error.contains("timed out") || error.contains("timeout") {
+                "timeout"
+            } else if error.contains("ActiveDoH") {
+                "active_doh_unavailable_or_changed"
+            } else if error.contains("disabled") {
+                "runtime_disabled"
+            } else {
+                "cycle_rejected_or_failed"
+            };
+            crate::logging::emit(
+                "WARN",
+                format_args!("SMART_HOSTS_BUILDER cycle not published reason={reason}; previous_runtime_source_retained=true"),
+            );
+        }
+    }
+    result
+}
+
+fn run_cycle_inner<F>(
+    data_dir: &Path,
+    mode: &str,
+    bootstrap_resolvers: &[std::net::SocketAddr],
+    manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
+    initial_pool: ResolverPool,
+    current_pool: F,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<BuildCycleResult, String>
+where
+    F: Fn() -> ResolverPool,
+{
     if stop.load(std::sync::atomic::Ordering::Acquire) {
         return Err("Builder cycle cancelled".into());
     }
@@ -1142,6 +1187,18 @@ where
             });
         match refresh_source(data_dir, spec, &previous, bootstrap_resolvers, HTTP_TIMEOUT) {
             Ok(snapshot) => {
+                let previous_sha = previous.last_commit_sha.as_str();
+                let current_sha = snapshot.state.last_commit_sha.as_str();
+                if !current_sha.is_empty() && current_sha != previous_sha {
+                    let short_sha = current_sha.chars().take(12).collect::<String>();
+                    crate::logging::emit(
+                        "INFO",
+                        format_args!(
+                            "SMART_HOSTS_BUILDER source updated id={} commit={}",
+                            spec.id, short_sha
+                        ),
+                    );
+                }
                 state
                     .source_commits
                     .insert(spec.id.clone(), snapshot.state.last_commit_sha.clone());
@@ -1301,7 +1358,25 @@ where
     state.last_build_mode = normalize_mode(mode);
     state.cache_population_version = CACHE_POPULATION_VERSION;
     state.domain_sources = provenance;
-    save_state(data_dir, &state)?;
+    save_state(data_dir, &state).map_err(|_| {
+        crate::logging::emit(
+            "ERROR",
+            format_args!("SMART_HOSTS_BUILDER checkpoint persist failed after source publication"),
+        );
+        "could not persist Smart Hosts Builder checkpoint".to_string()
+    })?;
+    crate::logging::emit(
+        if source_changed { "INFO" } else { "DEBUG" },
+        format_args!(
+            "SMART_HOSTS_BUILDER publication outcome changed={} domains={} candidate_domains={} checked_pairs={} resolvers={} fingerprint={}",
+            source_changed,
+            domains.len(),
+            catalog.values().filter(|ips| !ips.is_empty()).count(),
+            checked_pairs,
+            admitted.len(),
+            fingerprint.chars().take(12).collect::<String>()
+        ),
+    );
 
     Ok(BuildCycleResult {
         published: source_changed,
