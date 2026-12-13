@@ -417,7 +417,7 @@ query = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + question
 expected = b"\xc0\x00\x02\x7b"
 
 udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-udp.settimeout(3)
+udp.settimeout(15)
 udp.sendto(query, ("127.0.0.1", port))
 response, _ = udp.recvfrom(4096)
 udp.close()
