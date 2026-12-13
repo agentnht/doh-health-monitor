@@ -6,6 +6,7 @@ UDP A responses are deliberately truncated to force DNS/TCP fallback. The
 a TCP response that still has TC=1 despite carrying an A record. The Rust
 resolver must accept the former and reject the latter.
 """
+import os
 import signal
 import socket
 import struct
@@ -148,6 +149,11 @@ def main():
     tcp.bind((HOST, PORT))
     tcp.listen(32)
     tcp.settimeout(0.2)
+
+    pid_file = os.environ.get("BOOTSTRAP_PID_FILE")
+    if pid_file:
+        with open(pid_file, "w", encoding="ascii") as stream:
+            stream.write(str(os.getpid()))
 
     threading.Thread(target=udp_worker, args=(udp,), daemon=True).start()
     print("BOOTSTRAP_DNS_EMULATOR_READY", flush=True)
