@@ -3223,7 +3223,16 @@ fn read_pending(connection: &mut PendingConnection) -> PendingState {
             Ok(0) => return PendingState::Closed,
             Ok(read) => {
                 connection.buffer.extend_from_slice(&chunk[..read]);
-                if connection.buffer.len() > MAX_HTTP_HEADER_BYTES + MAX_HTTP_BODY_BYTES
+                let header_end = connection
+                    .buffer
+                    .windows(4)
+                    .position(|window| window == b"\\r\\n\\r\\n");
+                let header_too_large = match header_end {
+                    Some(end) => end > MAX_HTTP_HEADER_BYTES,
+                    None => connection.buffer.len() > MAX_HTTP_HEADER_BYTES,
+                };
+                if header_too_large
+                    || connection.buffer.len() > MAX_HTTP_HEADER_BYTES + MAX_HTTP_BODY_BYTES
                     || http_request_ready(&connection.buffer)
                 {
                     return PendingState::Ready;
