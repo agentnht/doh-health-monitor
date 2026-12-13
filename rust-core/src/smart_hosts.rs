@@ -190,7 +190,8 @@ impl SmartHostsRuntime {
     /// Persisted base addresses are deliberately not considered fresh after restart.
     pub fn reload(self: &Arc<Self>, data_dir: &Path, enabled: bool) -> Result<bool, String> {
         if !enabled {
-            self.legacy_migration_pending.store(false, Ordering::Release);
+            self.legacy_migration_pending
+                .store(false, Ordering::Release);
             let mut dir = self.data_dir.lock().unwrap_or_else(|p| p.into_inner());
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let changed = state.enabled || dir.as_deref() != Some(data_dir);
@@ -273,7 +274,8 @@ impl SmartHostsRuntime {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let same_dir = dir.as_deref() == Some(data_dir);
         if !same_dir {
-            self.legacy_migration_pending.store(false, Ordering::Release);
+            self.legacy_migration_pending
+                .store(false, Ordering::Release);
         }
         if same_dir && state.enabled && state.source.hash == source.hash {
             return Ok(false);
@@ -304,9 +306,7 @@ impl SmartHostsRuntime {
                 "INFO",
                 format_args!(
                     "SMART_HOSTS cache migration started from=legacy_text to=runtime_json version={} domains={} ipv4={} persistence=deferred_until_live_verification",
-                    RUNTIME_CACHE_VERSION,
-                    cache_domains,
-                    cache_ipv4
+                    RUNTIME_CACHE_VERSION, cache_domains, cache_ipv4
                 ),
             );
         }
