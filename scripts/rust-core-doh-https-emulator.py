@@ -156,6 +156,33 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             response[6:8] = struct.pack("!H", 2)
             response.extend(svcb)
             response = bytes(response)
+        elif name == "malformed-ecs.audit.test":
+            # IPv4 ECS source prefix 33 exceeds the family maximum of 32.
+            ecs_data = bytes([0, 1, 33, 0, 192, 0, 2, 0, 0])
+            option = struct.pack("!HH", 8, len(ecs_data)) + ecs_data
+            opt = (
+                b"\x00"
+                + struct.pack("!HHI", 41, 1232, 0)
+                + struct.pack("!H", len(option))
+                + option
+            )
+            response = bytearray(response)
+            response[10:12] = struct.pack("!H", 1)
+            response.extend(opt)
+            response = bytes(response)
+        elif name == "malformed-padding.audit.test":
+            # RFC 7830 Padding option data must consist entirely of zero bytes.
+            option = struct.pack("!HH", 12, 2) + b"\x00\x01"
+            opt = (
+                b"\x00"
+                + struct.pack("!HHI", 41, 1232, 0)
+                + struct.pack("!H", len(option))
+                + option
+            )
+            response = bytearray(response)
+            response[10:12] = struct.pack("!H", 1)
+            response.extend(opt)
+            response = bytes(response)
         self.send_response(200)
         self.send_header("Content-Type", "application/dns-message")
         self.send_header("Content-Length", str(len(response)))
