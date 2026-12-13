@@ -497,7 +497,10 @@ impl FailureScope {
     }
 
     fn failure_cache_key(self, key: &str) -> String {
-        format!("{}:{}:{key}", self.config_generation, self.selection_generation)
+        format!(
+            "{}:{}:{key}",
+            self.config_generation, self.selection_generation
+        )
     }
 }
 
@@ -510,9 +513,15 @@ struct ResolverCacheKeys {
 impl ResolverCacheKeys {
     fn new(key: &str, scope: FailureScope) -> Self {
         Self {
-            fresh: format!("mode1:{}:{}:{key}", scope.config_generation, scope.selection_generation),
+            fresh: format!(
+                "mode1:{}:{}:{key}",
+                scope.config_generation, scope.selection_generation
+            ),
             stale: format!("mode1-stale:{}:{key}", scope.config_generation),
-            flight: format!("mode1-flight:{}:{}:{key}", scope.config_generation, scope.selection_generation),
+            flight: format!(
+                "mode1-flight:{}:{}:{key}",
+                scope.config_generation, scope.selection_generation
+            ),
         }
     }
 }
@@ -725,7 +734,9 @@ impl SharedResolver {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         failures.retain(|_, entry| entry.expires > now);
-        let entry = failures.get(&scoped_key).filter(|entry| entry.scope == scope)?;
+        let entry = failures
+            .get(&scoped_key)
+            .filter(|entry| entry.scope == scope)?;
         let mut response = entry.response.clone();
         if response.len() >= 2 {
             response[..2].copy_from_slice(&request_id.to_be_bytes());
