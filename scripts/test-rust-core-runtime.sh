@@ -112,14 +112,17 @@ for _ in $(seq 1 50); do
     if [[ -s "$TMP/bootstrap-dns.pid" ]]; then
         BOOTSTRAP_PID="$(cat "$TMP/bootstrap-dns.pid")"
     fi
-    if grep -q '^BOOTSTRAP_DNS_EMULATOR_READY
+    if grep -Fq 'BOOTSTRAP_DNS_EMULATOR_READY' "$TMP/bootstrap-dns.log" 2>/dev/null; then
+        break
+    fi
+    if ! kill -0 "$BOOTSTRAP_LAUNCH_PID" 2>/dev/null; then
         cat "$TMP/bootstrap-dns.log" >&2
         echo "Python bootstrap DNS emulator failed to start" >&2
         exit 1
     fi
     sleep 0.1
 done
-grep -q '^BOOTSTRAP_DNS_EMULATOR_READY$' "$TMP/bootstrap-dns.log" || {
+grep -Fq 'BOOTSTRAP_DNS_EMULATOR_READY' "$TMP/bootstrap-dns.log" || {
     cat "$TMP/bootstrap-dns.log" >&2
     echo "Python bootstrap DNS emulator did not become ready" >&2
     exit 1
@@ -153,9 +156,10 @@ fi
 # TC=1 (despite carrying an A record) must be rejected.
 BOOTSTRAP_OK=0
 for _ in $(seq 1 200); do
-    if grep -q '^TCP valid.bootstrap-audit.invalid qtype=1 response=complete$' "$TMP/bootstrap-dns.log" \
-        && grep -q '^TCP truncated.bootstrap-audit.invalid qtype=1 response=TC$' "$TMP/bootstrap-dns.log" \
-        && grep -q 'ACTIVE_DOH bootstrap refresh completed configured=2 .*resolved=1 .*resolution_failed=1' "$LOG"; then
+    if grep -Fq 'TCP valid.bootstrap-audit.invalid qtype=1 response=complete' "$TMP/bootstrap-dns.log" \
+        && grep -Fq 'TCP truncated.bootstrap-audit.invalid qtype=1 response=TC' "$TMP/bootstrap-dns.log" \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=2' "$LOG" | grep -Fq 'resolved=1' \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=2' "$LOG" | grep -Fq 'resolution_failed=1'; then
         BOOTSTRAP_OK=1
         break
     fi
