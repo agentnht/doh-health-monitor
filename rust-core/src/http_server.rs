@@ -3198,9 +3198,9 @@ pub fn serve_status_only(
     )
 }
 
-/// Connections whose header block has not arrived yet. They are tracked by one
-/// `poll(2)` loop instead of occupying a worker thread, so clients that stall
-/// before finishing their headers cannot starve `/healthz` or the worker pool.
+/// Connections whose complete HTTP request has not arrived yet. The accept
+/// loop buffers both headers and the bounded request body, so slow clients do
+/// not occupy workers while sending either phase.
 const MAX_PENDING_CONNECTIONS: usize = 256;
 const ACCEPTS_PER_ROUND: usize = 64;
 
@@ -3223,11 +3223,8 @@ fn read_pending(connection: &mut PendingConnection) -> PendingState {
             Ok(0) => return PendingState::Closed,
             Ok(read) => {
                 connection.buffer.extend_from_slice(&chunk[..read]);
-                if connection.buffer.len() > MAX_HTTP_HEADER_BYTES
-                    || connection
-                        .buffer
-                        .windows(4)
-                        .any(|window| window == b"\r\n\r\n")
+                if connection.buffer.len() > MAX_HTTP_HEADER_BYTES + MAX_HTTP_BODY_BYTES
+                    || http_request_ready(&connection.buffer)
                 {
                     return PendingState::Ready;
                 }
