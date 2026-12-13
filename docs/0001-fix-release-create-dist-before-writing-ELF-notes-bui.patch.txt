@@ -1,0 +1,74 @@
+From a16e185d52015e52da4e44176cdb16e740d28eeb Mon Sep 17 00:00:00 2001
+From: audit <audit@example.invalid>
+Date: Sun, 13 Dec 2026 01:06:59 +0000
+Subject: [PATCH 1/4] fix(release): create dist/ before writing ELF notes;
+ build the canonical archive on a clean tree in CI
+
+build-rust-core-release.sh redirected readelf output into dist/ before mkdir -p dist,
+so it failed on any clean checkout (dist/ is git-ignored). CI hid this because the
+experimental ZIP step created dist/ first. The canonical build now runs before that
+step and asserts dist/ is absent.
+---
+ .github/workflows/rust-core.yml    | 10 +++++++---
+ scripts/build-rust-core-release.sh | 12 +++++++-----
+ 2 files changed, 14 insertions(+), 8 deletions(-)
+
+diff --git a/.github/workflows/rust-core.yml b/.github/workflows/rust-core.yml
+index d813640..f613632 100644
+--- a/.github/workflows/rust-core.yml
++++ b/.github/workflows/rust-core.yml
+@@ -81,6 +81,13 @@ jobs:
+           fi
+       - name: Smoke-test the real daemon and Plugin Manager entrypoint
+         run: bash scripts/test-rust-core-runtime.sh rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor
++      # Runs before anything else creates dist/: the release script has to
++      # create it itself on a clean checkout, exactly as a maintainer's machine.
++      - name: Build canonical release-layout plugin archive
++        run: |
++          test ! -e dist
++          bash scripts/build-rust-core-release.sh
++
+       - name: Assemble experimental Linux x86_64 sidecar ZIP
+         id: package
+         run: |
+@@ -105,9 +112,6 @@ jobs:
+           file "dist/$package"
+           sha256sum "dist/$package" | tee "dist/$package.sha256"
+           echo "package=$package" >> "$GITHUB_OUTPUT"
+-      - name: Build canonical release-layout plugin archive
+-        run: bash scripts/build-rust-core-release.sh
+-
+       - name: Smoke-test extracted release-layout plugin
+         run: |
+           package="dist/doh-health-monitor-v$(jq -r .version manifest.json).zip"
+diff --git a/scripts/build-rust-core-release.sh b/scripts/build-rust-core-release.sh
+index aa4e237..b5d37aa 100755
+--- a/scripts/build-rust-core-release.sh
++++ b/scripts/build-rust-core-release.sh
+@@ -42,16 +42,18 @@ if readelf -l "$BIN" | grep -q INTERP; then
+     echo "Expected a statically linked Linux x86_64 executable" >&2
+     exit 1
+ fi
+-readelf -n "$BIN" > "$ROOT/dist/elf-notes.txt"
+-if grep -Eiq 'x86-64-v[2-9]|x86 ISA needed:.*v[2-9]' "$ROOT/dist/elf-notes.txt"; then
++# dist/ is git-ignored, so it does not exist on a clean checkout: create it
++# before the first artifact is written into it.
++DIST="$ROOT/dist"
++mkdir -p "$DIST"
++readelf -n "$BIN" > "$DIST/elf-notes.txt"
++if grep -Eiq 'x86-64-v[2-9]|x86 ISA needed:.*v[2-9]' "$DIST/elf-notes.txt"; then
+     echo "The sidecar requires a non-baseline x86-64 CPU feature set" >&2
+-    cat "$ROOT/dist/elf-notes.txt" >&2
++    cat "$DIST/elf-notes.txt" >&2
+     exit 1
+ fi
+ bash scripts/test-rust-core-runtime.sh "$BIN"
+ 
+-DIST="$ROOT/dist"
+-mkdir -p "$DIST"
+ STAGE="$(mktemp -d "$DIST/.rust-release-stage.XXXXXX")"
+ cleanup() {
+     rm -rf "$STAGE"
+-- 
+2.43.0
+

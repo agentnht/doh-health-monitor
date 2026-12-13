@@ -1,0 +1,177 @@
+# Серия патчей для `experiment/rust-core`: описание
+
+**Репозиторий:** `agentnht/doh-health-monitor`
+**База:** `63d27f1` («style(rust): apply rustfmt to DNS test handler»)
+**Содержимое:** 4 патча, 7 файлов, +829 / −29 строк
+**Источник замечаний:** повторный аудит `rust-core-reaudit-63d27f1.md` (пункты 5.1, 5.3, 5.4, 5.5)
+
+---
+
+## 1. Состав серии
+
+| № | Файл патча | Тема | Закрывает | Файлы | Строки |
+|---|---|---|---|---|---|
+| 0001 | `0001-fix-release-create-dist-before-writing-ELF-notes-bui.patch` | Скрипт сборки падает на чистом чекауте | 5.1 | `scripts/build-rust-core-release.sh`, `.github/workflows/rust-core.yml` | +14 / −8 |
+| 0002 | `0002-fix-rust-track-header-phase-connections-with-poll-2-.patch` | `/healthz` блокируется зависшими клиентами | 5.3 | `rust-core/src/http_server.rs` | +298 / −14 |
+| 0003 | `0003-fix-rust-scope-the-SERVFAIL-cache-to-the-published-s.patch` | Кэш неудач не привязан к выбору, не восстанавливается регистр | 5.5 | `rust-core/src/active_doh_service.rs` | +126 / −6 |
+| 0004 | `0004-feat-rust-log-daemon-lifecycle-selection-health-relo.patch` | Недостаточное логирование | 5.4 (H9) | `active_doh_service.rs`, `main.rs`, `lucx_events.rs`, `smart_hosts_builder.rs` | +391 / −1 |
+
+Патчи независимы по смыслу, но создавались последовательно и применяются **строго по порядку** (0002–0004 вносят правки в разные участки одних и тех же файлов, поэтому порядок гарантирует чистое наложение).
+
+## 2. Применение
+
+```bash
+git checkout -b fix/audit-followups 63d27f1
+git am patches/0001-*.patch patches/0002-*.patch patches/0003-*.patch patches/0004-*.patch
+```
+
+Проверено: все четыре патча накладываются по порядку на `63d27f1` через `git am`, итоговое дерево идентично моей рабочей ветке. Отдельно взятые патчи 0002, 0003, 0004 тоже можно применять выборочно, но в этом случае нужно проверять наложение: патч 0003 и 0004 оба правят `active_doh_service.rs`.
+
+Откат: `git revert` соответствующего коммита (коммиты атомарны и не зависят друг от друга по поведению).
+
+## 3. Итог проверки серии
+
+| Проверка | Результат |
+|---|---|
+| `cargo test --locked` | **259 passed, 0 failed** (было 250) |
+| `cargo fmt -- --check` | 0 различий |
+| `cargo clippy --locked --all-targets -- -D warnings` | 0 предупреждений |
+| `scripts/test-rust-core-runtime.sh` на новой сборке | проходит (health, временный Web UI, DNS UDP/TCP, SIGTERM) |
+| Новых тестов | 9 (3 + 3 + 3) плюс сценарная проверка скрипта сборки |
+
+---
+
+## 4. Патч 0001: скрипт сборки на чистом чекауте
+
+**Коммит:** `fix(release): create dist/ before writing ELF notes; build the canonical archive on a clean tree in CI`
+
+### Проблема
+`scripts/build-rust-core-release.sh:45` перенаправлял вывод `readelf` в `dist/elf-notes.txt` раньше, чем создавалась директория (`mkdir -p "$DIST"` стояла на строке 54). Директория `dist/` в `.gitignore`, поэтому в чистом клоне её нет и скрипт падал с `No such file or directory` (из-за `set -e`). CI этого не замечал: шаг «Assemble experimental ZIP» создавал `dist/` раньше, чем запускался канонический скрипт. Это основной документированный путь сборки (`bash scripts/build-rust-core-release.sh` и `build-release.ps1` через WSL).
+
+### Изменения
+- **Скрипт:** `DIST="$ROOT/dist"` и `mkdir -p "$DIST"` вынесены перед первой записью в `dist/`; `elf-notes.txt` пишется и читается через `$DIST`; дублирующие строки убраны.
+- **CI (`rust-core.yml`):** шаг «Build canonical release-layout plugin archive» перенесён **перед** экспериментальной сборкой ZIP и начинается с `test ! -e dist`. Теперь регрессия не может быть скрыта побочным созданием каталога.
+
+### Проверка
+Собран стенд из копии репозитория с заглушками `cargo`/`rustup`/`musl-gcc` и статическим stub-бинарником (`gcc -static`):
+- оригинальный скрипт: `line 45: …/dist/elf-notes.txt: No such file or directory`, код выхода 1;
+- исправленный: код выхода 0, архив с корректной раскладкой (`bin/`, `manifest.json`, `scripts/`).
+
+Синтаксис скрипта (`bash -n`) и YAML workflow проверены.
+
+### Ограничения
+Реальная сборка под musl и внутренний smoke-прогон скрипта не выполнялись (в окружении нет musl-toolchain). Один прогон в CI всё равно нужен.
+
+---
+
+## 5. Патч 0002: `/healthz` не должен зависеть от медленных клиентов
+
+**Коммит:** `fix(rust): track header-phase connections with poll(2) so stalled clients cannot starve /healthz`
+
+### Проблема
+Принятые соединения сразу ставились в очередь пула из 16 блокирующих воркеров. Клиент, не доотправивший заголовки, удерживал воркера до таймаута чтения (2 с). Замеры на реальном бинарнике:
+
+| Зависших соединений | Время ответа `/healthz` до патча |
+|---|---|
+| 16 | 1,82 с |
+| 32 | 3,82 с (манифест допускает 3 с) |
+| 300 | **ответа нет вообще** (очередь переполнялась) |
+
+### Решение
+Чтение заголовков перенесено из воркеров в один цикл `poll(2)` в `serve_inner`:
+- **Ожидающие соединения** хранятся в ограниченном наборе (`MAX_PENDING_CONNECTIONS = 256`); при переполнении вытесняется самое старое, чтобы свежий клиент (например health-проба) никогда не отбрасывался.
+- **Дедлайн фазы заголовков** задаётся `HttpServerOptions::header_deadline` (по умолчанию `HTTP_REQUEST_DEADLINE` = 5 с); по истечении соединение закрывается.
+- **Полностью принятый** `GET`/`HEAD /healthz` обслуживается прямо в цикле, независимо от загрузки воркеров (ответ мал, чтение больше не нужно).
+- **Остальные запросы** передаются воркерам вместе с уже прочитанными байтами (`handle_connection` принимает `initial_request`).
+- Вспомогательные функции: `http_request_ready`, `is_health_request_line`, `read_pending`.
+- Добавлен один `unsafe`-вызов `libc::poll` с комментарием SAFETY. Остальной `unsafe` не затронут.
+
+### Результаты после патча (реальный бинарник; половина соединений шлёт частичный запрос, половина молчит)
+
+| Зависших соединений | `/healthz` |
+|---|---|
+| 8 / 16 / 32 / 64 | 0,4–0,5 мс |
+| 300 | 0,6 мс |
+| 1000 | 0,7 мс |
+
+`/status` при 200 зависших соединениях: 0,8 мс. Простаивающий демон со 100 зависшими соединениями использует около 1,5 % CPU (busy-loop отсутствует).
+
+### Тесты (3)
+- `healthz_stays_fast_while_hundreds_of_clients_stall_before_finishing_headers` (300 зависших, `/healthz` быстрее 500 мс). **Падал на старом коде**: ответ не приходил.
+- `stalled_header_connections_are_closed_after_the_header_deadline`. **Падал на старом коде**: закрытие шло по старым 2 с.
+- `requests_whose_headers_arrive_in_pieces_are_still_served`. Зелёный и до, и после: страховка, что поведение для медленных, но корректных клиентов не изменилось.
+
+### Ограничения и побочные эффекты
+- Клиент, приславший заголовки и зависший на теле запроса, по-прежнему занимает воркера до 2 с. На `/healthz` это не влияет, но может задерживать админ-API.
+- При остановке временного `web`-процесса соединения, не успевшие прислать заголовки, закрываются, а не обслуживаются. Принятые целиком запросы обслуживаются как раньше.
+
+---
+
+## 6. Патч 0003: кэш неудач привязан к выбору, регистр вопроса восстанавливается
+
+**Коммит:** `fix(rust): scope the SERVFAIL cache to the published selection and keep the client's question case`
+
+### Проблема
+Кэш неудач (1 с) был ключён только по ключу DNS-кэша. SERVFAIL, сформированный при одном выборе (например до первого выбора при холодном старте), продолжал отдаваться и после публикации нового выбора или поколения конфигурации. В Go тот же кэш ограничен парой поколений (`mode1-servfail:<activeDoHGeneration>:<selectorGeneration>:…`, тест `TestActiveDoHProviderSERVFAILCacheIsShortAndSelectionScoped`). Кроме того, кэшированная неудача отдавала вопрос в регистре первого запрашивавшего, что ломает клиентов с 0x20-рандомизацией.
+
+### Изменения
+- Введён `FailureScope { config_generation, selection_generation }`, вычисляется один раз из снапшота, использованного для запроса (`FailureScope::of`).
+- `FailureCacheEntry` хранит область; `cached_failure` отдаёт запись только при точном совпадении; `store_failure` принимает область.
+- Оба места чтения кэша неудач вызывают `restore_question_wire_case`, как уже делают кэш-хиты и устаревшие ответы.
+
+### Тесты (3)
+- `cached_failure_is_served_only_within_the_scope_that_produced_it`: другая область (по выбору или по конфигу) не получает запись; ID транзакции восстанавливается.
+- `failure_scope_follows_the_published_selection`.
+- `cached_servfail_keeps_the_question_case_of_the_current_client`: сквозной запрос через обработчик. **Проверен мутацией:** при удалении вызовов `restore_question_wire_case` тест падает с сообщением «must echo this client's question verbatim».
+
+### Ограничения
+Кэш по-прежнему хранит локально сформированный SERVFAIL; хранение ответа самого провайдера (как в тесте Go) не добавлялось.
+
+---
+
+## 7. Патч 0004: логирование состояний демона
+
+**Коммит:** `feat(rust): log daemon lifecycle, selection, health, reload and Smart Hosts Builder events`
+
+### Проблема
+В Rust было около 13 мест записи в лог против около 107 `logLine` в Go. За полный штатный запуск (старт, проба, остановка) лог демона оставался **пустым**, страница «Логи» Web UI ничего не показывала, диагностика сбоев была невозможна.
+
+### Что добавлено (только переходы состояний, без логов на каждый запрос)
+
+| Область | События |
+|---|---|
+| Жизненный цикл (`main.rs`) | `START id version arch data`, `CONFIG loaded …`, `READY DNS HTTP pid`, `STOP signal received` или причина аварийного завершения, `STOP clean=true` |
+| Сокет событий (`lucx_events.rs`) | `EVENT_SOCKET listening path`, `EVENT_SOCKET not configured` |
+| Выбор ActiveDoH | `ACTIVE_DOH selected server score latency ipv4 ipv6 generation freshness_until`; `DNS upstream selection changed/cleared group old new`; причины отсутствия выбора: нет свежих эндпоинтов, нет проверочных доменов, нет здоровых кандидатов (с числом кандидатов и успешных проверок) |
+| Здоровье | `HEALTH upstream state previous failures error` только при смене состояния (`down` на уровне WARN) |
+| Планировщик | `ACTIVE_DOH selection cycle failed`, `CHECK_EXECUTOR no active selection … failures=N`, `CHECK_EXECUTOR selection recovered` |
+| Перезагрузка | `CONFIG reloaded upstreams groups checks local_hosts`; `SMART_HOSTS enabled/disabled`, `SMARTDNS enabled/disabled` |
+| Smart Hosts Builder | `started mode poll_interval`, `stopped`, `source skipped id error`, `retained last-known snapshot for unavailable source`, `source format validation failed`, `cycle finished without publication` |
+
+Формулировки выбора и здоровья собраны в чистой функции `publication_log_lines`, вызываемой в точке публикации снапшота (`run_cycle_until`). Поэтому их можно тестировать без демона. Строки логируются с меткой времени RFC 3339 и уровнем (существующий `logging::emit`).
+
+### Проверка
+- Тесты (3): смена выбора логируется один раз и не повторяется при отсутствии изменений; три причины отсутствия выбора и очистка; только переходы здоровья (неизменившийся апстрим не логируется).
+- **Реальный демон** (сценарий: старт, событие LucX, включение Smart Hosts через `features`, остановка): лог с 0 строк вырос до 16, включая `START`, `CONFIG loaded`, `READY`, `EVENT_SOCKET listening`, `EVENT received`, `HEALTH … state=down`, `CONFIG reloaded`, `SMART_HOSTS enabled`, `STOP signal received`, `STOP clean=true`.
+- В логе не обнаружено токенов и ключей (поиск по `token|bearer|secret|password|api key`: 0 совпадений).
+
+### Ограничения
+- Портировано около 30 из ~107 событий Go. Не перенесены подробности кэша, ссылки на коммиты источников, миграции кэша, поэтому полного паритета по журналу нет.
+- При длительной недоступности апстримов за цикл повторяются две строки WARN (`ACTIVE_DOH no healthy…` и `CHECK_EXECUTOR…`). Частота ограничена бэкоффом цикла (от 15 с до 5 мин), как в Go.
+
+---
+
+## 8. Что серия не затрагивает
+
+Из отчёта повторного аудита **не закрыты**:
+- **5.2.** `build-release.ps1` переписан под Rust (противоречит заявлению «production Go не затронут»): требуется решение владельца.
+- **6.x.** Расхождения документов с кодом: `RUST_CORE_MIGRATION.md`, `RUST-GO-PARITY-MATRIX.md`, README, конфликт M1 (`active_upstream`).
+- **5.6.** Последовательная обработка сокета событий, объём дерева зависимостей, незакреплённый `rustup stable`.
+- Остановка при зависшем апстриме, custom CA, реальная доставка событий LucX и прогоны CI (раздел 8 отчёта повторного аудита).
+
+## 9. Рекомендации перед слиянием
+
+1. Выполнить прогон `rust-core.yml` в GitHub Actions на ветке с патчами: подтвердить, что новый порядок шагов (канонический скрипт перед экспериментальным ZIP) проходит.
+2. Один раз собрать релиз вручную на чистом чекауте Linux/WSL (`bash scripts/build-rust-core-release.sh`).
+3. Проверить `/healthz` под нагрузкой зависших соединений на целевом LucX VPS (порог манифеста 3 с).
+4. Обновить документы по разделу 6 отчёта, в том числе отметить, что H9 закрыт частично и сколько событий портировано.
