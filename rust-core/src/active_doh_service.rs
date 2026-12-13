@@ -4112,6 +4112,48 @@ mod tests {
     }
 
     #[test]
+    fn servfail_cache_honors_negative_ttl_with_five_second_cap() {
+        let service = failure_test_service();
+        let scope = FailureScope {
+            config_generation: 1,
+            selection_generation: 2,
+        };
+        let response = dns_server::servfail_response(&failure_query(&["ttl", "test"]));
+        let started = Instant::now();
+        service.resolver.store_failure(
+            "ttl.test A",
+            &response,
+            scope,
+            Duration::from_secs(15),
+        );
+        let expires = service
+            .resolver
+            .failure_cache
+            .lock()
+            .unwrap()
+            .get(&scope.failure_cache_key("ttl.test A"))
+            .unwrap()
+            .expires;
+        let remaining = expires.duration_since(started);
+        assert!(remaining <= Duration::from_secs(5));
+        assert!(remaining >= Duration::from_secs(4));
+
+        service.resolver.store_failure(
+            "disabled.test A",
+            &response,
+            scope,
+            Duration::ZERO,
+        );
+        assert!(
+            service
+                .resolver
+                .cached_failure("disabled.test A", 1, scope)
+                .is_none(),
+            "negative_ttl=0 disables SERVFAIL caching"
+        );
+    }
+
+    #[test]
     fn failure_scope_follows_the_published_selection() {
         let mut snapshot = ResolverSnapshot::default();
         let before = FailureScope::of(&snapshot);
