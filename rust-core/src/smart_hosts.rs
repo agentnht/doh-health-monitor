@@ -169,6 +169,7 @@ pub struct SmartHostsRuntime {
     persist_pending: AtomicBool,
     persist_revision: AtomicU64,
     cache_refresh_started_generation: AtomicU64,
+    legacy_migration_pending: AtomicBool,
 }
 
 impl SmartHostsRuntime {
@@ -181,6 +182,7 @@ impl SmartHostsRuntime {
             persist_pending: AtomicBool::new(false),
             persist_revision: AtomicU64::new(0),
             cache_refresh_started_generation: AtomicU64::new(0),
+            legacy_migration_pending: AtomicBool::new(false),
         })
     }
 
@@ -292,6 +294,18 @@ impl SmartHostsRuntime {
         state.last_error.clear();
         drop(state);
         drop(dir);
+        if cache_load_outcome == "legacy_loaded" {
+            self.legacy_migration_pending.store(true, Ordering::Release);
+            crate::logging::emit(
+                "INFO",
+                format_args!(
+                    "SMART_HOSTS cache migration started from=legacy_text to=runtime_json version={} domains={} ipv4={}",
+                    RUNTIME_CACHE_VERSION,
+                    cache_domains,
+                    cache_ipv4
+                ),
+            );
+        }
         if !typed_present || source_changed {
             self.schedule_persist();
         }
@@ -1056,18 +1070,37 @@ impl SmartHostsRuntime {
             };
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let revision = self.persist_revision.load(Ordering::Acquire);
-            if write_runtime_cache(
+            let persist_result = write_runtime_cache(
                 directory,
                 &state.source,
                 &state.cache,
                 &state.probe_states,
                 &state.fallbacks,
-            )
-            .is_err()
-            {
+            );
+            if persist_result.is_err() {
                 state.last_error = "could not persist Smart Hosts runtime cache".into();
-            } else if state.last_error.starts_with("could not persist") {
-                state.last_error.clear();
+                if self.legacy_migration_pending.swap(false, Ordering::AcqRel) {
+                    crate::logging::emit(
+                        "ERROR",
+                        format_args!(
+                            "SMART_HOSTS cache migration failed from=legacy_text to=runtime_json version={}",
+                            RUNTIME_CACHE_VERSION
+                        ),
+                    );
+                }
+            } else {
+                if state.last_error.starts_with("could not persist") {
+                    state.last_error.clear();
+                }
+                if self.legacy_migration_pending.swap(false, Ordering::AcqRel) {
+                    crate::logging::emit(
+                        "INFO",
+                        format_args!(
+                            "SMART_HOSTS cache migration completed from=legacy_text to=runtime_json version={}",
+                            RUNTIME_CACHE_VERSION
+                        ),
+                    );
+                }
             }
             drop(state);
             drop(directory_guard);
