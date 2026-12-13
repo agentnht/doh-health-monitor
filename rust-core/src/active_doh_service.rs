@@ -747,7 +747,17 @@ impl SharedResolver {
         Some(response)
     }
 
-    fn store_failure(&self, key: &str, response: &[u8], scope: FailureScope) {
+    fn store_failure(
+        &self,
+        key: &str,
+        response: &[u8],
+        scope: FailureScope,
+        ttl: Duration,
+    ) {
+        if ttl.is_zero() {
+            return;
+        }
+        let ttl = ttl.min(Duration::from_secs(5));
         let scoped_key = scope.failure_cache_key(key);
         let mut failures = self
             .failure_cache
@@ -762,7 +772,7 @@ impl SharedResolver {
         failures.insert(
             scoped_key,
             FailureCacheEntry {
-                expires: Instant::now() + Duration::from_secs(1),
+                expires: Instant::now() + ttl,
                 response: response.to_vec(),
                 scope,
             },
@@ -2873,7 +2883,12 @@ fn handle_dns_query_until(
         && settings.cache_limits.enabled
         && let Some(cache_key) = key.as_deref()
     {
-        resolver.store_failure(cache_key, &failure, failure_scope);
+        resolver.store_failure(
+            cache_key,
+            &failure,
+            failure_scope,
+            Duration::from_secs(settings.cache_negative_ttl as u64),
+        );
     }
     failure
 }
@@ -4065,7 +4080,7 @@ mod tests {
         let response = dns_server::servfail_response(&failure_query(&["example", "test"]));
         service
             .resolver
-            .store_failure("example.test A", &response, scope);
+            .store_failure("example.test A", &response, scope, Duration::from_secs(15));
 
         let hit = service
             .resolver
@@ -4148,7 +4163,7 @@ mod tests {
         let response = dns_server::servfail_response(&failure_query(&["scope", "test"]));
         service
             .resolver
-            .store_failure("scope.test A", &response, old_scope);
+            .store_failure("scope.test A", &response, old_scope, Duration::from_secs(15));
         let new_scope = FailureScope {
             selection_generation: cleared_generation,
             ..old_scope
