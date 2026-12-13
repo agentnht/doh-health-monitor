@@ -2055,22 +2055,31 @@ struct CandidateForwardOutcome {
     attempts: u64,
 }
 
-fn record_doh_retry_error(error: &doh_client::DohError) {
+fn doh_retry_error_category(error: &doh_client::DohError) -> Option<&'static str> {
     match error {
-        doh_client::DohError::Transport => {
-            DOH_RETRY_TRANSPORT.fetch_add(1, Ordering::Relaxed);
-        }
-        doh_client::DohError::HttpStatus(_) => {
-            DOH_RETRY_HTTP.fetch_add(1, Ordering::Relaxed);
-        }
+        doh_client::DohError::Transport => Some("transport"),
+        doh_client::DohError::HttpStatus(_) => Some("http"),
         doh_client::DohError::InvalidDnsResponse
         | doh_client::DohError::InvalidContentType
         | doh_client::DohError::ResponseTooLarge
         | doh_client::DohError::PeerMismatch
-        | doh_client::DohError::InvalidEndpoint => {
+        | doh_client::DohError::InvalidEndpoint => Some("invalid_response"),
+        doh_client::DohError::Cancelled => None,
+    }
+}
+
+fn record_doh_retry_error(error: &doh_client::DohError) {
+    match doh_retry_error_category(error) {
+        Some("transport") => {
+            DOH_RETRY_TRANSPORT.fetch_add(1, Ordering::Relaxed);
+        }
+        Some("http") => {
+            DOH_RETRY_HTTP.fetch_add(1, Ordering::Relaxed);
+        }
+        Some("invalid_response") => {
             DOH_RETRY_RESPONSE.fetch_add(1, Ordering::Relaxed);
         }
-        doh_client::DohError::Cancelled => {}
+        _ => {}
     }
 }
 
@@ -3198,6 +3207,53 @@ mod tests {
             resolved_at: UNIX_EPOCH,
             config_generation: 1,
         }
+    }
+
+    #[test]
+    fn forwarding_retry_errors_are_classified_without_exposing_details() {
+        assert_eq!(
+            doh_retry_error_category(&doh_client::DohError::Transport),
+            Some("transport")
+        );
+        assert_eq!(
+            doh_retry_error_category(&doh_client::DohError::HttpStatus(503)),
+            Some("http")
+        );
+        assert_eq!(
+            doh_retry_error_category(&doh_client::DohError::PeerMismatch),
+            Some("invalid_response")
+        );
+        assert_eq!(
+            doh_retry_error_category(&doh_client::DohError::Cancelled),
+            None
+        );
+    }
+
+    #[test]
+    fn candidate_diagnostics_separate_bootstrap_and_probe_failures() {
+        let mut candidate = forwarding_candidate();
+        candidate.candidate_source = "cache".into();
+        candidate.resolution_error = Some("transport".into());
+        candidate.endpoint_probes[1].success = false;
+        let snapshot = ResolverSnapshot {
+            candidates: vec![candidate],
+            probe_results: vec![ProbeResult {
+                server_id: "resolver-a".into(),
+                domain: "health.example".into(),
+                success: false,
+                required: true,
+                checked_at: UNIX_EPOCH,
+                duration: Duration::from_millis(1),
+                addresses: Vec::new(),
+                dns_ok: false,
+                http_checked: false,
+                http_ok: false,
+                http_status: None,
+                error: String::new(),
+            }],
+            ..ResolverSnapshot::default()
+        };
+        assert_eq!(candidate_diagnostic_counts(&snapshot), (0, 1, 0, 0, 1, 1));
     }
 
     #[test]
