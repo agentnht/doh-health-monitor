@@ -231,7 +231,9 @@ fn candidate_diagnostic_counts(
     let bootstrap_failed = snapshot
         .candidates
         .iter()
-        .filter(|candidate| candidate.resolution_error.is_some() && candidate.candidate_source != "cache")
+        .filter(|candidate| {
+            candidate.resolution_error.is_some() && candidate.candidate_source != "cache"
+        })
         .count();
     let endpoint_probe_failed = snapshot
         .candidates
@@ -253,10 +255,9 @@ fn candidate_diagnostic_counts(
         .candidates
         .iter()
         .filter(|candidate| {
-            snapshot
-                .probe_results
-                .iter()
-                .any(|result| result.server_id == candidate.server_id && result.required && !result.success)
+            snapshot.probe_results.iter().any(|result| {
+                result.server_id == candidate.server_id && result.required && !result.success
+            })
         })
         .count();
     (
@@ -280,9 +281,23 @@ fn emit_forward_diagnostics() {
     let alternate_ip_attempts = DOH_ALTERNATE_IP_ATTEMPTS.swap(0, Ordering::Relaxed);
     let fallback_successes = DOH_UPSTREAM_FALLBACK_SUCCESSES.swap(0, Ordering::Relaxed);
     let fallback_failures = DOH_UPSTREAM_FALLBACK_FAILURES.swap(0, Ordering::Relaxed);
-    if transport + http + response + servfail_refused + truncated + hedges + alternate_ip_attempts + fallback_successes + fallback_failures > 0 {
+    if transport
+        + http
+        + response
+        + servfail_refused
+        + truncated
+        + hedges
+        + alternate_ip_attempts
+        + fallback_successes
+        + fallback_failures
+        > 0
+    {
         crate::logging::emit(
-            if fallback_failures > 0 { "WARN" } else { "INFO" },
+            if fallback_failures > 0 {
+                "WARN"
+            } else {
+                "INFO"
+            },
             format_args!(
                 "DNS forwarding summary retry_transport={} retry_http={} retry_invalid_response={} servfail_refused_responses={} truncated_responses={} hedge_attempts={} alternate_ip_attempts={} upstream_fallback_successes={} upstream_fallback_failures={}",
                 transport,
@@ -360,7 +375,8 @@ fn publication_log_lines(
     let current_diagnostics = candidate_diagnostic_counts(published);
     let previous_diagnostics = candidate_diagnostic_counts(previous);
     if current_diagnostics != previous_diagnostics {
-        let eligible = usize::from(published.selected.is_some()) + published.fallbacks.len();
+        let eligible =
+            usize::from(published.selected.is_some()) + published.fallbacks.len();
         let excluded = published.candidates.len().saturating_sub(eligible);
         lines.push((
             "INFO",
@@ -1363,7 +1379,9 @@ impl ActiveDohService {
         let bootstrap_failed = cycle
             .candidates
             .iter()
-            .filter(|candidate| candidate.resolution_error.is_some() && candidate.candidate_source != "cache")
+            .filter(|candidate| {
+                candidate.resolution_error.is_some() && candidate.candidate_source != "cache"
+            })
             .count();
         let endpoint_probe_successes = cycle
             .candidates
@@ -1378,7 +1396,11 @@ impl ActiveDohService {
             .filter(|probe| !probe.success)
             .count();
         crate::logging::emit(
-            if bootstrap_failed > 0 { "WARN" } else { "INFO" },
+            if bootstrap_failed > 0 {
+                "WARN"
+            } else {
+                "INFO"
+            },
             format_args!(
                 "ACTIVE_DOH bootstrap refresh completed configured={} candidates={} not_refreshed_or_invalid={} resolved={} cached_ip_fallback={} resolution_failed={} endpoint_probe_successes={} endpoint_probe_failures={} duration_ms={}",
                 self.endpoints.len(),
@@ -3277,7 +3299,10 @@ mod tests {
             }],
             ..ResolverSnapshot::default()
         };
-        assert_eq!(candidate_diagnostic_counts(&snapshot), (0, 0, 1, 0, 0, 1, 1));
+        assert_eq!(
+            candidate_diagnostic_counts(&snapshot),
+            (0, 0, 1, 0, 0, 1, 1)
+        );
     }
 
     #[test]
