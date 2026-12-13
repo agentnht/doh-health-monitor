@@ -344,7 +344,7 @@ fn valid_ecs_option(packet: &[u8], start: usize, end: usize) -> bool {
     if source_prefix > max_prefix || scope_prefix > source_prefix {
         return false;
     }
-    let address_length = (source_prefix as usize + 7) / 8;
+    let address_length = usize::from(source_prefix).div_ceil(8);
     let Some(expected_end) = start.checked_add(4 + address_length) else {
         return false;
     };
