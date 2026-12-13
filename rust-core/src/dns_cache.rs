@@ -47,7 +47,10 @@ fn skip_name(packet: &[u8], start: usize) -> Option<usize> {
             0xc0 => {
                 let second = *packet.get(cursor + 1)?;
                 let target = (((length & 0x3f) as usize) << 8) | second as usize;
-                if target >= packet.len() || !visited.insert(target) {
+                // RFC 1035 compression pointers refer to a prior occurrence.
+                // Reject forward references rather than interpreting arbitrary
+                // bytes later in the packet as a compressed domain name.
+                if target >= cursor || target >= packet.len() || !visited.insert(target) {
                     return None;
                 }
                 next.get_or_insert(cursor + 2);
@@ -85,7 +88,10 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<Vec<u8>>, usize)> {
             0xc0 => {
                 let second = *packet.get(cursor + 1)?;
                 let target = (((length & 0x3f) as usize) << 8) | second as usize;
-                if target >= packet.len() || !visited.insert(target) {
+                // RFC 1035 compression pointers refer to a prior occurrence.
+                // Reject forward references rather than interpreting arbitrary
+                // bytes later in the packet as a compressed domain name.
+                if target >= cursor || target >= packet.len() || !visited.insert(target) {
                     return None;
                 }
                 next.get_or_insert(cursor + 2);
@@ -474,6 +480,16 @@ mod tests {
         p.extend_from_slice(&ttl.to_be_bytes());
         p.extend_from_slice(&4u16.to_be_bytes());
         p.extend_from_slice(&[192, 0, 2, 1]);
+    }
+
+    #[test]
+    fn question_parser_rejects_forward_compression_pointer() {
+        let mut packet = vec![0u8; DNS_HEADER_LEN];
+        packet[4..6].copy_from_slice(&1u16.to_be_bytes());
+        // The QNAME pointer at offset 12 points forward into the QTYPE field.
+        packet.extend_from_slice(&[0xc0, 0x0e, 0x00, 0x01, 0x00, 0x01]);
+        assert!(question_info(&packet).is_none());
+        assert!(cache_key(&packet).is_none());
     }
 
     #[test]
