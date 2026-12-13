@@ -191,6 +191,8 @@ impl SmartHostsRuntime {
             let mut dir = self.data_dir.lock().unwrap_or_else(|p| p.into_inner());
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let changed = state.enabled || dir.as_deref() != Some(data_dir);
+            let previous_domains = state.source.domains.len();
+            let previous_cache = state.cache.values().map(Vec::len).sum::<usize>();
             if changed {
                 state.enabled = false;
                 state.generation = state.generation.saturating_add(1);
@@ -202,6 +204,17 @@ impl SmartHostsRuntime {
                 state.operations.clear();
                 state.negative.clear();
                 *dir = Some(data_dir.to_path_buf());
+            }
+            drop(state);
+            drop(dir);
+            if changed {
+                crate::logging::emit(
+                    "INFO",
+                    format_args!(
+                        "SMART_HOSTS runtime disabled previous_source_domains={} previous_cache_ipv4={}",
+                        previous_domains, previous_cache
+                    ),
+                );
             }
             return Ok(changed);
         }
@@ -219,6 +232,7 @@ impl SmartHostsRuntime {
         let mut cache = BTreeMap::new();
         let mut fallbacks = BTreeMap::new();
         let mut typed_present = false;
+        let mut cache_load_outcome = "empty";
         match read_regular_file(&typed_path, MAX_CACHE_BYTES) {
             Ok(bytes) => {
                 typed_present = true;
@@ -226,11 +240,13 @@ impl SmartHostsRuntime {
                     Ok((base, fallback)) => {
                         cache = base;
                         fallbacks = fallback;
+                        cache_load_outcome = "typed_loaded";
                     }
                     Err(_) => {
                         // Invalid cache is disposable; Source remains authoritative.
                         fallbacks.clear();
                         cache.clear();
+                        cache_load_outcome = "typed_rejected";
                     }
                 }
             }
@@ -238,6 +254,7 @@ impl SmartHostsRuntime {
                 let legacy = data_dir.join(LEGACY_CACHE_FILE);
                 if let Ok(bytes) = read_regular_file(&legacy, MAX_CACHE_BYTES) {
                     cache = parse_legacy_cache(&bytes, &source);
+                    cache_load_outcome = "legacy_loaded";
                 }
             }
             Err(_) => {
@@ -245,6 +262,7 @@ impl SmartHostsRuntime {
                 cache.clear();
                 fallbacks.clear();
                 typed_present = true;
+                cache_load_outcome = "typed_unreadable";
             }
         }
 
@@ -255,6 +273,11 @@ impl SmartHostsRuntime {
             return Ok(false);
         }
         let source_changed = same_dir && state.enabled && state.source.hash != source.hash;
+        let source_domains = source.domains.len();
+        let source_candidates = source.domains.values().map(Vec::len).sum::<usize>();
+        let source_fingerprint = source.hash.chars().take(12).collect::<String>();
+        let cache_domains = cache.values().filter(|ips| !ips.is_empty()).count();
+        let cache_ipv4 = cache.values().map(Vec::len).sum::<usize>();
         *dir = Some(data_dir.to_path_buf());
         state.enabled = true;
         state.generation = state.generation.saturating_add(1);
@@ -272,6 +295,14 @@ impl SmartHostsRuntime {
         if !typed_present || source_changed {
             self.schedule_persist();
         }
+        crate::logging::emit(
+            if source_changed { "INFO" } else if cache_load_outcome.contains("reject") || cache_load_outcome.contains("unreadable") { "WARN" } else { "INFO" },
+            format_args!(
+                "SMART_HOSTS runtime loaded source_changed={} source_sha256={} source_domains={} source_ipv4_candidates={} cache_load={} cache_domains={} cache_ipv4={}",
+                source_changed, source_fingerprint, source_domains, source_candidates,
+                cache_load_outcome, cache_domains, cache_ipv4
+            ),
+        );
         Ok(true)
     }
 
@@ -353,6 +384,10 @@ impl SmartHostsRuntime {
             )
         };
         if pairs.is_empty() {
+            crate::logging::emit(
+                "INFO",
+                format_args!("SMART_HOSTS cache refresh skipped reason=no_verified_source_pairs"),
+            );
             return;
         }
         let mut pairs = pairs;
@@ -399,10 +434,18 @@ impl SmartHostsRuntime {
             }
         });
         if started.elapsed() >= CACHE_REFRESH_TIMEOUT || !self.lease_current(lease) {
+            crate::logging::emit(
+                "WARN",
+                format_args!("SMART_HOSTS cache refresh incomplete reason=timeout_or_generation_changed checked={} total={}", results.lock().unwrap_or_else(|p| p.into_inner()).len(), pairs.len()),
+            );
             return;
         }
         let results = results.into_inner().unwrap_or_else(|p| p.into_inner());
         if results.len() != pairs.len() {
+            crate::logging::emit(
+                "WARN",
+                format_args!("SMART_HOSTS cache refresh incomplete checked={} total={} reason=probe_results_missing; last_known_good_retained=true", results.len(), pairs.len()),
+            );
             return;
         }
 
@@ -480,6 +523,13 @@ impl SmartHostsRuntime {
         }
         if next_cache.is_empty() {
             // A full outage must not erase the only last-known cache snapshot.
+            crate::logging::emit(
+                "WARN",
+                format_args!(
+                    "SMART_HOSTS cache refresh rejected reason=no_verified_addresses checked={} successes={} failures={} last_known_good_retained=true",
+                    pairs.len(), successes, failures
+                ),
+            );
             return;
         }
         for addresses in next_cache.values_mut() {
@@ -502,14 +552,31 @@ impl SmartHostsRuntime {
         .is_err()
         {
             state.last_error = "could not persist periodically verified Smart Hosts cache".into();
+            crate::logging::emit(
+                "ERROR",
+                format_args!(
+                    "SMART_HOSTS cache refresh persist_failed checked={} successes={} failures={} last_known_good_retained=true",
+                    pairs.len(), successes, failures
+                ),
+            );
             return;
         }
+        let published_domains = next_cache.values().filter(|ips| !ips.is_empty()).count();
+        let published_ipv4 = next_cache.values().map(Vec::len).sum::<usize>();
         state.cache = next_cache;
         state.probe_states = next_states;
         state.fallbacks = next_fallbacks;
         state.probe_successes = state.probe_successes.saturating_add(successes);
         state.probe_failures = state.probe_failures.saturating_add(failures);
         state.last_error.clear();
+        drop(state);
+        crate::logging::emit(
+            "INFO",
+            format_args!(
+                "SMART_HOSTS cache refresh published checked={} successes={} failures={} cache_domains={} cache_ipv4={}",
+                pairs.len(), successes, failures, published_domains, published_ipv4
+            ),
+        );
     }
 
     /// Suppress AAAA for names present in Source or the verified cache.
