@@ -3439,7 +3439,7 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                "INFO ACTIVE_DOH selected server=b score=3/4 latency=25ms ipv4=2 ipv6=0 generation=2 freshness_until=1970-01-01T00:10:00Z",
+                "INFO ACTIVE_DOH selected server=b endpoint_ip=none resolved_by=unknown source=dns score=3/4 latency=25ms ipv4=2 ipv6=0 generation=2 freshness_until=1970-01-01T00:10:00Z",
                 "INFO DNS upstream selection changed group=google old=a new=b",
             ]
         );
@@ -3450,7 +3450,7 @@ mod tests {
             "google",
             5,
         ));
-        assert!(first[1].ends_with("old=none new=b"), "{first:?}");
+        assert!(first.last().unwrap().ends_with("old=none new=b"), "{first:?}");
     }
 
     #[test]
@@ -3475,7 +3475,10 @@ mod tests {
         let no_endpoints = rendered(&publication_log_lines(&none, &empty, "google", 5));
         assert_eq!(
             no_endpoints,
-            vec!["WARN ACTIVE_DOH no fresh bootstrap endpoints are eligible"]
+            vec![
+                "INFO ACTIVE_DOH probe summary candidates=0 endpoint_probes=0 endpoint_probe_successes=0 endpoint_probe_failures=0 check_targets=5 check_successes=0 check_failures=0",
+                "WARN ACTIVE_DOH no fresh bootstrap endpoints are eligible",
+            ]
         );
     }
 
