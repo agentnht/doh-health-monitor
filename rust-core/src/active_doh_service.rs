@@ -3947,12 +3947,7 @@ mod tests {
         }
         let stale = service
             .resolver
-            .stale_response_if_config_current(
-                &settings,
-                Some(&keys.stale),
-                0xBEEF,
-                1
-            )
+            .stale_response_if_config_current(&settings, Some(&keys.stale), 0xBEEF, 1)
             .expect("stale answer remains available after selection withdrawal");
         assert_eq!(&stale[..2], &0xBEEFu16.to_be_bytes());
         let ttl_offset = question_info(&stale).unwrap().3 + 6;
@@ -3968,12 +3963,7 @@ mod tests {
         assert!(
             service
                 .resolver
-                .stale_response_if_config_current(
-                    &settings,
-                    Some(&keys.stale),
-                    0xCAFE,
-                    1
-                )
+                .stale_response_if_config_current(&settings, Some(&keys.stale), 0xCAFE, 1)
                 .is_none(),
             "stale answer from a previous config generation is unreachable"
         );
