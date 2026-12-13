@@ -285,7 +285,11 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
             0xc0 => {
                 let target = (((length & 0x3f) as usize) << 8) | *packet.get(cursor + 1)? as usize;
                 // RFC 1035 compression pointers must reference a prior occurrence.
-                if target < 12 || target >= cursor || target >= packet.len() || !visited.insert(target) {
+                if target < 12
+                    || target >= cursor
+                    || target >= packet.len()
+                    || !visited.insert(target)
+                {
                     return None;
                 }
                 next.get_or_insert(cursor.checked_add(2)?);
