@@ -51,7 +51,11 @@ fn skip_name(packet: &[u8], start: usize) -> Option<usize> {
                 // RFC 1035 compression pointers refer to a prior occurrence.
                 // Reject forward references rather than interpreting arbitrary
                 // bytes later in the packet as a compressed domain name.
-                if target < DNS_HEADER_LEN || target >= cursor || target >= packet.len() || !visited.insert(target) {
+                if target < DNS_HEADER_LEN
+                    || target >= cursor
+                    || target >= packet.len()
+                    || !visited.insert(target)
+                {
                     return None;
                 }
                 next.get_or_insert(cursor + 2);
@@ -97,7 +101,11 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<Vec<u8>>, usize)> {
                 // RFC 1035 compression pointers refer to a prior occurrence.
                 // Reject forward references rather than interpreting arbitrary
                 // bytes later in the packet as a compressed domain name.
-                if target < DNS_HEADER_LEN || target >= cursor || target >= packet.len() || !visited.insert(target) {
+                if target < DNS_HEADER_LEN
+                    || target >= cursor
+                    || target >= packet.len()
+                    || !visited.insert(target)
+                {
                     return None;
                 }
                 next.get_or_insert(cursor + 2);
