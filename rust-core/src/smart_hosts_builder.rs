@@ -2368,6 +2368,15 @@ mod tests {
         let state = parse_state(bytes).unwrap();
         assert_eq!(state.last_build_fingerprint, "old-fingerprint");
         assert_eq!(state.last_build_mode, "");
+        let dir = std::env::temp_dir().join(format!(
+            "builder-legacy-checkpoint-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(STATE_FILE), bytes).unwrap();
+        assert_eq!(load_state_detailed(&dir).1, "legacy_compatible");
+        fs::remove_dir_all(dir).unwrap();
         // Legacy Go checkpoints do not record the source mode, so rebuild
         // once rather than assuming the old catalogue matches the active mode.
         assert!(needs_build(
