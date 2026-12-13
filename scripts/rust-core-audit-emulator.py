@@ -286,7 +286,17 @@ assert bad_rdata_response[2] & 0x80 and (bad_rdata_response[3] & 0x0F) == 2, (
     "invalid A-record RDLENGTH was forwarded instead of rejected: " + bad_rdata_response.hex()
 )
 
-# 12. A one-second positive answer must remain available as stale data after
+# 12. A complete HTTPS RR with duplicate SvcParam keys must be rejected.
+bad_svcb_query, bad_svcb_response = query_dns_once("malformed-svcb.audit.test", 0xD008)
+assert bad_svcb_response[:2] == bad_svcb_query[:2], (
+    bad_svcb_query.hex(), bad_svcb_response.hex()
+)
+assert bad_svcb_response[2] & 0x80 and (bad_svcb_response[3] & 0x0F) == 2, (
+    "duplicate SVCB SvcParam key was forwarded instead of rejected: "
+    + bad_svcb_response.hex()
+)
+
+# 13. A one-second positive answer must remain available as stale data after
 # the DoH server starts returning 503, and repeated queries must not hammer it.
 stale_first_query, stale_first_response = query_dns_once("stale.audit.test", 0xD005)
 assert stale_first_response[:2] == stale_first_query[:2]
