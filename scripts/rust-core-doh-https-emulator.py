@@ -57,7 +57,7 @@ def make_dns_response(query, parsed):
         )
         authority = soa
         authority_count = 1
-    elif qclass == 1 and qtype == 1:
+    elif name != "negative-no-soa.audit.test" and qclass == 1 and qtype == 1:
         address = "1.1.1.1" if name == PROBE_NAME else "192.0.2.123"
         answer = (
             b"\xC0\x0C"
