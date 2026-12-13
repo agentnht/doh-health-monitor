@@ -333,25 +333,24 @@ fn valid_rdata(
     }
     let length = end - start;
     match kind {
-        1 => length == 4,                                         // A
-        28 => length == 16,                                       // AAAA
-        2 | 5 | 12 | 39 => {
-            skip_name_with_known_offsets(packet, start, known_offsets) == Some(end)
-        } // NS/CNAME/PTR/DNAME
+        1 => length == 4,   // A
+        28 => length == 16, // AAAA
+        2 | 5 | 12 | 39 => skip_name_with_known_offsets(packet, start, known_offsets) == Some(end), // NS/CNAME/PTR/DNAME
         TYPE_SOA => {
             let Some(mname_end) = skip_name_with_known_offsets(packet, start, known_offsets) else {
                 return false;
             };
-            let Some(rname_end) = skip_name_with_known_offsets(packet, mname_end, known_offsets) else {
+            let Some(rname_end) =
+                skip_name_with_known_offsets(packet, mname_end, known_offsets)
+            else {
                 return false;
             };
             rname_end.checked_add(20) == Some(end)
         }
         15 => {
-            start
-                .checked_add(2)
-                .and_then(|name_start| skip_name_with_known_offsets(packet, name_start, known_offsets))
-                == Some(end)
+            start.checked_add(2).and_then(|name_start| {
+                skip_name_with_known_offsets(packet, name_start, known_offsets)
+            }) == Some(end)
         } // MX
         16 => {
             if length == 0 {
