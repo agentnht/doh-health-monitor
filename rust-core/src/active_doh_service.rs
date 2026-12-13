@@ -2729,6 +2729,20 @@ fn handle_dns_query_until(
         restore_question_wire_case(&mut failure, query);
         return failure;
     }
+    if !diagnostic
+        && settings.cache_limits.enabled
+        && let Some(cache_keys) = cache_keys.as_ref()
+        && resolver.stale_recheck_suppressed(&cache_keys.stale, Instant::now())
+        && let Some(mut stale) = resolver.stale_response_if_config_current(
+            &settings,
+            Some(&cache_keys.stale),
+            request_id,
+            failure_scope.config_generation,
+        )
+    {
+        restore_question_wire_case(&mut stale, query);
+        return stale;
+    }
     let query_deadline = Instant::now() + settings.dns_query_timeout;
     let _flight = if !diagnostic && settings.cache_limits.enabled {
         cache_keys.as_ref().and_then(|cache_keys| {
@@ -2850,6 +2864,9 @@ fn handle_dns_query_until(
             failure_scope.config_generation,
         )
     {
+        if let Some(cache_keys) = cache_keys.as_ref() {
+            resolver.mark_stale_recheck(&cache_keys.stale, Instant::now());
+        }
         restore_question_wire_case(&mut stale, query);
         return stale;
     }
