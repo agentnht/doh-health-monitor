@@ -140,6 +140,22 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
                 + response[parsed[3] + 12:]
                 + b"\x99"
             )
+        elif name == "malformed-svcb.audit.test":
+            # Duplicate SvcParam keys violate the SVCB/HTTPS wire-format order.
+            rdata = (
+                b"\x00\x01\x00"
+                + struct.pack("!HH", 0xFF00, 0)
+                + struct.pack("!HH", 0xFF00, 0)
+            )
+            svcb = (
+                b"\xC0\x0C"
+                + struct.pack("!HHIH", 65, 1, 60, len(rdata))
+                + rdata
+            )
+            response = bytearray(response)
+            response[6:8] = struct.pack("!H", 2)
+            response.extend(svcb)
+            response = bytes(response)
         self.send_response(200)
         self.send_header("Content-Type", "application/dns-message")
         self.send_header("Content-Length", str(len(response)))
