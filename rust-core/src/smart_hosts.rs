@@ -1820,7 +1820,7 @@ mod tests {
         }
         let bytes = read_regular_file(&cache_path, MAX_CACHE_BYTES).unwrap();
         let text = std::str::from_utf8(&bytes).unwrap();
-        assert!(text.contains("\\\"version\\\":2"));
+        assert!(text.contains("\"version\":2"));
         let (base, _) = parse_typed_cache(&bytes, &manager.state.lock().unwrap().source).unwrap();
         assert_eq!(base["alpha.example"], vec!["1.1.1.1"]);
         fs::remove_dir_all(dir).unwrap();
