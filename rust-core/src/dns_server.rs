@@ -599,7 +599,7 @@ mod tests {
         assert_ne!(u16::from_be_bytes([truncated[2], truncated[3]]) & 0x0200, 0);
         assert_eq!(u16::from_be_bytes([truncated[10], truncated[11]]), 1);
         assert_eq!(
-            &truncated[truncated.len() - 11..truncated.len() - 9],
+            &truncated[truncated.len() - 10..truncated.len() - 8],
             &[0, 41]
         );
         assert_eq!(&truncated[truncated.len() - 2..], &[0, 0]);
