@@ -579,7 +579,9 @@ impl SmartHostsRuntime {
                 "ERROR",
                 format_args!(
                     "SMART_HOSTS cache refresh persist_failed checked={} successes={} failures={} last_known_good_retained=true",
-                    pairs.len(), successes, failures
+                    pairs.len(),
+                    successes,
+                    failures
                 ),
             );
             return;
