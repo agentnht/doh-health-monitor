@@ -5260,7 +5260,9 @@ mod tests {
     fn stalled_request_bodies_do_not_occupy_http_workers() {
         let (address, stop, server) = spawn_status_only_server(None);
         let mut stalled = Vec::new();
-        for _ in 0..16 {
+        // Twice the worker count: none of these incomplete bodies may consume
+        // a worker or delay the independent /healthz fast path.
+        for _ in 0..32 {
             let mut stream = TcpStream::connect(address).unwrap();
             stream.write_all(
                 format!(
