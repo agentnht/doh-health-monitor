@@ -71,8 +71,8 @@ with open(path, "w", encoding="utf-8") as stream:
     json.dump(config, stream)
     stream.write("\n")
 PY
-printf 'valid;https://valid.bootstrap-audit.invalid:8443/dns-query\ntruncated;https://truncated.bootstrap-audit.invalid:8443/dns-query\nbadcert;https://badcert.bootstrap-audit.invalid:8443/dns-query\n' > "$DATA/doh-servers.txt"
-printf 'probe.bootstrap-audit.invalid;A;1;https://probe.bootstrap-audit.invalid:8443/;200;0\n' > "$DATA/tst-domen.txt"
+printf 'valid;https://valid.bootstrap-audit.invalid/dns-query\ntruncated;https://truncated.bootstrap-audit.invalid/dns-query\nbadcert;https://badcert.bootstrap-audit.invalid/dns-query\n' > "$DATA/doh-servers.txt"
+printf 'probe.bootstrap-audit.invalid;A;1;https://probe.bootstrap-audit.invalid/;200;0\n' > "$DATA/tst-domen.txt"
 
 PID=""
 WEB_PID=""
@@ -81,6 +81,7 @@ WEB_WRITE_FD=""
 BOOTSTRAP_PID=""
 BOOTSTRAP_LAUNCH_PID=""
 HTTPS_PID=""
+HTTPS_LAUNCH_PID=""
 cleanup() {
     local status=$?
     if [[ -n "$WEB_WRITE_FD" ]]; then
@@ -102,9 +103,13 @@ cleanup() {
         kill -TERM "$WEB_PID" 2>/dev/null || true
         wait "$WEB_PID" 2>/dev/null || true
     fi
-    if [[ -n "$HTTPS_PID" ]] && kill -0 "$HTTPS_PID" 2>/dev/null; then
-        kill -TERM "$HTTPS_PID" 2>/dev/null || true
-        wait "$HTTPS_PID" 2>/dev/null || true
+    if [[ -n "$HTTPS_PID" ]]; then
+        sudo -n kill -TERM "$HTTPS_PID" 2>/dev/null || true
+    elif [[ -n "$HTTPS_LAUNCH_PID" ]]; then
+        sudo -n kill -TERM "$HTTPS_LAUNCH_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$HTTPS_LAUNCH_PID" ]]; then
+        wait "$HTTPS_LAUNCH_PID" 2>/dev/null || true
     fi
     if [[ -n "$BOOTSTRAP_PID" ]]; then
         sudo -n kill -TERM "$BOOTSTRAP_PID" 2>/dev/null || true
@@ -143,14 +148,17 @@ sudo -n install -m 0644 "$TMP/audit-ca.crt" /usr/local/share/ca-certificates/rus
 sudo -n update-ca-certificates >/dev/null
 sudo -n ip addr add 1.1.1.1/32 dev lo
 
-python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \
-    "$TMP/doh-server.crt" "$TMP/doh-server.key" 8443 >"$TMP/doh-https.log" 2>&1 &
-HTTPS_PID=$!
+sudo -n env DOH_HTTPS_PID_FILE="$TMP/doh-https.pid" python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \
+    "$TMP/doh-server.crt" "$TMP/doh-server.key" 443 >"$TMP/doh-https.log" 2>&1 &
+HTTPS_LAUNCH_PID=$!
 for _ in $(seq 1 50); do
+    if [[ -s "$TMP/doh-https.pid" ]]; then
+        HTTPS_PID="$(cat "$TMP/doh-https.pid")"
+    fi
     if grep -Fq 'DOH_HTTPS_EMULATOR_READY' "$TMP/doh-https.log" 2>/dev/null; then
         break
     fi
-    if ! kill -0 "$HTTPS_PID" 2>/dev/null; then
+    if ! kill -0 "$HTTPS_LAUNCH_PID" 2>/dev/null; then
         cat "$TMP/doh-https.log" >&2
         echo "Python TLS DoH emulator failed to start" >&2
         exit 1
@@ -221,9 +229,9 @@ for _ in $(seq 1 200); do
         && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=3' "$LOG" | grep -Fq 'endpoint_probe_successes=1' \
         && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=3' "$LOG" | grep -Fq 'endpoint_probe_failures=1' \
         && grep -Fq 'ACTIVE_DOH selected server=valid' "$LOG" \
-        && grep -Fq 'GET host=valid.bootstrap-audit.invalid:8443 path=/dns-query status=200' "$TMP/doh-https.log" \
-        && grep -Fq 'POST host=valid.bootstrap-audit.invalid:8443 qname=probe.bootstrap-audit.invalid qtype=1 status=200' "$TMP/doh-https.log" \
-        && grep -Fq 'GET host=probe.bootstrap-audit.invalid:8443 path=/ status=200' "$TMP/doh-https.log"; then
+        && grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=example.com qtype=1 status=200 status=200' "$TMP/doh-https.log" \
+        && grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=probe.bootstrap-audit.invalid qtype=1 status=200' "$TMP/doh-https.log" \
+        && grep -Fq 'GET host=probe.bootstrap-audit.invalid path=/ status=200' "$TMP/doh-https.log"; then
         BOOTSTRAP_OK=1
         break
     fi
@@ -250,7 +258,7 @@ done
 }
 STATUS_TOKEN="$(cat "$DATA/status-api.token")"
 python3 "$ROOT/scripts/rust-core-audit-emulator.py" "$DNS_PORT" "$HTTP_PORT"
-grep -Fq 'POST host=valid.bootstrap-audit.invalid:8443 qname=upstream.audit.test qtype=1 status=200' "$TMP/doh-https.log" || {
+grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=upstream.audit.test qtype=1 status=200' "$TMP/doh-https.log" || {
     cat "$TMP/doh-https.log" >&2
     echo "Rust daemon did not forward upstream.audit.test through the selected TLS DoH endpoint" >&2
     exit 1
