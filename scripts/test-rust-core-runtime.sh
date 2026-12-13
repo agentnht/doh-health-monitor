@@ -6,6 +6,8 @@ BIN="${1:-$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-mo
 [[ -x "$BIN" ]] || { echo "Rust daemon binary is not executable: $BIN" >&2; exit 1; }
 command -v python3 >/dev/null
 command -v curl >/dev/null
+command -v sudo >/dev/null
+sudo -n true
 
 "$BIN" --version | grep -Eq '^doh-health-monitor [0-9]+\.[0-9]+\.[0-9]+$'
 "$BIN" --self-check | grep -q 'ui=index.html:.*app.js:'
