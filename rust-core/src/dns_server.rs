@@ -488,11 +488,17 @@ fn truncate_udp_response(mut response: Vec<u8>, limit: usize) -> Vec<u8> {
     let opt = crate::dns_cache::extract_edns_opt(&response);
     response.truncate(end);
     let mut additional_count = 0u16;
-    if let Some(opt) = opt
-        && end.saturating_add(opt.len()) <= limit
-    {
-        response.extend_from_slice(&opt);
-        additional_count = 1;
+    if let Some(mut opt) = opt {
+        if end.saturating_add(opt.len()) > limit && opt.len() >= 11 {
+            // Keep the mandatory OPT pseudo-record on truncated EDNS replies,
+            // dropping options only when the complete OPT RR cannot fit.
+            opt.truncate(11);
+            opt[9..11].fill(0);
+        }
+        if end.saturating_add(opt.len()) <= limit {
+            response.extend_from_slice(&opt);
+            additional_count = 1;
+        }
     }
     let flags = u16::from_be_bytes([response[2], response[3]]) | 0x0200;
     response[2..4].copy_from_slice(&flags.to_be_bytes());
@@ -573,6 +579,27 @@ mod tests {
         assert_ne!(u16::from_be_bytes([truncated[2], truncated[3]]) & 0x0200, 0);
         assert_eq!(&truncated[12..], &query()[12..]);
         assert_eq!(&truncated[6..12], &[0; 6]);
+    }
+
+    #[test]
+    fn udp_truncation_preserves_minimal_opt_when_options_do_not_fit() {
+        let mut response = query();
+        response[2] |= 0x80;
+        response[10..12].copy_from_slice(&1u16.to_be_bytes());
+        // OPT with one 500-byte EDNS option: the complete RR exceeds 512,
+        // but its 11-byte fixed pseudo-record fits after the question.
+        response.extend_from_slice(&[
+            0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0x01, 0xf8, 0, 15, 0x01, 0xf4,
+        ]);
+        response.extend(std::iter::repeat_n(0xaa, 500));
+        assert!(response.len() > UDP_RESPONSE_LIMIT);
+
+        let truncated = truncate_udp_response(response, UDP_RESPONSE_LIMIT);
+        assert!(truncated.len() <= UDP_RESPONSE_LIMIT);
+        assert_ne!(u16::from_be_bytes([truncated[2], truncated[3]]) & 0x0200, 0);
+        assert_eq!(u16::from_be_bytes([truncated[10], truncated[11]]), 1);
+        assert_eq!(&truncated[truncated.len() - 11..truncated.len() - 9], &[0, 41]);
+        assert_eq!(&truncated[truncated.len() - 2..], &[0, 0]);
     }
 
     #[test]
