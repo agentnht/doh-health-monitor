@@ -134,6 +134,7 @@ done
     exit 1
 }
 STATUS_TOKEN="$(cat "$DATA/status-api.token")"
+python3 "$ROOT/scripts/rust-core-audit-emulator.py" "$DNS_PORT" "$HTTP_PORT"
 NO_TOKEN_CODE="$(curl --connect-timeout 1 --max-time 2 -sS -o /dev/null -w '%{http_code}' \
     "http://127.0.0.1:$HTTP_PORT/status" 2>/dev/null || true)"
 [[ "$NO_TOKEN_CODE" == "401" ]] || { echo "daemon /status without bearer token returned $NO_TOKEN_CODE" >&2; exit 1; }
