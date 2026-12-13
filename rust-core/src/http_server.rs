@@ -5255,7 +5255,9 @@ mod tests {
 
         let (response, elapsed) = healthz_roundtrip(address);
         let mut admin = TcpStream::connect(address).unwrap();
-        admin.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        admin
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         write!(
             admin,
             "GET /status HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer status-secret\r\nConnection: close\r\n\r\n"
@@ -5300,7 +5302,9 @@ mod tests {
         stalled
             .write_all(b"GET /healthz HTTP/1.1\r\nHost: incomplete\r\n")
             .unwrap();
-        stalled.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stalled
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         thread::sleep(Duration::from_millis(50));
         stop.store(true, Ordering::Release);
         let mut response = [0u8; 16];
