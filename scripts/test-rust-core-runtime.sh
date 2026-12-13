@@ -97,6 +97,8 @@ cleanup() {
     fi
     if [[ -n "$BOOTSTRAP_PID" ]]; then
         sudo -n kill -TERM "$BOOTSTRAP_PID" 2>/dev/null || true
+    elif [[ -n "$BOOTSTRAP_LAUNCH_PID" ]]; then
+        sudo -n kill -TERM "$BOOTSTRAP_LAUNCH_PID" 2>/dev/null || true
     fi
     if [[ -n "$BOOTSTRAP_LAUNCH_PID" ]]; then
         wait "$BOOTSTRAP_LAUNCH_PID" 2>/dev/null || true
