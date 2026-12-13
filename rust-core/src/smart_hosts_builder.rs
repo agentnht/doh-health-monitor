@@ -520,12 +520,30 @@ pub fn status(
 }
 
 pub fn load_state(data_dir: &Path) -> BuilderState {
+    load_state_detailed(data_dir).0
+}
+
+fn load_state_detailed(data_dir: &Path) -> (BuilderState, &'static str) {
     let path = data_dir.join(STATE_FILE);
     let bytes = match read_regular_file(&path, MAX_STATE_BYTES) {
         Ok(bytes) => bytes,
-        Err(_) => return BuilderState::default(),
+        Err(error) if error == "No such file or directory (os error 2)" => {
+            return (BuilderState::default(), "missing");
+        }
+        Err(_) => return (BuilderState::default(), "unreadable"),
     };
-    parse_state(&bytes).unwrap_or_default()
+    match parse_state(&bytes) {
+        Ok(state) => {
+            let text = std::str::from_utf8(&bytes).unwrap_or_default();
+            let legacy = !text.contains("\\\"last_build_mode\\\"")
+                || !text.contains("\\\"cache_population_version\\\"");
+            (
+                state,
+                if legacy { "legacy_compatible" } else { "current" },
+            )
+        }
+        Err(_) => (BuilderState::default(), "invalid"),
+    }
 }
 
 fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
@@ -1180,7 +1198,22 @@ where
     }
     let started = std::time::Instant::now();
     const CYCLE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
-    let mut state = load_state(data_dir);
+    let (mut state, checkpoint_format) = load_state_detailed(data_dir);
+    match checkpoint_format {
+        "legacy_compatible" => crate::logging::emit(
+            "INFO",
+            format_args!(
+                "SMART_HOSTS_BUILDER checkpoint loaded format=legacy_go_compatible extended_fields_missing=true"
+            ),
+        ),
+        "invalid" | "unreadable" => crate::logging::emit(
+            "WARN",
+            format_args!(
+                "SMART_HOSTS_BUILDER checkpoint unavailable reason={checkpoint_format}; defaults_used=true"
+            ),
+        ),
+        _ => {}
+    }
     let source_directory = data_dir.join(SOURCES_DIR);
     fs::create_dir_all(&source_directory)
         .map_err(|error| format!("create Builder source directory: {error}"))?;
@@ -1332,6 +1365,22 @@ where
     let runtime_status = manager.status();
     if fingerprint == state.last_build_fingerprint && runtime_status.source_domains == domains.len()
     {
+        if checkpoint_format == "legacy_compatible" {
+            match save_state(data_dir, &state) {
+                Ok(()) => crate::logging::emit(
+                    "INFO",
+                    format_args!(
+                        "SMART_HOSTS_BUILDER checkpoint migration completed from=legacy_go_compatible to=rust_extended_checkpoint"
+                    ),
+                ),
+                Err(_) => crate::logging::emit(
+                    "WARN",
+                    format_args!(
+                        "SMART_HOSTS_BUILDER checkpoint migration failed from=legacy_go_compatible to=rust_extended_checkpoint"
+                    ),
+                ),
+            }
+        }
         return Ok(BuildCycleResult {
             published: false,
             domain_count: domains.len(),
@@ -1380,6 +1429,14 @@ where
     state.domain_sources = provenance;
     save_state(data_dir, &state)
         .map_err(|_| "could not persist Smart Hosts Builder checkpoint".to_string())?;
+    if checkpoint_format == "legacy_compatible" {
+        crate::logging::emit(
+            "INFO",
+            format_args!(
+                "SMART_HOSTS_BUILDER checkpoint migration completed from=legacy_go_compatible to=rust_extended_checkpoint"
+            ),
+        );
+    }
     crate::logging::emit(
         if source_changed { "INFO" } else { "DEBUG" },
         format_args!(
