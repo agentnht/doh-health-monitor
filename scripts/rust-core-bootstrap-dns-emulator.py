@@ -40,7 +40,7 @@ def parse_query(packet):
     return ".".join(labels), qtype, qclass, end
 
 
-def make_response(query, parsed, *, truncated, include_a):
+def make_response(query, parsed, *, truncated, include_a, malformed_authority=False):
     _, qtype, qclass, question_end = parsed
     if qclass != 1:
         include_a = False
@@ -56,7 +56,8 @@ def make_response(query, parsed, *, truncated, include_a):
             + socket.inet_aton("1.1.1.1")
         )
         answer_count = 1
-    header = query[:2] + struct.pack("!HHHHH", flags, 1, answer_count, 0, 0)
+    authority_count = 1 if malformed_authority else 0
+    header = query[:2] + struct.pack("!HHHHH", flags, 1, answer_count, authority_count, 0)
     return header + query[12:question_end] + answer
 
 
@@ -70,8 +71,8 @@ def recv_exact(sock, size):
     return bytes(data)
 
 
-def log_transport(transport, name, qtype, truncated):
-    state = "TC" if truncated else "complete"
+def log_transport(transport, name, qtype, truncated, malformed_authority=False):
+    state = "malformed-authority" if malformed_authority else ("TC" if truncated else "complete")
     print(f"{transport} {name} qtype={qtype} response={state}", flush=True)
 
 
@@ -109,6 +110,7 @@ def tcp_client(conn):
         if parsed is None:
             return
         name, qtype, _, _ = parsed
+        malformed_authority = name.startswith("malformed.") and qtype == 1
         if qtype != 1:
             truncated = False
             include_a = False
@@ -120,10 +122,14 @@ def tcp_client(conn):
             truncated = False
             include_a = True
         response = make_response(
-            query, parsed, truncated=truncated, include_a=include_a
+            query,
+            parsed,
+            truncated=truncated,
+            include_a=include_a,
+            malformed_authority=malformed_authority,
         )
         conn.sendall(struct.pack("!H", len(response)) + response)
-        log_transport("TCP", name, qtype, truncated)
+        log_transport("TCP", name, qtype, truncated, malformed_authority)
     except (OSError, ValueError, struct.error, ConnectionError):
         pass
     finally:
