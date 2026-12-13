@@ -527,7 +527,7 @@ fn load_state_detailed(data_dir: &Path) -> (BuilderState, &'static str) {
     let path = data_dir.join(STATE_FILE);
     let bytes = match read_regular_file(&path, MAX_STATE_BYTES) {
         Ok(bytes) => bytes,
-        Err(error) if error == "No such file or directory (os error 2)" => {
+        Err(error) if error.contains("No such file or directory") => {
             return (BuilderState::default(), "missing");
         }
         Err(_) => return (BuilderState::default(), "unreadable"),
@@ -535,8 +535,8 @@ fn load_state_detailed(data_dir: &Path) -> (BuilderState, &'static str) {
     match parse_state(&bytes) {
         Ok(state) => {
             let text = std::str::from_utf8(&bytes).unwrap_or_default();
-            let legacy = !text.contains("\\\"last_build_mode\\\"")
-                || !text.contains("\\\"cache_population_version\\\"");
+            let legacy = !text.contains("\"last_build_mode\"")
+                || !text.contains("\"cache_population_version\"");
             (
                 state,
                 if legacy { "legacy_compatible" } else { "current" },
