@@ -51,7 +51,7 @@ fn skip_name(packet: &[u8], start: usize) -> Option<usize> {
                 // RFC 1035 compression pointers refer to a prior occurrence.
                 // Reject forward references rather than interpreting arbitrary
                 // bytes later in the packet as a compressed domain name.
-                if target >= cursor || target >= packet.len() || !visited.insert(target) {
+                if target < DNS_HEADER_LEN || target >= cursor || target >= packet.len() || !visited.insert(target) {
                     return None;
                 }
                 next.get_or_insert(cursor + 2);
@@ -97,7 +97,7 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<Vec<u8>>, usize)> {
                 // RFC 1035 compression pointers refer to a prior occurrence.
                 // Reject forward references rather than interpreting arbitrary
                 // bytes later in the packet as a compressed domain name.
-                if target >= cursor || target >= packet.len() || !visited.insert(target) {
+                if target < DNS_HEADER_LEN || target >= cursor || target >= packet.len() || !visited.insert(target) {
                     return None;
                 }
                 next.get_or_insert(cursor + 2);
@@ -503,6 +503,15 @@ mod tests {
         packet.push(0);
         packet.extend_from_slice(&1u16.to_be_bytes());
         packet.extend_from_slice(&1u16.to_be_bytes());
+        assert!(question_info(&packet).is_none());
+        assert!(cache_key(&packet).is_none());
+    }
+
+    #[test]
+    fn question_parser_rejects_compression_pointer_into_dns_header() {
+        let mut packet = vec![0u8; DNS_HEADER_LEN];
+        packet[4..6].copy_from_slice(&1u16.to_be_bytes());
+        packet.extend_from_slice(&[0xc0, 0x00, 0x00, 0x01, 0x00, 0x01]);
         assert!(question_info(&packet).is_none());
         assert!(cache_key(&packet).is_none());
     }
