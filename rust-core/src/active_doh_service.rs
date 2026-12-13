@@ -495,6 +495,26 @@ impl FailureScope {
             selection_generation: snapshot.selection_generation,
         }
     }
+
+    fn failure_cache_key(self, key: &str) -> String {
+        format!("{}:{}:{key}", self.config_generation, self.selection_generation)
+    }
+}
+
+struct ResolverCacheKeys {
+    fresh: String,
+    stale: String,
+    flight: String,
+}
+
+impl ResolverCacheKeys {
+    fn new(key: &str, scope: FailureScope) -> Self {
+        Self {
+            fresh: format!("mode1:{}:{}:{key}", scope.config_generation, scope.selection_generation),
+            stale: format!("mode1-stale:{}:{key}", scope.config_generation),
+            flight: format!("mode1-flight:{}:{}:{key}", scope.config_generation, scope.selection_generation),
+        }
+    }
 }
 
 struct FailureCacheEntry {
@@ -699,12 +719,13 @@ impl SharedResolver {
 
     fn cached_failure(&self, key: &str, request_id: u16, scope: FailureScope) -> Option<Vec<u8>> {
         let now = Instant::now();
+        let scoped_key = scope.failure_cache_key(key);
         let mut failures = self
             .failure_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         failures.retain(|_, entry| entry.expires > now);
-        let entry = failures.get(key).filter(|entry| entry.scope == scope)?;
+        let entry = failures.get(&scoped_key).filter(|entry| entry.scope == scope)?;
         let mut response = entry.response.clone();
         if response.len() >= 2 {
             response[..2].copy_from_slice(&request_id.to_be_bytes());
@@ -724,7 +745,7 @@ impl SharedResolver {
             failures.remove(&oldest_key);
         }
         failures.insert(
-            key.to_owned(),
+            scope.failure_cache_key(key),
             FailureCacheEntry {
                 expires: Instant::now() + Duration::from_secs(1),
                 response: response.to_vec(),
@@ -733,17 +754,18 @@ impl SharedResolver {
         );
     }
 
-    fn clear_failure(&self, key: &str) {
+    fn clear_failure(&self, key: &str, scope: FailureScope) {
         self.failure_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(key);
+            .remove(&scope.failure_cache_key(key));
     }
 
     fn store_response_if_scope_current(
         &self,
         settings: &ResolverSettings,
         key: &str,
+        stale_key: Option<&str>,
         response: &[u8],
         expected_scope: FailureScope,
     ) -> bool {
@@ -761,9 +783,73 @@ impl SharedResolver {
         if current_scope != expected_scope {
             return false;
         }
-        self.clear_failure(key);
+        self.clear_failure(key, expected_scope);
         store_response(self, settings, Some(key), response);
+        if settings.cache_stale_window > Duration::ZERO
+            && let Some(stale_key) = stale_key
+        {
+            store_response(self, settings, Some(stale_key), response);
+        }
         true
+    }
+
+    fn cached_response_if_scope_current(
+        &self,
+        settings: &ResolverSettings,
+        key: Option<&str>,
+        request_id: u16,
+        expected_scope: FailureScope,
+    ) -> Option<Vec<u8>> {
+        let _guard = self
+            .cache_scope_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let snapshot = self
+            .snapshot
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (FailureScope::of(&snapshot) == expected_scope)
+            .then(|| cached_response(self, settings, key, request_id))
+            .flatten()
+    }
+
+    fn cached_failure_if_scope_current(
+        &self,
+        key: &str,
+        request_id: u16,
+        expected_scope: FailureScope,
+    ) -> Option<Vec<u8>> {
+        let _guard = self
+            .cache_scope_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let snapshot = self
+            .snapshot
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (FailureScope::of(&snapshot) == expected_scope)
+            .then(|| self.cached_failure(key, request_id, expected_scope))
+            .flatten()
+    }
+
+    fn stale_response_if_config_current(
+        &self,
+        settings: &ResolverSettings,
+        key: Option<&str>,
+        request_id: u16,
+        config_generation: u64,
+    ) -> Option<Vec<u8>> {
+        let _guard = self
+            .cache_scope_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let snapshot = self
+            .snapshot
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (snapshot.config_generation == config_generation)
+            .then(|| stale_response(self, settings, key, request_id))
+            .flatten()
     }
 }
 
