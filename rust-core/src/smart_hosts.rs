@@ -1808,7 +1808,6 @@ mod tests {
         let dir = temporary_directory();
         fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
         fs::write(dir.join(LEGACY_CACHE_FILE), "alpha.example;1.1.1.1\n").unwrap();
-        .unwrap();
         let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
         let manager = SmartHostsRuntime::new(probe);
         manager.reload(&dir, true).unwrap();
