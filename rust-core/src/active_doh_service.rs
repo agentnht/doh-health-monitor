@@ -3253,6 +3253,7 @@ mod tests {
         let mut candidate = forwarding_candidate();
         candidate.candidate_source = "cache".into();
         candidate.resolution_error = Some("transport".into());
+        candidate.resolved_at = SystemTime::now();
         candidate.endpoint_probes[1].success = false;
         let snapshot = ResolverSnapshot {
             candidates: vec![candidate],
