@@ -285,7 +285,7 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
             0xc0 => {
                 let target = (((length & 0x3f) as usize) << 8) | *packet.get(cursor + 1)? as usize;
                 // RFC 1035 compression pointers must reference a prior occurrence.
-                if target >= cursor || target >= packet.len() || !visited.insert(target) {
+                if target < 12 || target >= cursor || target >= packet.len() || !visited.insert(target) {
                     return None;
                 }
                 next.get_or_insert(cursor.checked_add(2)?);
@@ -415,6 +415,12 @@ mod tests {
         response.extend_from_slice(&(data.len() as u16).to_be_bytes());
         response.extend_from_slice(data);
         response
+    }
+
+    #[test]
+    fn bootstrap_name_parser_rejects_pointers_into_dns_header() {
+        let header_pointer = [0xc0, 0x00];
+        assert!(decode_name(&header_pointer, 0).is_none());
     }
 
     #[test]
