@@ -310,7 +310,13 @@ fn records_in_section(packet: &[u8], wanted: usize) -> Option<Vec<Record>> {
             offset = end;
         }
     }
-    Some(found)
+    (offset == packet.len()).then_some(found)
+}
+
+/// Validate that all declared DNS resource-record sections are fully present
+/// and that the message has no unparsed trailing bytes.
+pub fn validate_dns_sections(packet: &[u8]) -> bool {
+    packet.len() >= DNS_HEADER_LEN && records_in_section(packet, 2).is_some()
 }
 
 fn negative_soa_ttl(packet: &[u8]) -> Option<u32> {
@@ -498,6 +504,18 @@ mod tests {
         p.extend_from_slice(&ttl.to_be_bytes());
         p.extend_from_slice(&4u16.to_be_bytes());
         p.extend_from_slice(&[192, 0, 2, 1]);
+    }
+
+    #[test]
+    fn dns_section_validator_rejects_truncated_records_and_trailing_bytes() {
+        let mut truncated = base_packet(0x8180, 1, 1, 0);
+        assert!(!validate_dns_sections(&truncated));
+
+        append_a(&mut truncated, 60);
+        assert!(validate_dns_sections(&truncated));
+
+        truncated.push(0);
+        assert!(!validate_dns_sections(&truncated));
     }
 
     #[test]
