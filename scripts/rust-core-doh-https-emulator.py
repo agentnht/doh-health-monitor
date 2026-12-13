@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local TLS DoH emulator for the Rust ActiveDoH integration smoke test."""
 import http.server
+import os
 import socket
 import ssl
 import struct
@@ -101,6 +102,10 @@ def main():
     context.load_cert_chain(certfile=cert, keyfile=key)
     server.socket = context.wrap_socket(server.socket, server_side=True)
     server.daemon_threads = True
+    pid_file = os.environ.get("DOH_HTTPS_PID_FILE")
+    if pid_file:
+        with open(pid_file, "w", encoding="ascii") as stream:
+            stream.write(str(os.getpid()))
     print("DOH_HTTPS_EMULATOR_READY", flush=True)
     try:
         server.serve_forever(poll_interval=0.2)
