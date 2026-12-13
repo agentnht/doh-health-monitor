@@ -588,6 +588,8 @@ fn is_public_ip(ip: &IpAddr) -> bool {
                 && !(octets[0] == 0x20 && octets[1] == 0x01 && octets[2] <= 0x01)
                 && !(octets[0] == 0x20 && octets[1] == 0x01 && octets[2] == 0x0d && octets[3] == 0xb8)
                 && !(octets[0] == 0x20 && octets[1] == 0x02)
+                && octets[0] != 0x3f
+                && !(octets[0] == 0x5f && octets[1] == 0x00)
         }
     }
 }
@@ -760,7 +762,16 @@ mod tests {
 
     #[test]
     fn public_address_filter_rejects_ipv6_documentation_and_tunnel_ranges() {
-        for raw in ["::1", "fc00::1", "fe80::1", "2001:db8::1", "2002::1"] {
+        for raw in [
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "2001:db8::1",
+            "2002::1",
+            "3f00::1",
+            "3fff::1",
+            "5f00::1",
+        ] {
             assert!(!is_public_ip(&raw.parse().unwrap()), "{raw}");
         }
         assert!(is_public_ip(&"2606:4700:4700::1111".parse().unwrap()));
