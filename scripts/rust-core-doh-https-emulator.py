@@ -80,6 +80,10 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             return
         name, qtype, _, _ = parsed
         response = make_dns_response(query, parsed)
+        if name == "bad-response.audit.test":
+            # A syntactically valid HTTP DoH response carrying the wrong DNS ID
+            # must be rejected by the Rust client, not forwarded or cached.
+            response = bytes((response[0] ^ 0x01,)) + response[1:]
         self.send_response(200)
         self.send_header("Content-Type", "application/dns-message")
         self.send_header("Content-Length", str(len(response)))
