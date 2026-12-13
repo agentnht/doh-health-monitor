@@ -2086,7 +2086,7 @@ where
                                     next_ip += 1;
                                     active += 1;
                                     attempts += 1;
-                            DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                                    DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
                                 }
                             }
                         } else {
@@ -2148,7 +2148,7 @@ where
                             next_ip += 1;
                             active += 1;
                             attempts += 1;
-                                    DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                            DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
                         }
                         hedge_launched = true;
                     }
