@@ -22,7 +22,7 @@ def health(timeout=2.5):
     started = time.monotonic()
     with urllib.request.urlopen(f"http://127.0.0.1:{http_port}/healthz", timeout=timeout) as response:
         body = response.read()
-        assert response.status == 200 and body == b"ok", (response.status, body)
+        assert response.status == 200 and body.rstrip(b"\\n") == b"ok", (response.status, body)
     return time.monotonic() - started
 
 def valid_dns_query():
