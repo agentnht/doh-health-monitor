@@ -1050,6 +1050,7 @@ pub fn validate_dns_response(query: &[u8], response: &[u8]) -> bool {
         return false;
     }
     matches!((question(query), question(response)), (Some(q), Some(r)) if q == r)
+        && crate::dns_cache::validate_dns_sections(response)
 }
 
 #[cfg(test)]
@@ -1067,6 +1068,18 @@ mod tests {
         let mut packet = query();
         packet[2] |= 0x80;
         packet
+    }
+
+    #[test]
+    fn dns_response_validator_rejects_truncated_answer_sections_and_trailing_bytes() {
+        let query = query();
+        let mut truncated = response();
+        truncated[6..8].copy_from_slice(&1u16.to_be_bytes());
+        assert!(!validate_dns_response(&query, &truncated));
+
+        let mut trailing = response();
+        trailing.push(0);
+        assert!(!validate_dns_response(&query, &trailing));
     }
 
     #[test]
