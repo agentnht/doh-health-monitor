@@ -1363,9 +1363,10 @@ impl ActiveDohService {
         crate::logging::emit(
             if bootstrap_failed > 0 { "WARN" } else { "INFO" },
             format_args!(
-                "ACTIVE_DOH bootstrap refresh completed configured={} candidates={} resolved={} cached_revalidated={} resolution_failed={} endpoint_probe_successes={} endpoint_probe_failures={} duration_ms={}",
+                "ACTIVE_DOH bootstrap refresh completed configured={} candidates={} not_refreshed_or_invalid={} resolved={} cached_ip_fallback={} resolution_failed={} endpoint_probe_successes={} endpoint_probe_failures={} duration_ms={}",
                 self.endpoints.len(),
                 cycle.candidates.len(),
+                self.endpoints.len().saturating_sub(cycle.candidates.len()),
                 bootstrap_resolved,
                 bootstrap_cached,
                 bootstrap_failed,
