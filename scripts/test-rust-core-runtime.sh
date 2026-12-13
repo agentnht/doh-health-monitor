@@ -66,13 +66,24 @@ with open(path, "w", encoding="utf-8") as stream:
     stream.write("\n")
 PY
 printf 'valid;https://valid.bootstrap-audit.invalid/dns-query\ntruncated;https://truncated.bootstrap-audit.invalid/dns-query\n' > "$DATA/doh-servers.txt"
-printf 'smoke.test;A;0;;;0\n' > "$DATA/tst-domen.txt"
+printf 'smoke.test;A;0;;;\n' > "$DATA/tst-domen.txt"
 
 sudo -n python3 "$ROOT/scripts/rust-core-bootstrap-dns-emulator.py" >"$TMP/bootstrap-dns.log" 2>&1 &
 BOOTSTRAP_PID=$!
 for _ in $(seq 1 50); do
-    grep -q '^BOOTSTRAP_DNS_EMULATOR_READY
-
+    grep -q '^BOOTSTRAP_DNS_EMULATOR_READY$' "$TMP/bootstrap-dns.log" 2>/dev/null && break
+    if ! kill -0 "$BOOTSTRAP_PID" 2>/dev/null; then
+        cat "$TMP/bootstrap-dns.log" >&2
+        echo "Python bootstrap DNS emulator failed to start" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+grep -q '^BOOTSTRAP_DNS_EMULATOR_READY$' "$TMP/bootstrap-dns.log" || {
+    cat "$TMP/bootstrap-dns.log" >&2
+    echo "Python bootstrap DNS emulator did not become ready" >&2
+    exit 1
+}
 PID=""
 WEB_PID=""
 WEB_READ_FD=""
