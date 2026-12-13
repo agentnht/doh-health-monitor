@@ -42,7 +42,22 @@ def make_dns_response(query, parsed):
     name, qtype, qclass, question_end = parsed
     answer = b""
     answer_count = 0
-    if qclass == 1 and qtype == 1:
+    authority = b""
+    authority_count = 0
+    rcode = 0
+    if name in ("nxdomain.audit.test", "negative-no-soa.audit.test"):
+        rcode = 3
+    if name in ("nxdomain.audit.test", "nodata.audit.test"):
+        # SOA TTL=60, MINIMUM=30; resolver NegativeTTL=15 should cap both to 15.
+        soa = (
+            b"\xC0\x0C"
+            + struct.pack("!HHIH", 6, 1, 60, 22)
+            + b"\x00\x00"
+            + struct.pack("!IIIII", 1, 2, 3, 4, 30)
+        )
+        authority = soa
+        authority_count = 1
+    elif qclass == 1 and qtype == 1:
         address = "1.1.1.1" if name == PROBE_NAME else "192.0.2.123"
         answer = (
             b"\xC0\x0C"
@@ -51,10 +66,11 @@ def make_dns_response(query, parsed):
         )
         answer_count = 1
     query_flags = struct.unpack_from("!H", query, 2)[0]
-    flags = 0x8000 | (query_flags & 0x0100) | 0x0080
-    header = query[:2] + struct.pack("!HHHHH", flags, 1, answer_count, 0, 0)
-    return header + query[12:question_end] + answer
-
+    flags = 0x8000 | (query_flags & 0x0100) | 0x0080 | rcode
+    header = query[:2] + struct.pack(
+        "!HHHHH", flags, 1, answer_count, authority_count, 0
+    )
+    return header + query[12:question_end] + answer + authority
 
 class DoHHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
