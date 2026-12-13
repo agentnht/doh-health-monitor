@@ -3985,6 +3985,20 @@ mod tests {
     }
 
     #[test]
+    fn stale_recheck_suppression_is_key_scoped_and_expires() {
+        let service = failure_test_service();
+        let now = Instant::now();
+        assert!(!service.resolver.stale_recheck_suppressed("stale-a", now));
+        service.resolver.mark_stale_recheck("stale-a", now);
+        assert!(service.resolver.stale_recheck_suppressed("stale-a", now + Duration::from_secs(1)));
+        assert!(!service.resolver.stale_recheck_suppressed("stale-b", now + Duration::from_secs(1)));
+        assert!(!service.resolver.stale_recheck_suppressed(
+            "stale-a",
+            now + STALE_RECHECK_INTERVAL + Duration::from_millis(1)
+        ));
+    }
+
+    #[test]
     fn stale_dns_answer_survives_selection_change_but_not_config_reload() {
         let service = failure_test_service();
         let settings = ResolverSettings::from_config(service.config());
