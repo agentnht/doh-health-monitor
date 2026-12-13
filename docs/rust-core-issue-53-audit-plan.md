@@ -201,3 +201,34 @@
 - HEAD: 4d57895ff5f54fd7e269abadcd2fa11b98b38065. PR #52 остаётся open/Draft; merge не выполнялся, main не изменялся.
 
 **Остаток H9 после P1/P2:** полный Go/Rust diagnostic parity всё ещё не заявляется. В Rust есть агрегаты, а не подробная per-candidate exclusion timeline; bootstrap refresh/revalidation diagnostics не полностью сопоставимы; DNS forwarding retry/fallback не журналируется на уровне каждого запроса (альтернативные IP attempts агрегированы); migration version/begin не выделены в отдельные события. Эти детали оставлены за рамками, чтобы не создавать шум и не раскрывать домены/данные запросов. Статус H9 — **частично закрыт, P1/P2 follow-up выполнен**.
+
+
+### H9 residual diagnostics — implementation completed, 2026-12-13
+
+По дополнительному разрешению владельца реализованы четыре оставшиеся диагностические области. Изменения находятся в PR #52, ветка `experiment/rust-core`; Go implementation, `main`, PR body и остальные документы не менялись.
+
+**ActiveDoH candidate exclusion и bootstrap refresh**
+- На завершение refresh выводится агрегат: configured endpoints, полученные кандидаты, не обновлённые/невалидные endpoint, разрешённые кандидаты, fallback на сохранённые IP, ошибки bootstrap resolution, успешные/неуспешные endpoint probes и длительность цикла.
+- При изменении состава/состояния eligibility выводится сводка eligible/excluded и категории: unresolved, stale, cached-IP fallback, bootstrap failure, endpoint probe failure/partial failure, required health-check failure.
+- Ошибки выводятся только как безопасные категории/тип ошибки; hostname, endpoint URL, DNS-имена и сырые сетевые ошибки не печатаются.
+
+**DNS forwarding retry/fallback**
+- Добавлены агрегированные счётчики retry по transport, HTTP и invalid response; отдельно считаются полученные SERVFAIL/REFUSED и truncated responses, hedged attempts, alternate-IP attempts, успешные и неуспешные переходы на следующий upstream.
+- Сводка сбрасывает счётчики на границе ActiveDoH cycle. Нет per-query логирования, идентификаторов клиентов, доменов, DNS payload или сырых ответов.
+- Отмена при shutdown не учитывается как upstream failure/retry.
+
+**Cache migration provenance**
+- Smart Hosts Runtime: при загрузке legacy text cache фиксируется начало перехода в typed runtime JSON v2. Запись мигрированного cache намеренно откладывается до live verification: legacy IP остаётся кандидатом в памяти, но не записывается как verified без новой проверки. После последующей успешной записи фиксируется завершение миграции; при ошибке — отдельное ERROR. Migration flag ограничен текущим runtime data directory и сбрасывается при disable/смене каталога.
+- Smart Hosts Builder checkpoint: распознаётся legacy Go-compatible checkpoint без расширенных Rust-полей; журналируются legacy load, invalid/unreadable state (без содержимого файла), успешная запись расширенного checkpoint или ошибка миграции. Существующий legacy checkpoint parser остаётся совместимым.
+
+**Tests**
+- Добавлены проверки категорий ActiveDoH candidate diagnostics и безопасной классификации DoH retry errors.
+- Добавлен тест миграции legacy text cache в typed runtime cache после live verification.
+- Расширен тест совместимости legacy Go Builder checkpoint, включая распознавание legacy format.
+- Обновлены ожидания публикационных логов.
+
+**CI на HEAD `0a77b3a61a7367ba68443b3454a88e50fcb919e5`:**
+- Rust workflow run `49112984576` — success: `cargo fmt --check`, `cargo check --all-targets --locked`, 264 unit tests, Clippy `-D warnings`, Linux x86_64 build, embedded UI verification, daemon/Plugin Manager smoke, canonical release archive, sidecar ZIP и extracted-package smoke.
+- Go CI run `49112984567` — success: Go vet/tests/coverage/race, fuzz/benchmark smoke, staticcheck, govulncheck и Linux amd64 package.
+- H9: **остаточные P1/P2 диагностические области реализованы**. Полный текстовый паритет со всеми Go callsites намеренно не заявляется: Rust использует агрегированные события и не журналирует каждый DNS query/probe. Операционная диагностика существенных причин отказа, retry/fallback и cache/checkpoint migration теперь покрыта.
+
