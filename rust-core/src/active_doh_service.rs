@@ -3955,7 +3955,11 @@ mod tests {
             )
             .expect("stale answer remains available after selection withdrawal");
         assert_eq!(&stale[..2], &0xBEEFu16.to_be_bytes());
-        assert_eq!(u32::from_be_bytes(stale[25..29].try_into().unwrap()), 1);
+        let ttl_offset = question_info(&stale).unwrap().3 + 6;
+        assert_eq!(
+            u32::from_be_bytes(stale[ttl_offset..ttl_offset + 4].try_into().unwrap()),
+            1
+        );
 
         {
             let mut snapshot = service.resolver.snapshot.write().unwrap();
