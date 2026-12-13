@@ -3409,7 +3409,16 @@ fn serve_inner(
             }
         }
     }
+    let incomplete_requests = pending.len();
     drop(pending);
+    if incomplete_requests > 0 {
+        crate::logging::emit(
+            "INFO",
+            format_args!(
+                "HTTP shutdown closed incomplete_requests={incomplete_requests}"
+            ),
+        );
+    }
     drop(sender);
     if options.graceful_shutdown {
         // Match the temporary Go Web UI's bounded graceful shutdown. Workers
