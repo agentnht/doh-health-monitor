@@ -104,6 +104,7 @@ pub fn serve_udp_with_peer(
     let sender_socket = socket.try_clone()?;
     let (tx, rx) = mpsc::sync_channel::<UdpJob>(UDP_QUEUE_CAPACITY);
     let receiver = Arc::new(Mutex::new(rx));
+    let send_errors = Arc::new(AtomicUsize::new(0));
     let mut workers = Vec::new();
 
     for _ in 0..config.udp_workers.clamp(1, 64) {
@@ -112,6 +113,7 @@ pub fn serve_udp_with_peer(
         let handler = Arc::clone(&handler);
         let stop = Arc::clone(&stop);
         let counters = Arc::clone(&counters);
+        let send_errors = Arc::clone(&send_errors);
         workers.push(thread::spawn(move || {
             loop {
                 if stop.load(Ordering::Acquire) {
@@ -135,7 +137,9 @@ pub fn serve_udp_with_peer(
                     continue;
                 }
                 let response = truncate_udp_response(response, udp_response_limit(&job.packet));
-                let _ = socket.send_to(&response, job.peer);
+                if socket.send_to(&response, job.peer).is_err() {
+                    send_errors.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }));
     }
@@ -156,7 +160,9 @@ pub fn serve_udp_with_peer(
                         counters.udp_queue_depth.fetch_sub(1, Ordering::Relaxed);
                         counters.udp_dropped.fetch_add(1, Ordering::Relaxed);
                         let response = servfail_response(&job.packet);
-                        let _ = sender_socket.send_to(&response, job.peer);
+                        if sender_socket.send_to(&response, job.peer).is_err() {
+                            send_errors.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                     Err(mpsc::TrySendError::Disconnected(_)) => {
                         counters.udp_queue_depth.fetch_sub(1, Ordering::Relaxed);
@@ -192,8 +198,12 @@ pub fn serve_udp_with_peer(
             "INFO"
         },
         format_args!(
-            "DNS_UDP listener stopped received={} dropped={} active={} queue_depth={}",
-            stats.udp_received, stats.udp_dropped, stats.active_udp, stats.udp_queue_depth
+            "DNS_UDP listener stopped received={} dropped={} send_errors={} active={} queue_depth={}",
+            stats.udp_received,
+            stats.udp_dropped,
+            send_errors.load(Ordering::Relaxed),
+            stats.active_udp,
+            stats.udp_queue_depth
         ),
     );
     Ok(())
@@ -221,6 +231,7 @@ pub fn serve_tcp_with_peer(
 ) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     let active = Arc::new(AtomicUsize::new(0));
+    let connection_errors = Arc::new(AtomicUsize::new(0));
     let mut connections = Vec::new();
 
     while !stop.load(Ordering::Acquire) {
@@ -239,9 +250,12 @@ pub fn serve_tcp_with_peer(
                 let stop = Arc::clone(&stop);
                 let active = Arc::clone(&active);
                 let connection_counters = Arc::clone(&counters);
+                let connection_errors = Arc::clone(&connection_errors);
                 connections.push(thread::spawn(move || {
                     let _guard = ActiveConnection(active, connection_counters);
-                    let _ = handle_tcp_connection(stream, peer, &handler, &stop);
+                    if handle_tcp_connection(stream, peer, &handler, &stop).is_err() {
+                        connection_errors.fetch_add(1, Ordering::Relaxed);
+                    }
                 }));
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -263,14 +277,17 @@ pub fn serve_tcp_with_peer(
     }
     let stats = counters.snapshot();
     crate::logging::emit(
-        if stats.tcp_rejected > 0 {
+        if stats.tcp_rejected > 0 || connection_errors.load(Ordering::Relaxed) > 0 {
             "WARN"
         } else {
             "INFO"
         },
         format_args!(
-            "DNS_TCP listener stopped accepted={} rejected={} active={}",
-            stats.tcp_accepted, stats.tcp_rejected, stats.active_tcp
+            "DNS_TCP listener stopped accepted={} rejected={} connection_errors={} active={}",
+            stats.tcp_accepted,
+            stats.tcp_rejected,
+            connection_errors.load(Ordering::Relaxed),
+            stats.active_tcp
         ),
     );
     Ok(())
