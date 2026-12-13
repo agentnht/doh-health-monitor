@@ -711,10 +711,7 @@ mod tests {
         let mut packet = base_packet(0x8180, 1, 2, 0);
         let first_owner = packet.len();
         append_a(&mut packet, 60);
-        packet.extend_from_slice(&[
-            0xc0 | ((first_owner >> 8) as u8 & 0x3f),
-            first_owner as u8,
-        ]);
+        packet.extend_from_slice(&[0xc0 | ((first_owner >> 8) as u8 & 0x3f), first_owner as u8]);
         packet.extend_from_slice(&1u16.to_be_bytes());
         packet.extend_from_slice(&1u16.to_be_bytes());
         packet.extend_from_slice(&60u32.to_be_bytes());
