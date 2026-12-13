@@ -204,7 +204,9 @@ impl Drop for DnsRequestPermit<'_> {
     }
 }
 
-fn candidate_diagnostic_counts(snapshot: &ResolverSnapshot) -> (usize, usize, usize, usize, usize) {
+fn candidate_diagnostic_counts(
+    snapshot: &ResolverSnapshot,
+) -> (usize, usize, usize, usize, usize, usize) {
     let unresolved = snapshot
         .candidates
         .iter()
@@ -214,6 +216,11 @@ fn candidate_diagnostic_counts(snapshot: &ResolverSnapshot) -> (usize, usize, us
         .candidates
         .iter()
         .filter(|candidate| candidate.candidate_source == "cache")
+        .count();
+    let bootstrap_failed = snapshot
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.resolution_error.is_some() && candidate.candidate_source != "cache")
         .count();
     let endpoint_probe_failed = snapshot
         .candidates
@@ -241,7 +248,14 @@ fn candidate_diagnostic_counts(snapshot: &ResolverSnapshot) -> (usize, usize, us
                 .any(|result| result.server_id == candidate.server_id && result.required && !result.success)
         })
         .count();
-    (unresolved, cache_revalidated, endpoint_probe_failed, endpoint_probe_partial, required_check_failed)
+    (
+        unresolved,
+        cache_revalidated,
+        bootstrap_failed,
+        endpoint_probe_failed,
+        endpoint_probe_partial,
+        required_check_failed,
+    )
 }
 
 fn emit_forward_diagnostics() {
@@ -338,13 +352,14 @@ fn publication_log_lines(
         lines.push((
             "INFO",
             format!(
-                "ACTIVE_DOH candidate eligibility candidates={} unresolved={} cached_revalidated={} endpoint_probe_failed={} endpoint_probe_partial={} required_check_failed={}",
+                "ACTIVE_DOH candidate eligibility candidates={} unresolved={} cached_revalidated={} bootstrap_failed={} endpoint_probe_failed={} endpoint_probe_partial={} required_check_failed={}",
                 published.candidates.len(),
                 current_diagnostics.0,
                 current_diagnostics.1,
                 current_diagnostics.2,
                 current_diagnostics.3,
-                current_diagnostics.4
+                current_diagnostics.4,
+                current_diagnostics.5
             ),
         ));
     }
@@ -1292,7 +1307,8 @@ impl ActiveDohService {
             });
         }
         let previous = self.selector.last_selection();
-        let mut cycle = crate::active_doh_cycle::prepare_selection_cycle_until(
+        let bootstrap_started = Instant::now();
+        let mut cycle = match crate::active_doh_cycle::prepare_selection_cycle_until(
             &self.endpoints,
             &self.bootstrap_resolvers,
             &self.targets,
@@ -1305,10 +1321,60 @@ impl ActiveDohService {
             previous.as_ref().map(|selection| &selection.candidate),
             now,
             shutdown,
-        )?;
+        ) {
+            Ok(cycle) => cycle,
+            Err(error) => {
+                crate::logging::emit(
+                    "WARN",
+                    format_args!("ACTIVE_DOH bootstrap refresh failed reason={error:?}"),
+                );
+                return Err(error.into());
+            }
+        };
         if shutdown.load(Ordering::Acquire) {
             return Ok(cycle);
         }
+        let bootstrap_resolved = cycle
+            .candidates
+            .iter()
+            .filter(|candidate| !candidate.ipv4.is_empty() || !candidate.ipv6.is_empty())
+            .count();
+        let bootstrap_cached = cycle
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.candidate_source == "cache")
+            .count();
+        let bootstrap_failed = cycle
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.resolution_error.is_some() && candidate.candidate_source != "cache")
+            .count();
+        let endpoint_probe_successes = cycle
+            .candidates
+            .iter()
+            .flat_map(|candidate| candidate.endpoint_probes.iter())
+            .filter(|probe| probe.success)
+            .count();
+        let endpoint_probe_failures = cycle
+            .candidates
+            .iter()
+            .flat_map(|candidate| candidate.endpoint_probes.iter())
+            .filter(|probe| !probe.success)
+            .count();
+        crate::logging::emit(
+            if bootstrap_failed > 0 { "WARN" } else { "INFO" },
+            format_args!(
+                "ACTIVE_DOH bootstrap refresh completed configured={} candidates={} resolved={} cached_revalidated={} resolution_failed={} endpoint_probe_successes={} endpoint_probe_failures={} duration_ms={}",
+                self.endpoints.len(),
+                cycle.candidates.len(),
+                bootstrap_resolved,
+                bootstrap_cached,
+                bootstrap_failed,
+                endpoint_probe_successes,
+                endpoint_probe_failures,
+                bootstrap_started.elapsed().as_millis()
+            ),
+        );
 
         let previous_snapshot = self
             .resolver
