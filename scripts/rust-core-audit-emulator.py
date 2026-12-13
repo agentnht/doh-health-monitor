@@ -43,12 +43,31 @@ corpus = [
     struct.pack("!HHHHHH", 1, 0x0100, 1, 0, 0, 0) + b"\xc0\x0c" + b"\x00\x01\x00\x01",
     # Forward compression pointer into QTYPE: forbidden by RFC 1035.
     struct.pack("!HHHHHH", 4, 0x0100, 1, 0, 0, 0) + b"\xc0\x0e\x00\x01\x00\x01",
+    # Compression pointer into the DNS header is never a prior QNAME.
+    struct.pack("!HHHHHH", 6, 0x0100, 1, 0, 0, 0) + b"\\xc0\\x00\\x00\\x01\\x00\\x01",
     # Expanded QNAME exceeds the DNS 255-octet limit.
     struct.pack("!HHHHHH", 5, 0x0100, 1, 0, 0, 0)
     + (b"\x3f" + b"a" * 63) * 4 + b"\x00\x00\x01\x00\x01",
     struct.pack("!HHHHHH", 2, 0x0100, 1, 0, 0, 0) + b"\xff" * 32,
     struct.pack("!HHHHHH", 3, 0x0100, 0, 1, 0, 0) + b"\x00" * 4,
 ]
+# Structured QNAME fuzzing keeps QDCOUNT=1 so malformed labels and
+# compression pointers reach the actual DNS name decoders.
+for _ in range(400):
+    qname = bytearray()
+    for _ in range(rng.randrange(1, 6)):
+        choice = rng.random()
+        if choice < 0.08:
+            qname.extend((rng.choice((0x40, 0x80, 0xC0 | rng.randrange(64))), rng.randrange(256)))
+            break
+        length = rng.choice((1, rng.randrange(1, 64), 63))
+        qname.append(length)
+        qname.extend(rng.randbytes(length))
+    qname.append(0)
+    header = struct.pack("!HHHHHH", rng.randrange(65536), 0x0100, 1, 0, 0, 0)
+    qtype = rng.choice((1, 5, 16, 28))
+    corpus.append(header + qname + struct.pack("!HH", qtype, 1))
+
 for _ in range(1200):
     size = rng.randrange(0, 1400)
     packet = rng.randbytes(size)
@@ -57,7 +76,7 @@ for _ in range(1200):
     corpus.append(packet)
 
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-    udp.settimeout(0.03)
+    udp.settimeout(0.005)
     for packet in corpus:
         try:
             udp.sendto(packet, ("127.0.0.1", dns_port))
