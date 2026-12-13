@@ -333,6 +333,7 @@ pub fn parse_response(
         || response[2] & 0x02 != 0
         || response[2] & 0x78 != query[2] & 0x78
         || read_u16(response, 4) != Some(1)
+        || !crate::dns_cache::validate_dns_sections(response)
     {
         return Err(BootstrapError::InvalidResponse);
     }
@@ -497,6 +498,33 @@ mod tests {
         assert_eq!(
             parse_response(&aaaa, &aaaa_response, 28).unwrap(),
             vec!["2001:db8::1".parse::<IpAddr>().unwrap()]
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_authority_additional_sections_and_trailing_bytes() {
+        let query = build_query("dns.example", 1).unwrap();
+        let valid = answer(&query, 1, &[192, 0, 2, 10]);
+
+        let mut malformed_authority = valid.clone();
+        malformed_authority[8..10].copy_from_slice(&1u16.to_be_bytes());
+        assert_eq!(
+            parse_response(&query, &malformed_authority, 1),
+            Err(BootstrapError::InvalidResponse)
+        );
+
+        let mut malformed_additional = valid.clone();
+        malformed_additional[10..12].copy_from_slice(&1u16.to_be_bytes());
+        assert_eq!(
+            parse_response(&query, &malformed_additional, 1),
+            Err(BootstrapError::InvalidResponse)
+        );
+
+        let mut trailing = valid;
+        trailing.push(0);
+        assert_eq!(
+            parse_response(&query, &trailing, 1),
+            Err(BootstrapError::InvalidResponse)
         );
     }
 
