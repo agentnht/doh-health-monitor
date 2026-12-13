@@ -623,12 +623,43 @@ fn validate_dns_peer(
     }
 }
 
+fn dns_query_ecs_scope_is_zero(query: &[u8]) -> bool {
+    let Some(opt) = crate::dns_cache::extract_edns_opt(query) else {
+        return true;
+    };
+    let mut cursor = 11usize;
+    while cursor < opt.len() {
+        let Some(option_code) = read_u16(&opt, cursor) else {
+            return false;
+        };
+        let Some(option_length) = read_u16(&opt, cursor + 2) else {
+            return false;
+        };
+        if option_code == 8 && opt.get(cursor + 7) != Some(&0) {
+            return false;
+        }
+        let Some(next) = cursor
+            .checked_add(4)
+            .and_then(|value| value.checked_add(option_length as usize))
+        else {
+            return false;
+        };
+        if next > opt.len() {
+            return false;
+        }
+        cursor = next;
+    }
+    true
+}
+
 fn validate_dns_query(query: &[u8], timeout: Duration) -> Result<(), DohError> {
     if query.len() < 12
         || query.len() > MAX_DOH_RESPONSE
         || timeout.is_zero()
         || read_u16(query, 2).is_none_or(|flags| flags & 0x8000 != 0)
         || question(query).is_none()
+        || !crate::dns_cache::validate_dns_sections(query)
+        || !dns_query_ecs_scope_is_zero(query)
     {
         return Err(DohError::InvalidDnsResponse);
     }
@@ -1068,6 +1099,27 @@ mod tests {
         let mut packet = query();
         packet[2] |= 0x80;
         packet
+    }
+
+    fn query_with_ecs_scope(scope: u8) -> Vec<u8> {
+        let mut packet = query();
+        packet[10..12].copy_from_slice(&1u16.to_be_bytes());
+        packet.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0]);
+        packet.extend_from_slice(&11u16.to_be_bytes());
+        packet.extend_from_slice(&8u16.to_be_bytes());
+        packet.extend_from_slice(&7u16.to_be_bytes());
+        packet.extend_from_slice(&[0, 1, 24, scope, 192, 0, 2]);
+        packet
+    }
+
+    #[test]
+    fn dns_query_validator_requires_zero_ecs_scope_prefix() {
+        let timeout = Duration::from_secs(1);
+        assert!(validate_dns_query(&query_with_ecs_scope(0), timeout).is_ok());
+        assert_eq!(
+            validate_dns_query(&query_with_ecs_scope(1), timeout),
+            Err(DohError::InvalidDnsResponse)
+        );
     }
 
     #[test]
