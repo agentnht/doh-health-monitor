@@ -797,8 +797,9 @@ impl SmartHostsRuntime {
     /// the published resolver changes. Successful verification remains reusable.
     pub fn set_probe_scope(&self, active_doh_generation: u64, selection_generation: u64) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if state.active_doh_generation == active_doh_generation
-            && state.selection_generation == selection_generation
+        if !state.enabled
+            || (state.active_doh_generation == active_doh_generation
+                && state.selection_generation == selection_generation)
         {
             return;
         }
