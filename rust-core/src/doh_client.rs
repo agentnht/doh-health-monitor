@@ -989,7 +989,11 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
                 let second = *packet.get(cursor + 1)?;
                 let target = (((length & 0x3f) as usize) << 8) | second as usize;
                 // RFC 1035 pointers must refer to a prior occurrence.
-                if target < 12 || target >= cursor || target >= packet.len() || !visited.insert(target) {
+                if target < 12
+                    || target >= cursor
+                    || target >= packet.len()
+                    || !visited.insert(target)
+                {
                     return None;
                 }
                 next.get_or_insert(cursor + 2);
