@@ -421,7 +421,11 @@ fn records_in_section(packet: &[u8], wanted: usize) -> Option<Vec<Record>> {
             if kind == 41 {
                 // EDNS OPT is a pseudo-record: exactly one, in Additional,
                 // with the uncompressed root owner name.
-                if section != 2 || opt_seen || packet.get(offset) != Some(&0) || fixed != offset + 1 {
+                let invalid_opt = section != 2
+                    || opt_seen
+                    || packet.get(offset) != Some(&0)
+                    || fixed != offset + 1;
+                if invalid_opt {
                     return None;
                 }
                 opt_seen = true;
