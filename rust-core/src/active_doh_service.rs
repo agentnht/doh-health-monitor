@@ -734,18 +734,19 @@ impl SharedResolver {
     }
 
     fn store_failure(&self, key: &str, response: &[u8], scope: FailureScope) {
+        let scoped_key = scope.failure_cache_key(key);
         let mut failures = self
             .failure_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if failures.len() >= 1024
-            && !failures.contains_key(key)
+            && !failures.contains_key(&scoped_key)
             && let Some(oldest_key) = failures.keys().next().cloned()
         {
             failures.remove(&oldest_key);
         }
         failures.insert(
-            scope.failure_cache_key(key),
+            scoped_key,
             FailureCacheEntry {
                 expires: Instant::now() + Duration::from_secs(1),
                 response: response.to_vec(),
