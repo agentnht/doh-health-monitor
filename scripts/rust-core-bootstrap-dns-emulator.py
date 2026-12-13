@@ -3,8 +3,9 @@
 
 UDP A responses are deliberately truncated to force DNS/TCP fallback. The
 "valid" name receives a complete TCP A answer; the "truncated" name receives
-a TCP response that still has TC=1 despite carrying an A record. The Rust
-resolver must accept the former and reject the latter.
+a TCP response that still has TC=1 despite carrying an A record; the "malformed"
+name advertises an Authority RR that is absent from the packet. The Rust
+resolver must accept only the complete answer.
 """
 import os
 import signal
