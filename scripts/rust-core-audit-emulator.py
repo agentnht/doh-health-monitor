@@ -322,8 +322,10 @@ for name, expected_rcode, expected_forwards in (
         parsed_response = parse_dns_query(first_response)
         assert parsed_response is not None
         soa_ttl_offset = parsed_response[3] + 6
-        assert int.from_bytes(first_response[soa_ttl_offset:soa_ttl_offset + 4], "big") == 15
-        assert int.from_bytes(second_response[soa_ttl_offset:soa_ttl_offset + 4], "big") <= 15
+        # The first response is forwarded unchanged from upstream (TTL=60).
+        # The cache stores a normalized copy capped by negative_ttl_seconds=15.
+        assert int.from_bytes(first_response[soa_ttl_offset:soa_ttl_offset + 4], "big") == 60, first_response.hex()
+        assert int.from_bytes(second_response[soa_ttl_offset:soa_ttl_offset + 4], "big") <= 15, second_response.hex()
 
 # 14. Sustained valid DNS and health checks after fault injection.
 for _ in range(20):
