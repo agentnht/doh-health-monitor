@@ -3773,6 +3773,7 @@ mod tests {
             no_endpoints,
             vec![
                 "INFO ACTIVE_DOH probe summary candidates=0 endpoint_probes=0 endpoint_probe_successes=0 endpoint_probe_failures=0 check_targets=5 check_successes=0 check_failures=0",
+                "INFO ACTIVE_DOH candidate eligibility candidates=0 eligible=0 excluded=0 unresolved=0 stale=0 cached_ip_fallback=0 bootstrap_failed=0 endpoint_probe_failed=0 endpoint_probe_partial=0 required_check_failed=0",
                 "WARN ACTIVE_DOH no fresh bootstrap endpoints are eligible",
             ]
         );
