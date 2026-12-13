@@ -5235,6 +5235,75 @@ mod tests {
     }
 
     #[test]
+    fn stalled_request_bodies_do_not_occupy_http_workers() {
+        let (address, stop, server) = spawn_status_only_server(None);
+        let mut stalled = TcpStream::connect(address).unwrap();
+        stalled.write_all(
+            format!(
+                "GET /status HTTP/1.1\\r\\nHost: {address}\\r\\nAuthorization: Bearer status-secret\\r\\nContent-Length: 128\\r\\nConnection: keep-alive\\r\\n\\r\\nx"
+            ).as_bytes()
+        ).unwrap();
+
+        let (response, elapsed) = healthz_roundtrip(address);
+        let mut admin = TcpStream::connect(address).unwrap();
+        admin.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        write!(
+            admin,
+            "GET /status HTTP/1.1\\r\\nHost: {address}\\r\\nAuthorization: Bearer status-secret\\r\\nConnection: close\\r\\n\\r\\n"
+        ).unwrap();
+        let mut admin_response = Vec::new();
+        admin.read_to_end(&mut admin_response).unwrap();
+
+        stop.store(true, Ordering::Release);
+        server.join().unwrap().unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 "));
+        assert!(
+            String::from_utf8_lossy(&admin_response).starts_with("HTTP/1.1 200 "),
+            "admin request was blocked behind an incomplete body: {}",
+            String::from_utf8_lossy(&admin_response)
+        );
+        assert!(elapsed < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn graceful_web_shutdown_closes_incomplete_header_requests() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_stop = Arc::clone(&stop);
+        let status: StatusHandler = Arc::new(|| "{}".to_owned());
+        let server = thread::spawn(move || {
+            serve_inner(
+                listener,
+                "status-secret".to_owned(),
+                "bootstrap-secret".to_owned(),
+                PathBuf::new(),
+                status,
+                server_stop,
+                HttpServerOptions {
+                    graceful_shutdown: true,
+                    web_ui_enabled: true,
+                    header_deadline: HTTP_REQUEST_DEADLINE,
+                },
+            )
+        });
+        let mut stalled = TcpStream::connect(address).unwrap();
+        stalled
+            .write_all(b"GET /healthz HTTP/1.1\\r\\nHost: incomplete\\r\\n")
+            .unwrap();
+        stalled.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        stop.store(true, Ordering::Release);
+        let mut response = [0u8; 16];
+        let read = stalled.read(&mut response);
+        server.join().unwrap().unwrap();
+        assert!(
+            matches!(read, Ok(0) | Err(_)),
+            "incomplete request unexpectedly remained open during shutdown"
+        );
+    }
+
+    #[test]
     fn stalled_header_connections_are_closed_after_the_header_deadline() {
         let (address, stop, server) = spawn_status_only_server(Some(Duration::from_millis(300)));
         let mut stalled = TcpStream::connect(address).unwrap();
