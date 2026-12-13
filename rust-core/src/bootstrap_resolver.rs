@@ -358,6 +358,8 @@ pub fn parse_response(
         .checked_add(4)
         .ok_or(BootstrapError::InvalidResponse)?;
     let mut accepted_names = BTreeSet::from([query_name]);
+    let mut cname_owners = BTreeSet::new();
+    let mut address_owners = BTreeSet::new();
     let mut addresses = BTreeSet::new();
     for _ in 0..answer_count {
         let (owner, owner_end) =
@@ -377,16 +379,21 @@ pub fn parse_response(
             .get(data_start..data_end)
             .ok_or(BootstrapError::InvalidResponse)?;
         if rr_class == 1 && rr_type == 5 && accepted_names.contains(&owner) {
+            // A CNAME owner cannot also carry the requested address RRset, and
+            // it cannot publish multiple competing aliases or form a cycle.
+            if address_owners.contains(&owner) || !cname_owners.insert(owner.clone()) {
+                return Err(BootstrapError::InvalidResponse);
+            }
             let (target, target_end) =
                 decode_name(response, data_start).ok_or(BootstrapError::InvalidResponse)?;
-            if target_end != data_end {
+            if target_end != data_end || !accepted_names.insert(target) {
                 return Err(BootstrapError::InvalidResponse);
             }
-            accepted_names.insert(target);
         } else if rr_class == 1 && rr_type == qtype {
-            if !accepted_names.contains(&owner) {
+            if cname_owners.contains(&owner) || !accepted_names.contains(&owner) {
                 return Err(BootstrapError::InvalidResponse);
             }
+            address_owners.insert(owner.clone());
             match (qtype, data.len()) {
                 (1, 4) => {
                     addresses.insert(IpAddr::from([data[0], data[1], data[2], data[3]]));
@@ -537,6 +544,53 @@ mod tests {
         response.extend_from_slice(&[3, b'b', b'a', b'd', 0]);
         response[owner_offset] = 0xc0 | ((unrelated_offset >> 8) as u8 & 0x3f);
         response[owner_offset + 1] = unrelated_offset as u8;
+        assert_eq!(
+            parse_response(&query, &response, 1),
+            Err(BootstrapError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn rejects_conflicting_cname_targets_and_cname_address_owner_conflicts() {
+        let query = build_query("dns.example", 1).unwrap();
+        let mut response = query.clone();
+        response[2] |= 0x80;
+        response[6..8].copy_from_slice(&4u16.to_be_bytes());
+
+        // The same owner points at two distinct targets.
+        response.extend_from_slice(&[0xc0, 0x0c]);
+        response.extend_from_slice(&5u16.to_be_bytes());
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&60u32.to_be_bytes());
+        response.extend_from_slice(&3u16.to_be_bytes());
+        let first_target = response.len();
+        response.extend_from_slice(&[1, b'a', 0]);
+
+        response.extend_from_slice(&[0xc0, 0x0c]);
+        response.extend_from_slice(&5u16.to_be_bytes());
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&60u32.to_be_bytes());
+        response.extend_from_slice(&3u16.to_be_bytes());
+        let second_target = response.len();
+        response.extend_from_slice(&[1, b'b', 0]);
+
+        // Both targets carry an A record; neither may be accepted as the
+        // unique resolution of the original owner.
+        for (target, address) in [
+            (first_target, [192, 0, 2, 1]),
+            (second_target, [192, 0, 2, 2]),
+        ] {
+            response.extend_from_slice(&[
+                0xc0 | ((target >> 8) as u8 & 0x3f),
+                target as u8,
+            ]);
+            response.extend_from_slice(&1u16.to_be_bytes());
+            response.extend_from_slice(&1u16.to_be_bytes());
+            response.extend_from_slice(&60u32.to_be_bytes());
+            response.extend_from_slice(&4u16.to_be_bytes());
+            response.extend_from_slice(&address);
+        }
+
         assert_eq!(
             parse_response(&query, &response, 1),
             Err(BootstrapError::InvalidResponse)
