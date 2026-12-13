@@ -8,7 +8,9 @@ use crate::active_doh_cycle::{SelectionCycle, SelectionCycleError};
 use crate::active_doh_probe::ProbePlan;
 use crate::active_doh_probe_runner::ProbeTarget;
 use crate::active_doh_runtime::ProbeSchedule;
-use crate::active_doh_selector::{Candidate, Policy, ProbeResult, Selector};
+use crate::active_doh_selector::{
+    Candidate, DEFAULT_ENDPOINT_MAX_AGE, Policy, ProbeResult, Selector,
+};
 use crate::config::Config;
 use crate::dns_cache::{
     cache_key, extract_edns_opt, minimum_response_ttl, prepare_dns_response_for_cache_with_policy,
@@ -206,11 +208,20 @@ impl Drop for DnsRequestPermit<'_> {
 
 fn candidate_diagnostic_counts(
     snapshot: &ResolverSnapshot,
-) -> (usize, usize, usize, usize, usize, usize) {
+) -> (usize, usize, usize, usize, usize, usize, usize) {
     let unresolved = snapshot
         .candidates
         .iter()
         .filter(|candidate| candidate.ipv4.is_empty() && candidate.ipv6.is_empty())
+        .count();
+    let stale = snapshot
+        .candidates
+        .iter()
+        .filter(|candidate| {
+            SystemTime::now()
+                .duration_since(candidate.resolved_at)
+                .map_or(true, |age| age >= DEFAULT_ENDPOINT_MAX_AGE)
+        })
         .count();
     let cached_ip_fallback = snapshot
         .candidates
@@ -250,6 +261,7 @@ fn candidate_diagnostic_counts(
         .count();
     (
         unresolved,
+        stale,
         cached_ip_fallback,
         bootstrap_failed,
         endpoint_probe_failed,
@@ -351,14 +363,15 @@ fn publication_log_lines(
         lines.push((
             "INFO",
             format!(
-                "ACTIVE_DOH candidate eligibility candidates={} unresolved={} cached_ip_fallback={} bootstrap_failed={} endpoint_probe_failed={} endpoint_probe_partial={} required_check_failed={}",
+                "ACTIVE_DOH candidate eligibility candidates={} unresolved={} stale={} cached_ip_fallback={} bootstrap_failed={} endpoint_probe_failed={} endpoint_probe_partial={} required_check_failed={}",
                 published.candidates.len(),
                 current_diagnostics.0,
                 current_diagnostics.1,
                 current_diagnostics.2,
                 current_diagnostics.3,
                 current_diagnostics.4,
-                current_diagnostics.5
+                current_diagnostics.5,
+                current_diagnostics.6
             ),
         ));
     }
@@ -3259,7 +3272,7 @@ mod tests {
             }],
             ..ResolverSnapshot::default()
         };
-        assert_eq!(candidate_diagnostic_counts(&snapshot), (0, 1, 0, 0, 1, 1));
+        assert_eq!(candidate_diagnostic_counts(&snapshot), (0, 0, 1, 0, 0, 1, 1));
     }
 
     #[test]
