@@ -396,6 +396,9 @@ fn valid_rdata(
         41 => {
             let mut cursor = start;
             while cursor < end {
+                let Some(option_code) = read_u16(packet, cursor) else {
+                    return false;
+                };
                 let Some(option_length) = read_u16(packet, cursor.saturating_add(2)) else {
                     return false;
                 };
@@ -406,6 +409,9 @@ fn valid_rdata(
                     return false;
                 };
                 if next > end {
+                    return false;
+                }
+                if option_code == 12 && packet[cursor + 4..next].iter().any(|byte| *byte != 0) {
                     return false;
                 }
                 cursor = next;
@@ -803,6 +809,22 @@ mod tests {
         packet.extend_from_slice(&[192, 0, 2, 1]);
 
         assert!(validate_dns_sections(&packet));
+    }
+
+    #[test]
+    fn dns_section_validator_rejects_nonzero_edns_padding() {
+        let make_packet = |padding: [u8; 2]| {
+            let mut packet = base_packet(0x8180, 1, 0, 0);
+            packet[10..12].copy_from_slice(&1u16.to_be_bytes());
+            packet.extend_from_slice(&[
+                0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 6, 0, 12, 0, 2,
+            ]);
+            packet.extend_from_slice(&padding);
+            packet
+        };
+
+        assert!(validate_dns_sections(&make_packet([0, 0])));
+        assert!(!validate_dns_sections(&make_packet([0, 1])));
     }
 
     #[test]
