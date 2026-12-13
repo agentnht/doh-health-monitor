@@ -10,7 +10,6 @@ import socket
 import struct
 import sys
 import time
-import urllib.error
 import urllib.request
 
 if len(sys.argv) != 3:
@@ -85,7 +84,24 @@ for payload in tcp_cases:
     except OSError:
         pass
 
-# 3. Keep 32 HTTP connections stalled before completing request headers.
+# 3. Hold 32 DNS/TCP connections before the length prefix. The TCP accept
+# loop must isolate idle peers from DNS/UDP and the HTTP admin listener.
+idle_dns_tcp = []
+try:
+    for _ in range(32):
+        sock = socket.create_connection(("127.0.0.1", dns_port), timeout=1)
+        sock.settimeout(0.2)
+        idle_dns_tcp.append(sock)
+    assert health() < 1.5
+    assert_dns_alive()
+finally:
+    for sock in idle_dns_tcp:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+# 4. Keep 32 HTTP connections stalled before completing request headers.
 # /healthz must remain independent of clients that have not sent a full request.
 stalled = []
 try:
@@ -103,12 +119,33 @@ finally:
         except OSError:
             pass
 
-# 4. Sustained valid DNS and health checks after fault injection.
+# 5. Hold 32 HTTP request bodies incomplete after valid headers. Body buffering
+# must also remain outside the bounded worker pool.
+stalled_bodies = []
+try:
+    for _ in range(32):
+        sock = socket.create_connection(("127.0.0.1", http_port), timeout=1)
+        sock.settimeout(0.2)
+        sock.sendall(
+            b"POST /healthz HTTP/1.1\r\nHost: localhost\r\n"
+            b"Content-Length: 1000\r\nConnection: keep-alive\r\n\r\nx"
+        )
+        stalled_bodies.append(sock)
+    elapsed = health()
+    assert elapsed < 1.5, f"/healthz took {elapsed:.3f}s with 32 stalled bodies"
+finally:
+    for sock in stalled_bodies:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+# 6. Sustained valid DNS and health checks after fault injection.
 for _ in range(20):
     assert_dns_alive()
     elapsed = health()
     assert elapsed < 1.5, f"/healthz latency regression: {elapsed:.3f}s"
 
 print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
-      f"{len(tcp_cases)} TCP edge streams, 32 stalled HTTP clients, "
+      f"{len(tcp_cases)} TCP edge streams, 32 idle DNS/TCP peers, 32 stalled HTTP headers and bodies, "
       "20 valid DNS/health rounds.")
