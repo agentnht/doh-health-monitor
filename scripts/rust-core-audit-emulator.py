@@ -44,7 +44,7 @@ corpus = [
     # Forward compression pointer into QTYPE: forbidden by RFC 1035.
     struct.pack("!HHHHHH", 4, 0x0100, 1, 0, 0, 0) + b"\xc0\x0e\x00\x01\x00\x01",
     # Compression pointer into the DNS header is never a prior QNAME.
-    struct.pack("!HHHHHH", 6, 0x0100, 1, 0, 0, 0) + b"\\xc0\\x00\\x00\\x01\\x00\\x01",
+    struct.pack("!HHHHHH", 6, 0x0100, 1, 0, 0, 0) + b"\xc0\x00\x00\x01\x00\x01",
     # Expanded QNAME exceeds the DNS 255-octet limit.
     struct.pack("!HHHHHH", 5, 0x0100, 1, 0, 0, 0)
     + (b"\x3f" + b"a" * 63) * 4 + b"\x00\x00\x01\x00\x01",
