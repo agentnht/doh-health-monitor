@@ -186,7 +186,11 @@ pub fn serve_udp_with_peer(
     }
     let stats = counters.snapshot();
     crate::logging::emit(
-        if stats.udp_dropped > 0 { "WARN" } else { "INFO" },
+        if stats.udp_dropped > 0 {
+            "WARN"
+        } else {
+            "INFO"
+        },
         format_args!(
             "DNS_UDP listener stopped received={} dropped={} active={} queue_depth={}",
             stats.udp_received, stats.udp_dropped, stats.active_udp, stats.udp_queue_depth
@@ -259,7 +263,11 @@ pub fn serve_tcp_with_peer(
     }
     let stats = counters.snapshot();
     crate::logging::emit(
-        if stats.tcp_rejected > 0 { "WARN" } else { "INFO" },
+        if stats.tcp_rejected > 0 {
+            "WARN"
+        } else {
+            "INFO"
+        },
         format_args!(
             "DNS_TCP listener stopped accepted={} rejected={} active={}",
             stats.tcp_accepted, stats.tcp_rejected, stats.active_tcp
