@@ -360,11 +360,15 @@ fn publication_log_lines(
     let current_diagnostics = candidate_diagnostic_counts(published);
     let previous_diagnostics = candidate_diagnostic_counts(previous);
     if current_diagnostics != previous_diagnostics {
+        let eligible = usize::from(published.selected.is_some()) + published.fallbacks.len();
+        let excluded = published.candidates.len().saturating_sub(eligible);
         lines.push((
             "INFO",
             format!(
-                "ACTIVE_DOH candidate eligibility candidates={} unresolved={} stale={} cached_ip_fallback={} bootstrap_failed={} endpoint_probe_failed={} endpoint_probe_partial={} required_check_failed={}",
+                "ACTIVE_DOH candidate eligibility candidates={} eligible={} excluded={} unresolved={} stale={} cached_ip_fallback={} bootstrap_failed={} endpoint_probe_failed={} endpoint_probe_partial={} required_check_failed={}",
                 published.candidates.len(),
+                eligible,
+                excluded,
                 current_diagnostics.0,
                 current_diagnostics.1,
                 current_diagnostics.2,
