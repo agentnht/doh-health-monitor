@@ -50,6 +50,7 @@ struct SmartDnsAddress {
 #[derive(Clone, Default)]
 struct ResolverSnapshot {
     selected: Option<Candidate>,
+    config_generation: u64,
     fallbacks: Vec<Candidate>,
     selection_generation: u64,
     selected_at: Option<SystemTime>,
@@ -297,10 +298,7 @@ struct FailureScope {
 impl FailureScope {
     fn of(snapshot: &ResolverSnapshot) -> Self {
         Self {
-            config_generation: snapshot
-                .selected
-                .as_ref()
-                .map_or(0, |candidate| candidate.config_generation),
+            config_generation: snapshot.config_generation,
             selection_generation: snapshot.selection_generation,
         }
     }
@@ -1461,6 +1459,7 @@ impl ActiveDohService {
         }
         let published = ResolverSnapshot {
             selected: selected.map(|selection| selection.candidate.clone()),
+            config_generation: self.config_generation,
             fallbacks: selected
                 .map(|selection| {
                     self.selector
@@ -1483,7 +1482,7 @@ impl ActiveDohService {
         for (level, line) in publication_log_lines(
             &previous_snapshot,
             &published,
-            &self.config.groups[0].id,
+            self.config.groups.first().map_or("", |group| group.id.as_str()),
             self.targets.len(),
         ) {
             crate::logging::emit(level, format_args!("{line}"));
@@ -3302,6 +3301,9 @@ mod tests {
         let before = FailureScope::of(&snapshot);
         snapshot.selection_generation = 1;
         assert_ne!(FailureScope::of(&snapshot), before);
+        let before_config = FailureScope::of(&snapshot);
+        snapshot.config_generation = 1;
+        assert_ne!(FailureScope::of(&snapshot), before_config);
     }
 
     #[test]
