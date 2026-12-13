@@ -87,6 +87,7 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<Vec<u8>>, usize)> {
     let mut cursor = start;
     let mut next = None;
     let mut visited = HashSet::new();
+    let mut expanded_len = 0usize;
     loop {
         let length = *packet.get(cursor)?;
         match length & 0xc0 {
