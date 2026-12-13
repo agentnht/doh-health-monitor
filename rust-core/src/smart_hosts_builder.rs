@@ -1151,6 +1151,13 @@ where
                 raw_by_id.insert(spec.id.clone(), snapshot.content);
             }
             Err(error) => {
+                crate::logging::emit(
+                    "WARN",
+                    format_args!(
+                        "SMART_HOSTS_BUILDER source skipped id={} error={error}",
+                        spec.id
+                    ),
+                );
                 let mut failed = previous;
                 failed.source_id = spec.id.clone();
                 failed.repository = spec.repository.clone();
@@ -1162,6 +1169,13 @@ where
                 let cached_path = source_snapshot_path(data_dir, &spec.id)?;
                 if let Ok(cached) = read_regular_file(&cached_path, MAX_SOURCE_FILE_BYTES) {
                     if snapshot_matches(&cached, &failed.content_hash, &spec.format) {
+                        crate::logging::emit(
+                            "INFO",
+                            format_args!(
+                                "SMART_HOSTS_BUILDER retained last-known snapshot for unavailable source id={}",
+                                spec.id
+                            ),
+                        );
                         raw_by_id.insert(spec.id.clone(), cached);
                     } else {
                         if let Some(source) = state.source_files.get_mut(&spec.id) {
@@ -1190,6 +1204,13 @@ where
                 }
             }
             Err(_) => {
+                crate::logging::emit(
+                    "WARN",
+                    format_args!(
+                        "SMART_HOSTS_BUILDER source format validation failed id={}",
+                        spec.id
+                    ),
+                );
                 if let Some(source) = state.source_files.get_mut(&spec.id) {
                     source.last_error = "source format validation failed".into();
                 }
