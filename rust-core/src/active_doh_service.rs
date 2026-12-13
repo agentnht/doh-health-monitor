@@ -2864,9 +2864,7 @@ fn handle_dns_query_until(
             failure_scope.config_generation,
         )
     {
-        if let Some(cache_keys) = cache_keys.as_ref() {
-            resolver.mark_stale_recheck(&cache_keys.stale, Instant::now());
-        }
+        resolver.mark_stale_recheck(&cache_keys.stale, Instant::now());
         restore_question_wire_case(&mut stale, query);
         return stale;
     }
