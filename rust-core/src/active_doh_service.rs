@@ -1713,7 +1713,7 @@ impl ActiveDohService {
                         .healthy_fallback_candidates(&selection.candidate.server_id)
                 })
                 .unwrap_or_default(),
-            selection_generation: selected.map_or(0, |selection| selection.generation),
+            selection_generation: self.selector.generation(),
             selected_at: selected.map(|selection| selection.selected_at),
             fresh_until: selected.map(|selection| selection.fresh_until),
             smartdns,
@@ -3667,6 +3667,58 @@ mod tests {
         snapshot.config_generation = 1;
         assert_ne!(FailureScope::of(&snapshot), before_config);
     }
+
+    #[test]
+    fn failure_cache_scope_advances_when_the_selection_is_cleared() {
+        use crate::active_doh_selector::{Policy, ProbeResult, Selector};
+
+        let mut selector = Selector::new(Policy::default());
+        let now = SystemTime::now();
+        let mut candidate = log_candidate("resolver-a");
+        candidate.resolved_at = now;
+        let result = ProbeResult {
+            server_id: candidate.server_id.clone(),
+            domain: "health.example".into(),
+            success: true,
+            required: true,
+            checked_at: now,
+            duration: Duration::from_millis(1),
+            addresses: vec!["192.0.2.10".into()],
+            dns_ok: true,
+            http_checked: false,
+            http_ok: false,
+            http_status: None,
+            error: String::new(),
+        };
+        assert!(selector.select(&[candidate], &[result], now).is_some());
+        let selected_generation = selector.generation();
+
+        assert!(selector.select(&[], &[], now + Duration::from_secs(1)).is_none());
+        let cleared_generation = selector.generation();
+        assert!(cleared_generation > selected_generation);
+
+        let service = failure_test_service();
+        let old_scope = FailureScope {
+            config_generation: 1,
+            selection_generation: selected_generation,
+        };
+        let response = dns_server::servfail_response(&failure_query(&["scope", "test"]));
+        service
+            .resolver
+            .store_failure("scope.test A", &response, old_scope);
+        let new_scope = FailureScope {
+            selection_generation: cleared_generation,
+            ..old_scope
+        };
+        assert!(
+            service
+                .resolver
+                .cached_failure("scope.test A", 1, new_scope)
+                .is_none(),
+            "a SERVFAIL cached before selection loss must not reappear after selection clears"
+        );
+    }
+
 
     #[test]
     fn cached_servfail_keeps_the_question_case_of_the_current_client() {
