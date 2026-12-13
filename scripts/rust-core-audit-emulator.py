@@ -278,7 +278,7 @@ def coalesced_query(identifier):
         udp.sendto(query, ("127.0.0.1", dns_port))
         response, _ = udp.recvfrom(4096)
     assert response[:2] == query[:2] and response[2] & 0x80
-    assert (response[3] & 0x0F) == 0 and b"\\xc0\\x00\\x02\\x7b" in response, response.hex()
+    assert (response[3] & 0x0F) == 0 and b"\xc0\x00\x02\x7b" in response, response.hex()
     return response
 
 with ThreadPoolExecutor(max_workers=32) as pool:
