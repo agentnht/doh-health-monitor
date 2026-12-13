@@ -7,6 +7,9 @@ BIN="${1:-$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-mo
 command -v python3 >/dev/null
 command -v curl >/dev/null
 command -v sudo >/dev/null
+command -v openssl >/dev/null
+command -v ip >/dev/null
+command -v update-ca-certificates >/dev/null
 sudo -n true
 
 "$BIN" --version | grep -Eq '^doh-health-monitor [0-9]+\.[0-9]+\.[0-9]+$'
@@ -57,8 +60,9 @@ config["http_listen"] = f"127.0.0.1:{http_port}"
 config["upstreams"] = [
     {"id": "valid", "name": "Valid bootstrap endpoint"},
     {"id": "truncated", "name": "Truncated bootstrap endpoint"},
+    {"id": "badcert", "name": "Wrong certificate hostname"},
 ]
-config["groups"] = [{"id": "google", "upstreams": ["valid", "truncated"]}]
+config["groups"] = [{"id": "google", "upstreams": ["valid", "truncated", "badcert"]}]
 config["bootstrap_resolvers"] = ["127.0.0.1"]
 config["smartdns_enabled"] = False
 config["smart_hosts_enabled"] = False
@@ -67,8 +71,8 @@ with open(path, "w", encoding="utf-8") as stream:
     json.dump(config, stream)
     stream.write("\n")
 PY
-printf 'valid;https://valid.bootstrap-audit.invalid/dns-query\ntruncated;https://truncated.bootstrap-audit.invalid/dns-query\n' > "$DATA/doh-servers.txt"
-printf 'smoke.test;A;0;;;0\n' > "$DATA/tst-domen.txt"
+printf 'valid;https://valid.bootstrap-audit.invalid:8443/dns-query\ntruncated;https://truncated.bootstrap-audit.invalid:8443/dns-query\nbadcert;https://badcert.bootstrap-audit.invalid:8443/dns-query\n' > "$DATA/doh-servers.txt"
+printf 'probe.bootstrap-audit.invalid;A;1;https://probe.bootstrap-audit.invalid:8443/;200;0\n' > "$DATA/tst-domen.txt"
 
 PID=""
 WEB_PID=""
