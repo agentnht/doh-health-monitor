@@ -1359,7 +1359,7 @@ impl ActiveDohService {
                     "WARN",
                     format_args!("ACTIVE_DOH bootstrap refresh failed reason={error:?}"),
                 );
-                return Err(error.into());
+                return Err(error);
             }
         };
         if shutdown.load(Ordering::Acquire) {
