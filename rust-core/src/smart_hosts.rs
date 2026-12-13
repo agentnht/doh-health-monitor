@@ -296,11 +296,24 @@ impl SmartHostsRuntime {
             self.schedule_persist();
         }
         crate::logging::emit(
-            if source_changed { "INFO" } else if cache_load_outcome.contains("reject") || cache_load_outcome.contains("unreadable") { "WARN" } else { "INFO" },
+            if source_changed {
+                "INFO"
+            } else if cache_load_outcome.contains("reject")
+                || cache_load_outcome.contains("unreadable")
+            {
+                "WARN"
+            } else {
+                "INFO"
+            },
             format_args!(
                 "SMART_HOSTS runtime loaded source_changed={} source_sha256={} source_domains={} source_ipv4_candidates={} cache_load={} cache_domains={} cache_ipv4={}",
-                source_changed, source_fingerprint, source_domains, source_candidates,
-                cache_load_outcome, cache_domains, cache_ipv4
+                source_changed,
+                source_fingerprint,
+                source_domains,
+                source_candidates,
+                cache_load_outcome,
+                cache_domains,
+                cache_ipv4
             ),
         );
         Ok(true)
@@ -436,7 +449,11 @@ impl SmartHostsRuntime {
         if started.elapsed() >= CACHE_REFRESH_TIMEOUT || !self.lease_current(lease) {
             crate::logging::emit(
                 "WARN",
-                format_args!("SMART_HOSTS cache refresh incomplete reason=timeout_or_generation_changed checked={} total={}", results.lock().unwrap_or_else(|p| p.into_inner()).len(), pairs.len()),
+                format_args!(
+                    "SMART_HOSTS cache refresh incomplete reason=timeout_or_generation_changed checked={} total={}",
+                    results.lock().unwrap_or_else(|p| p.into_inner()).len(),
+                    pairs.len()
+                ),
             );
             return;
         }
@@ -444,7 +461,11 @@ impl SmartHostsRuntime {
         if results.len() != pairs.len() {
             crate::logging::emit(
                 "WARN",
-                format_args!("SMART_HOSTS cache refresh incomplete checked={} total={} reason=probe_results_missing; last_known_good_retained=true", results.len(), pairs.len()),
+                format_args!(
+                    "SMART_HOSTS cache refresh incomplete checked={} total={} reason=probe_results_missing; last_known_good_retained=true",
+                    results.len(),
+                    pairs.len()
+                ),
             );
             return;
         }
@@ -527,7 +548,9 @@ impl SmartHostsRuntime {
                 "WARN",
                 format_args!(
                     "SMART_HOSTS cache refresh rejected reason=no_verified_addresses checked={} successes={} failures={} last_known_good_retained=true",
-                    pairs.len(), successes, failures
+                    pairs.len(),
+                    successes,
+                    failures
                 ),
             );
             return;
@@ -574,7 +597,11 @@ impl SmartHostsRuntime {
             "INFO",
             format_args!(
                 "SMART_HOSTS cache refresh published checked={} successes={} failures={} cache_domains={} cache_ipv4={}",
-                pairs.len(), successes, failures, published_domains, published_ipv4
+                pairs.len(),
+                successes,
+                failures,
+                published_domains,
+                published_ipv4
             ),
         );
     }
