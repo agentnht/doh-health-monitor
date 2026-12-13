@@ -765,7 +765,8 @@ impl SharedResolver {
     fn store_response_if_scope_current(
         &self,
         settings: &ResolverSettings,
-        key: &str,
+        failure_key: &str,
+        fresh_key: &str,
         stale_key: Option<&str>,
         response: &[u8],
         expected_scope: FailureScope,
@@ -784,8 +785,8 @@ impl SharedResolver {
         if current_scope != expected_scope {
             return false;
         }
-        self.clear_failure(key, expected_scope);
-        store_response(self, settings, Some(key), response);
+        self.clear_failure(failure_key, expected_scope);
+        store_response(self, settings, Some(fresh_key), response);
         if settings.cache_stale_window > Duration::ZERO
             && let Some(stale_key) = stale_key
         {
@@ -2760,6 +2761,7 @@ fn handle_dns_query_until(
                 if !resolver.store_response_if_scope_current(
                     &settings,
                     cache_key,
+                    &cache_keys.fresh,
                     Some(&cache_keys.stale),
                     &response,
                     failure_scope,
@@ -3812,7 +3814,7 @@ mod tests {
         assert!(
             !service
                 .resolver
-                .store_response_if_scope_current(&settings, &key, None, &response, old_scope),
+                .store_response_if_scope_current(&settings, &key, &key, None, &response, old_scope),
             "a changed selection generation rejects the old response"
         );
         assert_eq!(service.resolver.cache.stats().entries, 0);
@@ -3829,6 +3831,7 @@ mod tests {
             !service.resolver.store_response_if_scope_current(
                 &settings,
                 &key,
+                &key,
                 None,
                 &response,
                 stale_config_scope
@@ -3844,6 +3847,7 @@ mod tests {
         let cache_keys = ResolverCacheKeys::new(&key, current_scope);
         assert!(service.resolver.store_response_if_scope_current(
             &settings,
+            &key,
             &cache_keys.fresh,
             Some(&cache_keys.stale),
             &response,
