@@ -38,6 +38,14 @@ const SMARTDNS_ANSWER_TTL_SECONDS: u32 = 60;
 const SMARTDNS_LAST_KNOWN_GOOD_MAX_AGE: Duration = Duration::from_secs(30 * 60);
 
 static DOH_ALTERNATE_IP_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+static DOH_RETRY_TRANSPORT: AtomicU64 = AtomicU64::new(0);
+static DOH_RETRY_HTTP: AtomicU64 = AtomicU64::new(0);
+static DOH_RETRY_RESPONSE: AtomicU64 = AtomicU64::new(0);
+static DOH_RETRY_SERVFAIL_REFUSED: AtomicU64 = AtomicU64::new(0);
+static DOH_RETRY_TRUNCATED: AtomicU64 = AtomicU64::new(0);
+static DOH_HEDGE_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+static DOH_UPSTREAM_FALLBACK_SUCCESSES: AtomicU64 = AtomicU64::new(0);
+static DOH_UPSTREAM_FALLBACK_FAILURES: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
 struct SmartDnsAddress {
@@ -196,6 +204,76 @@ impl Drop for DnsRequestPermit<'_> {
     }
 }
 
+fn candidate_diagnostic_counts(snapshot: &ResolverSnapshot) -> (usize, usize, usize, usize, usize) {
+    let unresolved = snapshot
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.ipv4.is_empty() && candidate.ipv6.is_empty())
+        .count();
+    let cache_revalidated = snapshot
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.candidate_source == "cache")
+        .count();
+    let endpoint_probe_failed = snapshot
+        .candidates
+        .iter()
+        .filter(|candidate| {
+            !candidate.endpoint_probes.is_empty()
+                && candidate.endpoint_probes.iter().all(|probe| !probe.success)
+        })
+        .count();
+    let endpoint_probe_partial = snapshot
+        .candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.endpoint_probes.iter().any(|probe| probe.success)
+                && candidate.endpoint_probes.iter().any(|probe| !probe.success)
+        })
+        .count();
+    let required_check_failed = snapshot
+        .candidates
+        .iter()
+        .filter(|candidate| {
+            snapshot
+                .probe_results
+                .iter()
+                .any(|result| result.server_id == candidate.server_id && result.required && !result.success)
+        })
+        .count();
+    (unresolved, cache_revalidated, endpoint_probe_failed, endpoint_probe_partial, required_check_failed)
+}
+
+fn emit_forward_diagnostics() {
+    let transport = DOH_RETRY_TRANSPORT.swap(0, Ordering::Relaxed);
+    let http = DOH_RETRY_HTTP.swap(0, Ordering::Relaxed);
+    let response = DOH_RETRY_RESPONSE.swap(0, Ordering::Relaxed);
+    let servfail_refused = DOH_RETRY_SERVFAIL_REFUSED.swap(0, Ordering::Relaxed);
+    let truncated = DOH_RETRY_TRUNCATED.swap(0, Ordering::Relaxed);
+    let hedges = DOH_HEDGE_ATTEMPTS.swap(0, Ordering::Relaxed);
+    let fallback_successes = DOH_UPSTREAM_FALLBACK_SUCCESSES.swap(0, Ordering::Relaxed);
+    let fallback_failures = DOH_UPSTREAM_FALLBACK_FAILURES.swap(0, Ordering::Relaxed);
+    if transport + http + response + servfail_refused + truncated + hedges + fallback_successes + fallback_failures > 0 {
+        crate::logging::emit(
+            if fallback_failures > 0 { "WARN" } else { "INFO" },
+            format_args!(
+                "DNS forwarding summary retry_transport={} retry_http={} retry_invalid_response={} retry_servfail_refused={} retry_truncated={} hedge_attempts={} alternate_ip_attempts={} upstream_fallback_successes={} upstream_fallback_failures={}",
+                transport,
+                http,
+                response,
+                servfail_refused,
+                truncated,
+                hedges,
+                DOH_ALTERNATE_IP_ATTEMPTS.swap(0, Ordering::Relaxed),
+                fallback_successes,
+                fallback_failures
+            ),
+        );
+    } else {
+        DOH_ALTERNATE_IP_ATTEMPTS.store(0, Ordering::Relaxed);
+    }
+}
+
 /// Operator-facing lines describing what a published snapshot changed compared
 /// with the previous one: selection changes, loss of a usable endpoint and
 /// upstream health transitions. Pure so the wording is unit-tested.
@@ -251,6 +329,22 @@ fn publication_log_lines(
                 check_targets,
                 check_successes,
                 check_failures
+            ),
+        ));
+    }
+    let current_diagnostics = candidate_diagnostic_counts(published);
+    let previous_diagnostics = candidate_diagnostic_counts(previous);
+    if current_diagnostics != previous_diagnostics {
+        lines.push((
+            "INFO",
+            format!(
+                "ACTIVE_DOH candidate eligibility candidates={} unresolved={} cached_revalidated={} endpoint_probe_failed={} endpoint_probe_partial={} required_check_failed={}",
+                published.candidates.len(),
+                current_diagnostics.0,
+                current_diagnostics.1,
+                current_diagnostics.2,
+                current_diagnostics.3,
+                current_diagnostics.4
             ),
         ));
     }
@@ -1541,6 +1635,7 @@ impl ActiveDohService {
                 ),
             );
         }
+        emit_forward_diagnostics();
         for (level, line) in publication_log_lines(
             &previous_snapshot,
             &published,
