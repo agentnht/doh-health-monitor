@@ -66,7 +66,7 @@ with open(path, "w", encoding="utf-8") as stream:
     stream.write("\n")
 PY
 printf 'valid;https://valid.bootstrap-audit.invalid/dns-query\ntruncated;https://truncated.bootstrap-audit.invalid/dns-query\n' > "$DATA/doh-servers.txt"
-printf 'smoke.test;A;0;;;\n' > "$DATA/tst-domen.txt"
+printf 'smoke.test;A;0;;;0\n' > "$DATA/tst-domen.txt"
 
 sudo -n python3 "$ROOT/scripts/rust-core-bootstrap-dns-emulator.py" >"$TMP/bootstrap-dns.log" 2>&1 &
 BOOTSTRAP_PID=$!
@@ -88,7 +88,6 @@ PID=""
 WEB_PID=""
 WEB_READ_FD=""
 WEB_WRITE_FD=""
-BOOTSTRAP_PID=""
 cleanup() {
     local status=$?
     if [[ -n "$WEB_WRITE_FD" ]]; then
