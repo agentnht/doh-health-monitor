@@ -219,7 +219,7 @@ for attempt in range(20):
         response[:2] == query[:2]
         and response[2] & 0x80
         and (response[3] & 0x0F) == 0
-        and b"\\xc0\\x00\\x02\\x7b" in response
+        and b"\xc0\x00\x02\x7b" in response
     ):
         upstream_ok = True
         break
