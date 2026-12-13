@@ -535,13 +535,13 @@ if ! kill -TERM "$PID"; then
     exit 1
 fi
 for _ in $(seq 1 60); do
-    PROCESS_STATE="$(ps -o stat= -p "$PID" 2>/dev/null | tr -d '[:space:]')"
+    PROCESS_STATE="$(ps -o stat= -p "$PID" 2>/dev/null | tr -d '[:space:]' || true)"
     if [[ -z "$PROCESS_STATE" || "$PROCESS_STATE" == Z* ]]; then
         break
     fi
     sleep 0.05
 done
-PROCESS_STATE="$(ps -o stat= -p "$PID" 2>/dev/null | tr -d '[:space:]')"
+PROCESS_STATE="$(ps -o stat= -p "$PID" 2>/dev/null | tr -d '[:space:]' || true)"
 if [[ -n "$PROCESS_STATE" && "$PROCESS_STATE" != Z* ]]; then
     cat "$LOG" >&2
     kill -KILL "$PID" 2>/dev/null || true
@@ -567,13 +567,13 @@ SHUTDOWN_ELAPSED_MS=$(( $(date +%s%3N) - SHUTDOWN_STARTED_MS ))
 }
 
 for _ in $(seq 1 70); do
-    SLOW_STATE="$(ps -o stat= -p "$SLOW_QUERY_PID" 2>/dev/null | tr -d '[:space:]')"
+    SLOW_STATE="$(ps -o stat= -p "$SLOW_QUERY_PID" 2>/dev/null | tr -d '[:space:]' || true)"
     if [[ -z "$SLOW_STATE" || "$SLOW_STATE" == Z* ]]; then
         break
     fi
     sleep 0.05
 done
-SLOW_STATE="$(ps -o stat= -p "$SLOW_QUERY_PID" 2>/dev/null | tr -d '[:space:]')"
+SLOW_STATE="$(ps -o stat= -p "$SLOW_QUERY_PID" 2>/dev/null | tr -d '[:space:]' || true)"
 if [[ -n "$SLOW_STATE" && "$SLOW_STATE" != Z* ]]; then
     kill -KILL "$SLOW_QUERY_PID" 2>/dev/null || true
     wait "$SLOW_QUERY_PID" 2>/dev/null || true
