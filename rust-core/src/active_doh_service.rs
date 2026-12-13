@@ -2645,9 +2645,7 @@ fn handle_dns_query_until(
             }
             resolver.forward_latency.record(outcome.elapsed);
             restore_question_wire_case(&mut response, query);
-            if !diagnostic
-                && let Some(cache_key) = key.as_deref()
-            {
+            if !diagnostic && let Some(cache_key) = key.as_deref() {
                 // A request may finish after a hot reload or ActiveDoH
                 // publication. Never let that old result repopulate the cache
                 // after the new resolver scope has been installed.
