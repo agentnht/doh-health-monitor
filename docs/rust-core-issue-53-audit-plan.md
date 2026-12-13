@@ -80,9 +80,22 @@
 5. Выполнить `cargo fmt --check`, `cargo check --all-targets --locked`, `cargo test --locked`, `cargo clippy --all-targets --locked -- -D warnings` и release smoke.
 6. Проверить GitHub Actions для нового HEAD и подтвердить, что PR #52 остаётся Draft/open.
 
-## Ограничение доступа к исходным вложениям Issue #53
+## Исходные материалы Issue #53 и обязательная очистка
 
-Issue #53 содержит ссылки вида `github.com/user-attachments/files/...`. Текущий GitHub connector не смог прочитать эти текстовые вложения (поддерживаемый downloader принимает ссылки `user-attachments/assets` или private-user-images). Поэтому пункты 2–4 выше — предварительная карта по именам патчей и инспекции текущего кода, а не утверждение, что приложенные diff уже полностью изучены. Для точной сверки необходим доступный текст файлов аудита, описания и патчей; можно приложить их непосредственно в чат или добавить в ветку как временные файлы, после чего они будут изучены и не останутся в репозитории без отдельного согласования.
+Пользователь временно разместил все шесть вложений Issue #53 в `docs/`, чтобы их можно было прочитать через GitHub API. Эти файлы являются только входными материалами аудита, не частью конечной документации или поставки.
+
+**Обязательное завершающее действие:** после того как аудит и все четыре патча проверены, необходимые изменения перенесены в код, а результаты проверок зафиксированы, удалить из ветки `experiment/rust-core` все шесть временных файлов:
+
+- `docs/rust-core-reaudit-63d27f1.md.txt`
+- `docs/rust-core-patches-description.md.txt`
+- `docs/0001-fix-release-create-dist-before-writing-ELF-notes-bui.patch.txt`
+- `docs/0002-fix-rust-track-header-phase-connections-with-poll-2-.patch.txt`
+- `docs/0003-fix-rust-scope-the-SERVFAIL-cache-to-the-published-s.patch.txt`
+- `docs/0004-feat-rust-log-daemon-lifecycle-selection-health-relo.patch.txt`
+
+Не удалять их до завершения сверки и не удалять другие файлы в `docs/`. После удаления проверить diff ветки и убедиться, что временные материалы отсутствуют. Удаление выполнить отдельным понятным commit в рамках PR #52.
+
+Вложения теперь доступны через GitHub API в `docs/`; ограничение загрузчика `user-attachments/files` больше не блокирует аудит.
 
 ## Текущие изменения
 
