@@ -106,7 +106,21 @@ trap cleanup EXIT INT TERM
 sudo -n python3 "$ROOT/scripts/rust-core-bootstrap-dns-emulator.py" >"$TMP/bootstrap-dns.log" 2>&1 &
 BOOTSTRAP_PID=$!
 for _ in $(seq 1 50); do
-    grep -q '^BOOTSTRAP_DNS_EMULATOR_READY (same as Go main()).
+    if grep -q '^BOOTSTRAP_DNS_EMULATOR_READY$' "$TMP/bootstrap-dns.log" 2>/dev/null; then
+        break
+    fi
+    if ! kill -0 "$BOOTSTRAP_PID" 2>/dev/null; then
+        cat "$TMP/bootstrap-dns.log" >&2
+        echo "Python bootstrap DNS emulator failed to start" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+grep -q '^BOOTSTRAP_DNS_EMULATOR_READY$' "$TMP/bootstrap-dns.log" || {
+    cat "$TMP/bootstrap-dns.log" >&2
+    echo "Python bootstrap DNS emulator did not become ready" >&2
+    exit 1
+}
 LUCX_PLUGIN_DATA="$DATA" LUCX_PLUGIN_SOCKET="$TMP/events.sock" "$BIN" >"$LOG" 2>&1 &
 PID=$!
 
