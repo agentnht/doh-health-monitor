@@ -538,6 +538,7 @@ struct SharedResolver {
     cache: DnsCache,
     // Serializes cache writes against config/selection snapshot publication.
     cache_scope_lock: Mutex<()>,
+    stale_rechecks: Mutex<HashMap<String, Instant>>,
     queries: AtomicU64,
     dns_coalesced: AtomicU64,
     failures: AtomicU64,
@@ -557,6 +558,8 @@ struct SharedResolver {
 const DOH_FORWARD_LATENCY_BOUNDS_MS: [u64; 8] = [50, 100, 200, 400, 800, 1600, 3200, 60_000];
 const DOH_HEDGE_DELAY: Duration = Duration::from_millis(250);
 const DOH_FORWARD_ATTEMPT_LIMIT: usize = 512;
+const STALE_RECHECK_INTERVAL: Duration = Duration::from_secs(2);
+const MAX_STALE_RECHECKS: usize = 4096;
 static DOH_FORWARD_ATTEMPT_GATE: DnsRequestGate = DnsRequestGate {
     limit: DOH_FORWARD_ATTEMPT_LIMIT,
     active: Mutex::new(0),
@@ -771,6 +774,37 @@ impl SharedResolver {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&scope.failure_cache_key(key));
+    }
+
+    fn stale_recheck_suppressed(&self, key: &str, now: Instant) -> bool {
+        let mut rechecks = self
+            .stale_rechecks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(deadline) = rechecks.get(key).copied() else {
+            return false;
+        };
+        if now >= deadline {
+            rechecks.remove(key);
+            return false;
+        }
+        true
+    }
+
+    fn mark_stale_recheck(&self, key: &str, now: Instant) {
+        let mut rechecks = self
+            .stale_rechecks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if rechecks.len() >= MAX_STALE_RECHECKS {
+            rechecks.retain(|_, deadline| *deadline > now);
+        }
+        if rechecks.len() >= MAX_STALE_RECHECKS
+            && let Some(oldest_key) = rechecks.keys().next().cloned()
+        {
+            rechecks.remove(&oldest_key);
+        }
+        rechecks.insert(key.to_owned(), now + STALE_RECHECK_INTERVAL);
     }
 
     fn store_response_if_scope_current(
@@ -1118,6 +1152,7 @@ impl ActiveDohService {
                 settings: RwLock::new(settings),
                 cache: DnsCache::default(),
                 cache_scope_lock: Mutex::new(()),
+                stale_rechecks: Mutex::new(HashMap::new()),
                 queries: AtomicU64::new(0),
                 dns_coalesced: AtomicU64::new(0),
                 failures: AtomicU64::new(0),
