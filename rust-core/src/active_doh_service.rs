@@ -747,13 +747,7 @@ impl SharedResolver {
         Some(response)
     }
 
-    fn store_failure(
-        &self,
-        key: &str,
-        response: &[u8],
-        scope: FailureScope,
-        ttl: Duration,
-    ) {
+    fn store_failure(&self, key: &str, response: &[u8], scope: FailureScope, ttl: Duration) {
         if ttl.is_zero() {
             return;
         }
@@ -4120,12 +4114,9 @@ mod tests {
         };
         let response = dns_server::servfail_response(&failure_query(&["ttl", "test"]));
         let started = Instant::now();
-        service.resolver.store_failure(
-            "ttl.test A",
-            &response,
-            scope,
-            Duration::from_secs(15),
-        );
+        service
+            .resolver
+            .store_failure("ttl.test A", &response, scope, Duration::from_secs(15));
         let expires = service
             .resolver
             .failure_cache
@@ -4138,12 +4129,9 @@ mod tests {
         assert!(remaining <= Duration::from_secs(5));
         assert!(remaining >= Duration::from_secs(4));
 
-        service.resolver.store_failure(
-            "disabled.test A",
-            &response,
-            scope,
-            Duration::ZERO,
-        );
+        service
+            .resolver
+            .store_failure("disabled.test A", &response, scope, Duration::ZERO);
         assert!(
             service
                 .resolver
@@ -4203,9 +4191,12 @@ mod tests {
             selection_generation: selected_generation,
         };
         let response = dns_server::servfail_response(&failure_query(&["scope", "test"]));
-        service
-            .resolver
-            .store_failure("scope.test A", &response, old_scope, Duration::from_secs(15));
+        service.resolver.store_failure(
+            "scope.test A",
+            &response,
+            old_scope,
+            Duration::from_secs(15),
+        );
         let new_scope = FailureScope {
             selection_generation: cleared_generation,
             ..old_scope
