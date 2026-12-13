@@ -215,8 +215,15 @@ BOOTSTRAP_OK=0
 for _ in $(seq 1 200); do
     if grep -Fq 'TCP valid.bootstrap-audit.invalid qtype=1 response=complete' "$TMP/bootstrap-dns.log" \
         && grep -Fq 'TCP truncated.bootstrap-audit.invalid qtype=1 response=TC' "$TMP/bootstrap-dns.log" \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=2' "$LOG" | grep -Fq 'resolved=1' \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=2' "$LOG" | grep -Fq 'resolution_failed=1'; then
+        && grep -Fq 'TCP badcert.bootstrap-audit.invalid qtype=1 response=complete' "$TMP/bootstrap-dns.log" \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=3' "$LOG" | grep -Fq 'resolved=2' \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=3' "$LOG" | grep -Fq 'resolution_failed=1' \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=3' "$LOG" | grep -Fq 'endpoint_probe_successes=1' \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=3' "$LOG" | grep -Fq 'endpoint_probe_failures=1' \
+        && grep -Fq 'ACTIVE_DOH selected server=valid' "$LOG" \
+        && grep -Fq 'GET host=valid.bootstrap-audit.invalid path=/dns-query status=200' "$TMP/doh-https.log" \
+        && grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=probe.bootstrap-audit.invalid qtype=1 status=200' "$TMP/doh-https.log" \
+        && grep -Fq 'GET host=probe.bootstrap-audit.invalid path=/ status=200' "$TMP/doh-https.log"; then
         BOOTSTRAP_OK=1
         break
     fi
