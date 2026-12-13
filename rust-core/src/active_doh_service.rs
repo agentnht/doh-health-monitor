@@ -212,7 +212,7 @@ fn candidate_diagnostic_counts(
         .iter()
         .filter(|candidate| candidate.ipv4.is_empty() && candidate.ipv6.is_empty())
         .count();
-    let cache_revalidated = snapshot
+    let cached_ip_fallback = snapshot
         .candidates
         .iter()
         .filter(|candidate| candidate.candidate_source == "cache")
@@ -250,7 +250,7 @@ fn candidate_diagnostic_counts(
         .count();
     (
         unresolved,
-        cache_revalidated,
+        cached_ip_fallback,
         bootstrap_failed,
         endpoint_probe_failed,
         endpoint_probe_partial,
@@ -351,7 +351,7 @@ fn publication_log_lines(
         lines.push((
             "INFO",
             format!(
-                "ACTIVE_DOH candidate eligibility candidates={} unresolved={} cached_revalidated={} bootstrap_failed={} endpoint_probe_failed={} endpoint_probe_partial={} required_check_failed={}",
+                "ACTIVE_DOH candidate eligibility candidates={} unresolved={} cached_ip_fallback={} bootstrap_failed={} endpoint_probe_failed={} endpoint_probe_partial={} required_check_failed={}",
                 published.candidates.len(),
                 current_diagnostics.0,
                 current_diagnostics.1,
@@ -2555,7 +2555,13 @@ fn handle_dns_query_until(
         }
         if let Some(mut response) = outcome.response {
             if candidate_index > 0 {
-                DOH_UPSTREAM_FALLBACK_SUCCESSES.fetch_add(1, Ordering::Relaxed);
+                let rcode = response.get(3).map_or(0, |flags| flags & 0x0f);
+                let truncated = response.get(2).is_some_and(|flags| flags & 0x02 != 0);
+                if rcode == 2 || rcode == 5 || truncated {
+                    DOH_UPSTREAM_FALLBACK_FAILURES.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    DOH_UPSTREAM_FALLBACK_SUCCESSES.fetch_add(1, Ordering::Relaxed);
+                }
             }
             resolver.forward_latency.record(outcome.elapsed);
             restore_question_wire_case(&mut response, query);
