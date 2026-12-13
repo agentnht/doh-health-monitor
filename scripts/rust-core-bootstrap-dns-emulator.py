@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Local DNS bootstrap emulator for the Rust ActiveDoH integration smoke test.
+
+UDP A responses are deliberately truncated to force DNS/TCP fallback. The
+"valid" name receives a complete TCP A answer; the "truncated" name receives
+a TCP response that still has TC=1 despite carrying an A record. The Rust
+resolver must accept the former and reject the latter.
+"""
+import signal
+import socket
+import struct
+import threading
+
+HOST = "127.0.0.1"
+PORT = 53
+STOP = threading.Event()
+
+
+def parse_query(packet):
+    if len(packet) < 17 or struct.unpack_from("!H", packet, 4)[0] != 1:
+        return None
+    offset = 12
+    labels = []
+    while True:
+        if offset >= len(packet):
+            return None
+        length = packet[offset]
+        offset += 1
+        if length == 0:
+            break
+        if length & 0xC0 or length > 63 or offset + length > len(packet):
+            return None
+        labels.append(packet[offset:offset + length].decode("ascii", "strict").lower())
+        offset += length
+    if offset + 4 > len(packet):
+        return None
+    qtype, qclass = struct.unpack_from("!HH", packet, offset)
+    end = offset + 4
+    return ".".join(labels), qtype, qclass, end
+
+
+def make_response(query, parsed, *, truncated, include_a):
+    _, qtype, qclass, question_end = parsed
+    if qclass != 1:
+        include_a = False
+    flags = 0x8000 | (struct.unpack_from("!H", query, 2)[0] & 0x0100) | 0x0080
+    if truncated:
+        flags |= 0x0200
+    answer = b""
+    answer_count = 0
+    if include_a and qtype == 1:
+        answer = (
+            b"\xC0\x0C"
+            + struct.pack("!HHIH", 1, 1, 60, 4)
+            + socket.inet_aton("1.1.1.1")
+        )
+        answer_count = 1
+    header = query[:2] + struct.pack("!HHHHH", flags, 1, answer_count, 0, 0)
+    return header + query[12:question_end] + answer
+
+
+def recv_exact(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise ConnectionError("short DNS/TCP frame")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def log_transport(transport, name, qtype, truncated):
+    state = "TC" if truncated else "complete"
+    print(f"{transport} {name} qtype={qtype} response={state}", flush=True)
+
+
+def udp_worker(sock):
+    sock.settimeout(0.2)
+    while not STOP.is_set():
+        try:
+            packet, peer = sock.recvfrom(65535)
+        except socket.timeout:
+            continue
+        except OSError:
+            return
+        parsed = parse_query(packet)
+        if parsed is None:
+            continue
+        name, qtype, _, _ = parsed
+        # Force TCP fallback for A. AAAA returns an ordinary empty NOERROR.
+        truncated = qtype == 1
+        response = make_response(packet, parsed, truncated=truncated, include_a=False)
+        try:
+            sock.sendto(response, peer)
+        except OSError:
+            return
+        log_transport("UDP", name, qtype, truncated)
+
+
+def tcp_client(conn):
+    try:
+        conn.settimeout(2)
+        length = struct.unpack("!H", recv_exact(conn, 2))[0]
+        if length < 12:
+            return
+        query = recv_exact(conn, length)
+        parsed = parse_query(query)
+        if parsed is None:
+            return
+        name, qtype, _, _ = parsed
+        if qtype != 1:
+            truncated = False
+            include_a = False
+        elif name.startswith("truncated."):
+            # This intentionally malformed TCP response must not be accepted.
+            truncated = True
+            include_a = True
+        else:
+            truncated = False
+            include_a = True
+        response = make_response(
+            query, parsed, truncated=truncated, include_a=include_a
+        )
+        conn.sendall(struct.pack("!H", len(response)) + response)
+        log_transport("TCP", name, qtype, truncated)
+    except (OSError, ValueError, struct.error, ConnectionError):
+        pass
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
+def stop_handler(_signum, _frame):
+    STOP.set()
+
+
+def main():
+    signal.signal(signal.SIGTERM, stop_handler)
+    signal.signal(signal.SIGINT, stop_handler)
+
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    for sock in (udp, tcp):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    udp.bind((HOST, PORT))
+    tcp.bind((HOST, PORT))
+    tcp.listen(32)
+    tcp.settimeout(0.2)
+
+    threading.Thread(target=udp_worker, args=(udp,), daemon=True).start()
+    print("BOOTSTRAP_DNS_EMULATOR_READY", flush=True)
+    try:
+        while not STOP.is_set():
+            try:
+                conn, _ = tcp.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=tcp_client, args=(conn,), daemon=True).start()
+    finally:
+        STOP.set()
+        udp.close()
+        tcp.close()
+
+
+if __name__ == "__main__":
+    main()
