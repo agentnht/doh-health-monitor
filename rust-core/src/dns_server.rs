@@ -168,6 +168,10 @@ pub fn serve_udp_with_peer(
                 if error.kind() == io::ErrorKind::WouldBlock
                     || error.kind() == io::ErrorKind::TimedOut => {}
             Err(error) => {
+                crate::logging::emit(
+                    "ERROR",
+                    format_args!("DNS_UDP listener receive failed: {error}"),
+                );
                 drop(tx);
                 for worker in workers {
                     let _ = worker.join();
@@ -180,6 +184,14 @@ pub fn serve_udp_with_peer(
     for worker in workers {
         let _ = worker.join();
     }
+    let stats = counters.snapshot();
+    crate::logging::emit(
+        if stats.udp_dropped > 0 { "WARN" } else { "INFO" },
+        format_args!(
+            "DNS_UDP listener stopped received={} dropped={} active={} queue_depth={}",
+            stats.udp_received, stats.udp_dropped, stats.active_udp, stats.udp_queue_depth
+        ),
+    );
     Ok(())
 }
 
@@ -231,7 +243,13 @@ pub fn serve_tcp_with_peer(
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(20));
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                crate::logging::emit(
+                    "ERROR",
+                    format_args!("DNS_TCP listener accept failed: {error}"),
+                );
+                return Err(error);
+            }
         }
         connections.retain(|thread| !thread.is_finished());
     }
@@ -239,6 +257,14 @@ pub fn serve_tcp_with_peer(
     for connection in connections {
         let _ = connection.join();
     }
+    let stats = counters.snapshot();
+    crate::logging::emit(
+        if stats.tcp_rejected > 0 { "WARN" } else { "INFO" },
+        format_args!(
+            "DNS_TCP listener stopped accepted={} rejected={} active={}",
+            stats.tcp_accepted, stats.tcp_rejected, stats.active_tcp
+        ),
+    );
     Ok(())
 }
 
