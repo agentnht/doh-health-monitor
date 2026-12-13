@@ -1121,23 +1121,32 @@ where
             ),
         ),
         Err(error) => {
-            let reason = if error.contains("cancelled") || error.contains("shutdown") {
-                "cancelled"
-            } else if error.contains("timed out") || error.contains("timeout") {
-                "timeout"
-            } else if error.contains("ActiveDoH") {
-                "active_doh_unavailable_or_changed"
-            } else if error.contains("disabled") {
-                "runtime_disabled"
+            if error.contains("checkpoint") {
+                crate::logging::emit(
+                    "ERROR",
+                    format_args!(
+                        "SMART_HOSTS_BUILDER checkpoint persist failed after source publication; runtime_source_may_have_changed=true"
+                    ),
+                );
             } else {
-                "cycle_rejected_or_failed"
-            };
-            crate::logging::emit(
-                "WARN",
-                format_args!(
-                    "SMART_HOSTS_BUILDER cycle not published reason={reason}; previous_runtime_source_retained=true"
-                ),
-            );
+                let reason = if error.contains("cancelled") || error.contains("shutdown") {
+                    "cancelled"
+                } else if error.contains("timed out") || error.contains("timeout") {
+                    "timeout"
+                } else if error.contains("ActiveDoH") {
+                    "active_doh_unavailable_or_changed"
+                } else if error.contains("disabled") {
+                    "runtime_disabled"
+                } else {
+                    "cycle_rejected_or_failed"
+                };
+                crate::logging::emit(
+                    "WARN",
+                    format_args!(
+                        "SMART_HOSTS_BUILDER cycle not published reason={reason}; previous_runtime_source_retained=true"
+                    ),
+                );
+            }
         }
     }
     result
@@ -1369,13 +1378,8 @@ where
     state.last_build_mode = normalize_mode(mode);
     state.cache_population_version = CACHE_POPULATION_VERSION;
     state.domain_sources = provenance;
-    save_state(data_dir, &state).map_err(|_| {
-        crate::logging::emit(
-            "ERROR",
-            format_args!("SMART_HOSTS_BUILDER checkpoint persist failed after source publication"),
-        );
-        "could not persist Smart Hosts Builder checkpoint".to_string()
-    })?;
+    save_state(data_dir, &state)
+        .map_err(|_| "could not persist Smart Hosts Builder checkpoint".to_string())?;
     crate::logging::emit(
         if source_changed { "INFO" } else { "DEBUG" },
         format_args!(
