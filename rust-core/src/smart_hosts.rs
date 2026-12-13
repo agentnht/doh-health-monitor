@@ -1802,10 +1802,10 @@ mod tests {
     #[test]
     fn legacy_text_cache_is_migrated_to_typed_runtime_cache() {
         let dir = temporary_directory();
-        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\\n").unwrap();
+        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
         fs::write(
             dir.join(LEGACY_CACHE_FILE),
-            "alpha.example;1.1.1.1\\n",
+            "alpha.example;1.1.1.1\n",
         )
         .unwrap();
         let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
