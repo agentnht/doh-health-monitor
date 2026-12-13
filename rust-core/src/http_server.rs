@@ -2494,9 +2494,17 @@ fn http_request_ready(request: &[u8]) -> bool {
     if request.len() > MAX_HTTP_HEADER_BYTES + MAX_HTTP_BODY_BYTES {
         return true;
     }
+    let header_end = request
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n");
+    if header_end.is_some_and(|end| end > MAX_HTTP_HEADER_BYTES)
+        || (header_end.is_none() && request.len() > MAX_HTTP_HEADER_BYTES)
+    {
+        return true;
+    }
     match expected_http_request_size(request) {
         Some(expected) => request.len() >= expected,
-        None => request.windows(4).any(|window| window == b"\r\n\r\n"),
+        None => header_end.is_some(),
     }
 }
 
