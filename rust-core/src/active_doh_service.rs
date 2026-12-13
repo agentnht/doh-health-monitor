@@ -3919,6 +3919,63 @@ mod tests {
     }
 
     #[test]
+    fn stale_dns_answer_survives_selection_change_but_not_config_reload() {
+        let service = failure_test_service();
+        let settings = ResolverSettings::from_config(service.config());
+        let scope = FailureScope {
+            config_generation: 1,
+            selection_generation: 1,
+        };
+        let keys = ResolverCacheKeys::new("stale-key", scope);
+        let mut response = failure_query(&["stale", "scope", "test"]);
+        response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        response[6..8].copy_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        response.extend_from_slice(&60u32.to_be_bytes());
+        response.extend_from_slice(&[0, 4, 192, 0, 2, 55]);
+        assert!(service.resolver.cache.store_with_ttl(
+            &keys.stale,
+            &response,
+            Duration::from_millis(10),
+            settings.cache_limits
+        ));
+        std::thread::sleep(Duration::from_millis(20));
+        {
+            let mut snapshot = service.resolver.snapshot.write().unwrap();
+            snapshot.config_generation = 1;
+            snapshot.selection_generation = 2;
+        }
+        let stale = service
+            .resolver
+            .stale_response_if_config_current(
+                &settings,
+                Some(&keys.stale),
+                0xBEEF,
+                1
+            )
+            .expect("stale answer remains available after selection withdrawal");
+        assert_eq!(&stale[..2], &0xBEEFu16.to_be_bytes());
+        assert_eq!(u32::from_be_bytes(stale[25..29].try_into().unwrap()), 1);
+
+        {
+            let mut snapshot = service.resolver.snapshot.write().unwrap();
+            snapshot.config_generation = 2;
+        }
+        assert!(
+            service
+                .resolver
+                .stale_response_if_config_current(
+                    &settings,
+                    Some(&keys.stale),
+                    0xCAFE,
+                    1
+                )
+                .is_none(),
+            "stale answer from a previous config generation is unreachable"
+        );
+    }
+
+    #[test]
     fn cached_failure_is_served_only_within_the_scope_that_produced_it() {
         let service = failure_test_service();
         let scope = FailureScope {
