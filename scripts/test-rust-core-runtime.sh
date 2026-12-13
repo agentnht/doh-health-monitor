@@ -330,9 +330,14 @@ sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 sock.settimeout(3)
 sock.connect(path)
 sock.sendall(request)
-response = sock.recv(512)
+response = bytearray()
+while b"\\r\\n\\r\\n" not in response:
+    chunk = sock.recv(512)
+    if not chunk:
+        break
+    response.extend(chunk)
 sock.close()
-assert response.startswith(b"HTTP/1.1 204 "), response
+assert bytes(response).startswith(b"HTTP/1.1 204 "), bytes(response)
 PY
 
 # The Web UI is a temporary process, separate from the DNS daemon.
