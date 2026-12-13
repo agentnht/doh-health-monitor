@@ -204,6 +204,27 @@ fn publication_log_lines(
     check_targets: usize,
 ) -> Vec<(&'static str, String)> {
     let mut lines = Vec::new();
+    let endpoint_probes = published
+        .candidates
+        .iter()
+        .flat_map(|candidate| candidate.endpoint_probes.iter());
+    let endpoint_probe_total = endpoint_probes.clone().count();
+    let endpoint_probe_successes = endpoint_probes.filter(|probe| probe.success).count();
+    let check_successes = published.probe_results.iter().filter(|result| result.success).count();
+    let check_failures = published.probe_results.len().saturating_sub(check_successes);
+    lines.push((
+        "INFO",
+        format!(
+            "ACTIVE_DOH probe summary candidates={} endpoint_probes={} endpoint_probe_successes={} endpoint_probe_failures={} check_targets={} check_successes={} check_failures={}",
+            published.candidates.len(),
+            endpoint_probe_total,
+            endpoint_probe_successes,
+            endpoint_probe_total.saturating_sub(endpoint_probe_successes),
+            check_targets,
+            check_successes,
+            check_failures
+        ),
+    ));
     let old = previous.selected.as_ref().map(|c| c.server_id.as_str());
     match published.selected.as_ref() {
         Some(selected) => {
@@ -212,8 +233,11 @@ fn publication_log_lines(
                 lines.push((
                     "INFO",
                     format!(
-                        "ACTIVE_DOH selected server={} score={}/{} latency={}ms ipv4={} ipv6={} generation={} freshness_until={}",
+                        "ACTIVE_DOH selected server={} endpoint_ip={} resolved_by={} source={} score={}/{} latency={}ms ipv4={} ipv6={} generation={} freshness_until={}",
                         selected.server_id,
+                        selected.selected_endpoint_ip.as_deref().unwrap_or("none"),
+                        selected.resolved_by.as_deref().unwrap_or("unknown"),
+                        selected.candidate_source,
                         published.score,
                         published.check_count,
                         published.latency_ms,
