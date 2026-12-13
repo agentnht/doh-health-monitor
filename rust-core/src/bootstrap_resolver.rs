@@ -374,7 +374,7 @@ pub fn parse_response(
         if rr_class == 1 && rr_type == 5 && accepted_names.contains(&owner) {
             let (target, target_end) =
                 decode_name(response, data_start).ok_or(BootstrapError::InvalidResponse)?;
-            if target_end > data_end {
+            if target_end != data_end {
                 return Err(BootstrapError::InvalidResponse);
             }
             accepted_names.insert(target);
@@ -498,6 +498,37 @@ mod tests {
         response.extend_from_slice(&[3, b'b', b'a', b'd', 0]);
         response[owner_offset] = 0xc0 | ((unrelated_offset >> 8) as u8 & 0x3f);
         response[owner_offset + 1] = unrelated_offset as u8;
+        assert_eq!(
+            parse_response(&query, &response, 1),
+            Err(BootstrapError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn rejects_cname_rdata_with_trailing_octets() {
+        let query = build_query("dns.example", 1).unwrap();
+        let mut response = query.clone();
+        response[2] |= 0x80;
+        response[6..8].copy_from_slice(&2u16.to_be_bytes());
+
+        response.extend_from_slice(&[0xc0, 0x0c]);
+        response.extend_from_slice(&5u16.to_be_bytes());
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&60u32.to_be_bytes());
+        response.extend_from_slice(&8u16.to_be_bytes());
+        let alias_offset = response.len();
+        response.extend_from_slice(&[5, b'a', b'l', b'i', b'a', b's', 0, 0xff]);
+
+        response.extend_from_slice(&[
+            0xc0 | ((alias_offset >> 8) as u8 & 0x3f),
+            alias_offset as u8,
+        ]);
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&60u32.to_be_bytes());
+        response.extend_from_slice(&4u16.to_be_bytes());
+        response.extend_from_slice(&[192, 0, 2, 1]);
+
         assert_eq!(
             parse_response(&query, &response, 1),
             Err(BootstrapError::InvalidResponse)
