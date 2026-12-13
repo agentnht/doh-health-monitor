@@ -51,6 +51,11 @@ impl ProcessLock {
 
 impl Drop for ProcessLock {
     fn drop(&mut self) {
+        // Release the advisory lock before cleaning up the PID marker. Closing
+        // the file also releases flock, but an explicit unlock makes the
+        // lifecycle deterministic for callers that immediately reacquire it.
+        // SAFETY: _file remains a live descriptor for the duration of Drop.
+        let _ = unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) };
         let Some(pid) = self.pid else {
             return;
         };
