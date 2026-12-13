@@ -263,6 +263,9 @@ grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=upstream.audit.test qtyp
     echo "Rust daemon did not forward upstream.audit.test through the selected TLS DoH endpoint" >&2
     exit 1
 }
+# Restore the deliberately check-free fixture used by the feature-toggle
+# validation below; the DoH probe fixture above is only for this integration test.
+printf 'smoke.test;A;0;;;0\n' > "$DATA/tst-domen.txt"
 NO_TOKEN_CODE="$(curl --connect-timeout 1 --max-time 2 -sS -o /dev/null -w '%{http_code}' \
     "http://127.0.0.1:$HTTP_PORT/status" 2>/dev/null || true)"
 [[ "$NO_TOKEN_CODE" == "401" ]] || { echo "daemon /status without bearer token returned $NO_TOKEN_CODE" >&2; exit 1; }
