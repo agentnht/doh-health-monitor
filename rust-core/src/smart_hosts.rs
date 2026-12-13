@@ -1800,6 +1800,33 @@ mod tests {
     }
 
     #[test]
+    fn legacy_text_cache_is_migrated_to_typed_runtime_cache() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\\n").unwrap();
+        fs::write(
+            dir.join(LEGACY_CACHE_FILE),
+            "alpha.example;1.1.1.1\\n",
+        )
+        .unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        assert_eq!(manager.status().cache_ipv4, 1);
+
+        let cache_path = dir.join(RUNTIME_CACHE_FILE);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !cache_path.exists() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(25));
+        }
+        let bytes = read_regular_file(&cache_path, MAX_CACHE_BYTES).unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(text.contains("\\\"version\\\":2"));
+        let (base, _) = parse_typed_cache(&bytes, &manager.state.lock().unwrap().source).unwrap();
+        assert_eq!(base["alpha.example"], vec!["1.1.1.1"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn disabled_runtime_does_not_load_source_until_enabled() {
         let dir = temporary_directory();
         fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
