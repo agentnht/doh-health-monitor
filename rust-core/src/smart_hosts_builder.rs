@@ -1100,15 +1100,24 @@ where
     F: Fn() -> ResolverPool,
 {
     let result = run_cycle_inner(
-        data_dir, mode, bootstrap_resolvers, manager, initial_pool, current_pool, stop,
+        data_dir,
+        mode,
+        bootstrap_resolvers,
+        manager,
+        initial_pool,
+        current_pool,
+        stop,
     );
     match &result {
         Ok(cycle) => crate::logging::emit(
             "INFO",
             format_args!(
                 "SMART_HOSTS_BUILDER cycle complete published={} domains={} candidate_domains={} checked_pairs={} resolvers={}",
-                cycle.published, cycle.domain_count, cycle.candidate_domain_count,
-                cycle.checked_pairs, cycle.resolver_count
+                cycle.published,
+                cycle.domain_count,
+                cycle.candidate_domain_count,
+                cycle.checked_pairs,
+                cycle.resolver_count
             ),
         ),
         Err(error) => {
@@ -1125,7 +1134,9 @@ where
             };
             crate::logging::emit(
                 "WARN",
-                format_args!("SMART_HOSTS_BUILDER cycle not published reason={reason}; previous_runtime_source_retained=true"),
+                format_args!(
+                    "SMART_HOSTS_BUILDER cycle not published reason={reason}; previous_runtime_source_retained=true"
+                ),
             );
         }
     }
