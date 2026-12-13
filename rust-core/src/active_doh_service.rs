@@ -1532,8 +1532,7 @@ impl ActiveDohService {
             probe_results: cycle.results.clone(),
             upstream_health,
         };
-        let alternate_ip_attempts =
-            DOH_ALTERNATE_IP_ATTEMPTS.swap(0, Ordering::Relaxed);
+        let alternate_ip_attempts = DOH_ALTERNATE_IP_ATTEMPTS.swap(0, Ordering::Relaxed);
         if alternate_ip_attempts > 0 {
             crate::logging::emit(
                 "INFO",
@@ -2042,7 +2041,7 @@ where
                                         next_ip += 1;
                                         active += 1;
                                         attempts += 1;
-                                    DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                                        DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
                                     } else if let Some((response, elapsed)) =
                                         last_quality_response.take()
                                     {
@@ -2087,7 +2086,7 @@ where
                                     next_ip += 1;
                                     active += 1;
                                     attempts += 1;
-                                    DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                            DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
                                 }
                             }
                         } else {
