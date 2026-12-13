@@ -326,6 +326,41 @@ fn uncompressed_name_end(
     }
 }
 
+fn valid_ecs_option(packet: &[u8], start: usize, end: usize) -> bool {
+    let Some(family) = read_u16(packet, start) else {
+        return false;
+    };
+    let Some(&source_prefix) = packet.get(start + 2) else {
+        return false;
+    };
+    let Some(&scope_prefix) = packet.get(start + 3) else {
+        return false;
+    };
+    let max_prefix = match family {
+        1 => 32,
+        2 => 128,
+        _ => return true,
+    };
+    if source_prefix > max_prefix || scope_prefix > source_prefix {
+        return false;
+    }
+    let address_length = (source_prefix as usize + 7) / 8;
+    let Some(expected_end) = start.checked_add(4 + address_length) else {
+        return false;
+    };
+    if expected_end != end {
+        return false;
+    }
+    if source_prefix % 8 != 0 && address_length > 0 {
+        let unused_bits = 8 - (source_prefix % 8);
+        let unused_mask = (1u8 << unused_bits) - 1;
+        if packet[end - 1] & unused_mask != 0 {
+            return false;
+        }
+    }
+    true
+}
+
 fn valid_rdata(
     packet: &[u8],
     kind: u16,
@@ -409,6 +444,9 @@ fn valid_rdata(
                     return false;
                 };
                 if next > end {
+                    return false;
+                }
+                if option_code == 8 && !valid_ecs_option(packet, cursor + 4, next) {
                     return false;
                 }
                 if option_code == 12 && packet[cursor + 4..next].iter().any(|byte| *byte != 0) {
@@ -809,6 +847,39 @@ mod tests {
         packet.extend_from_slice(&[192, 0, 2, 1]);
 
         assert!(validate_dns_sections(&packet));
+    }
+
+    #[test]
+    fn dns_section_validator_validates_edns_client_subnet_prefixes() {
+        let make_packet = |ecs: &[u8]| {
+            let mut packet = base_packet(0x8180, 1, 0, 0);
+            packet[10..12].copy_from_slice(&1u16.to_be_bytes());
+            packet.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0]);
+            let option_length = (4 + ecs.len()) as u16;
+            packet.extend_from_slice(&(4 + option_length).to_be_bytes());
+            packet.extend_from_slice(&8u16.to_be_bytes());
+            packet.extend_from_slice(&option_length.to_be_bytes());
+            packet.extend_from_slice(ecs);
+            packet
+        };
+
+        let valid_ipv4 = make_packet(&[0, 1, 24, 0, 192, 0, 2]);
+        assert!(validate_dns_sections(&valid_ipv4));
+
+        let valid_ipv6 = make_packet(&[0, 2, 64, 0, 0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0]);
+        assert!(validate_dns_sections(&valid_ipv6));
+
+        let oversized_ipv4_prefix = make_packet(&[0, 1, 33, 0, 192, 0, 2, 0, 0]);
+        assert!(!validate_dns_sections(&oversized_ipv4_prefix));
+
+        let short_ipv4_address = make_packet(&[0, 1, 24, 0, 192, 0]);
+        assert!(!validate_dns_sections(&short_ipv4_address));
+
+        let nonzero_host_bits = make_packet(&[0, 1, 25, 0, 192, 0, 2, 1]);
+        assert!(!validate_dns_sections(&nonzero_host_bits));
+
+        let oversized_scope = make_packet(&[0, 1, 24, 25, 192, 0, 2]);
+        assert!(!validate_dns_sections(&oversized_scope));
     }
 
     #[test]
