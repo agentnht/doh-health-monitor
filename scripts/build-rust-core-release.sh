@@ -42,17 +42,16 @@ if readelf -l "$BIN" | grep -q INTERP; then
     echo "Expected a statically linked Linux x86_64 executable" >&2
     exit 1
 fi
-mkdir -p "$ROOT/dist"
-readelf -n "$BIN" > "$ROOT/dist/elf-notes.txt"
-if grep -Eiq 'x86-64-v[2-9]|x86 ISA needed:.*v[2-9]' "$ROOT/dist/elf-notes.txt"; then
+DIST="$ROOT/dist"
+mkdir -p "$DIST"
+readelf -n "$BIN" > "$DIST/elf-notes.txt"
+if grep -Eiq 'x86-64-v[2-9]|x86 ISA needed:.*v[2-9]' "$DIST/elf-notes.txt"; then
     echo "The sidecar requires a non-baseline x86-64 CPU feature set" >&2
-    cat "$ROOT/dist/elf-notes.txt" >&2
+    cat "$DIST/elf-notes.txt" >&2
     exit 1
 fi
 bash scripts/test-rust-core-runtime.sh "$BIN"
 
-DIST="$ROOT/dist"
-mkdir -p "$DIST"
 STAGE="$(mktemp -d "$DIST/.rust-release-stage.XXXXXX")"
 cleanup() {
     rm -rf "$STAGE"
