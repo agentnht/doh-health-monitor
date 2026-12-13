@@ -340,8 +340,7 @@ fn valid_rdata(
             let Some(mname_end) = skip_name_with_known_offsets(packet, start, known_offsets) else {
                 return false;
             };
-            let Some(rname_end) =
-                skip_name_with_known_offsets(packet, mname_end, known_offsets)
+            let Some(rname_end) = skip_name_with_known_offsets(packet, mname_end, known_offsets)
             else {
                 return false;
             };
