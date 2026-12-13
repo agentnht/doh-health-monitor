@@ -210,8 +210,15 @@ fn publication_log_lines(
         .flat_map(|candidate| candidate.endpoint_probes.iter());
     let endpoint_probe_total = endpoint_probes.clone().count();
     let endpoint_probe_successes = endpoint_probes.filter(|probe| probe.success).count();
-    let check_successes = published.probe_results.iter().filter(|result| result.success).count();
-    let check_failures = published.probe_results.len().saturating_sub(check_successes);
+    let check_successes = published
+        .probe_results
+        .iter()
+        .filter(|result| result.success)
+        .count();
+    let check_failures = published
+        .probe_results
+        .len()
+        .saturating_sub(check_successes);
     lines.push((
         "INFO",
         format!(
