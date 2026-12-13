@@ -284,7 +284,6 @@ fn emit_forward_diagnostics() {
                 fallback_failures
             ),
         );
-    } else {
     }
 }
 
