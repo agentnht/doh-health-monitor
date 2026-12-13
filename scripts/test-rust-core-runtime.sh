@@ -331,7 +331,7 @@ sock.settimeout(3)
 sock.connect(path)
 sock.sendall(request)
 response = bytearray()
-while b"\\r\\n\\r\\n" not in response:
+while b"\r\n\r\n" not in response:
     chunk = sock.recv(512)
     if not chunk:
         break
