@@ -252,7 +252,16 @@ assert malformed_response[2] & 0x80 and (malformed_response[3] & 0x0F) == 2, (
     "malformed upstream answer was forwarded instead of rejected: " + malformed_response.hex()
 )
 
-# 11. Sustained valid DNS and health checks after fault injection.
+# 11. An otherwise complete A RR must still reject the invalid five-byte RDATA.
+bad_rdata_query, bad_rdata_response = query_dns_once("malformed-rdata.audit.test", 0xD004)
+assert bad_rdata_response[:2] == bad_rdata_query[:2], (
+    bad_rdata_query.hex(), bad_rdata_response.hex()
+)
+assert bad_rdata_response[2] & 0x80 and (bad_rdata_response[3] & 0x0F) == 2, (
+    "invalid A-record RDLENGTH was forwarded instead of rejected: " + bad_rdata_response.hex()
+)
+
+# 12. Sustained valid DNS and health checks after fault injection.
 for _ in range(20):
     assert_dns_alive()
     elapsed = health()
@@ -260,4 +269,4 @@ for _ in range(20):
 
 print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
       f"{len(tcp_cases)} TCP edge streams, 32 idle DNS/TCP peers, 32 stalled HTTP headers and bodies, "
-      "32 concurrent DNS/UDP queries, 1 DNS/TCP query, end-to-end DoH success and invalid-response/failure-cache and malformed-answer checks, and 20 valid DNS/health rounds.")
+      "32 concurrent DNS/UDP queries, 1 DNS/TCP query, end-to-end DoH success and invalid-response/failure-cache and malformed-answer and invalid-RDATA checks, and 20 valid DNS/health rounds.")
