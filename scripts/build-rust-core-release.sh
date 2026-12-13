@@ -42,6 +42,7 @@ if readelf -l "$BIN" | grep -q INTERP; then
     echo "Expected a statically linked Linux x86_64 executable" >&2
     exit 1
 fi
+# The redirection target must exist before the shell opens it.
 DIST="$ROOT/dist"
 mkdir -p "$DIST"
 readelf -n "$BIN" > "$DIST/elf-notes.txt"
