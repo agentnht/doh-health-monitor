@@ -163,9 +163,7 @@ fn usable_gemini_ipv4(addresses: impl IntoIterator<Item = IpAddr>) -> Vec<Ipv4Ad
     addresses
         .into_iter()
         .filter_map(|address| match address {
-            IpAddr::V4(value)
-                if crate::active_doh_candidates::is_public_ip(IpAddr::V4(value)) =>
-            {
+            IpAddr::V4(value) if crate::active_doh_candidates::is_public_ip(IpAddr::V4(value)) => {
                 Some(value)
             }
             _ => None,
