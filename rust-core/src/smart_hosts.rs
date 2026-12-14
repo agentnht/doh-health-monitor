@@ -1183,7 +1183,7 @@ pub fn build_a_response(query: &[u8], addresses: &[String]) -> Vec<u8> {
         return badvers_response(query);
     }
     let mut response = query[..12].to_vec();
-    response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8080).to_be_bytes());
+    response[2..4].copy_from_slice(&((flags & 0x7910) | 0x8080).to_be_bytes());
     response[4..6].copy_from_slice(&1u16.to_be_bytes());
     response[6..12].fill(0);
     response.extend_from_slice(&query[12..question_end]);
@@ -1212,7 +1212,7 @@ fn error_response(query: &[u8], rcode: u16) -> Vec<u8> {
     }
     let flags = u16::from_be_bytes([query[2], query[3]]);
     let mut response = query[..12].to_vec();
-    response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8080 | (rcode & 0xf)).to_be_bytes());
+    response[2..4].copy_from_slice(&((flags & 0x7910) | 0x8080 | (rcode & 0xf)).to_be_bytes());
     response[4..12].fill(0);
     if let Some((_, _, _, end)) = question_info(query) {
         response.extend_from_slice(&query[12..end]);
