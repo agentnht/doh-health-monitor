@@ -892,4 +892,199 @@ if [[ -n "$SLOW_STATE" && "$SLOW_STATE" != Z* ]]; then
 fi
 wait "$SLOW_QUERY_PID" 2>/dev/null || true
 SLOW_QUERY_PID=""
-echo "Rust runtime smoke passed: DNS/HTTP stress, DoH validation, bootstrap fallback, TLS verification and prompt SIGTERM cancellation of an in-flight DoH request."
+
+# Exercise an AAAA-only DoH endpoint through the real bootstrap resolver and
+# a TLS server bound exclusively to a globally-routable IPv6 loopback address.
+if ! sudo -n ip -o -6 addr show dev lo | grep -Fq "$IPV6_ADDRESS/128"; then
+    IPV6_ADDR_ADD_ATTEMPTED=1
+    if ! sudo -n ip -6 addr add "$IPV6_ADDRESS/128" dev lo; then
+        IPV6_ADDR_ADD_ATTEMPTED=0
+        echo "could not add IPv6 loopback address $IPV6_ADDRESS" >&2
+        exit 1
+    fi
+fi
+
+IPV6_DATA="$TMP/ipv6-data"
+mkdir -m 700 "$IPV6_DATA"
+cp "$ROOT/defaults/config.json" "$IPV6_DATA/config.json"
+read -r IPV6_DNS_PORT IPV6_HTTP_PORT < <(python3 - <<'PY'
+import socket
+
+for _ in range(100):
+    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    http = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        tcp.bind(("127.0.0.1", 0))
+        port = tcp.getsockname()[1]
+        udp.bind(("127.0.0.1", port))
+        http.bind(("127.0.0.1", 0))
+        print(port, http.getsockname()[1])
+        break
+    except OSError:
+        pass
+    finally:
+        tcp.close()
+        udp.close()
+        http.close()
+else:
+    raise SystemExit("could not reserve IPv6 smoke daemon ports")
+PY
+)
+python3 - "$IPV6_DATA/config.json" "$IPV6_DNS_PORT" "$IPV6_HTTP_PORT" <<'PY'
+import json
+import sys
+
+path, dns_port, http_port = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+with open(path, encoding="utf-8") as stream:
+    config = json.load(stream)
+config["dns_listen_udp"] = f"127.0.0.1:{dns_port}"
+config["dns_listen_tcp"] = f"127.0.0.1:{dns_port}"
+config["http_listen"] = f"127.0.0.1:{http_port}"
+config["bootstrap_resolvers"] = ["127.0.0.1"]
+config["ipv6_enabled"] = True
+config["smartdns_enabled"] = False
+config["smart_hosts_enabled"] = False
+config["doh_timeout_seconds"] = 3
+config["dns_query_timeout_seconds"] = 4
+config["reload_interval_seconds"] = 300
+config["cache"]["min_ttl_seconds"] = 0
+config["health"]["interval_seconds"] = 1500
+config["gemini_api"]["enabled"] = False
+config["upstreams"] = [{"id": "ipv6", "name": "IPv6 DoH endpoint"}]
+config["groups"] = [{"id": "ipv6", "upstreams": ["ipv6"]}]
+with open(path, "w", encoding="utf-8") as stream:
+    json.dump(config, stream)
+with open(path.rsplit("/", 1)[0] + "/doh-servers.txt", "w", encoding="utf-8") as stream:
+    stream.write("ipv6;https://ipv6.bootstrap-audit.invalid:446/dns-query\n")
+with open(path.rsplit("/", 1)[0] + "/tst-domen.txt", "w", encoding="utf-8") as stream:
+    stream.write(
+        "ipv6.bootstrap-audit.invalid;AAAA;1;"
+        "https://ipv6.bootstrap-audit.invalid:446/;200;0\n"
+    )
+with open(path.rsplit("/", 1)[0] + "/local-hosts.txt", "w", encoding="utf-8") as stream:
+    stream.write("")
+PY
+
+sudo -n env DOH_HTTPS_PID_FILE="$TMP/ipv6-doh-https.pid" \
+    DOH_HTTPS_VALID_HOST="ipv6.bootstrap-audit.invalid" \
+    python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \
+    "$TMP/doh-server.crt" "$TMP/doh-server.key" 446 "$IPV6_ADDRESS" \
+    >"$TMP/ipv6-doh-https.log" 2>&1 &
+IPV6_HTTPS_LAUNCH_PID=$!
+for _ in $(seq 1 50); do
+    if [[ -s "$TMP/ipv6-doh-https.pid" ]]; then
+        IPV6_HTTPS_PID="$(cat "$TMP/ipv6-doh-https.pid")"
+    fi
+    if grep -Fq 'DOH_HTTPS_EMULATOR_READY' "$TMP/ipv6-doh-https.log" 2>/dev/null; then
+        break
+    fi
+    if ! kill -0 "$IPV6_HTTPS_LAUNCH_PID" 2>/dev/null; then
+        cat "$TMP/ipv6-doh-https.log" >&2
+        echo "IPv6 TLS DoH emulator failed to start" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+grep -Fq 'DOH_HTTPS_EMULATOR_READY' "$TMP/ipv6-doh-https.log" || {
+    cat "$TMP/ipv6-doh-https.log" >&2
+    echo "IPv6 TLS DoH emulator did not become ready" >&2
+    exit 1
+}
+
+LUCX_PLUGIN_DATA="$IPV6_DATA" LUCX_PLUGIN_SOCKET="$TMP/ipv6-events.sock" \
+    "$BIN" >"$TMP/ipv6-daemon.log" 2>&1 &
+IPV6_DAEMON_PID=$!
+IPV6_HEALTH_OK=0
+for _ in $(seq 1 200); do
+    if ! kill -0 "$IPV6_DAEMON_PID" 2>/dev/null; then
+        cat "$TMP/ipv6-daemon.log" >&2
+        echo "IPv6 Rust daemon exited before becoming healthy" >&2
+        exit 1
+    fi
+    CODE="$(curl --connect-timeout 1 --max-time 2 -sS -o "$TMP/ipv6-health" -w '%{http_code}' \
+        "http://127.0.0.1:$IPV6_HTTP_PORT/healthz" 2>/dev/null || true)"
+    if [[ "$CODE" == "200" ]] && [[ "$(cat "$TMP/ipv6-health")" == "ok" ]]; then
+        IPV6_HEALTH_OK=1
+        break
+    fi
+    sleep 0.1
+done
+[[ "$IPV6_HEALTH_OK" == "1" ]] || {
+    cat "$TMP/ipv6-daemon.log" >&2
+    echo "IPv6 Rust daemon did not become healthy" >&2
+    exit 1
+}
+for _ in $(seq 1 100); do
+    if grep -Fq 'DNS upstream selection changed group=ipv6 old=none new=ipv6' "$TMP/ipv6-daemon.log"; then
+        break
+    fi
+    sleep 0.1
+done
+grep -Fq 'DNS upstream selection changed group=ipv6 old=none new=ipv6' "$TMP/ipv6-daemon.log" || {
+    cat "$TMP/ipv6-daemon.log" >&2
+    echo "Rust daemon did not select the IPv6-only DoH endpoint" >&2
+    exit 1
+}
+
+python3 - "$IPV6_DNS_PORT" <<'PY'
+import socket
+import struct
+import sys
+
+port = int(sys.argv[1])
+labels = ("ipv6-connect", "audit", "test")
+qname = b"".join(bytes((len(label),)) + label.encode("ascii") for label in labels) + b"\x00"
+query = struct.pack("!HHHHHH", 0xD066, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 1, 1)
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+udp.settimeout(6)
+udp.sendto(query, ("127.0.0.1", port))
+response, _ = udp.recvfrom(4096)
+udp.close()
+assert response[:2] == b"\xD0\x66", "IPv6 DoH DNS response transaction ID mismatch"
+flags, qdcount, ancount = struct.unpack_from("!HHH", response, 2)
+assert flags & 0x8000 and (flags & 0x000F) == 0, response.hex()
+assert qdcount == 1 and ancount == 1, response.hex()
+offset = 12
+while response[offset]:
+    offset += response[offset] + 1
+offset += 5
+if response[offset] & 0xC0 == 0xC0:
+    offset += 2
+else:
+    while response[offset]:
+        offset += response[offset] + 1
+    offset += 1
+rtype, rclass, _ttl, rdlength = struct.unpack_from("!HHIH", response, offset)
+offset += 10
+assert rtype == 1 and rclass == 1 and rdlength == 4, response.hex()
+assert response[offset:offset + 4] == socket.inet_aton("192.0.2.123"), response.hex()
+PY
+
+grep -Fq 'UDP ipv6.bootstrap-audit.invalid qtype=28 response=complete' "$TMP/bootstrap-dns.log" || {
+    cat "$TMP/bootstrap-dns.log" >&2
+    echo "bootstrap AAAA response for IPv6 DoH endpoint was not observed" >&2
+    exit 1
+}
+grep -Fq 'GET host=ipv6.bootstrap-audit.invalid path=/ status=200' "$TMP/ipv6-doh-https.log" || {
+    cat "$TMP/ipv6-doh-https.log" >&2
+    echo "pinned HTTPS health probe did not reach the IPv6 DoH emulator" >&2
+    exit 1
+}
+grep -Fq 'POST host=ipv6.bootstrap-audit.invalid qname=ipv6-connect.audit.test qtype=1 status=200' "$TMP/ipv6-doh-https.log" || {
+    cat "$TMP/ipv6-doh-https.log" >&2
+    echo "DNS query did not reach the IPv6 DoH emulator" >&2
+    exit 1
+}
+if ! kill -TERM "$IPV6_DAEMON_PID"; then
+    cat "$TMP/ipv6-daemon.log" >&2
+    echo "could not stop IPv6 Rust daemon after smoke test" >&2
+    exit 1
+fi
+wait "$IPV6_DAEMON_PID" || {
+    cat "$TMP/ipv6-daemon.log" >&2
+    echo "IPv6 Rust daemon did not stop cleanly" >&2
+    exit 1
+}
+IPV6_DAEMON_PID=""
+echo "Rust runtime smoke passed: DNS/HTTP stress, DoH validation, bootstrap fallback, TLS verification, IPv6 AAAA bootstrap and pinned HTTPS, and prompt SIGTERM cancellation of an in-flight DoH request."
