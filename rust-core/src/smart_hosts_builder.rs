@@ -1400,6 +1400,9 @@ where
         &specs,
         &parsed_sources,
     );
+    if stop.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Builder source refresh cancelled".into());
+    }
     save_state(data_dir, &state)?;
     if raw_by_id.is_empty() {
         return Err(
