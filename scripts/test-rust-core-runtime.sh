@@ -15,14 +15,13 @@ sudo -n true
 "$BIN" --version | grep -Eq '^doh-health-monitor [0-9]+\.[0-9]+\.[0-9]+$'
 "$BIN" --self-check | grep -q 'ui=index.html:.*app.js:'
 
-TMP="$(mktemp -d)"
 # The emulator uses fixed host resources (1.1.1.1/32 and a system CA path).
-# Serialize the whole test so concurrent runs cannot overwrite/restore each
-# other's state. The descriptor remains open until the EXIT trap completes.
+# Serialize before allocating test state so a rejected parallel run leaks nothing.
 command -v flock >/dev/null
 exec 9>/tmp/rust-core-runtime-audit.lock
 flock -n 9 || { echo "another Rust Core runtime audit is already running" >&2; exit 1; }
 
+TMP="$(mktemp -d)"
 CERT_PATH="/usr/local/share/ca-certificates/rust-core-audit-ca.crt"
 CERT_BACKUP="$TMP/original-rust-core-audit-ca.crt"
 CERT_PREEXISTING=0
