@@ -76,6 +76,18 @@ def assert_dns_alive():
     assert response[:2] == query[:2] and len(response) >= 12 and response[2] & 0x80
     assert b"\xc0\x00\x02\x7b" in response, response.hex()
 
+# Reserved DNS Z bit must be rejected before local/forwarded resolution.
+reserved_query = valid_dns_query(0xB0F0)
+reserved_query[3] |= 0x40
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.settimeout(2)
+    sock.sendto(reserved_query, ("127.0.0.1", dns_port))
+    reserved_response, _ = sock.recvfrom(4096)
+reserved_flags = struct.unpack_from("!H", reserved_response, 2)[0]
+assert reserved_response[:2] == reserved_query[:2]
+assert reserved_flags & 0x8000 and reserved_flags & 0x000F == 1, reserved_response.hex()
+assert reserved_flags & 0x0040 == 0, reserved_response.hex()
+
 # 1. Deterministic malformed/edge DNS packet corpus plus seeded random packets.
 corpus = [
     b"", b"\x00", bytes(11), bytes(12),
