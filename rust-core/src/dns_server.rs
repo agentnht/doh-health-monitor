@@ -445,30 +445,7 @@ pub fn notimp_response(query: &[u8]) -> Vec<u8> {
 }
 
 fn question_end(packet: &[u8]) -> Option<usize> {
-    if packet.len() < 12 || u16::from_be_bytes([packet[4], packet[5]]) != 1 {
-        return None;
-    }
-    let mut cursor = 12usize;
-    loop {
-        let length = *packet.get(cursor)?;
-        if length & 0xc0 == 0xc0 {
-            cursor = cursor.checked_add(2)?;
-            break;
-        }
-        if length & 0xc0 != 0 || length > 63 {
-            return None;
-        }
-        cursor += 1;
-        if length == 0 {
-            break;
-        }
-        cursor = cursor.checked_add(length as usize)?;
-        if cursor > packet.len() {
-            return None;
-        }
-    }
-    let end = cursor.checked_add(4)?;
-    (end <= packet.len()).then_some(end)
+    crate::dns_cache::question_info(packet).map(|(_, _, _, end)| end)
 }
 
 fn udp_response_limit(query: &[u8]) -> usize {
@@ -570,6 +547,17 @@ mod tests {
     fn handler_panic_is_contained_as_servfail() {
         let handler: Arc<DnsHandler> = Arc::new(|_| panic!("test handler panic"));
         let response = invoke_handler(&handler, &query());
+        assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 2);
+    }
+
+    #[test]
+    fn servfail_does_not_echo_question_with_compression_pointer_into_header() {
+        let mut malformed = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        malformed.extend_from_slice(&[0xc0, 0x04, 0, 1, 0, 1]);
+
+        let response = servfail_response(&malformed);
+        assert_eq!(response.len(), 12);
+        assert_eq!(u16::from_be_bytes([response[4], response[5]]), 0);
         assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 2);
     }
 
