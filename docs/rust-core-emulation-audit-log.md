@@ -470,3 +470,27 @@ Root cause: `rust-core/src/doh_client.rs` во всех pinned HTTPS GET/POST va
 - runtime smoke проходит как из обычного build output, так и из распакованного release-layout ZIP.
 
 В CI опубликованы release artifacts; PR #52 остаётся open Draft, merge не выполнялся. EML-015: **PASS (CI)**. Это закрывает именно IPv6 coverage stage; общий аудит Python-эмуляторов остаётся IN PROGRESS из-за независимых EML findings и TODO, перечисленных выше.
+
+## 22. EML-016 — sustained DNS load, cache churn and worker saturation — 2026-12-15
+
+Проверка выполнена на HEAD `12d15a420e6c21f6aa578afa973181674c789b77`. Изменены только тестовые harness/emulator/configuration files:
+- `scripts/rust-core-audit-emulator.py` — расширен black-box workload;
+- `scripts/test-rust-core-runtime.sh` — runtime stress profile с `dns_max_concurrent=32`, FIFO cache limit 64 entries и 65536 bytes;
+- `scripts/rust-core-doh-https-emulator.py` — управляемая задержка и фактический peak-concurrency instrumentation для saturation fixture.
+
+Проверки на настоящем Rust daemon:
+1. **FIFO cache churn:** 96 уникальных cache keys при лимите 64 записи. После заполнения cache первый key запрошен повторно и был forwarded upstream второй раз (доказательство eviction); последний key повторно обслужен из cache без дополнительного DoH POST.
+2. **Worker/request-gate saturation:** 48 синхронно стартующих DNS/TCP clients с уникальными QNAME. Проверены успешные ответы и явные SERVFAIL для избыточной конкурентности. HTTPS emulator фиксирует peak active DoH requests; фактическая конкурентность не превышает настроенный gate 32.
+3. **Sustained mixed load:** восемь клиентов в течение шести секунд чередуют hot cache keys и новые churn keys. Все ответы проверяются структурно как успешные DNS A responses; /healthz проверяется в течение нагрузки с latency <1.5 s. После burst подтверждены новый DNS success и responsive health endpoint.
+
+Оба Rust workflow выполнили один и тот же black-box suite на обычном build output и повторно при проверке extracted release-layout plugin. В логах каждого workflow явно присутствует:
+`Rust black-box audit emulator passed: ... 96-key FIFO cache churn with eviction verification, 32-way same-key DNS coalescing, 48-client DNS gate saturation with bounded upstream concurrency, six seconds of 8-client sustained load and post-load recovery.`
+
+Подтверждённые CI runs на exact HEAD:
+- Rust push: [49400474381](https://github.com/agentnht/doh-health-monitor/actions/runs/49400474381) — success;
+- Rust PR: [49400464451](https://github.com/agentnht/doh-health-monitor/actions/runs/49400464451) — success;
+- General CI: [49400473965](https://github.com/agentnht/doh-health-monitor/actions/runs/49400473965) — success.
+
+В обоих Rust runs прошли formatting, all-targets, Python harness syntax, unit tests, Clippy, Linux x86_64 build, embedded UI, real daemon/Plugin Manager entrypoint smoke, canonical archive, sidecar ZIP, extracted release-layout smoke и artifact upload. Общий CI прошёл Go tests/coverage, race detector, DNS fuzz, resilience benchmark, staticcheck, govulncheck и test package build. Оба Rust run опубликовали release-layout candidate и experimental Linux amd64 artifacts.
+
+EML-016: **PASS (CI)**. Изменений production Rust runtime behavior не потребовалось; этап добавил воспроизводимое stress coverage. Общий аудит Python-эмуляторов остаётся IN PROGRESS: расширенная fault injection (включая UDP loss/delay/duplicate/reorder beyond current bootstrap fixtures), длительные soak/cache churn beyond bounded CI run, реальный systemd Plugin Manager lifecycle и проверка на целевом VPS/реальной сети остаются отдельными задачами.
