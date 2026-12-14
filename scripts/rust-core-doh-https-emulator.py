@@ -161,6 +161,13 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 print(f"POST host={host} qname={name} qtype={qtype} status=503", flush=True)
                 return
+        if name in ("http-404.audit.test", "http-503.audit.test"):
+            status = 404 if name == "http-404.audit.test" else 503
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            print(f"POST host={host} qname={name} qtype={qtype} status={status}", flush=True)
+            return
         if name == "slow-shutdown.audit.test":
             print(
                 f"POST host={host} qname={name} qtype={qtype} status=slow-start",
@@ -235,6 +242,34 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             response[10:12] = struct.pack("!H", 1)
             response.extend(opt)
             response = bytes(response)
+        if name == "http-content-type.audit.test":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+            print(f"POST host={host} qname={name} qtype={qtype} status=200", flush=True)
+            return
+        if name == "http-short-body.audit.test":
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "application/dns-message")
+            self.send_header("Content-Length", str(len(response) + 1))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(response)
+            self.wfile.flush()
+            print(f"POST host={host} qname={name} qtype={qtype} status=200", flush=True)
+            return
+        if name == "http-oversize-body.audit.test":
+            body = response + b"x" * (65536 - len(response))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/dns-message")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            print(f"POST host={host} qname={name} qtype={qtype} status=200", flush=True)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "application/dns-message")
         self.send_header("Content-Length", str(len(response)))
