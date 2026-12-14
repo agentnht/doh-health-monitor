@@ -48,11 +48,16 @@ class HttpsEmulatorHttpContractTests(unittest.TestCase):
             sock.sendall(request)
             sock.shutdown(socket.SHUT_WR)
             chunks = []
-            while True:
-                chunk = sock.recv(4096)
-                if not chunk:
-                    break
-                chunks.append(chunk)
+            try:
+                while True:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+            except ConnectionResetError:
+                # Negative cases may leave a body unread; the server can reset
+                # after it has already sent the complete error response.
+                pass
         return b"".join(chunks).split(b"\r\n", 1)[0]
 
     def test_valid_doh_post_requires_exact_host_path_and_content_type(self):
