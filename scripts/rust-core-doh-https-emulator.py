@@ -175,6 +175,58 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             )
             time.sleep(8)
         response = make_dns_response(query, parsed)
+        if name == "slow-headers.audit.test":
+            # Flush an intentionally incomplete response header block. The
+            # client must enforce its total DoH deadline while waiting for
+            # the terminating CRLF pair.
+            self.close_connection = True
+            self.wfile.write(
+                b"HTTP/1.1 200 OK\\r\\n"
+                b"Content-Type: application/dns-message\\r\\n"
+            )
+            self.wfile.flush()
+            print(
+                f"POST host={host} qname={name} qtype={qtype} status=slow-headers-start",
+                flush=True,
+            )
+            time.sleep(5)
+            try:
+                self.wfile.write(
+                    f"Content-Length: {len(response)}\\r\\nConnection: close\\r\\n\\r\\n".encode()
+                    + response
+                )
+                self.wfile.flush()
+            except OSError:
+                print(
+                    f"POST host={host} qname={name} qtype={qtype} status=client-aborted",
+                    flush=True,
+                )
+            return
+        if name == "slow-body.audit.test":
+            # Send valid headers and only half the DNS body before stalling.
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "application/dns-message")
+            self.send_header("Content-Length", str(len(response)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            midpoint = max(1, len(response) // 2)
+            self.wfile.write(response[:midpoint])
+            self.wfile.flush()
+            print(
+                f"POST host={host} qname={name} qtype={qtype} status=slow-body-start",
+                flush=True,
+            )
+            time.sleep(5)
+            try:
+                self.wfile.write(response[midpoint:])
+                self.wfile.flush()
+            except OSError:
+                print(
+                    f"POST host={host} qname={name} qtype={qtype} status=client-aborted",
+                    flush=True,
+                )
+            return
         if name == "stale.audit.test" and qtype == 1:
             ttl_offset = question_end + 6
             response = (
