@@ -4130,11 +4130,14 @@ mod tests {
                 let start = Arc::clone(&start);
                 thread::spawn(move || {
                     start.wait();
-                    resolver.acquire_dns_flight(
+                    let flight = resolver.acquire_dns_flight(
                         key,
                         Instant::now() + Duration::from_secs(3),
                         Some(&shutdown),
-                    )
+                    );
+                    let acquired = flight.is_some();
+                    drop(flight);
+                    acquired
                 })
             })
             .collect::<Vec<_>>();
@@ -4156,10 +4159,7 @@ mod tests {
         shutdown.store(true, Ordering::Release);
         for waiter in waiters {
             assert!(
-                waiter
-                    .join()
-                    .expect("single-flight waiter must not panic")
-                    .is_none(),
+                !waiter.join().expect("single-flight waiter must not panic"),
                 "shutdown must release a waiter without granting flight ownership"
             );
         }
