@@ -4811,11 +4811,10 @@ mod tests {
             updated_at: now,
             last_known_good: false,
         };
-        let first = smart_dns_response(
-            &smartdns_query("alpha.example", 1, false),
-            Some(&active),
-            true,
-        );
+        let mut cd_query = smartdns_query("alpha.example", 1, false);
+        cd_query[3] |= 0x10; // DNSSEC Checking Disabled.
+        let first = smart_dns_response(&cd_query, Some(&active), true);
+        assert_ne!(u16::from_be_bytes([first[2], first[3]]) & 0x0010, 0);
         let second = smart_dns_response(
             &smartdns_query("beta.example", 1, false),
             Some(&active),
@@ -4848,6 +4847,7 @@ mod tests {
     #[test]
     fn smart_hosts_nodata_preserves_do_and_sanitizes_edns_flags() {
         let mut query = smartdns_query("alpha.example", 28, true);
+        query[3] |= 0x10; // DNSSEC Checking Disabled.
         let opt_offset = query.len() - 11;
         query[opt_offset + 8] = 0xff; // Reserved flags must not be echoed.
         let response = smart_hosts_nodata_response(&query);
@@ -4856,6 +4856,7 @@ mod tests {
         assert_eq!(opt[6], 0);
         assert_eq!(opt[7], 0x80);
         assert_eq!(opt[8], 0);
+        assert_ne!(u16::from_be_bytes([response[2], response[3]]) & 0x0010, 0);
         assert!(crate::dns_cache::validate_dns_sections(&response));
 
         query[opt_offset + 6] = 1;
