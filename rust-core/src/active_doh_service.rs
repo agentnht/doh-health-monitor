@@ -3710,8 +3710,7 @@ mod tests {
         // One endpoint per request keeps the test focused on shutdown
         // cancellation rather than hedge arbitration.
         candidate.endpoint_probes.truncate(1);
-        let gate: &'static DnsRequestGate =
-            Box::leak(Box::new(DnsRequestGate::new(REQUESTS)));
+        let gate: &'static DnsRequestGate = Box::leak(Box::new(DnsRequestGate::new(REQUESTS)));
         let shutdown = Arc::new(AtomicBool::new(false));
         let cancellations = Arc::new(AtomicUsize::new(0));
         let start = Arc::new(Barrier::new(REQUESTS));
