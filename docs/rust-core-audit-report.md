@@ -728,3 +728,21 @@ Regression tests cover cancellation before an ActiveDoH cycle, no probe transpor
 **Go CI [49286114116](https://github.com/agentnht/doh-health-monitor/actions/runs/49286114116) на том же HEAD — success:** 24/24 шага.
 
 **Итог:** concurrent reader coverage охватывает три независимых пути ответа: fresh positive DNS cache, stale fallback cache и отдельный SERVFAIL failure cache. После generation publication ни один из этих старых scope не должен быть доступен читателю.
+
+
+### 13.25. Concurrent DNS single-flight waiter shutdown — HEAD `c1833004ab65c6e066927860a04c0605002c1cf9` (2026-12-14)
+
+Добавлен `active_doh_service::tests::daemon_shutdown_releases_concurrent_dns_single_flight_waiters`:
+- Один запрос удерживает ownership для single-flight key.
+- 24 дополнительных waiter threads одновременно входят в `acquire_dns_flight` с общим shutdown flag и тем же key.
+- Тест дожидается, пока счётчик `dns_coalesced` подтвердит, что все 24 реально заблокированы за owner, и только затем выставляет shutdown.
+- Все waiters должны проснуться, вернуть отсутствие guard/ownership и завершиться менее чем за 250 ms; owner освобождается после проверки.
+- Guard проверяется и уничтожается внутри waiter thread; наружу возвращается только bool. Это избегает возврата borrowed `DnsFlightGuard` за lifetime локального Arc.
+
+**Rust workflow [49287198260](https://github.com/agentnht/doh-health-monitor/actions/runs/49287198260) на HEAD `c183300` — success:** **337 passed, 0 failed** в обычном и повторном unit-test прогоне canonical release build; новый single-flight shutdown test явно отмечен `ok`. Formatting, all-targets check, script syntax, strict Clippy, Linux x86_64 musl build, executable/static-link/CPU baseline checks, daemon + Plugin Manager smoke, canonical archive, experimental ZIP, extracted-plugin smoke и оба artifact uploads — success.
+
+**Go CI [49287207135](https://github.com/agentnht/doh-health-monitor/actions/runs/49287207135) на том же HEAD — success:** 24/24 шага.
+
+**История проверки:** первый вариант тестового harness не компилировался из-за Rust borrow lifetime (`E0515`), поскольку пытался вернуть `DnsFlightGuard` из потока, владеющего локальным Arc. Это исправлено в `c183300`; финальный SHA прошёл все проверки.
+
+**Итог:** shutdown concurrency coverage теперь проверяет не только активные HTTP/DoH attempts и hedge workers, но и запросы, ожидающие освобождения DNS single-flight owner. При shutdown waiters не должны оставаться заблокированными до исходного query deadline.
