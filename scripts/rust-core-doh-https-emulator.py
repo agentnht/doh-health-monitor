@@ -12,6 +12,7 @@ import urllib.parse
 
 
 PROBE_NAME = "probe.bootstrap-audit.invalid"
+VALID_DOH_HOST = "valid.bootstrap-audit.invalid"
 STALE_QUERY_COUNT = 0
 STALE_QUERY_LOCK = threading.Lock()
 
@@ -80,7 +81,14 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
-        host = self.headers.get("Host", "")
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1 or hosts[0] != PROBE_NAME or self.path != "/":
+            self.send_error(404)
+            return
+        if self.headers.get_all("Transfer-Encoding") or self.headers.get_all("Content-Length"):
+            self.send_error(400)
+            return
+        host = hosts[0]
         body = b"ok"
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
@@ -90,13 +98,36 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
         print(f"GET host={host} path={self.path} status=200", flush=True)
 
     def do_POST(self):
-        host = self.headers.get("Host", "")
-        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
-        length = int(self.headers.get("Content-Length", "0"))
-        if content_type != "application/dns-message" or length < 12 or length > 65535:
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1:
+            self.send_error(400)
+            return
+        host = hosts[0]
+        if host != VALID_DOH_HOST or self.path != "/dns-query":
+            self.send_error(404)
+            return
+        if self.headers.get_all("Transfer-Encoding"):
+            self.send_error(400)
+            return
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
+            self.send_error(400)
+            return
+        length = int(lengths[0])
+        if length < 12:
+            self.send_error(400)
+            return
+        if length > 65535:
+            self.send_error(413)
+            return
+        content_types = self.headers.get_all("Content-Type", [])
+        if len(content_types) != 1 or content_types[0].strip().lower() != "application/dns-message":
             self.send_error(415)
             return
         query = self.rfile.read(length)
+        if len(query) != length:
+            self.send_error(400)
+            return
         parsed = parse_dns_query(query)
         if parsed is None:
             self.send_error(400)
