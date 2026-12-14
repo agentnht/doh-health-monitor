@@ -241,3 +241,14 @@ DoH emulator теперь проверяет HTTP/1.1, ровно один Host,
 В scripts/test-rust-core-emulators.py добавлены HTTP handler tests: валидный DoH POST, неверные Host/path, GET allow/deny, отсутствующий/дублированный Content-Length, chunked framing, неправильный Content-Type и нечисловой Content-Length. Tests запускаются runtime smoke до системных изменений. Дополнительно cleanup trap отключает повторное срабатывание EXIT/INT/TERM во время собственного exit. Коммиты: 2dba470, 8748263, 9c68a46, 91c72f1, 030211f.
 
 Статус EML-003: IN_PROGRESS до завершения CI и подтверждения совместимости с реальными запросами Rust runtime smoke.
+
+
+### EML-004 — single-flight concurrency harness: barrier добавлен
+
+В scripts/rust-core-audit-emulator.py добавлен threading.Barrier на 33 участника: все 32 клиента создают сокеты и ожидают общий release перед отправкой. HTTPS emulator задерживает upstream response для coalesce.audit.test на 200 ms, чтобы burst успел попасть в single-flight registry. Проверка 32 ответов с сохранёнными DNS IDs и ровно одной DoH-транзакции в shell harness сохранена. Коммиты: be4a766, 38f169f. Статус: IN_PROGRESS до CI.
+
+### EML-005 — структурный DNS response parser: добавлен в harness
+
+В scripts/rust-core-audit-emulator.py добавлены read_dns_name (с bounds checks и проверкой compression pointers), parse_dns_message (Question/Answer/Authority/Additional, RR header и RDLENGTH), assert_a_answer и a_record_ttl. Проверки A RDATA больше не ищут байтовую подстроку в произвольном месте пакета; stale TTL и SOA negative TTL читаются из структурно найденных RR. Статус: IN_PROGRESS до CI и review граничных compression cases. Коммиты: 74c0f72, e08b96d.
+
+Текущий набор EML-001…005 изменён в коде; ни один пункт не считается PASS до полного CI на одном актуальном HEAD. Отдельно остаются отказные host-state сценарии для EML-001 и расширенные parser edge tests для EML-005.
