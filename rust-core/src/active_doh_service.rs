@@ -3820,8 +3820,10 @@ mod tests {
         let mut query = vec![0u8; 12];
         query[2] = 1;
         query[5] = 1;
+        query.extend_from_slice(&[1, b'x', 0, 0, 1, 0, 1]);
         let response = handler(&query);
-        assert_eq!(response.len(), 12);
+        assert_eq!(response.len(), query.len());
+        assert_eq!(&response[12..], &query[12..]);
         assert_eq!(response[2] & 0x80, 0x80);
         assert_eq!(response[3] & 0x0f, 2);
         let status = (service.status_handler())();
