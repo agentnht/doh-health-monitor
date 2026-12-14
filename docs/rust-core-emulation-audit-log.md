@@ -270,3 +270,30 @@ EML-001: cleanup trap теперь снимает EXIT/INT/TERM handlers в на
 В Rust workflow log подтверждено выполнение `scripts/test-rust-core-emulators.py`: 8 tests за 0.507 s, OK. Прошли проверки non-ASCII DNS parser обоих emulator, живучести bootstrap UDP worker после malformed QNAME, DoH HTTP contract и положительного POST. В black-box audit log подтверждены 32-way same-key DNS coalescing и весь DNS malformed-input набор; runtime smoke завершился сообщением `Rust runtime smoke passed`, включая TLS verification и SIGTERM cancellation.
 
 Статусы: EML-002 PASS (CI); EML-003 PASS (CI); EML-004 PASS (CI); EML-005 PASS (CI). Это PASS в пределах текущих regression/smoke сценариев, не утверждение о полном fuzz/performance аудите. EML-001 остаётся IN_PROGRESS: CI прошёл обычный setup/cleanup на чистом runner, но не проверяет отказные пути при pre-existing CA/loopback и частичном сбое установки/восстановления.
+
+
+## 10. EML-001 host-state preservation and expanded HTTP regression coverage — 2026-12-14
+
+Актуальный кодовый HEAD, прошедший Rust workflow: `d731a31f266923735db0764fc897c5b02bdd29ac`; Rust run `49364335998` — success. Общий CI run `49364335991` — success.
+
+### EML-001 — cleanup проверяет восстановление, а CI проверяет оба исходных состояния
+
+Runtime cleanup теперь устанавливает EXIT handler до снимка системного состояния; INT/TERM завершают процесс кодами 130/143, после чего выполняется единый cleanup. Loopback address получает уникальную метку `lo:ra-${BASHPID}`; удаление адреса адресуется именно по этой метке, поэтому обычный `1.1.1.1/32` без метки не удаляется. После удаления проверяется отсутствие метки. Ошибки удаления, восстановления CA, `update-ca-certificates`, проверки содержимого CA и удаления TMP переводят cleanup в failure, если исходный статус до этого был успешным.
+
+Добавлен `scripts/test-rust-core-runtime-preservation.sh`, подключённый к Rust workflow вместо одиночного runtime smoke. Он выполняет два полных smoke pass: (1) на чистом runner и проверяет отсутствие созданного CA и alias `lo:ra-*`; (2) с заранее созданным валидным CA и заранее добавленным `1.1.1.1/32` под отдельной меткой — после smoke сравнивает CA byte-for-byte и проверяет сохранность loopback alias. Wrapper удаляет собственные fixtures и обновляет trust store при выходе. В job log есть явное сообщение `Rust runtime host-state preservation passed: clean-state cleanup and pre-existing CA/loopback restoration.` Статус EML-001: PASS (CI сценарии clean-state + pre-existing-state).
+
+### EML-003 — дополнительные HTTP edge cases
+
+Python regression suite расширен до 10 tests. Помимо предыдущих кейсов добавлены HTTP/1.0, дублирующийся Host, GET с Content-Length/Transfer-Encoding, POST с oversized body, короткое тело и 5000-значное поле Content-Length. Для гигантского decimal width emulator возвращает 413 до вызова int(), предотвращая ValueError из-за лимита преобразования больших чисел Python. Duplicate Host на GET теперь возвращает 400. Проверка 413 опирается на код, а не изменяемую reason phrase Python. Все 10 tests завершились OK на CI run `49364335998`.
+
+### Итог EML-001…EML-005
+
+- EML-001: PASS (CI clean-state cleanup + pre-existing CA/loopback preservation).
+- EML-002: PASS (CI non-ASCII parser rejection + UDP worker survival).
+- EML-003: PASS (CI 10 HTTP/DNS emulator regression tests including HTTP framing and large Content-Length).
+- EML-004: PASS (CI barrier-synchronized 32-way same-key coalescing; one upstream transaction asserted).
+- EML-005: PASS (CI structural DNS response parser used by black-box audit).
+
+Rust workflow `49364335998` прошёл все шаги: rustfmt, cargo check, unit tests, Clippy, Linux x86_64 build, executable/UI verification, runtime + preservation smoke, canonical release-layout build, extracted-layout smoke и artifact upload. Загружены `doh-health-monitor-rust-release-layout-candidate` и `doh-health-monitor-rust-linux-amd64-experimental`. Общий Go CI `49364335991` также прошёл; Go runtime не изменялся.
+
+Эти статусы закрывают именно EML-001…005 в рамках перечисленных regression/smoke сценариев. Расширенный длительный fault-injection, нестабильная сеть и реальный systemd lifecycle Plugin Manager остаются отдельными этапами аудита.
