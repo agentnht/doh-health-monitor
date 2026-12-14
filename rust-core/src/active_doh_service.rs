@@ -4464,6 +4464,86 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_cache_readers_cannot_serve_after_selection_publication() {
+        use std::sync::{Arc, Barrier};
+
+        const READERS: usize = 24;
+        let service = failure_test_service();
+        let resolver = Arc::clone(&service.resolver);
+        let settings = Arc::new(ResolverSettings::from_config(service.config()));
+        let old_scope = FailureScope {
+            config_generation: 1,
+            selection_generation: 1,
+        };
+        let mut positive_response = failure_query(&["race", "read", "publish"]);
+        positive_response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        positive_response[6..8].copy_from_slice(&1u16.to_be_bytes());
+        positive_response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        positive_response.extend_from_slice(&60u32.to_be_bytes());
+        positive_response.extend_from_slice(&[0, 4, 192, 0, 2, 46]);
+        let cache_key = "concurrent-old-selection-fresh";
+        {
+            let mut snapshot = resolver.snapshot.write().unwrap();
+            snapshot.config_generation = old_scope.config_generation;
+            snapshot.selection_generation = old_scope.selection_generation;
+        }
+        assert!(resolver.store_response_if_scope_current(
+            &settings,
+            "concurrent-old-selection-failure",
+            cache_key,
+            None,
+            &positive_response,
+            old_scope,
+        ));
+        assert_eq!(resolver.cache.stats().entries, 1);
+
+        let start = Arc::new(Barrier::new(READERS + 1));
+        let publication_guard = resolver
+            .cache_scope_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let readers = (0..READERS)
+            .map(|_| {
+                let resolver = Arc::clone(&resolver);
+                let settings = Arc::clone(&settings);
+                let start = Arc::clone(&start);
+                thread::spawn(move || {
+                    start.wait();
+                    resolver.cached_response_if_scope_current(
+                        &settings,
+                        Some(cache_key),
+                        0x1234,
+                        old_scope,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+
+        start.wait();
+        {
+            let mut snapshot = resolver
+                .snapshot
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            snapshot.selection_generation = old_scope.selection_generation + 1;
+        }
+        drop(publication_guard);
+
+        for reader in readers {
+            assert!(
+                reader
+                    .join()
+                    .expect("concurrent cache reader must not panic")
+                    .is_none(),
+                "an old-selection cache entry must not be served after publication"
+            );
+        }
+        // Selection changes make the old key unreachable; they do not need
+        // to synchronously evict the still-valid stale-window entry.
+        assert_eq!(resolver.cache.stats().entries, 1);
+    }
+
+    #[test]
     fn resolver_cache_keys_keep_fresh_and_stale_entries_in_distinct_scopes() {
         let first = FailureScope {
             config_generation: 4,
