@@ -793,6 +793,29 @@ mod tests {
     }
 
     #[test]
+    fn answer_qtype_must_belong_to_question_name_or_its_cname_chain() {
+        let mut unrelated_owner = base_packet(0x8180, 1, 1, 0);
+        unrelated_owner.extend_from_slice(&[1, b'y', 0]);
+        unrelated_owner.extend_from_slice(&1u16.to_be_bytes());
+        unrelated_owner.extend_from_slice(&1u16.to_be_bytes());
+        unrelated_owner.extend_from_slice(&60u32.to_be_bytes());
+        unrelated_owner.extend_from_slice(&4u16.to_be_bytes());
+        unrelated_owner.extend_from_slice(&[192, 0, 2, 1]);
+        assert!(validate_dns_sections(&unrelated_owner));
+        assert!(!answer_contains_qtype(&unrelated_owner, 1));
+
+        let mut cname = base_packet(0x8180, 1, 1, 0);
+        cname.extend_from_slice(&[0xc0, 0x0c]);
+        cname.extend_from_slice(&5u16.to_be_bytes());
+        cname.extend_from_slice(&1u16.to_be_bytes());
+        cname.extend_from_slice(&60u32.to_be_bytes());
+        cname.extend_from_slice(&3u16.to_be_bytes());
+        cname.extend_from_slice(&[1, b'a', 0]);
+        assert!(validate_dns_sections(&cname));
+        assert!(answer_contains_qtype(&cname, 1));
+    }
+
+    #[test]
     fn dns_section_validator_rejects_invalid_common_rdata_shapes() {
         let mut invalid_a = base_packet(0x8180, 1, 1, 0);
         let question_end = invalid_a.len();
