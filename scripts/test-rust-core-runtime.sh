@@ -16,6 +16,27 @@ sudo -n true
 "$BIN" --self-check | grep -q 'ui=index.html:.*app.js:'
 
 TMP="$(mktemp -d)"
+# The emulator uses fixed host resources (1.1.1.1/32 and a system CA path).
+# Serialize the whole test so concurrent runs cannot overwrite/restore each
+# other's state. The descriptor remains open until the EXIT trap completes.
+command -v flock >/dev/null
+exec 9>/tmp/rust-core-runtime-audit.lock
+flock -n 9 || { echo "another Rust Core runtime audit is already running" >&2; exit 1; }
+
+CERT_PATH="/usr/local/share/ca-certificates/rust-core-audit-ca.crt"
+CERT_BACKUP="$TMP/original-rust-core-audit-ca.crt"
+CERT_PREEXISTING=0
+CERT_INSTALL_ATTEMPTED=0
+LOOPBACK_ADDED=0
+if sudo -n test -e "$CERT_PATH"; then
+    CERT_PREEXISTING=1
+    sudo -n cp -a "$CERT_PATH" "$CERT_BACKUP"
+fi
+if sudo -n ip -o -4 addr show dev lo | grep -Eq ' inet 1\\.1\\.1\\.1/32([[:space:]]|$)'; then
+    LOOPBACK_PREEXISTING=1
+else
+    LOOPBACK_PREEXISTING=0
+fi
 DATA="$TMP/data"
 LOG="$TMP/daemon.log"
 mkdir -m 700 "$DATA"
@@ -132,9 +153,17 @@ cleanup() {
     if [[ -n "$BOOTSTRAP_LAUNCH_PID" ]]; then
         wait "$BOOTSTRAP_LAUNCH_PID" 2>/dev/null || true
     fi
-    sudo -n ip addr del 1.1.1.1/32 dev lo 2>/dev/null || true
-    sudo -n rm -f /usr/local/share/ca-certificates/rust-core-audit-ca.crt 2>/dev/null || true
-    sudo -n update-ca-certificates >/dev/null 2>&1 || true
+    if [[ "$LOOPBACK_ADDED" == "1" ]]; then
+        sudo -n ip addr del 1.1.1.1/32 dev lo 2>/dev/null || true
+    fi
+    if [[ "$CERT_INSTALL_ATTEMPTED" == "1" ]]; then
+        if [[ "$CERT_PREEXISTING" == "1" ]]; then
+            sudo -n install -m 0644 "$CERT_BACKUP" "$CERT_PATH" || true
+        else
+            sudo -n rm -f "$CERT_PATH" || true
+        fi
+        sudo -n update-ca-certificates >/dev/null 2>&1 || true
+    fi
     rm -rf "$TMP"
     exit "$status"
 }
@@ -157,9 +186,13 @@ EOF
 openssl x509 -req -in "$TMP/doh-server.csr" \
     -CA "$TMP/audit-ca.crt" -CAkey "$TMP/audit-ca.key" -CAcreateserial \
     -out "$TMP/doh-server.crt" -days 1 -sha256 -extfile "$TMP/doh-server.ext"
-sudo -n install -m 0644 "$TMP/audit-ca.crt" /usr/local/share/ca-certificates/rust-core-audit-ca.crt
+CERT_INSTALL_ATTEMPTED=1
+sudo -n install -m 0644 "$TMP/audit-ca.crt" "$CERT_PATH"
 sudo -n update-ca-certificates >/dev/null
-sudo -n ip addr add 1.1.1.1/32 dev lo
+if [[ "$LOOPBACK_PREEXISTING" != "1" ]]; then
+    sudo -n ip addr add 1.1.1.1/32 dev lo
+    LOOPBACK_ADDED=1
+fi
 
 sudo -n env DOH_HTTPS_PID_FILE="$TMP/doh-https.pid" python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \
     "$TMP/doh-server.crt" "$TMP/doh-server.key" 443 >"$TMP/doh-https.log" 2>&1 &
