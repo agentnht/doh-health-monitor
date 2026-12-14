@@ -3837,7 +3837,9 @@ mod tests {
         let shutdown_started = Instant::now();
         shutdown.store(true, Ordering::Release);
         for worker in workers {
-            let outcome = worker.join().expect("hedged forwarding worker must not panic");
+            let outcome = worker
+                .join()
+                .expect("hedged forwarding worker must not panic");
             assert!(
                 outcome.response.is_none(),
                 "shutdown must not return a response from an in-flight hedge"
