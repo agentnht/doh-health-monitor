@@ -3795,7 +3795,7 @@ mod tests {
             "[::1]:not-a-port",
             "[::1]:65536",
         ] {
-            let malformed_host = format!("GET /healthz HTTP/1.1\\r\\nHost: {host}\\r\\n\\r\\n");
+            let malformed_host = format!("GET /healthz HTTP/1.1\r\nHost: {host}\r\n\r\n");
             assert_eq!(
                 response_for(malformed_host.as_bytes(), "status", &mut session, &|| "{}".into()).status,
                 403,
