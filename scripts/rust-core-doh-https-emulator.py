@@ -367,7 +367,7 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             # TLS handshakes for a bounded window, exercising connect failures
             # without poisoning later runtime-smoke requests.
             self.close_connection = True
-            self.server.reset_tls_handshakes_until = time.monotonic() + 8.0
+            self.server.reset_tls_handshakes_until = time.monotonic() + 6.0
             self.send_response(200)
             self.send_header("Content-Type", "application/dns-message")
             self.send_header("Content-Length", str(len(response)))
