@@ -524,4 +524,4 @@ assert len(coalesced_responses) == 32
 
 print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
       f"{len(tcp_cases)} TCP edge streams, 32 idle DNS/TCP peers, 32 stalled HTTP headers and bodies, "
-      "32 concurrent DNS/UDP queries, 1 DNS/TCP query, end-to-end DoH success, invalid-response/failure-cache and malformed-answer and invalid-RDATA checks, 32-way same-key DNS coalescing, and 20 valid DNS/health rounds.")
+      "32 concurrent DNS/UDP queries, 2 sequential DNS/TCP queries over one persistent connection, end-to-end DoH success, invalid-response/failure-cache and malformed-answer and invalid-RDATA checks, 32-way same-key DNS coalescing, and 20 valid DNS/health rounds.")
