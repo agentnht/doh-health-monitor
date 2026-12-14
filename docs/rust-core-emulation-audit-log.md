@@ -353,3 +353,16 @@ HEAD `009d370c24f716749117f7bf0c5c183f6fd3f2c1` прошёл Rust workflow `4937
 В runtime harness добавлен `untrusted.bootstrap-audit.invalid` на отдельном HTTPS emulator (порт 444) с самоподписанным leaf-сертификатом, не подписанным доверенным audit CA. Проверки требуют: DNS/TCP bootstrap завершается; HTTPS emulator готов; в его access log отсутствуют GET/POST для этого host (TLS handshake не должен доходить до HTTP); bootstrap counters равны `configured=9`, `resolved=5`, `resolution_failed=4`, `endpoint_probe_successes=1`, `endpoint_probe_failures=4`; выбранный endpoint остаётся `valid`. Полный runtime smoke прошёл в Rust CI. EML-011: PASS (CI).
 
 Примечание: временные логи эмуляторов сохраняются в `$TMP` и не публикуются как CI artifacts; факт прохождения внутренних assertions подтверждён exit status runtime smoke, но независимого артефакта с этими временными логами нет.
+
+
+## 17. EML-011 follow-up — HTTPS emulator cleanup — 2026-12-14
+
+При post-CI review обнаружено неверное вложение `fi` в `cleanup()` для trusted/untrusted HTTPS emulator: ожидание trusted launcher охватывало cleanup следующего процесса. Штатный запуск не выявил утечку, но структура была хрупкой. Исправлено отдельным commit `fc885d0bea8574bd5c80c5fc14146b937edfc083`: оба процесса теперь останавливаются и ожидаются независимыми блоками. Bash syntax check и полный Rust workflow на последующем HEAD прошли. EML-011 cleanup follow-up: PASS (CI).
+
+## 18. EML-012 — expired but trusted TLS certificate rejection — 2026-12-14
+
+HEAD `92ab513bb3df8a40ca0ac3499ac75671e4b8de57` прошёл Rust push workflow `49374861617`, Rust PR workflow `49374877906` и общий Go CI `49374877926` — все success. Rust job прошёл 338 unit tests, formatting, all targets, Clippy, Linux build, real daemon + Plugin Manager runtime smoke, canonical release-layout assembly, extracted-layout smoke и artifact upload. Загружены оба release artifacts: experimental Linux amd64 ZIP и canonical release-layout candidate.
+
+Добавлен upstream `expired.bootstrap-audit.invalid` с HTTPS emulator на порту 445. Leaf certificate подписан тем же audit CA, который установлен как доверенный; `openssl ca` задаёт срок действия 2020-01-01—2020-01-02. Предварительный `openssl verify -CAfile audit-ca.crt` обязан завершиться ошибкой `certificate has expired` (а не unknown issuer). Runtime assertions требуют успешного DNS/TCP bootstrap, готового TLS emulator, отсутствия GET/POST для expired host, ожидаемых counters `configured=10`, `resolved=6`, `resolution_failed=4`, `endpoint_probe_successes=1`, `endpoint_probe_failures=5`, а также сохранения `valid` как выбранного upstream. Полный runtime smoke прошёл; EML-012: PASS (CI).
+
+После EML-012 остаются не покрытыми текущими PASS: HTTP slow headers/body и connection reset на handshake/request/response; IPv6; длительная нагрузка, cache churn и worker saturation. Полноценный Plugin Manager lifecycle под реальным systemd и проверка на реальной сети/VPS также остаются отдельными задачами.
