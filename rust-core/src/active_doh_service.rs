@@ -3684,6 +3684,68 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_hedged_forwarding_cancels_losers_and_releases_global_permits() {
+        const REQUESTS: usize = 48;
+        use std::sync::{Arc, Barrier};
+
+        let start = Arc::new(Barrier::new(REQUESTS));
+        let active = Arc::new(AtomicUsize::new(0));
+        let maximum = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let workers = (0..REQUESTS)
+            .map(|_| {
+                let start = Arc::clone(&start);
+                let active = Arc::clone(&active);
+                let maximum = Arc::clone(&maximum);
+                let finished = Arc::clone(&finished);
+                thread::spawn(move || {
+                    let candidate = forwarding_candidate();
+                    start.wait();
+                    let outcome = forward_candidate_hedged_with(
+                        &candidate,
+                        &[0; 12],
+                        Instant::now() + Duration::from_secs(3),
+                        Duration::from_secs(2),
+                        None,
+                        move |ip, _query, _timeout, cancellation| {
+                            let now_active = active.fetch_add(1, Ordering::AcqRel) + 1;
+                            maximum.fetch_max(now_active, Ordering::Relaxed);
+                            if ip == "192.0.2.1".parse::<IpAddr>().unwrap() {
+                                while !cancellation.load(Ordering::Acquire) {
+                                    thread::sleep(Duration::from_millis(1));
+                                }
+                            }
+                            let mut response = vec![0; 12];
+                            response[2] = 0x80;
+                            active.fetch_sub(1, Ordering::AcqRel);
+                            finished.fetch_add(1, Ordering::Release);
+                            Ok(response)
+                        },
+                    );
+                    assert!(outcome.response.is_some());
+                    assert!(outcome.hedge_win);
+                    assert_eq!(outcome.attempts, 2);
+                })
+            })
+            .collect::<Vec<_>>();
+
+        for worker in workers {
+            worker.join().expect("concurrent forwarding worker must not panic");
+        }
+
+        let cleanup_deadline = Instant::now() + Duration::from_secs(1);
+        while finished.load(Ordering::Acquire) < REQUESTS * 2
+            && Instant::now() < cleanup_deadline
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(finished.load(Ordering::Acquire), REQUESTS * 2);
+        assert_eq!(active.load(Ordering::Acquire), 0);
+        assert!(maximum.load(Ordering::Relaxed) <= DOH_FORWARD_ATTEMPT_LIMIT);
+        assert_eq!(DOH_FORWARD_ATTEMPT_GATE.active(), 0);
+    }
+
+    #[test]
     fn truncated_response_uses_alternate_bootstrap_ip() {
         let candidate = forwarding_candidate();
         let calls = Arc::new(AtomicUsize::new(0));
