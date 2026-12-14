@@ -13,9 +13,10 @@ import threading
 import time
 import urllib.request
 
-if len(sys.argv) != 3:
-    raise SystemExit("usage: rust-core-audit-emulator.py DNS_PORT HTTP_PORT")
-dns_port, http_port = map(int, sys.argv[1:])
+if len(sys.argv) != 4:
+    raise SystemExit("usage: rust-core-audit-emulator.py DNS_PORT HTTP_PORT DOH_LOG")
+dns_port, http_port = map(int, sys.argv[1:3])
+doh_log_path = sys.argv[3]
 rng = random.Random(0xD0_4E_53)
 
 def health(timeout=2.5):
@@ -515,6 +516,56 @@ for _ in range(20):
     elapsed = health()
     assert elapsed < 1.5, f"/healthz latency regression: {elapsed:.3f}s"
 
+
+# 18. Sustained cache churn must remain bounded and FIFO eviction must cause
+# exactly the evicted key to be fetched again while the newest key stays hot.
+def doh_forward_count(name):
+    try:
+        with open(doh_log_path, encoding="utf-8") as stream:
+            return sum(
+                f"qname={name} qtype=1 status=200" in line
+                for line in stream
+            )
+    except FileNotFoundError:
+        return 0
+
+
+def wait_for_doh_forward_count(name, expected, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        actual = doh_forward_count(name)
+        if actual >= expected:
+            return actual
+        time.sleep(0.01)
+    raise AssertionError(
+        f"DoH forwarding count for {name} was {doh_forward_count(name)}, expected at least {expected}"
+    )
+
+
+churn_names = [f"churn-{index:03d}.audit.test" for index in range(96)]
+for index, name in enumerate(churn_names):
+    query, response = query_dns_once(name, 0xC000 + index)
+    assert response[:2] == query[:2] and response[2] & 0x80
+    assert (response[3] & 0x0F) == 0, (name, response.hex())
+    assert_a_answer(response)
+    wait_for_doh_forward_count(name, 1)
+assert doh_forward_count(churn_names[0]) == 1
+assert doh_forward_count(churn_names[-1]) == 1
+
+# The 64-entry runtime cache must have evicted the oldest churn key.
+evicted_query, evicted_response = query_dns_once(churn_names[0], 0xC100)
+assert evicted_response[:2] == evicted_query[:2] and (evicted_response[3] & 0x0F) == 0
+assert_a_answer(evicted_response)
+wait_for_doh_forward_count(churn_names[0], 2)
+# The newest key must still be a cache hit, with no second upstream request.
+hot_query, hot_response = query_dns_once(churn_names[-1], 0xC101)
+assert hot_response[:2] == hot_query[:2] and (hot_response[3] & 0x0F) == 0
+assert_a_answer(hot_response)
+time.sleep(0.05)
+assert doh_forward_count(churn_names[-1]) == 1, (
+    "newest cache entry was unexpectedly forwarded instead of served from cache"
+)
+
 # 15. Many simultaneous clients asking the same uncached question must be
 # coalesced into one upstream DoH transaction while preserving each DNS ID.
 from concurrent.futures import ThreadPoolExecutor
@@ -539,6 +590,99 @@ with ThreadPoolExecutor(max_workers=32) as pool:
     coalesced_responses = [future.result(timeout=5) for future in futures]
 assert len(coalesced_responses) == 32
 
+
+# 19. Saturate the configured DNS request gate with unique TCP requests.
+# The upstream emulator records concurrent DoH work; it must never exceed the
+# configured 32 permits, overload must be explicit SERVFAIL, and capacity must
+# recover for the subsequent sustained-load phase.
+from concurrent.futures import ThreadPoolExecutor
+
+saturation_start = threading.Barrier(49)
+
+
+def saturation_tcp_query(identifier):
+    name = f"saturation-{identifier:03d}.audit.test"
+    query = dns_query(name, identifier)
+    with socket.create_connection(("127.0.0.1", dns_port), timeout=3) as conn:
+        conn.settimeout(7)
+        saturation_start.wait(timeout=5)
+        conn.sendall(struct.pack("!H", len(query)) + query)
+        response_length = int.from_bytes(recv_exact(conn, 2), "big")
+        response = recv_exact(conn, response_length)
+    assert response[:2] == query[:2], (name, response.hex())
+    assert response[2] & 0x80, (name, response.hex())
+    rcode = response[3] & 0x0F
+    if rcode == 0:
+        assert_a_answer(response)
+    elif rcode != 2:
+        raise AssertionError(f"unexpected saturation response for {name}: {response.hex()}")
+    return rcode
+
+
+with ThreadPoolExecutor(max_workers=48) as pool:
+    saturation_futures = [
+        pool.submit(saturation_tcp_query, 0xD200 + index)
+        for index in range(48)
+    ]
+    saturation_start.wait(timeout=5)
+    saturation_rcodes = [future.result(timeout=9) for future in saturation_futures]
+
+saturation_successes = saturation_rcodes.count(0)
+saturation_overloads = saturation_rcodes.count(2)
+assert saturation_successes > 0, "all requests failed during DNS gate saturation"
+assert saturation_overloads > 0, "DNS request gate did not reject any over-capacity requests"
+saturation_lines = []
+with open(doh_log_path, encoding="utf-8") as stream:
+    saturation_lines = [
+        line for line in stream
+        if line.startswith("SATURATION_") and "max_active=" in line
+    ]
+assert saturation_lines, "DoH emulator did not record saturation concurrency"
+saturation_max_active = max(
+    int(field.split("=", 1)[1])
+    for line in saturation_lines
+    for field in line.split()
+    if field.startswith("max_active=")
+)
+assert 2 <= saturation_max_active <= 32, (
+    f"DoH upstream concurrency escaped the 32-request gate: {saturation_max_active}"
+)
+
+# 20. Six seconds of mixed hot-key/cache-churn traffic at the configured gate
+# width must keep every client successful and /healthz responsive. Afterwards,
+# a fresh DNS request proves the daemon recovered from the saturation burst.
+def sustained_worker(worker_id):
+    deadline = time.monotonic() + 6.0
+    count = 0
+    iteration = 0
+    while time.monotonic() < deadline:
+        if iteration % 10 == 0:
+            name = f"steady-churn-{worker_id}-{iteration:04d}.audit.test"
+        else:
+            name = f"steady-hot-{worker_id}.audit.test"
+        query, response = query_dns_once(name, (0xD300 + worker_id * 257 + iteration) & 0xFFFF)
+        assert response[:2] == query[:2] and response[2] & 0x80
+        assert (response[3] & 0x0F) == 0, (name, response.hex())
+        assert_a_answer(response)
+        count += 1
+        iteration += 1
+        time.sleep(0.01)
+    return count
+
+
+with ThreadPoolExecutor(max_workers=8) as pool:
+    sustained_futures = [pool.submit(sustained_worker, worker) for worker in range(8)]
+    while not all(future.done() for future in sustained_futures):
+        elapsed = health()
+        assert elapsed < 1.5, f"/healthz latency during sustained DNS load: {elapsed:.3f}s"
+        time.sleep(0.1)
+    sustained_counts = [future.result(timeout=2) for future in sustained_futures]
+sustained_total = sum(sustained_counts)
+assert min(sustained_counts) >= 100, sustained_counts
+assert sustained_total >= 800, sustained_total
+assert_dns_alive()
+assert health() < 1.5
+
 # 17. Arm a short window of TLS handshake resets only after every other
 # upstream scenario has completed, then verify the daemon returns SERVFAIL.
 arm_query, arm_response = query_dns_once("arm-handshake-reset.audit.test", 0xD014)
@@ -560,4 +704,4 @@ time.sleep(6.1)
 
 print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
       f"{len(tcp_cases)} TCP edge streams, 32 idle DNS/TCP peers, 32 stalled HTTP headers and bodies, "
-      "two slow DoH response-header/body timeout cases, TLS-handshake/request/response TCP reset cases, 32 concurrent DNS/UDP queries, 2 sequential DNS/TCP queries over one persistent connection, end-to-end DoH success, invalid-response/failure-cache and malformed-answer and invalid-RDATA checks, 32-way same-key DNS coalescing, and 20 valid DNS/health rounds.")
+      "two slow DoH response-header/body timeout cases, TLS-handshake/request/response TCP reset cases, 32 concurrent DNS/UDP queries, 2 sequential DNS/TCP queries over one persistent connection, end-to-end DoH success, invalid-response/failure-cache and malformed-answer and invalid-RDATA checks, 96-key FIFO cache churn with eviction verification, 32-way same-key DNS coalescing, 48-client DNS gate saturation with bounded upstream concurrency, six seconds of 8-client sustained load and post-load recovery.")
