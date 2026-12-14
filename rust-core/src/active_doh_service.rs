@@ -2524,20 +2524,26 @@ where
                             if next_ip < ips.len() {
                                 let request_timeout =
                                     timeout.min(deadline.saturating_duration_since(Instant::now()));
-                                if !request_timeout.is_zero()
-                                    && launch(
+                                if !request_timeout.is_zero() {
+                                    if launch(
                                         ips[next_ip],
                                         active > 0,
                                         tx.clone(),
                                         Arc::clone(&send),
                                         query.to_vec(),
                                         request_timeout,
-                                    )
-                                {
-                                    next_ip += 1;
-                                    active += 1;
-                                    attempts += 1;
-                                    DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                                    ) {
+                                        next_ip += 1;
+                                        active += 1;
+                                        attempts += 1;
+                                        DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                                    } else {
+                                        // A truncated response must not consume the
+                                        // only opportunity to try the remaining IP.
+                                        hedge_deadline =
+                                            Instant::now() + Duration::from_millis(10);
+                                        hedge_launched = false;
+                                    }
                                 }
                             }
                         } else {
