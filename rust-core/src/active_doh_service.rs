@@ -4854,6 +4854,28 @@ mod tests {
     }
 
     #[test]
+    fn smart_hosts_nodata_preserves_do_and_returns_badvers_for_unknown_version() {
+        let query = smartdns_query("alpha.example", 28, true);
+        let response = smart_hosts_nodata_response(&query);
+        let opt = extract_edns_opt(&response).unwrap();
+        assert_eq!(opt[7], 0x80);
+        assert_eq!(opt[8], 0);
+        assert!(crate::dns_cache::validate_dns_sections(&response));
+
+        let mut unsupported = query;
+        let opt_offset = unsupported.len() - 11;
+        unsupported[opt_offset + 6] = 1;
+        let badvers = smart_hosts_nodata_response(&unsupported);
+        let opt = extract_edns_opt(&badvers).unwrap();
+        assert_eq!(u16::from_be_bytes([badvers[6], badvers[7]]), 0);
+        assert_eq!(opt[5], 1);
+        assert_eq!(opt[6], 0);
+        assert_eq!(opt[7], 0x80);
+        assert_eq!(opt[8], 0);
+        assert!(crate::dns_cache::validate_dns_sections(&badvers));
+    }
+
+    #[test]
     fn smartdns_servfails_without_verified_address_and_nodatas_when_ipv6_is_disabled() {
         let a = smart_dns_response(&smartdns_query("alpha.example", 1, false), None, true);
         assert_eq!(u16::from_be_bytes([a[2], a[3]]) & 0x000f, 2);
