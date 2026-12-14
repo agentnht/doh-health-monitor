@@ -419,7 +419,11 @@ pub fn parse_response(
     if addresses.keys().any(|owner| !visited.contains(owner)) {
         return Err(BootstrapError::InvalidResponse);
     }
-    Ok(addresses.remove(&current).unwrap_or_default().into_iter().collect())
+    Ok(addresses
+        .remove(&current)
+        .unwrap_or_default()
+        .into_iter()
+        .collect())
 }
 
 #[cfg(test)]
