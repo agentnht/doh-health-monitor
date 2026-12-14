@@ -326,3 +326,12 @@ Bootstrap DNS emulator теперь намеренно теряет UDP A respon
 EML-007 success summary теперь точно сообщает о двух последовательных DNS/TCP queries в одном persistent connection. Тест неполного frame и последующего успешного pipelining прошёл на тех же двух зелёных Rust workflows.
 
 Оставшиеся отдельные fault-injection направления: delayed/duplicate/reordered UDP responses; TLS untrusted/expired certificates; HTTP slow headers/body и connection reset на handshake/request/response; IPv6; длительная нагрузка, cache churn и worker saturation. Они пока не покрыты текущими PASS.
+
+
+## 14. EML-009 — delayed and out-of-order bootstrap UDP response — 2026-12-14
+
+Кодовый HEAD `280190c714b7d5a24e1aaf4e3f204c555e68fc28` прошёл Rust push workflow `49370234777` и Rust PR workflow `49370217110` — оба success; общий Go CI `49370234967` также success. Все workflow завершились полностью, включая runtime + preservation smoke, canonical release-layout, extracted-layout smoke и artifact upload.
+
+Bootstrap DNS emulator добавил кандидата `delay.bootstrap-audit.invalid`: UDP A response с TC=1 отправляется отдельным потоком с задержкой 500 ms, в то время как UDP worker продолжает отвечать другим параллельным запросам. Shell harness проверяет scheduled/delayed события, последующий TCP fallback и порядок логов: быстрый UDP response от `valid` обязан предшествовать delayed response. Проверены точные bootstrap counters `configured=7`, `resolved=3`, `resolution_failed=4`, `endpoint_probe_successes=1`, `endpoint_probe_failures=2`; выбранным остаётся `valid`. Полный runtime smoke прошёл. EML-009: PASS (CI).
+
+Итого EML-001…009 закрыты в рамках перечисленных регрессионных и fault-injection сценариев. Остались: duplicate UDP response delivery; TLS untrusted/expired certificates; HTTP slow headers/body и connection reset на handshake/request/response; IPv6; длительная нагрузка, cache churn и worker saturation. Они пока не покрыты текущими PASS.
