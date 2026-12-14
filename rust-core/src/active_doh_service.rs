@@ -2659,6 +2659,9 @@ fn handle_dns_query_until(
     if (flags >> 11) & 0x0f != 0 {
         return dns_server::notimp_response(query);
     }
+    if question_info(query).is_none() || !crate::dns_cache::validate_dns_sections(query) {
+        return dns_error_response(query, 1);
+    }
     let Some(_permit) = resolver.dns_gate.try_acquire() else {
         return dns_server::servfail_response(query);
     };
