@@ -3367,6 +3367,7 @@ fn dns_error_response(query: &[u8], rcode: u16) -> Vec<u8> {
         response.extend_from_slice(&query[12..end]);
         response[4..6].copy_from_slice(&1u16.to_be_bytes());
     }
+    crate::smart_hosts::append_minimal_opt(&mut response, query, 0);
     response
 }
 
@@ -4842,6 +4843,18 @@ mod tests {
             u16::from_be_bytes([unsupported[2], unsupported[3]]) & 0x000f,
             0
         );
+    }
+
+    #[test]
+    fn smart_dns_error_reply_includes_minimal_opt_and_preserves_cd() {
+        let mut query = smartdns_query("alpha.example", 16, true);
+        query[3] |= 0x10; // DNSSEC Checking Disabled.
+        let response = dns_error_response(&query, 1);
+        let opt = extract_edns_opt(&response).unwrap();
+        assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 1);
+        assert_ne!(u16::from_be_bytes([response[2], response[3]]) & 0x0010, 0);
+        assert_eq!(u16::from_be_bytes([opt[3], opt[4]]), crate::dns_server::SERVER_UDP_PAYLOAD_SIZE);
+        assert!(crate::dns_cache::validate_dns_sections(&response));
     }
 
     #[test]
