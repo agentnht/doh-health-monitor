@@ -3821,6 +3821,8 @@ mod tests {
         query[2] = 1;
         query[5] = 1;
         query.extend_from_slice(&[1, b'x', 0, 0, 1, 0, 1]);
+        assert!(question_info(&query).is_some());
+        assert!(crate::dns_cache::validate_dns_sections(&query));
         let response = handler(&query);
         assert_eq!(response.len(), query.len());
         assert_eq!(&response[12..], &query[12..]);
