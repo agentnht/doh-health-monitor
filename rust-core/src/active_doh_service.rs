@@ -4160,9 +4160,13 @@ mod tests {
             config_generation: 1,
             selection_generation: 1,
         };
-        let response = Arc::new(dns_server::servfail_response(&failure_query(&[
-            "race", "publish", "test",
-        ])));
+        let mut positive_response = failure_query(&["race", "publish", "test"]);
+        positive_response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        positive_response[6..8].copy_from_slice(&1u16.to_be_bytes());
+        positive_response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        positive_response.extend_from_slice(&60u32.to_be_bytes());
+        positive_response.extend_from_slice(&[0, 4, 192, 0, 2, 44]);
+        let response = Arc::new(positive_response);
         let start = Arc::new(Barrier::new(WRITERS + 1));
 
         // Hold the same lock used by selection publication while all simulated
