@@ -252,3 +252,12 @@ DoH emulator теперь проверяет HTTP/1.1, ровно один Host,
 В scripts/rust-core-audit-emulator.py добавлены read_dns_name (с bounds checks и проверкой compression pointers), parse_dns_message (Question/Answer/Authority/Additional, RR header и RDLENGTH), assert_a_answer и a_record_ttl. Проверки A RDATA больше не ищут байтовую подстроку в произвольном месте пакета; stale TTL и SOA negative TTL читаются из структурно найденных RR. Статус: IN_PROGRESS до CI и review граничных compression cases. Коммиты: 74c0f72, e08b96d.
 
 Текущий набор EML-001…005 изменён в коде; ни один пункт не считается PASS до полного CI на одном актуальном HEAD. Отдельно остаются отказные host-state сценарии для EML-001 и расширенные parser edge tests для EML-005.
+
+
+### Дополнительная проверка структурного DNS parser и cleanup
+
+EML-005: assert_a_answer/a_record_ttl дополнительно связывают найденную A RR с именем из Question section; compression pointer не может ссылаться в DNS header, вперёд или за пределы пакета. Raw A-RDATA substring assertions отсутствуют. Коммит: 7ad7022.
+
+EML-001: cleanup trap теперь снимает EXIT/INT/TERM handlers в начале выполнения, чтобы собственный exit не запускал cleanup повторно. Коммит: 030211f.
+
+Ожидается единый CI прогон для актуального HEAD после стабилизации набора изменений. Пока все EML исправления остаются IN_PROGRESS до CI; EML-001 также требует отдельной проверки предсуществующих системных ресурсов/частичного отказа.
