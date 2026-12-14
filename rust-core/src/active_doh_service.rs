@@ -1584,7 +1584,11 @@ impl ActiveDohService {
         );
 
         for candidate in &cycle.candidates {
-            for probe in candidate.endpoint_probes.iter().filter(|probe| !probe.success) {
+            for probe in candidate
+                .endpoint_probes
+                .iter()
+                .filter(|probe| !probe.success)
+            {
                 crate::logging::emit(
                     "WARN",
                     format_args!(
