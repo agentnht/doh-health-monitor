@@ -344,3 +344,12 @@ Bootstrap DNS emulator добавил кандидата `delay.bootstrap-audit.
 Bootstrap DNS emulator добавил `duplicate.bootstrap-audit.invalid`: для одного UDP A query отправляются два идентичных TC=1 datagram с интервалом 20 ms. Harness проверяет порядок первого ответа и duplicate response в emulator log, затем TCP fallback и успешное разрешение кандидата. Точные counters: `configured=8`, `resolved=4`, `resolution_failed=4`, `endpoint_probe_successes=1`, `endpoint_probe_failures=3`; выбранным остаётся `valid`. Полный runtime smoke прошёл. EML-010: PASS (CI).
 
 Итого EML-001…010 закрыты в рамках перечисленных регрессионных и fault-injection сценариев. Остаются: TLS untrusted/expired certificates; HTTP slow headers/body и connection reset на handshake/request/response; IPv6; длительная нагрузка, cache churn и worker saturation. Эти направления пока не покрыты текущими PASS.
+
+
+## 16. EML-011 — untrusted TLS certificate rejection — 2026-12-14
+
+HEAD `009d370c24f716749117f7bf0c5c183f6fd3f2c1` прошёл Rust workflow `49373063083` и общий Go CI `49373063263` (оба success). Rust job завершил unit tests, Clippy, Linux build, real daemon + Plugin Manager entrypoint smoke, canonical release-layout assembly, extracted-layout smoke и artifact upload.
+
+В runtime harness добавлен `untrusted.bootstrap-audit.invalid` на отдельном HTTPS emulator (порт 444) с самоподписанным leaf-сертификатом, не подписанным доверенным audit CA. Проверки требуют: DNS/TCP bootstrap завершается; HTTPS emulator готов; в его access log отсутствуют GET/POST для этого host (TLS handshake не должен доходить до HTTP); bootstrap counters равны `configured=9`, `resolved=5`, `resolution_failed=4`, `endpoint_probe_successes=1`, `endpoint_probe_failures=4`; выбранный endpoint остаётся `valid`. Полный runtime smoke прошёл в Rust CI. EML-011: PASS (CI).
+
+Примечание: временные логи эмуляторов сохраняются в `$TMP` и не публикуются как CI artifacts; факт прохождения внутренних assertions подтверждён exit status runtime smoke, но независимого артефакта с этими временными логами нет.
