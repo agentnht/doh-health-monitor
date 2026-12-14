@@ -243,8 +243,14 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
 
 # 2. DNS-over-TCP framing: truncated prefixes, zero-length frames and malformed
 # payloads must not crash the listener or poison subsequent connections.
-tcp_cases = [b"", b"\x00", b"\x00\x00", b"\x00\x0b" + bytes(11),
-             b"\xff\xff" + rng.randbytes(1024)]
+tcp_cases = [
+    b"",
+    b"\\x00",
+    b"\\x00\\x00",
+    b"\\x00\\x0b" + bytes(11),
+    b"\\x00\\x0c" + rng.randbytes(5),
+    b"\\xff\\xff" + rng.randbytes(1024),
+]
 for payload in tcp_cases:
     try:
         with socket.create_connection(("127.0.0.1", dns_port), timeout=1) as conn:
@@ -335,15 +341,17 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
             received_ids.add(int.from_bytes(response[:2], "big"))
 assert received_ids == expected_ids, f"lost DNS/UDP responses: {expected_ids - received_ids}"
 
-# 7. A valid DNS/TCP query must return one complete length-prefixed response.
-query = valid_dns_query(0xBEEF)
+# 7. A single DNS/TCP connection must support multiple sequential frames.
+# This catches handlers that accidentally stop after the first response.
+tcp_queries = [valid_dns_query(0xBEEF), valid_dns_query(0xCAFE)]
 with socket.create_connection(("127.0.0.1", dns_port), timeout=1) as conn:
     conn.settimeout(2)
-    conn.sendall(struct.pack("!H", len(query)) + query)
-    response_length = int.from_bytes(recv_exact(conn, 2), "big")
-    response = recv_exact(conn, response_length)
-assert response[:2] == query[:2] and response[2] & 0x80
-assert_a_answer(response)
+    conn.sendall(b"".join(struct.pack("!H", len(query)) + query for query in tcp_queries))
+    for query in tcp_queries:
+        response_length = int.from_bytes(recv_exact(conn, 2), "big")
+        response = recv_exact(conn, response_length)
+        assert response[:2] == query[:2] and response[2] & 0x80
+        assert_a_answer(response)
 
 # 8. The selected TLS DoH upstream must answer an uncached query end-to-end.
 upstream_ok = False
