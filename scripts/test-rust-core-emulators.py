@@ -29,6 +29,18 @@ def dns_query(name, identifier=0x1234, qtype=28):
 
 
 class HttpsEmulatorHttpContractTests(unittest.TestCase):
+    def test_aaaa_query_returns_complete_ipv6_answer(self):
+        query = dns_query(b"ipv6.bootstrap-audit.invalid", qtype=28)
+        parsed = https.parse_dns_query(query)
+        response = https.make_dns_response(query, parsed)
+        self.assertEqual(response[:2], query[:2])
+        flags, qdcount, ancount = struct.unpack_from("!HHH", response, 2)
+        self.assertTrue(flags & 0x8000)
+        self.assertEqual(flags & 0x000F, 0)
+        self.assertEqual(qdcount, 1)
+        self.assertEqual(ancount, 1)
+        self.assertEqual(response[-16:], socket.inet_pton(socket.AF_INET6, "2001:db8::123"))
+
     @classmethod
     def setUpClass(cls):
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), https.DoHHandler)
