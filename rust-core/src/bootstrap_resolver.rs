@@ -57,10 +57,15 @@ impl BootstrapResolver {
         hostname: &str,
         shutdown: &AtomicBool,
     ) -> Result<BootstrapResolution, BootstrapError> {
+        let deadline = Instant::now() + self.timeout;
         let mut addresses = BTreeSet::new();
         let mut resolved_by = None;
         let mut last_error = BootstrapError::Transport;
         for qtype in [1u16, 28u16] {
+            if Instant::now() >= deadline {
+                last_error = BootstrapError::Timeout;
+                break;
+            }
             if shutdown.load(Ordering::Acquire) {
                 return Err(BootstrapError::Cancelled);
             }
@@ -70,7 +75,11 @@ impl BootstrapResolver {
                 if shutdown.load(Ordering::Acquire) {
                     return Err(BootstrapError::Cancelled);
                 }
-                match self.exchange_until(*resolver, &query, shutdown) {
+                if Instant::now() >= deadline {
+                    last_error = BootstrapError::Timeout;
+                    break;
+                }
+                match self.exchange_until(*resolver, &query, shutdown, deadline) {
                     Ok(response) => match parse_response(&query, &response, qtype) {
                         Ok(found) if !found.is_empty() => {
                             addresses.extend(found);
@@ -104,6 +113,7 @@ impl BootstrapResolver {
         resolver: SocketAddr,
         query: &[u8],
         shutdown: &AtomicBool,
+        deadline: Instant,
     ) -> Result<Vec<u8>, BootstrapError> {
         if shutdown.load(Ordering::Acquire) {
             return Err(BootstrapError::Cancelled);
@@ -117,15 +127,18 @@ impl BootstrapResolver {
         socket
             .connect(resolver)
             .map_err(|_| BootstrapError::Transport)?;
-        let poll_interval = Duration::from_millis(100).min(self.timeout);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(BootstrapError::Timeout);
+        }
+        let poll_interval = Duration::from_millis(100).min(remaining);
         socket
             .set_read_timeout(Some(poll_interval))
             .map_err(|_| BootstrapError::Transport)?;
         socket
-            .set_write_timeout(Some(self.timeout))
+            .set_write_timeout(Some(remaining))
             .map_err(|_| BootstrapError::Transport)?;
         socket.send(query).map_err(|_| BootstrapError::Transport)?;
-        let deadline = Instant::now() + self.timeout;
         let mut buffer = vec![0u8; MAX_DNS_PACKET];
         let length = loop {
             if shutdown.load(Ordering::Acquire) {
