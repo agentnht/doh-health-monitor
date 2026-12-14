@@ -10,6 +10,7 @@ use std::time::Duration;
 
 const MAX_CONFIG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_BOOTSTRAP_RESOLVERS: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HealthConfig {
@@ -881,6 +882,15 @@ impl Config {
         {
             return Err("DNS timeout or concurrency setting out of range".into());
         }
+        let unique_bootstrap_resolvers: BTreeSet<_> = self.bootstrap_resolvers.iter().collect();
+        if self.bootstrap_resolvers.is_empty()
+            || self.bootstrap_resolvers.len() > MAX_BOOTSTRAP_RESOLVERS
+            || unique_bootstrap_resolvers.len() != self.bootstrap_resolvers.len()
+        {
+            return Err(format!(
+                "bootstrap_resolvers must contain 1..{MAX_BOOTSTRAP_RESOLVERS} unique IP addresses"
+            ));
+        }
         if !range(self.health.interval_seconds, 5, 3600)
             || !range(self.health.timeout_seconds, 1, 60)
             || !range(self.health.failure_threshold, 1, 20)
@@ -1153,12 +1163,24 @@ mod tests {
     #[test]
     fn validates_loopback_listeners_and_numeric_ranges() {
         assert!(Config::from_json(&config(r#""dns_listen_udp":"0.0.0.0:53""#)).is_err());
+        assert!(Config::from_json(&config(r#""bootstrap_resolvers":[]"#)).is_err());
+        assert!(Config::from_json(&config(r#""bootstrap_resolvers":["1.1.1.1","1.1.1.1"]"#)).is_err());
         assert!(Config::from_json(&config(r#""http_listen":"127.0.0.1:5355""#)).is_err());
         assert!(Config::from_json(&config(r#""reload_interval_seconds":0"#)).is_err());
         assert!(
             Config::from_json(&config(r#""bootstrap_resolvers":["resolver.example"]"#)).is_err()
         );
     }
+    #[test]
+    fn rejects_too_many_bootstrap_resolvers() {
+        let addresses = (1..=17)
+            .map(|last| format!("\"192.0.2.{last}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let raw = config(&format!("\"bootstrap_resolvers\":[{addresses}]"));
+        assert!(Config::from_json(&raw).is_err());
+    }
+
     #[test]
     fn decodes_groups_and_check_policy() {
         let raw=BASE.replace(r#""groups":[{"id":"google","upstreams":["one"]}]"#,r#""groups":[{"id":"google","upstreams":["one"],"checks":[{"domain":"example.com","qtypes":[1,28],"required":true}]}]"#);
