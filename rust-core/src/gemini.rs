@@ -16,6 +16,8 @@ use std::time::Duration;
 
 const API_HOST: &str = "generativelanguage.googleapis.com";
 const MAX_KEY_BYTES: usize = 8 * 1024;
+const MAX_GEMINI_DOH_ENDPOINTS: usize = 4;
+const MAX_GEMINI_API_ADDRESSES: usize = 4;
 static NEXT_QUERY_ID: AtomicU32 = AtomicU32::new(0x4a21);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,9 +159,24 @@ fn build_dns_a_query(domain: &str) -> Result<Vec<u8>, String> {
     Ok(packet)
 }
 
+fn usable_gemini_ipv4(addresses: impl IntoIterator<Item = IpAddr>) -> Vec<Ipv4Addr> {
+    addresses
+        .into_iter()
+        .filter_map(|address| match address {
+            IpAddr::V4(value)
+                if crate::active_doh_candidates::is_public_ip(IpAddr::V4(value)) =>
+            {
+                Some(value)
+            }
+            _ => None,
+        })
+        .take(MAX_GEMINI_API_ADDRESSES)
+        .collect()
+}
+
 fn resolve_api_ipv4(
     candidate: &Candidate,
-    timeout: Duration,
+    deadline: std::time::Instant,
     shutdown: &AtomicBool,
 ) -> Result<Vec<Ipv4Addr>, GeminiProbeError> {
     let query = build_dns_a_query(API_HOST).map_err(GeminiProbeError::transient)?;
@@ -168,6 +185,7 @@ fn resolve_api_ipv4(
         .endpoint_probes
         .iter()
         .filter(|probe| probe.success)
+        .take(MAX_GEMINI_DOH_ENDPOINTS)
     {
         if shutdown.load(Ordering::Acquire) {
             return Err(GeminiProbeError::transient(
@@ -177,11 +195,16 @@ fn resolve_api_ipv4(
         let Ok(ip) = endpoint.ip.parse::<IpAddr>() else {
             continue;
         };
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            last_error = Some("Gemini API DNS resolution timed out".into());
+            break;
+        }
         let response = match doh_client::send_dns_query_cancellable(
             &candidate.url,
             ip,
             &query,
-            timeout,
+            remaining,
             shutdown,
         ) {
             Ok(response) => response,
@@ -195,17 +218,7 @@ fn resolve_api_ipv4(
         };
         match crate::bootstrap_resolver::parse_response(&query, &response, 1) {
             Ok(addresses) => {
-                let values = addresses
-                    .into_iter()
-                    .filter_map(|address| match address {
-                        IpAddr::V4(value)
-                            if crate::active_doh_candidates::is_public_ip(IpAddr::V4(value)) =>
-                        {
-                            Some(value)
-                        }
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
+                let values = usable_gemini_ipv4(addresses);
                 if !values.is_empty() {
                     return Ok(values);
                 }
@@ -304,7 +317,8 @@ pub fn probe_until(
         ));
     }
 
-    let addresses = resolve_api_ipv4(candidate, timeout, shutdown)?;
+    let deadline = std::time::Instant::now() + timeout;
+    let addresses = resolve_api_ipv4(candidate, deadline, shutdown)?;
     let endpoint = format!(
         "https://{API_HOST}/v1beta/models/{}:generateContent",
         escaped_path_segment(&config.model),
@@ -317,11 +331,16 @@ pub fn probe_until(
                 "Gemini probe cancelled by shutdown",
             ));
         }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            last_error = Some(GeminiProbeError::transient("Gemini API probe timed out"));
+            break;
+        }
         let response = match doh_client::send_pinned_https_post_cancellable(
             &endpoint,
             API_HOST,
             IpAddr::V4(address),
-            timeout,
+            remaining,
             &[("x-goog-api-key", key)],
             body.as_bytes(),
             MAX_HTTPS_RESPONSE,
@@ -402,6 +421,25 @@ mod tests {
             text_candidate(br#"{"candidates":[{"content":{"parts":[{"text":"  "}]}}]}"#).is_err()
         );
         assert!(text_candidate(b"{").is_err());
+    }
+
+    #[test]
+    fn gemini_api_resolution_filters_and_caps_public_ipv4_addresses() {
+        let addresses = [
+            "10.0.0.1",
+            "142.250.72.138",
+            "8.8.8.8",
+            "1.1.1.1",
+            "9.9.9.9",
+            "208.67.222.222",
+            "192.0.2.1",
+        ]
+        .into_iter()
+        .map(|raw| raw.parse::<IpAddr>().unwrap());
+        let usable = usable_gemini_ipv4(addresses);
+        assert_eq!(usable.len(), MAX_GEMINI_API_ADDRESSES);
+        assert!(usable.contains(&"142.250.72.138".parse().unwrap()));
+        assert!(!usable.contains(&"10.0.0.1".parse().unwrap()));
     }
 
     #[test]
