@@ -412,6 +412,11 @@ pub fn servfail_response(query: &[u8]) -> Vec<u8> {
     if query.len() < 12 {
         return Vec::new();
     }
+    if crate::dns_cache::extract_edns_opt(query)
+        .is_some_and(|opt| opt.get(6).is_some_and(|version| *version != 0))
+    {
+        return crate::smart_hosts::badvers_response(query);
+    }
     let mut response = query[..12].to_vec();
     let flags = u16::from_be_bytes([query[2], query[3]]);
     response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8082).to_be_bytes());
@@ -420,6 +425,7 @@ pub fn servfail_response(query: &[u8]) -> Vec<u8> {
         response.extend_from_slice(&query[12..question_end]);
         response[4..6].copy_from_slice(&1u16.to_be_bytes());
     }
+    crate::smart_hosts::append_minimal_opt(&mut response, query, 0);
     response
 }
 
@@ -533,6 +539,31 @@ mod tests {
         response[2] |= 0x80;
         assert!(is_response(&response));
         assert!(!servfail_response(&response).is_empty());
+    }
+
+    #[test]
+    fn servfail_preserves_edns_do_and_returns_badvers_for_unknown_version() {
+        let mut query = query();
+        query[10..12].copy_from_slice(&1u16.to_be_bytes());
+        query.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0x80, 0, 0, 0]);
+
+        let response = servfail_response(&query);
+        let opt = crate::dns_cache::extract_edns_opt(&response).unwrap();
+        assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 2);
+        assert_eq!(opt[7], 0x80);
+        assert_eq!(opt[8], 0);
+
+        let mut unsupported = query;
+        let opt_offset = unsupported.len() - 11;
+        unsupported[opt_offset + 6] = 1;
+        let response = servfail_response(&unsupported);
+        let opt = crate::dns_cache::extract_edns_opt(&response).unwrap();
+        assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 0);
+        assert_eq!(opt[5], 1);
+        assert_eq!(opt[6], 0);
+        assert_eq!(opt[7], 0x80);
+        assert_eq!(opt[8], 0);
+        assert!(crate::dns_cache::validate_dns_sections(&response));
     }
 
     #[test]
