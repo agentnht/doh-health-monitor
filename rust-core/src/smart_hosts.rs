@@ -1225,7 +1225,7 @@ fn append_minimal_opt(response: &mut Vec<u8>, query: &[u8]) {
     if opt.len() < 11 {
         return;
     }
-    response.extend_from_slice(&[0, 0, 41, opt[3], opt[4], 0, opt[6], 0, opt[8] & 0x80, 0, 0]);
+    response.extend_from_slice(&[0, 0, 41, opt[3], opt[4], 0, opt[6], opt[7] & 0x80, 0, 0, 0]);
     let count = u16::from_be_bytes([response[10], response[11]]).saturating_add(1);
     response[10..12].copy_from_slice(&count.to_be_bytes());
 }
@@ -1785,6 +1785,20 @@ mod tests {
         for (index, seconds) in expected.into_iter().enumerate() {
             assert_eq!(retry_delay(index as u32 + 1), Duration::from_secs(seconds));
         }
+    }
+
+    #[test]
+    fn smart_hosts_response_preserves_only_the_edns_dnssec_ok_bit() {
+        let mut query = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 1];
+        query.extend_from_slice(&[1, b'x', 0, 0, 1, 0, 1]);
+        // The DO bit is 0x8000 in the OPT flags' high byte.
+        query.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0xff, 0xff, 0, 0]);
+
+        let response = build_a_response(&query, &["1.1.1.1".into()]);
+        let opt = extract_edns_opt(&response).unwrap();
+        assert_eq!(opt[7], 0x80);
+        assert_eq!(opt[8], 0);
+        assert!(crate::dns_cache::validate_dns_sections(&response));
     }
 
     #[test]
