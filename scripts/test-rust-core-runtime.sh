@@ -95,7 +95,7 @@ config["upstreams"] = [
     {"id": "expired", "name": "Expired TLS certificate"},
 ]
 config["groups"] = [{"id": "google", "upstreams": ["valid", "truncated", "badcert", "malformed", "extended", "loss", "delay", "duplicate", "untrusted", "expired"]}]
-config["bootstrap_resolvers"] = ["127.0.0.1"]
+config["bootstrap_resolvers"] = ["::1", "127.0.0.1"]
 config["smartdns_enabled"] = False
 config["smart_hosts_enabled"] = False
 config["gemini_api"]["enabled"] = False
@@ -401,13 +401,13 @@ grep -Fq "DOH_HTTPS_EMULATOR_READY" "$TMP/expired-doh-https.log" || {
     exit 1
 }
 
-sudo -n env BOOTSTRAP_PID_FILE="$TMP/bootstrap-dns.pid" python3 "$ROOT/scripts/rust-core-bootstrap-dns-emulator.py" >"$TMP/bootstrap-dns.log" 2>&1 &
+sudo -n env BOOTSTRAP_IPV6=1 BOOTSTRAP_PID_FILE="$TMP/bootstrap-dns.pid" python3 "$ROOT/scripts/rust-core-bootstrap-dns-emulator.py" >"$TMP/bootstrap-dns.log" 2>&1 &
 BOOTSTRAP_LAUNCH_PID=$!
 for _ in $(seq 1 50); do
     if [[ -s "$TMP/bootstrap-dns.pid" ]]; then
         BOOTSTRAP_PID="$(cat "$TMP/bootstrap-dns.pid")"
     fi
-    if grep -Fq 'BOOTSTRAP_DNS_EMULATOR_READY' "$TMP/bootstrap-dns.log" 2>/dev/null; then
+    if grep -Fq 'BOOTSTRAP_DNS_EMULATOR_READY' "$TMP/bootstrap-dns.log" 2>/dev/null && grep -Fq 'BOOTSTRAP_DNS_EMULATOR_IPV6_READY' "$TMP/bootstrap-dns.log" 2>/dev/null; then
         break
     fi
     if ! kill -0 "$BOOTSTRAP_LAUNCH_PID" 2>/dev/null; then
@@ -417,9 +417,9 @@ for _ in $(seq 1 50); do
     fi
     sleep 0.1
 done
-grep -Fq 'BOOTSTRAP_DNS_EMULATOR_READY' "$TMP/bootstrap-dns.log" || {
+grep -Fq 'BOOTSTRAP_DNS_EMULATOR_READY' "$TMP/bootstrap-dns.log" && grep -Fq 'BOOTSTRAP_DNS_EMULATOR_IPV6_READY' "$TMP/bootstrap-dns.log" || {
     cat "$TMP/bootstrap-dns.log" >&2
-    echo "Python bootstrap DNS emulator did not become ready" >&2
+    echo "Python bootstrap DNS emulator did not become ready on IPv4 and IPv6 loopback" >&2
     exit 1
 }
 LUCX_PLUGIN_DATA="$DATA" LUCX_PLUGIN_SOCKET="$TMP/events.sock" "$BIN" >"$LOG" 2>&1 &
@@ -488,7 +488,7 @@ done
 if [[ "$BOOTSTRAP_OK" != "1" ]]; then
     cat "$TMP/bootstrap-dns.log" >&2
     cat "$LOG" >&2
-    echo "Rust bootstrap DNS UDP/TCP fallback or TC rejection was not observed" >&2
+    echo "Rust IPv6 bootstrap DNS UDP/TCP fallback or TC rejection was not observed" >&2
     exit 1
 fi
 
