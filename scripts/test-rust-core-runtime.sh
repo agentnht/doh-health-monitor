@@ -82,6 +82,10 @@ config["cache"]["min_ttl_seconds"] = 0
 # overall DNS deadline still bounds the test query.
 config["doh_timeout_seconds"] = 3
 config["dns_query_timeout_seconds"] = 4
+# Keep the stress phase deterministic: a 32-request gate and a 64-entry FIFO cache.
+config["dns_max_concurrent"] = 32
+config["cache"]["max_entries"] = 64
+config["cache"]["max_bytes"] = 65536
 config["upstreams"] = [
     {"id": "valid", "name": "Valid bootstrap endpoint"},
     {"id": "truncated", "name": "Truncated bootstrap endpoint"},
@@ -505,7 +509,7 @@ done
     exit 1
 }
 STATUS_TOKEN="$(cat "$DATA/status-api.token")"
-python3 "$ROOT/scripts/rust-core-audit-emulator.py" "$DNS_PORT" "$HTTP_PORT"
+python3 "$ROOT/scripts/rust-core-audit-emulator.py" "$DNS_PORT" "$HTTP_PORT" "$TMP/doh-https.log"
 for spec in "nxdomain.audit.test:1" "nodata.audit.test:1" "negative-no-soa.audit.test:2"; do
     name="${spec%%:*}"
     expected="${spec##*:}"
