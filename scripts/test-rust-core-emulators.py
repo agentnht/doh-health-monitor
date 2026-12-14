@@ -40,7 +40,7 @@ class HttpsEmulatorHttpContractTests(unittest.TestCase):
         self.assertEqual(qdcount, 1)
         self.assertEqual(ancount, 1)
         self.assertEqual(response[parsed[3]:parsed[3] + 2], b"\xC0\x0C")
-        self.assertEqual(response[-16:], socket.inet_pton(socket.AF_INET6, "2001:db8::123"))
+        self.assertEqual(response[-16:], socket.inet_pton(socket.AF_INET6, "2606:4700:4700::1111"))
 
     def test_a_query_uses_valid_dns_name_compression_pointer(self):
         query = dns_query(b"example.com", qtype=1)
