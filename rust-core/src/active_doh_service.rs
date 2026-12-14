@@ -4109,6 +4109,69 @@ mod tests {
     }
 
     #[test]
+    fn daemon_shutdown_releases_concurrent_dns_single_flight_waiters() {
+        use std::sync::{Arc, Barrier};
+
+        const WAITERS: usize = 24;
+        let service = failure_test_service();
+        let resolver = Arc::clone(&service.resolver);
+        let key = "single-flight-shutdown.example A";
+        let owner = resolver
+            .acquire_dns_flight(key, Instant::now() + Duration::from_secs(3), None)
+            .expect("first request must own the single flight");
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let start = Arc::new(Barrier::new(WAITERS + 1));
+        let initial_coalesced = resolver.dns_coalesced.load(Ordering::Relaxed);
+
+        let waiters = (0..WAITERS)
+            .map(|_| {
+                let resolver = Arc::clone(&resolver);
+                let shutdown = Arc::clone(&shutdown);
+                let start = Arc::clone(&start);
+                thread::spawn(move || {
+                    start.wait();
+                    resolver.acquire_dns_flight(
+                        key,
+                        Instant::now() + Duration::from_secs(3),
+                        Some(&shutdown),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+
+        start.wait();
+        let waiting_deadline = Instant::now() + Duration::from_secs(1);
+        while resolver.dns_coalesced.load(Ordering::Relaxed)
+            < initial_coalesced + WAITERS as u64
+            && Instant::now() < waiting_deadline
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            resolver.dns_coalesced.load(Ordering::Relaxed),
+            initial_coalesced + WAITERS as u64,
+            "all waiters must be blocked behind the owner before shutdown"
+        );
+
+        let shutdown_started = Instant::now();
+        shutdown.store(true, Ordering::Release);
+        for waiter in waiters {
+            assert!(
+                waiter
+                    .join()
+                    .expect("single-flight waiter must not panic")
+                    .is_none(),
+                "shutdown must release a waiter without granting flight ownership"
+            );
+        }
+        assert!(
+            shutdown_started.elapsed() < Duration::from_millis(250),
+            "single-flight waiters must observe shutdown promptly"
+        );
+        drop(owner);
+    }
+
+    #[test]
     fn process_status_parser_converts_memory_and_thread_metrics() {
         let status = "Name:\ttest\nVmSize:\t2048 kB\nVmRSS:\t512 kB\nThreads:\t7\n";
         assert_eq!(
