@@ -857,13 +857,18 @@ fn github_get(
     path_and_query: &str,
     bootstrap_resolvers: &[std::net::SocketAddr],
     timeout: Duration,
+    shutdown: &std::sync::atomic::AtomicBool,
 ) -> Result<(u16, Vec<u8>), String> {
+    if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Builder source fetch cancelled".into());
+    }
     let resolver = BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
         .map_err(|error| format!("bootstrap resolver: {error:?}"))?;
     let mut ips = public_bootstrap_ips(
         resolver
-            .resolve(hostname)
-            .map_err(|error| format!("resolve {hostname}: {error:?}"))?,
+            .resolve_detailed_until(hostname, shutdown)
+            .map_err(|error| format!("resolve {hostname}: {error:?}"))?
+            .addresses,
     );
     if ips.is_empty() {
         return Err(format!("no public bootstrap IP for {hostname}"));
@@ -872,8 +877,21 @@ fn github_get(
     let url = format!("https://{hostname}{path_and_query}");
     let mut last_error = String::new();
     for ip in ips {
-        match doh_client::send_pinned_https_get(&url, hostname, ip, timeout) {
+        if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("Builder source fetch cancelled".into());
+        }
+        match doh_client::send_pinned_https_get_cancellable(
+            &url,
+            hostname,
+            ip,
+            timeout,
+            doh_client::MAX_HTTPS_RESPONSE,
+            shutdown,
+        ) {
             Ok(response) => return Ok(response),
+            Err(doh_client::DohError::Cancelled) => {
+                return Err("Builder source fetch cancelled".into());
+            }
             Err(error) => last_error = format!("{error:?}"),
         }
     }
@@ -888,13 +906,18 @@ fn github_get_limited(
     bootstrap_resolvers: &[std::net::SocketAddr],
     timeout: Duration,
     max_response_bytes: usize,
+    shutdown: &std::sync::atomic::AtomicBool,
 ) -> Result<(u16, Vec<u8>), String> {
+    if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Builder source fetch cancelled".into());
+    }
     let resolver = BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
         .map_err(|error| format!("bootstrap resolver: {error:?}"))?;
     let ips = public_bootstrap_ips(
         resolver
-            .resolve(hostname)
-            .map_err(|error| format!("resolve {hostname}: {error:?}"))?,
+            .resolve_detailed_until(hostname, shutdown)
+            .map_err(|error| format!("resolve {hostname}: {error:?}"))?
+            .addresses,
     );
     if ips.is_empty() {
         return Err(format!("no public bootstrap IP for {hostname}"));
@@ -902,14 +925,21 @@ fn github_get_limited(
     let url = format!("https://{hostname}{path_and_query}");
     let mut last_error = String::new();
     for ip in ips {
-        match doh_client::send_pinned_https_get_with_limit(
+        if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("Builder source fetch cancelled".into());
+        }
+        match doh_client::send_pinned_https_get_cancellable(
             &url,
             hostname,
             ip,
             timeout,
             max_response_bytes,
+            shutdown,
         ) {
             Ok(response) => return Ok(response),
+            Err(doh_client::DohError::Cancelled) => {
+                return Err("Builder source fetch cancelled".into());
+            }
             Err(error) => last_error = format!("{error:?}"),
         }
     }
@@ -924,7 +954,11 @@ pub fn refresh_source(
     previous: &SourceState,
     bootstrap_resolvers: &[std::net::SocketAddr],
     timeout: Duration,
+    shutdown: &std::sync::atomic::AtomicBool,
 ) -> Result<SourceSnapshot, String> {
+    if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Builder source refresh cancelled".into());
+    }
     if timeout.is_zero() {
         return Err("Builder HTTP timeout must be positive".into());
     }
@@ -938,6 +972,7 @@ pub fn refresh_source(
         &api_path,
         bootstrap_resolvers,
         timeout.min(HTTP_TIMEOUT),
+        shutdown,
     )?;
     if status != 200 {
         return Err(format!("GitHub commit lookup returned HTTP {status}"));
@@ -994,6 +1029,7 @@ pub fn refresh_source(
         bootstrap_resolvers,
         timeout.min(HTTP_TIMEOUT),
         MAX_SOURCE_FILE_BYTES,
+        shutdown,
     )?;
     if raw_status != 200 {
         return Err(format!("GitHub source download returned HTTP {raw_status}"));
@@ -1002,6 +1038,9 @@ pub fn refresh_source(
         return Err(format!(
             "source size must be 1..{MAX_SOURCE_FILE_BYTES} bytes"
         ));
+    }
+    if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Builder source refresh cancelled".into());
     }
     parse_imported_domains(&content, &spec.format)
         .map_err(|_| "source format validation failed")?;
@@ -1250,7 +1289,14 @@ where
                     .unwrap_or_default(),
                 ..SourceState::default()
             });
-        match refresh_source(data_dir, spec, &previous, bootstrap_resolvers, HTTP_TIMEOUT) {
+        match refresh_source(
+            data_dir,
+            spec,
+            &previous,
+            bootstrap_resolvers,
+            HTTP_TIMEOUT,
+            stop,
+        ) {
             Ok(snapshot) => {
                 let previous_sha = previous.last_commit_sha.as_str();
                 let current_sha = snapshot.state.last_commit_sha.as_str();
@@ -1830,6 +1876,26 @@ mod tests {
         ));
         assert!(gemini_region_blocked(b"Error code 1060"));
         assert!(!gemini_region_blocked(b"Welcome to Gemini"));
+    }
+
+    #[test]
+    fn source_refresh_honors_shutdown_before_starting_network_io() {
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        let spec = SourceSpec {
+            id: "test-source".into(),
+            repository: "owner/repository".into(),
+            path: "domains.txt".into(),
+            format: "domains".into(),
+        };
+        let result = refresh_source(
+            Path::new("/nonexistent"),
+            &spec,
+            &SourceState::default(),
+            &[],
+            Duration::from_secs(1),
+            &stop,
+        );
+        assert_eq!(result.unwrap_err(), "Builder source refresh cancelled");
     }
 
     #[test]
