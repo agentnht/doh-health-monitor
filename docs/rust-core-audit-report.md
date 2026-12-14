@@ -665,3 +665,21 @@ Regression tests cover cancellation before an ActiveDoH cycle, no probe transpor
 **История:** прогон на промежуточном SHA `43918ed` остановился на единственном rustfmt переносе строки; исправление — `6d12af7`. На конечном SHA форматирование и все тесты прошли.
 
 **Итог:** теперь подтверждены три отдельные concurrency guarantees: старый cache writer не переживает selection publication; старый cache writer не переживает config publication; 24 одновременно активных DoH forwarding calls отменяются при общем shutdown, не возвращают ответ и освобождают permits. Это всё ещё не заменяет отдельный live-provider/network fault-injection test с реальными HTTPS соединениями и параллельным hot reload на VPS.
+
+
+### 13.21. Concurrent hedged DoH shutdown stress — HEAD `95df6c8f2c4cdfa468c89ffb292f808c512fc266` (2026-12-14)
+
+Добавлен `active_doh_service::tests::daemon_shutdown_cancels_concurrent_hedged_dns_forwarding_attempts` — дополнение к 24-request single-attempt shutdown stress из 13.20:
+- 24 запроса стартуют одновременно, каждый имеет два успешных endpoint IP и запускает hedge attempt по deterministic fallback hedge delay.
+- Тест ждёт подтверждения старта всех **48** send closures до установки общего shutdown flag.
+- Все 48 cancellation tokens должны быть выставлены; каждый closure должен завершиться как Cancelled.
+- Все 24 внешних forwarding calls обязаны вернуть отсутствие DNS response и ровно два запущенных attempts.
+- Проверяются 48 завершённых closures, нулевое число активных gate permits и быстрый возврат внешних forwarding calls; cleanup внутренних worker threads ожидается отдельно с bounded deadline.
+
+**Rust workflow [49283773968](https://github.com/agentnht/doh-health-monitor/actions/runs/49283773968) на HEAD `95df6c8` — success.** Unit tests: **333 passed, 0 failed**; тест `daemon_shutdown_cancels_concurrent_hedged_dns_forwarding_attempts ... ok` явно присутствует в логе. Повторный unit-test прогон в canonical release build также дал 333/333. Formatting, all-targets check, script syntax, strict Clippy, Linux x86_64 musl build, binary/static-link/CPU baseline verification, daemon + Plugin Manager smoke, canonical archive build, experimental ZIP, extracted-plugin smoke и оба artifact uploads завершились success.
+
+**Go CI [49283785607](https://github.com/agentnht/doh-health-monitor/actions/runs/49283785607) на том же HEAD — success:** 24/24 шага.
+
+**История форматирования:** первый запуск нового hedged stress test обнаружил только rustfmt line-wrap diffs; они исправлены в последовательных formatting-only commits, конечный SHA `95df6c8` прошёл committed formatting check и оба полных workflow.
+
+**Итог:** shutdown stress теперь покрывает 24 одновременных single-attempt requests и 24 одновременных hedged requests (до 48 активных DoH attempts), проверяя cancellation и освобождение permits. Это всё ещё emulator/unit-level forwarding transport, не внешний live DoH provider и не VPS/systemd acceptance.
