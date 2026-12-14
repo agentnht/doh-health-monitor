@@ -3730,7 +3730,9 @@ mod tests {
             .collect::<Vec<_>>();
 
         for worker in workers {
-            worker.join().expect("concurrent forwarding worker must not panic");
+            worker
+                .join()
+                .expect("concurrent forwarding worker must not panic");
         }
 
         let cleanup_deadline = Instant::now() + Duration::from_secs(1);
