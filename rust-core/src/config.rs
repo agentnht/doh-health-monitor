@@ -1164,7 +1164,9 @@ mod tests {
     fn validates_loopback_listeners_and_numeric_ranges() {
         assert!(Config::from_json(&config(r#""dns_listen_udp":"0.0.0.0:53""#)).is_err());
         assert!(Config::from_json(&config(r#""bootstrap_resolvers":[]"#)).is_err());
-        assert!(Config::from_json(&config(r#""bootstrap_resolvers":["1.1.1.1","1.1.1.1"]"#)).is_err());
+        assert!(
+            Config::from_json(&config(r#""bootstrap_resolvers":["1.1.1.1","1.1.1.1"]"#)).is_err()
+        );
         assert!(Config::from_json(&config(r#""http_listen":"127.0.0.1:5355""#)).is_err());
         assert!(Config::from_json(&config(r#""reload_interval_seconds":0"#)).is_err());
         assert!(
