@@ -143,6 +143,8 @@ class HttpsEmulatorHttpContractTests(unittest.TestCase):
              b"Connection: close\r\n\r\n" + b"x" * 12, b"HTTP/1.1 400 Bad Request"),
             (base + b"Content-Length: 65536\r\nConnection: close\r\n\r\n",
              b"HTTP/1.1 413 Request Entity Too Large"),
+            (base + b"Content-Length: " + b"9" * 5000 + b"\r\nConnection: close\r\n\r\n",
+             b"HTTP/1.1 413 Request Entity Too Large"),
             (base + b"Content-Length: 12\r\nConnection: close\r\n\r\n" + b"x" * 4,
              b"HTTP/1.1 400 Bad Request"),
         )
