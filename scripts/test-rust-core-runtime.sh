@@ -386,6 +386,22 @@ BAD_RDATA_FORWARDS="$(grep -Fc 'POST host=valid.bootstrap-audit.invalid qname=ma
     echo "Invalid A-record RDATA was not exercised exactly once (forwarded=$BAD_RDATA_FORWARDS)" >&2
     exit 1
 }
+
+for spec in \
+    "http-404.audit.test:404" \
+    "http-503.audit.test:503" \
+    "http-content-type.audit.test:200" \
+    "http-short-body.audit.test:200" \
+    "http-oversize-body.audit.test:200"; do
+    name="${spec%%:*}"
+    expected_status="${spec##*:}"
+    actual="$(grep -Fc "POST host=valid.bootstrap-audit.invalid qname=$name qtype=1 status=$expected_status" "$TMP/doh-https.log" || true)"
+    [[ "$actual" == "1" ]] || {
+        cat "$TMP/doh-https.log" >&2
+        echo "DoH HTTP fault $name was not exercised exactly once (forwarded=$actual)" >&2
+        exit 1
+    }
+done
 # Restore the deliberately check-free fixture used by the feature-toggle
 # validation below; the DoH probe fixture above is only for this integration test.
 printf 'smoke.test;A;0;;;0\n' > "$DATA/tst-domen.txt"
