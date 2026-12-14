@@ -4893,7 +4893,7 @@ mod tests {
     #[test]
     fn dns_error_response_clears_reserved_query_header_bit() {
         let mut query = smartdns_query("alpha.example", 1, false);
-        query[2] |= 0x40;
+        query[3] |= 0x40;
         let response = dns_error_response(&query, 1);
         assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 1);
         assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x0040, 0);
