@@ -261,3 +261,12 @@ EML-005: assert_a_answer/a_record_ttl дополнительно связыва�
 EML-001: cleanup trap теперь снимает EXIT/INT/TERM handlers в начале выполнения, чтобы собственный exit не запускал cleanup повторно. Коммит: 030211f.
 
 Ожидается единый CI прогон для актуального HEAD после стабилизации набора изменений. Пока все EML исправления остаются IN_PROGRESS до CI; EML-001 также требует отдельной проверки предсуществующих системных ресурсов/частичного отказа.
+
+
+## 9. CI verification of EML-002…EML-005 — 2026-12-14
+
+Актуальный HEAD: `1d9edc9efd1ca0acb7ecf6d2cce05ddbd4c64497`. Rust workflow run `49361431000` завершился success; все шаги зелёные: rustfmt, cargo check all targets, shell syntax, unit tests, Clippy, Linux x86_64 build, executable/UI verification, real daemon + Plugin Manager entrypoint smoke, canonical release-layout build, extracted-layout smoke и artifact upload. Общий CI run `49361431054` также success.
+
+В Rust workflow log подтверждено выполнение `scripts/test-rust-core-emulators.py`: 8 tests за 0.507 s, OK. Прошли проверки non-ASCII DNS parser обоих emulator, живучести bootstrap UDP worker после malformed QNAME, DoH HTTP contract и положительного POST. В black-box audit log подтверждены 32-way same-key DNS coalescing и весь DNS malformed-input набор; runtime smoke завершился сообщением `Rust runtime smoke passed`, включая TLS verification и SIGTERM cancellation.
+
+Статусы: EML-002 PASS (CI); EML-003 PASS (CI); EML-004 PASS (CI); EML-005 PASS (CI). Это PASS в пределах текущих regression/smoke сценариев, не утверждение о полном fuzz/performance аудите. EML-001 остаётся IN_PROGRESS: CI прошёл обычный setup/cleanup на чистом runner, но не проверяет отказные пути при pre-existing CA/loopback и частичном сбое установки/восстановления.
