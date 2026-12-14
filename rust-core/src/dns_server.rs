@@ -528,6 +528,7 @@ mod tests {
     #[test]
     fn servfail_preserves_edns_do_and_returns_badvers_for_unknown_version() {
         let mut query = query();
+        query[3] |= 0x10; // DNSSEC Checking Disabled.
         query[10..12].copy_from_slice(&1u16.to_be_bytes());
         query.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0x80, 0, 0, 0]);
 
@@ -535,6 +536,7 @@ mod tests {
         let opt = crate::dns_cache::extract_edns_opt(&response).unwrap();
         assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 2);
         assert_eq!(opt[7], 0x80);
+        assert_ne!(u16::from_be_bytes([response[2], response[3]]) & 0x0010, 0);
         assert_eq!(opt[8], 0);
 
         let mut unsupported = query;
@@ -571,6 +573,7 @@ mod tests {
     #[test]
     fn notimp_preserves_edns_do_and_returns_badvers_for_unknown_version() {
         let mut query = query();
+        query[3] |= 0x10; // DNSSEC Checking Disabled.
         query[10..12].copy_from_slice(&1u16.to_be_bytes());
         query.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0x80, 0, 0, 0]);
 
@@ -578,6 +581,7 @@ mod tests {
         let opt = crate::dns_cache::extract_edns_opt(&response).unwrap();
         assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 4);
         assert_eq!(opt[7], 0x80);
+        assert_ne!(u16::from_be_bytes([response[2], response[3]]) & 0x0010, 0);
         assert_eq!(opt[8], 0);
 
         let opt_offset = query.len() - 11;
