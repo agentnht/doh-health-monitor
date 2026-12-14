@@ -897,7 +897,7 @@ SLOW_QUERY_PID=""
 # a TLS server bound exclusively to a globally-routable IPv6 loopback address.
 if ! sudo -n ip -o -6 addr show dev lo | grep -Fq "$IPV6_ADDRESS/128"; then
     IPV6_ADDR_ADD_ATTEMPTED=1
-    if ! sudo -n ip -6 addr add "$IPV6_ADDRESS/128" dev lo; then
+    if ! sudo -n ip -6 addr add "$IPV6_ADDRESS/128" dev lo nodad; then
         IPV6_ADDR_ADD_ATTEMPTED=0
         echo "could not add IPv6 loopback address $IPV6_ADDRESS" >&2
         exit 1
