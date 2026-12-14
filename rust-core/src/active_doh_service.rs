@@ -2327,6 +2327,32 @@ where
         + Sync
         + 'static,
 {
+    forward_candidate_hedged_with_gate(
+        candidate,
+        query,
+        deadline,
+        timeout,
+        shutdown,
+        &DOH_FORWARD_ATTEMPT_GATE,
+        send,
+    )
+}
+
+fn forward_candidate_hedged_with_gate<F>(
+    candidate: &Candidate,
+    query: &[u8],
+    deadline: Instant,
+    timeout: Duration,
+    shutdown: Option<&AtomicBool>,
+    gate: &'static DnsRequestGate,
+    send: F,
+) -> CandidateForwardOutcome
+where
+    F: Fn(IpAddr, Vec<u8>, Duration, Arc<AtomicBool>) -> Result<Vec<u8>, doh_client::DohError>
+        + Send
+        + Sync
+        + 'static,
+{
     let mut ips = Vec::new();
     for probe in candidate
         .endpoint_probes
@@ -2377,7 +2403,7 @@ where
         if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
             return false;
         }
-        let Some(permit) = DOH_FORWARD_ATTEMPT_GATE.try_acquire() else {
+        let Some(permit) = gate.try_acquire() else {
             return false;
         };
         let cancellation = Arc::new(AtomicBool::new(false));
@@ -2575,8 +2601,13 @@ where
                             active += 1;
                             attempts += 1;
                             DOH_ALTERNATE_IP_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                            hedge_launched = true;
+                        } else {
+                            // The global attempt gate may be temporarily full.
+                            // Retry after a short pause instead of permanently
+                            // suppressing the only remaining hedge.
+                            hedge_deadline = Instant::now() + Duration::from_millis(10);
                         }
-                        hedge_launched = true;
                     }
                 } else if Instant::now() >= deadline {
                     break;
@@ -3661,6 +3692,42 @@ mod tests {
         assert!(outcome.response.is_none());
         assert!(request_cancelled.load(Ordering::Acquire));
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn hedge_retries_after_attempt_gate_capacity_is_released() {
+        let gate: &'static DnsRequestGate =
+            Box::leak(Box::new(DnsRequestGate::new(2)));
+        let blocker = gate.try_acquire().unwrap();
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(500));
+            drop(blocker);
+        });
+        let candidate = forwarding_candidate();
+        let outcome = forward_candidate_hedged_with_gate(
+            &candidate,
+            &[0; 12],
+            Instant::now() + Duration::from_secs(3),
+            Duration::from_secs(2),
+            None,
+            gate,
+            |ip, _query, _timeout, cancellation| {
+                if ip == "192.0.2.1".parse::<IpAddr>().unwrap() {
+                    while !cancellation.load(Ordering::Acquire) {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    return Err(doh_client::DohError::Cancelled);
+                }
+                let mut response = vec![0; 12];
+                response[2] = 0x80;
+                Ok(response)
+            },
+        );
+        release.join().unwrap();
+        assert!(outcome.response.is_some());
+        assert!(outcome.hedge_win);
+        assert_eq!(outcome.attempts, 2);
+        assert_eq!(gate.active(), 0);
     }
 
     #[test]
