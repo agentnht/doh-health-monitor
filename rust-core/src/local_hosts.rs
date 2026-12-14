@@ -11,9 +11,12 @@ pub fn response(query: &[u8], hosts: &BTreeMap<String, LocalHost>) -> Option<Vec
     if qclass != 1 || !matches!(qtype, 1 | 28 | 64 | 65) {
         return None;
     }
+    if extract_edns_opt(query).is_some_and(|opt| opt.get(6).is_some_and(|version| *version != 0)) {
+        return Some(crate::smart_hosts::badvers_response(query));
+    }
     let entry = hosts.get(&name)?;
     let flags = u16::from_be_bytes(query.get(2..4)?.try_into().ok()?);
-    let response_flags = (flags & 0x7900) | 0x8080;
+    let response_flags = (flags & 0x7910) | 0x8080;
     let mut packet = Vec::with_capacity(query.len().saturating_add(512));
     packet.extend_from_slice(&query[..2]);
     packet.extend_from_slice(&response_flags.to_be_bytes());
@@ -51,10 +54,7 @@ pub fn response(query: &[u8], hosts: &BTreeMap<String, LocalHost>) -> Option<Vec
         append_soa(&mut packet);
         packet[8..10].copy_from_slice(&1u16.to_be_bytes());
     }
-    if let Some(opt) = extract_edns_opt(query) {
-        packet.extend_from_slice(&opt);
-        packet[10..12].copy_from_slice(&1u16.to_be_bytes());
-    }
+    crate::smart_hosts::append_minimal_opt(&mut packet, query, 0);
     Some(packet)
 }
 
@@ -159,9 +159,25 @@ mod tests {
                 ipv6: Vec::new(),
             },
         )]);
-        let packet = response(&query("local.example", 1, true), &hosts).unwrap();
+        let mut edns_query = query("local.example", 1, true);
+        let opt_offset = edns_query.len() - 11;
+        edns_query[opt_offset + 7] = 0x80;
+        edns_query[opt_offset + 8] = 0xff;
+        edns_query[3] |= 0x10; // DNSSEC Checking Disabled.
+        let packet = response(&edns_query, &hosts).unwrap();
         assert_eq!(u16::from_be_bytes(packet[10..12].try_into().unwrap()), 1);
-        assert!(packet.ends_with(&[0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0]));
+        let opt = extract_edns_opt(&packet).unwrap();
+        assert_eq!(u16::from_be_bytes([opt[3], opt[4]]), crate::dns_server::SERVER_UDP_PAYLOAD_SIZE);
+        assert_eq!(opt[7], 0x80);
+        assert_eq!(opt[8], 0);
+        assert_ne!(u16::from_be_bytes([packet[2], packet[3]]) & 0x0010, 0);
+
+        edns_query[opt_offset + 6] = 1;
+        let badvers = response(&edns_query, &hosts).unwrap();
+        let opt = extract_edns_opt(&badvers).unwrap();
+        assert_eq!(opt[5], 1);
+        assert_eq!(opt[6], 0);
+        assert!(crate::dns_cache::validate_dns_sections(&badvers));
         assert!(response(&query("local.example", 16, false), &hosts).is_none());
         assert!(response(&query("other.example", 1, false), &hosts).is_none());
     }
