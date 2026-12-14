@@ -198,6 +198,7 @@ where
                         && ipv6.is_empty()
                         && let Some(previous) = previous_active
                         && previous.server_id == endpoint.server_id
+                        && previous.hostname.eq_ignore_ascii_case(&hostname)
                         && (!previous.ipv4.is_empty() || !previous.ipv6.is_empty())
                     {
                         ipv4.extend(previous.ipv4.iter().cloned());
@@ -520,6 +521,47 @@ mod tests {
             candidates[0].selected_endpoint_ip.as_deref(),
             Some("1.1.1.1")
         );
+    }
+
+    #[test]
+    fn does_not_reuse_previous_ips_after_upstream_hostname_changes() {
+        let now = SystemTime::now();
+        let previous = Candidate {
+            server_id: "active".into(),
+            url: "https://old.example/dns-query".into(),
+            hostname: "old.example".into(),
+            ipv4: vec!["1.1.1.1".into()],
+            ipv6: vec![],
+            endpoint_probes: Vec::new(),
+            selected_endpoint_ip: Some("1.1.1.1".into()),
+            resolved_by: None,
+            candidate_source: "test".into(),
+            last_probe_at: None,
+            resolution_error: None,
+            resolved_at: now,
+            config_generation: 1,
+        };
+        let candidates = refresh_candidates_with_probe(
+            &[UpstreamEndpoint {
+                server_id: "active".into(),
+                url: "https://new.example/dns-query".into(),
+            }],
+            &["127.0.0.1:1".parse().unwrap()],
+            Duration::from_millis(50),
+            2,
+            now,
+            Some(&previous),
+            &|_, _, _| panic!("stale IP must not be probed for a different hostname"),
+        )
+        .unwrap();
+
+        assert_eq!(candidates.len(), 1);
+        assert!(candidates[0].ipv4.is_empty());
+        assert!(candidates[0].ipv6.is_empty());
+        assert_eq!(candidates[0].candidate_source, "dns");
+        assert!(candidates[0].resolution_error.is_some());
+        assert!(candidates[0].endpoint_probes.is_empty());
+        assert!(candidates[0].selected_endpoint_ip.is_none());
     }
 
     #[test]
