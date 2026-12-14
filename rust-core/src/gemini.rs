@@ -241,6 +241,10 @@ fn request_body(config: &GeminiApi) -> String {
     )
 }
 
+fn is_auth_or_quota_status(status: u16) -> bool {
+    matches!(status, 401 | 403 | 429)
+}
+
 fn text_candidate(body: &[u8]) -> Result<String, String> {
     let text =
         std::str::from_utf8(body).map_err(|_| "Gemini API response is not UTF-8".to_string())?;
@@ -332,7 +336,7 @@ pub fn probe_until(
             }
         };
         if response.status != 200 {
-            let exempt = matches!(response.status, 400 | 401 | 403 | 429);
+            let exempt = is_auth_or_quota_status(response.status);
             return Err(if exempt {
                 GeminiProbeError::credential(format!("Gemini API HTTP {}", response.status))
             } else {
@@ -424,8 +428,12 @@ mod tests {
     }
 
     #[test]
-    fn marks_only_auth_quota_and_key_file_errors_as_non_health_failures() {
-        assert!(GeminiProbeError::credential("Gemini API HTTP 403").auth_or_quota);
+    fn only_auth_and_quota_http_statuses_are_exempt_from_health_failures() {
+        assert!(!is_auth_or_quota_status(400));
+        assert!(is_auth_or_quota_status(401));
+        assert!(is_auth_or_quota_status(403));
+        assert!(is_auth_or_quota_status(429));
+        assert!(!is_auth_or_quota_status(500));
         assert!(GeminiProbeError::credential("read Gemini API key file: denied").auth_or_quota);
         assert!(!GeminiProbeError::transient("Gemini API HTTPS request failed").auth_or_quota);
     }
