@@ -577,3 +577,31 @@ Regression tests cover cancellation before an ActiveDoH cycle, no probe transpor
 
 **H8 result:** shutdown cancellation now reaches the ActiveDoH cycle, in-flight inbound DNS forwarding, bootstrap UDP and truncated-response TCP fallback, probe runner, endpoint refresh and Gemini transport. The remaining acceptance boundary is the exact process exit time and SIGTERM/SIGKILL behavior under the real LucX Plugin Manager; this is not claimed as verified.
 
+
+
+### 13.17. Script-level black-box audit verification — HEAD `5a7519bed65d86d55c88c14af0fbe36c38385362` (2026-12-14)
+
+Проверены не только unit tests, но и фактические вызовы audit/runtime scripts в GitHub Actions на указанном HEAD.
+
+**Rust workflow [49279468872](https://github.com/agentnht/doh-health-monitor/actions/runs/49279468872) — success.** Все шаги job `rust-core` завершились success:
+- `Check runtime smoke script syntax`: `bash -n` для runtime/build/install scripts и Python AST parsing для трёх emulator scripts.
+- `Run unit tests`, `Run Clippy`, `Build Linux x86_64 executable`, `Verify executable and embedded UI`.
+- `Smoke-test the real daemon and Plugin Manager entrypoint`: успешно выполнен `scripts/test-rust-core-runtime.sh` на собранном daemon.
+- `Build canonical release-layout plugin archive`: успешно выполнен `scripts/build-rust-core-release.sh`, включая повторные fmt/test/clippy/build, binary self-check, static-link/CPU-baseline checks, runtime smoke и сборку ZIP.
+- `Smoke-test extracted release-layout plugin`: runtime smoke повторён на извлечённом из ZIP бинарнике.
+- Сборка экспериментального sidecar ZIP, проверка состава/manifest и загрузка artifacts также завершились success.
+
+**Что реально покрывает runtime script и вызываемые им Python emulators:**
+- Bootstrap DNS: UDP-ответ с TC → DNS/TCP fallback; принятие полного A-ответа; отклонение TCP-ответа с TC, malformed Authority count и EDNS Extended RCODE. Одновременно проверяются результаты разрешения пяти bootstrap endpoints, endpoint probe и выбор валидного DoH upstream.
+- TLS DoH end-to-end: локальный HTTPS DoH emulator с тестовым CA; проверка endpoint GET/POST и отклонение endpoint с неверной TLS identity.
+- Black-box DNS: malformed datagram corpus и TCP edge streams; 32 idle DNS/TCP peers; 32 HTTP clients с незавершёнными headers и ещё 32 с незавершёнными bodies при проверке быстрой доступности `/healthz`; 32 concurrent DNS/UDP queries и DNS/TCP query.
+- Ответы upstream: неправильный DNS transaction ID, усечённая секция Answer, неверный A RDLENGTH, дублирующиеся SVCB/HTTPS параметры, некорректный ECS и ненулевые EDNS Padding bytes должны быть отвергнуты.
+- Cache/fallback: short-lived SERVFAIL cache с восстановлением ID запроса, stale positive answer при последующем HTTP 503, NXDOMAIN/NODATA negative caching с SOA TTL и отсутствие кэширования negative ответа без SOA; 32-way same-key coalescing проверяется по единственному DoH forwarding.
+- Runtime/Plugin Manager: bearer auth для status API, Unix event socket и HTTP 204, временный Web UI bootstrap/session cookie, authenticated status/config, logout/revocation/token replay rejection, feature CLI validation/idempotency, DNS local-host UDP/TCP и остановка Web UI по EOF управляющего pipe.
+- Shutdown: запрос удерживается DoH emulator 8 секунд; SIGTERM во время in-flight DNS/DoH должен завершить daemon менее чем за 2 секунды и освободить клиентский процесс. Проверка не полагается только на unit-level cancellation.
+
+**Go CI [49279469006](https://github.com/agentnht/doh-health-monitor/actions/runs/49279469006) — success** на том же HEAD: shell/JS syntax, Web UI reload hint, plugin-management shell tests, DNS integration checker tests, go vet, Go tests/coverage и critical coverage gate, race detector, DNS fuzz smoke, resilience benchmark smoke, staticcheck, govulncheck и Linux amd64 package.
+
+**Границы результата:** эти проверки доказывают прохождение CI emulator/runtime сценариев на чистом GitHub Actions runner. Они не являются VPS acceptance: не проверяют реальный systemd unit, реальные PID-owned production listeners, внешнего DoH provider, сетевые условия конкретного VPS или полный root-mode Plugin Manager preflight. Скрипт runtime smoke намеренно проверяет privilege guard для `check` без запуска полноценной проверки systemd/PID на VPS. Также TLS emulator предлагает ALPN только `http/1.1`; он не заменяет отдельный live ALPN `h2` assertion, который фиксируется в предыдущих разделах отчёта.
+
+**Итог:** скриптовое black-box покрытие DNS/bootstrap/DoH/cache/concurrency/runtime/UI/shutdown на HEAD `5a7519b` подтверждено зелёным Rust workflow; Go CI на том же HEAD также зелёный. VPS/provider acceptance и production systemd preflight остаются явно вне этой проверки.
