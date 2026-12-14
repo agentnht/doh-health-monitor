@@ -883,12 +883,11 @@ impl Config {
             return Err("DNS timeout or concurrency setting out of range".into());
         }
         let unique_bootstrap_resolvers: BTreeSet<_> = self.bootstrap_resolvers.iter().collect();
-        if self.bootstrap_resolvers.is_empty()
-            || self.bootstrap_resolvers.len() > MAX_BOOTSTRAP_RESOLVERS
+        if self.bootstrap_resolvers.len() > MAX_BOOTSTRAP_RESOLVERS
             || unique_bootstrap_resolvers.len() != self.bootstrap_resolvers.len()
         {
             return Err(format!(
-                "bootstrap_resolvers must contain 1..{MAX_BOOTSTRAP_RESOLVERS} unique IP addresses"
+                "bootstrap_resolvers must contain at most {MAX_BOOTSTRAP_RESOLVERS} unique IP addresses"
             ));
         }
         if !range(self.health.interval_seconds, 5, 3600)
@@ -1163,7 +1162,6 @@ mod tests {
     #[test]
     fn validates_loopback_listeners_and_numeric_ranges() {
         assert!(Config::from_json(&config(r#""dns_listen_udp":"0.0.0.0:53""#)).is_err());
-        assert!(Config::from_json(&config(r#""bootstrap_resolvers":[]"#)).is_err());
         assert!(
             Config::from_json(&config(r#""bootstrap_resolvers":["1.1.1.1","1.1.1.1"]"#)).is_err()
         );
