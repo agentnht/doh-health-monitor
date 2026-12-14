@@ -2540,8 +2540,7 @@ where
                                     } else {
                                         // A truncated response must not consume the
                                         // only opportunity to try the remaining IP.
-                                        hedge_deadline =
-                                            Instant::now() + Duration::from_millis(10);
+                                        hedge_deadline = Instant::now() + Duration::from_millis(10);
                                         hedge_launched = false;
                                     }
                                 }
@@ -3703,8 +3702,7 @@ mod tests {
 
     #[test]
     fn hedge_retries_after_attempt_gate_capacity_is_released() {
-        let gate: &'static DnsRequestGate =
-            Box::leak(Box::new(DnsRequestGate::new(2)));
+        let gate: &'static DnsRequestGate = Box::leak(Box::new(DnsRequestGate::new(2)));
         let blocker = gate.try_acquire().unwrap();
         let release = thread::spawn(move || {
             thread::sleep(Duration::from_millis(500));
@@ -3820,8 +3818,7 @@ mod tests {
         }
 
         let cleanup_deadline = Instant::now() + Duration::from_secs(1);
-        while (finished.load(Ordering::Acquire) < REQUESTS * 2
-            || gate.active() > 0)
+        while (finished.load(Ordering::Acquire) < REQUESTS * 2 || gate.active() > 0)
             && Instant::now() < cleanup_deadline
         {
             thread::sleep(Duration::from_millis(2));
