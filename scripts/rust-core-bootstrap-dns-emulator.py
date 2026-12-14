@@ -98,8 +98,11 @@ def log_transport(
     truncated,
     malformed_authority=False,
     extended_rcode=False,
+    dropped=False,
 ):
-    if extended_rcode:
+    if dropped:
+        state = "dropped"
+    elif extended_rcode:
         state = "extended-rcode"
     elif malformed_authority:
         state = "malformed-authority"
@@ -120,6 +123,11 @@ def udp_worker(sock):
         if parsed is None:
             continue
         name, qtype, _, _ = parsed
+        if name == "loss.bootstrap-audit.invalid" and qtype == 1:
+            # Simulate one lost bootstrap UDP datagram: deliberately do not
+            # send a response, allowing the resolver deadline to expire.
+            log_transport("UDP", name, qtype, False, dropped=True)
+            continue
         # Force TCP fallback for A. AAAA returns an ordinary empty NOERROR.
         truncated = qtype == 1
         response = make_response(packet, parsed, truncated=truncated, include_a=False)
