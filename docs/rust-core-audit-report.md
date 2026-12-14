@@ -713,3 +713,18 @@ Regression tests cover cancellation before an ActiveDoH cycle, no probe transpor
 **Go CI [49285389578](https://github.com/agentnht/doh-health-monitor/actions/runs/49285389578) на том же HEAD — success:** 24/24 шага, включая race detector, DNS fuzz, resilience benchmark smoke, staticcheck, govulncheck и Linux amd64 package.
 
 **Итог:** свежие cache reads после смены selection generation и stale fallback reads после смены config generation теперь проверены конкурентными reader tests; старые entries могут оставаться физически сохранёнными в пределах TTL/stale window, но generation guards не позволяют выдать их клиенту.
+
+
+### 13.24. Concurrent failure-cache read isolation across selection publication — HEAD `7544c82ba4776feb319827cd61df5cc49798d674` (2026-12-14)
+
+Добавлен `active_doh_service::tests::concurrent_failure_cache_readers_cannot_serve_after_selection_publication` для отдельной failure-cache структуры:
+- Подготавливается SERVFAIL entry, сохранённая под старым `FailureScope`.
+- 24 reader threads синхронно доходят до `cached_failure_if_scope_current`, пока тест удерживает `cache_scope_lock`.
+- Публикуется новый `selection_generation` без изменения config generation.
+- Все 24 readers должны получить `None`; failure-cache entry старого scope не может выдать старый SERVFAIL после publication.
+
+**Rust workflow [49286101930](https://github.com/agentnht/doh-health-monitor/actions/runs/49286101930) на HEAD `7544c82` — success:** **336 passed, 0 failed** в обычном и повторном unit-test прогоне canonical release build; новый concurrent failure-cache reader test явно отмечен `ok`. Успешны formatting, all-targets check, script syntax, strict Clippy, Linux x86_64 musl build, binary/static-link/CPU baseline verification, daemon + Plugin Manager runtime smoke, canonical archive, experimental ZIP, extracted-plugin smoke и оба artifact uploads.
+
+**Go CI [49286114116](https://github.com/agentnht/doh-health-monitor/actions/runs/49286114116) на том же HEAD — success:** 24/24 шага.
+
+**Итог:** concurrent reader coverage охватывает три независимых пути ответа: fresh positive DNS cache, stale fallback cache и отдельный SERVFAIL failure cache. После generation publication ни один из этих старых scope не должен быть доступен читателю.
