@@ -46,6 +46,7 @@ class HttpsEmulatorHttpContractTests(unittest.TestCase):
     def raw_request(self, request):
         with socket.create_connection(("127.0.0.1", self.port), timeout=1.0) as sock:
             sock.sendall(request)
+            sock.shutdown(socket.SHUT_WR)
             chunks = []
             while True:
                 chunk = sock.recv(4096)
@@ -111,6 +112,37 @@ class HttpsEmulatorHttpContractTests(unittest.TestCase):
         for request in cases:
             status = self.raw_request(request)
             self.assertIn(status, (b"HTTP/1.1 400 Bad Request",))
+
+    def test_get_rejects_http10_duplicate_host_and_body_framing(self):
+        cases = (
+            b"GET / HTTP/1.0\\r\\nHost: probe.bootstrap-audit.invalid\\r\\nConnection: close\\r\\n\\r\\n",
+            b"GET / HTTP/1.1\\r\\nHost: probe.bootstrap-audit.invalid\\r\\n"
+            b"Host: probe.bootstrap-audit.invalid\\r\\nConnection: close\\r\\n\\r\\n",
+            b"GET / HTTP/1.1\\r\\nHost: probe.bootstrap-audit.invalid\\r\\n"
+            b"Content-Length: 1\\r\\nConnection: close\\r\\n\\r\\nx",
+            b"GET / HTTP/1.1\\r\\nHost: probe.bootstrap-audit.invalid\\r\\n"
+            b"Transfer-Encoding: chunked\\r\\nConnection: close\\r\\n\\r\\n",
+        )
+        for request in cases:
+            self.assertEqual(self.raw_request(request), b"HTTP/1.1 400 Bad Request")
+
+    def test_post_rejects_http10_duplicate_host_oversize_and_short_body(self):
+        base = (b"POST /dns-query HTTP/1.1\\r\\n"
+                b"Host: valid.bootstrap-audit.invalid\\r\\n"
+                b"Content-Type: application/dns-message\\r\\n")
+        cases = (
+            (b"POST /dns-query HTTP/1.0\\r\\nHost: valid.bootstrap-audit.invalid\\r\\n"
+             b"Content-Type: application/dns-message\\r\\nContent-Length: 12\\r\\n"
+             b"Connection: close\\r\\n\\r\\n" + b"x" * 12, b"HTTP/1.1 400 Bad Request"),
+            (base + b"Host: valid.bootstrap-audit.invalid\\r\\nContent-Length: 12\\r\\n"
+             b"Connection: close\\r\\n\\r\\n" + b"x" * 12, b"HTTP/1.1 400 Bad Request"),
+            (base + b"Content-Length: 65536\\r\\nConnection: close\\r\\n\\r\\n",
+             b"HTTP/1.1 413 Request Entity Too Large"),
+            (base + b"Content-Length: 12\\r\\nConnection: close\\r\\n\\r\\n" + b"x" * 4,
+             b"HTTP/1.1 400 Bad Request"),
+        )
+        for request, expected in cases:
+            self.assertEqual(self.raw_request(request), expected)
 
     def test_post_rejects_wrong_content_type_and_invalid_length(self):
         cases = (
