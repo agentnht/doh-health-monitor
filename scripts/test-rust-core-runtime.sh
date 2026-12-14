@@ -1018,12 +1018,12 @@ done
     exit 1
 }
 for _ in $(seq 1 100); do
-    if grep -Fq 'DNS upstream selection changed group=ipv6 old=none new=ipv6' "$TMP/ipv6-daemon.log"; then
+    if grep -Fq 'DNS upstream selection changed group=google old=none new=ipv6' "$TMP/ipv6-daemon.log"; then
         break
     fi
     sleep 0.1
 done
-grep -Fq 'DNS upstream selection changed group=ipv6 old=none new=ipv6' "$TMP/ipv6-daemon.log" || {
+grep -Fq 'DNS upstream selection changed group=google old=none new=ipv6' "$TMP/ipv6-daemon.log" || {
     cat "$TMP/ipv6-daemon.log" >&2
     echo "Rust daemon did not select the IPv6-only DoH endpoint" >&2
     exit 1
