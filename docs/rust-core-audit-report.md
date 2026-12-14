@@ -683,3 +683,18 @@ Regression tests cover cancellation before an ActiveDoH cycle, no probe transpor
 **История форматирования:** первый запуск нового hedged stress test обнаружил только rustfmt line-wrap diffs; они исправлены в последовательных formatting-only commits, конечный SHA `95df6c8` прошёл committed formatting check и оба полных workflow.
 
 **Итог:** shutdown stress теперь покрывает 24 одновременных single-attempt requests и 24 одновременных hedged requests (до 48 активных DoH attempts), проверяя cancellation и освобождение permits. Это всё ещё emulator/unit-level forwarding transport, не внешний live DoH provider и не VPS/systemd acceptance.
+
+
+### 13.22. Concurrent cache-read isolation across selection publication — HEAD `b32c3526f57d307341f15dfbca76148d018fa953` (2026-12-14)
+
+Добавлен `active_doh_service::tests::concurrent_cache_readers_cannot_serve_after_selection_publication`:
+- В DNS cache заранее сохраняется валидный положительный ответ под старым `FailureScope`.
+- 24 reader threads синхронно доходят до cache lookup, пока тест удерживает `cache_scope_lock`.
+- Под lock публикуется новый `selection_generation`; после release все 24 readers должны получить cache miss, хотя прежняя запись остаётся физически в cache.
+- Проверяется, что старая запись недоступна после publication, а не то, что selection switch обязан немедленно очищать весь cache. Это сохраняет предусмотренное поведение stale/cache entries при смене selection.
+
+**Rust workflow [49284400351](https://github.com/agentnht/doh-health-monitor/actions/runs/49284400351) на HEAD `b32c352` — success:** **334 passed, 0 failed** в обычном и повторном unit-test прогоне canonical release build; новый concurrent reader test явно отмечен `ok`. Также прошли rustfmt, all-targets check, script syntax, strict Clippy, Linux x86_64 musl build, binary/static-link/CPU baseline checks, daemon + Plugin Manager runtime smoke, canonical archive, experimental ZIP, extracted-plugin smoke и artifact uploads.
+
+**Go CI [49284409920](https://github.com/agentnht/doh-health-monitor/actions/runs/49284409920) на том же HEAD — success:** 24/24 шага, включая Go tests/coverage, race detector, DNS fuzz and resilience benchmark smoke, staticcheck, govulncheck и Linux amd64 package.
+
+**Итог:** concurrency coverage теперь включает оба направления cache-scope guard: старые in-flight ответы не могут записаться после смены generation, а уже сохранённые ответы старого selection не могут быть прочитаны конкурентными readers после публикации нового selection.
