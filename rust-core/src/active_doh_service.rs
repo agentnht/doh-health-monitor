@@ -3853,7 +3853,11 @@ mod tests {
             thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(cancellations.load(Ordering::Acquire), ATTEMPTS);
-        assert_eq!(gate.active(), 0, "all hedged attempt permits must be released");
+        assert_eq!(
+            gate.active(),
+            0,
+            "all hedged attempt permits must be released"
+        );
         assert!(
             forwarding_elapsed < Duration::from_secs(1),
             "concurrent hedged forwarding must stop promptly"
