@@ -3766,6 +3766,12 @@ mod tests {
             assert_eq!(outcome.attempts, 1);
         }
 
+        let cleanup_deadline = Instant::now() + Duration::from_secs(1);
+        while (cancellations.load(Ordering::Acquire) < REQUESTS || gate.active() > 0)
+            && Instant::now() < cleanup_deadline
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
         assert_eq!(cancellations.load(Ordering::Acquire), REQUESTS);
         assert_eq!(gate.active(), 0, "all attempt permits must be released");
         assert!(
