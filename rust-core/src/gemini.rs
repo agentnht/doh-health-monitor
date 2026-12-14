@@ -198,7 +198,9 @@ fn resolve_api_ipv4(
                 let values = addresses
                     .into_iter()
                     .filter_map(|address| match address {
-                        IpAddr::V4(value) if !value.is_unspecified() && !value.is_multicast() => {
+                        IpAddr::V4(value)
+                            if crate::active_doh_candidates::is_public_ip(IpAddr::V4(value)) =>
+                        {
                             Some(value)
                         }
                         _ => None,
@@ -396,6 +398,29 @@ mod tests {
             text_candidate(br#"{"candidates":[{"content":{"parts":[{"text":"  "}]}}]}"#).is_err()
         );
         assert!(text_candidate(b"{").is_err());
+    }
+
+    #[test]
+    fn gemini_api_resolution_rejects_non_public_ipv4_addresses() {
+        for raw in [
+            "0.0.0.0",
+            "10.0.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "192.0.2.1",
+            "198.18.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+        ] {
+            let ip = raw.parse::<IpAddr>().unwrap();
+            assert!(
+                crate::active_doh_candidates::is_public_ip(ip) == false,
+                "unexpected public Gemini API address: {raw}"
+            );
+        }
+        assert!(crate::active_doh_candidates::is_public_ip(
+            "142.250.72.138".parse().unwrap()
+        ));
     }
 
     #[test]
