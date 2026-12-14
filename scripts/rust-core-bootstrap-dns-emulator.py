@@ -13,6 +13,7 @@ import signal
 import socket
 import struct
 import threading
+import time
 
 HOST = "127.0.0.1"
 PORT = 53
@@ -99,9 +100,12 @@ def log_transport(
     malformed_authority=False,
     extended_rcode=False,
     dropped=False,
+    delayed=False,
 ):
     if dropped:
         state = "dropped"
+    elif delayed:
+        state = "delayed-TC" if truncated else "delayed"
     elif extended_rcode:
         state = "extended-rcode"
     elif malformed_authority:
@@ -109,6 +113,15 @@ def log_transport(
     else:
         state = "TC" if truncated else "complete"
     print(f"{transport} {name} qtype={qtype} response={state}", flush=True)
+
+def delayed_udp_send(sock, response, peer, name, qtype):
+    time.sleep(0.5)
+    try:
+        sock.sendto(response, peer)
+    except OSError:
+        return
+    log_transport("UDP", name, qtype, True, delayed=True)
+
 
 def udp_worker(sock):
     sock.settimeout(0.2)
@@ -127,6 +140,17 @@ def udp_worker(sock):
             # Simulate one lost bootstrap UDP datagram: deliberately do not
             # send a response, allowing the resolver deadline to expire.
             log_transport("UDP", name, qtype, False, dropped=True)
+            continue
+        if name == "delay.bootstrap-audit.invalid" and qtype == 1:
+            # Let concurrent candidates complete first, then deliver this
+            # truncated response to exercise out-of-order UDP arrival.
+            response = make_response(packet, parsed, truncated=True, include_a=False)
+            print(f"UDP {name} qtype={qtype} response=scheduled", flush=True)
+            threading.Thread(
+                target=delayed_udp_send,
+                args=(sock, response, peer, name, qtype),
+                daemon=True,
+            ).start()
             continue
         # Force TCP fallback for A. AAAA returns an ordinary empty NOERROR.
         truncated = qtype == 1
