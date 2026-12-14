@@ -1179,6 +1179,11 @@ pub fn build_a_response(query: &[u8], addresses: &[String]) -> Vec<u8> {
     if flags & 0x8000 != 0 || qtype != 1 || qclass != 1 {
         return error_response(query, 1);
     }
+    if extract_edns_opt(query).is_some_and(|opt| opt.get(6).is_some_and(|version| *version != 0)) {
+        let mut response = error_response(query, 0);
+        append_minimal_opt(&mut response, query, 1);
+        return response;
+    }
     let mut response = query[..12].to_vec();
     response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8080).to_be_bytes());
     response[4..6].copy_from_slice(&1u16.to_be_bytes());
@@ -1199,7 +1204,7 @@ pub fn build_a_response(query: &[u8], addresses: &[String]) -> Vec<u8> {
         count = count.saturating_add(1);
     }
     response[6..8].copy_from_slice(&count.to_be_bytes());
-    append_minimal_opt(&mut response, query);
+    append_minimal_opt(&mut response, query, 0);
     response
 }
 
@@ -1218,14 +1223,26 @@ fn error_response(query: &[u8], rcode: u16) -> Vec<u8> {
     response
 }
 
-fn append_minimal_opt(response: &mut Vec<u8>, query: &[u8]) {
+fn append_minimal_opt(response: &mut Vec<u8>, query: &[u8], extended_rcode: u8) {
     let Some(opt) = extract_edns_opt(query) else {
         return;
     };
     if opt.len() < 11 {
         return;
     }
-    response.extend_from_slice(&[0, 0, 41, opt[3], opt[4], 0, opt[6], opt[7] & 0x80, 0, 0, 0]);
+    response.extend_from_slice(&[
+        0,
+        0,
+        41,
+        opt[3],
+        opt[4],
+        extended_rcode,
+        0,
+        opt[7] & 0x80,
+        0,
+        0,
+        0,
+    ]);
     let count = u16::from_be_bytes([response[10], response[11]]).saturating_add(1);
     response[10..12].copy_from_slice(&count.to_be_bytes());
 }
@@ -1797,6 +1814,24 @@ mod tests {
         let response = build_a_response(&query, &["1.1.1.1".into()]);
         let opt = extract_edns_opt(&response).unwrap();
         assert_eq!(opt[7], 0x80);
+        assert_eq!(opt[8], 0);
+        assert!(crate::dns_cache::validate_dns_sections(&response));
+    }
+
+    #[test]
+    fn smart_hosts_returns_badvers_for_unsupported_edns_version() {
+        let mut query = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 1];
+        query.extend_from_slice(&[1, b'x', 0, 0, 1, 0, 1]);
+        // EDNS version 1 with DO set; the server supports version 0 only.
+        query.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 1, 0x80, 0, 0, 0]);
+
+        let response = build_a_response(&query, &["1.1.1.1".into()]);
+        let opt = extract_edns_opt(&response).unwrap();
+        assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 0);
+        assert_eq!(u16::from_be_bytes([response[6], response[7]]), 0);
+        assert_eq!(opt[5], 1); // Extended RCODE 1 => BADVERS (16).
+        assert_eq!(opt[6], 0); // Server's supported EDNS version.
+        assert_eq!(opt[7], 0x80); // Preserve DO.
         assert_eq!(opt[8], 0);
         assert!(crate::dns_cache::validate_dns_sections(&response));
     }
