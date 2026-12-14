@@ -3704,7 +3704,10 @@ mod tests {
             thread::sleep(Duration::from_millis(500));
             drop(blocker);
         });
-        let candidate = forwarding_candidate();
+        let mut candidate = forwarding_candidate();
+        // Force the deterministic fallback hedge delay rather than any
+        // adaptive latency sample left by unrelated tests.
+        candidate.url = "not-an-https-endpoint".into();
         let outcome = forward_candidate_hedged_with_gate(
             &candidate,
             &[0; 12],
