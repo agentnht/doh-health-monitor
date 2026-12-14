@@ -4748,7 +4748,7 @@ mod tests {
         packet.extend_from_slice(&[0, (qtype >> 8) as u8, qtype as u8, 0, 1]);
         if with_opt {
             packet[10..12].copy_from_slice(&1u16.to_be_bytes());
-            packet.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0, 0x80, 0, 0]);
+            packet.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0x80, 0, 0, 0]);
         }
         packet
     }
