@@ -2303,6 +2303,16 @@ fn record_doh_retry_error(error: &doh_client::DohError) {
     }
 }
 
+fn upstream_response_requires_fallback(response: &[u8]) -> bool {
+    let rcode = response.get(3).map_or(0, |flags| flags & 0x0f);
+    let truncated = response.get(2).is_some_and(|flags| flags & 0x02 != 0);
+    rcode == 2 || rcode == 5 || truncated
+}
+
+fn should_try_next_candidate(response: &[u8], has_next: bool) -> bool {
+    has_next && upstream_response_requires_fallback(response)
+}
+
 fn forward_candidate_hedged_with<F>(
     candidate: &Candidate,
     query: &[u8],
@@ -2789,6 +2799,7 @@ fn handle_dns_query_until(
         candidates.push(selected);
     }
     candidates.extend(snapshot.fallbacks);
+    let candidate_count = candidates.len();
     let mut forward_attempts = 0u64;
     for (candidate_index, candidate) in candidates.into_iter().enumerate() {
         let remaining = query_deadline.saturating_duration_since(Instant::now());
@@ -2825,10 +2836,11 @@ fn handle_dns_query_until(
                 .fetch_add(outcome.quality_rejections, Ordering::Relaxed);
         }
         if let Some(mut response) = outcome.response {
+            if should_try_next_candidate(&response, candidate_index + 1 < candidate_count) {
+                continue;
+            }
             if candidate_index > 0 {
-                let rcode = response.get(3).map_or(0, |flags| flags & 0x0f);
-                let truncated = response.get(2).is_some_and(|flags| flags & 0x02 != 0);
-                if rcode == 2 || rcode == 5 || truncated {
+                if upstream_response_requires_fallback(&response) {
                     DOH_UPSTREAM_FALLBACK_FAILURES.fetch_add(1, Ordering::Relaxed);
                 } else {
                     DOH_UPSTREAM_FALLBACK_SUCCESSES.fetch_add(1, Ordering::Relaxed);
@@ -3502,6 +3514,27 @@ mod tests {
             resolved_at: UNIX_EPOCH,
             config_generation: 1,
         }
+    }
+
+    #[test]
+    fn servfail_refused_and_truncated_responses_try_the_next_upstream() {
+        let mut servfail = vec![0u8; 12];
+        servfail[2] = 0x80;
+        servfail[3] = 2;
+        assert!(should_try_next_candidate(&servfail, true));
+        assert!(!should_try_next_candidate(&servfail, false));
+
+        let mut refused = servfail.clone();
+        refused[3] = 5;
+        assert!(should_try_next_candidate(&refused, true));
+
+        let mut truncated = vec![0u8; 12];
+        truncated[2] = 0x82;
+        assert!(should_try_next_candidate(&truncated, true));
+
+        let mut successful = vec![0u8; 12];
+        successful[2] = 0x80;
+        assert!(!should_try_next_candidate(&successful, true));
     }
 
     #[test]
