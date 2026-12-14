@@ -388,17 +388,16 @@ BAD_RDATA_FORWARDS="$(grep -Fc 'POST host=valid.bootstrap-audit.invalid qname=ma
 }
 
 for spec in \
-    "http-404.audit.test:404" \
-    "http-503.audit.test:503" \
-    "http-content-type.audit.test:200" \
-    "http-short-body.audit.test:200" \
-    "http-oversize-body.audit.test:200"; do
-    name="${spec%%:*}"
-    expected_status="${spec##*:}"
+    "http-404.audit.test:404:1" \
+    "http-503.audit.test:503:1" \
+    "http-content-type.audit.test:200:1" \
+    "http-short-body.audit.test:200:2" \
+    "http-oversize-body.audit.test:200:1"; do
+    IFS=: read -r name expected_status expected_count <<< "$spec"
     actual="$(grep -Fc "POST host=valid.bootstrap-audit.invalid qname=$name qtype=1 status=$expected_status" "$TMP/doh-https.log" || true)"
-    [[ "$actual" == "1" ]] || {
+    [[ "$actual" == "$expected_count" ]] || {
         cat "$TMP/doh-https.log" >&2
-        echo "DoH HTTP fault $name was not exercised exactly once (forwarded=$actual)" >&2
+        echo "DoH HTTP fault $name forwarding count was $actual, expected $expected_count" >&2
         exit 1
     }
 done
