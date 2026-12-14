@@ -1810,9 +1810,9 @@ mod tests {
 
     #[test]
     fn smart_hosts_response_preserves_only_the_edns_dnssec_ok_bit() {
-        let mut query = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 1];
+        let mut query = vec![0x12, 0x34, 0x01, 0x10, 0, 1, 0, 0, 0, 0, 0, 1];
         query.extend_from_slice(&[1, b'x', 0, 0, 1, 0, 1]);
-        // The DO bit is 0x8000 in the OPT flags' high byte.
+        // The CD header bit and DO OPT bit must be preserved independently.
         query.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0xff, 0xff, 0, 0]);
 
         let response = build_a_response(&query, &["1.1.1.1".into()]);
@@ -1823,6 +1823,7 @@ mod tests {
         );
         assert_eq!(opt[7], 0x80);
         assert_eq!(opt[8], 0);
+        assert_ne!(u16::from_be_bytes([response[2], response[3]]) & 0x0010, 0);
         assert!(crate::dns_cache::validate_dns_sections(&response));
     }
 
