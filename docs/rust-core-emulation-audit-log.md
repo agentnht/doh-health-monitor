@@ -417,3 +417,12 @@ DoH HTTPS emulator переведён с TLS-wrapped listening socket на raw T
 Причина `InvalidDnsResponse` локализована в `scripts/rust-core-doh-https-emulator.py`: A и AAAA answer owner name использовал литерал `b"\\\\xC0\\\\x0C"` (ASCII-последовательность вместо DNS compression pointer bytes `C0 0C`). Исправлено на корректный двухбайтовый pointer `b"\\xC0\\x0C"`. В `scripts/test-rust-core-emulators.py` добавлены точные проверки pointer bytes для A и AAAA ответов, а также A RDATA. Изменения: emulator commit `6abb15e2590969615b38e0917f71513225dce1b2`, regression tests commit `0b3666d0b681caaf213a9b09f8d19bb06c170941`.
 
 На момент записи исправление отправлено в `experiment/rust-core`, но новый Rust runtime workflow ещё не появился/не завершился. Поэтому это root-cause fix submitted, не подтверждённый PASS. EML-015 остаётся IN PROGRESS до успешного CI и полного IPv6 runtime smoke.
+
+
+### EML-015 follow-up: explicit-port Host handling — 2026-12-15
+
+На HEAD `0097dad8d51fc36920b689b827e11797c84c4e21` исправление DNS compression pointer подтверждено 13/13 Python emulator tests, Rust formatting/all-targets/unit tests/Clippy/build, а также основным black-box runtime smoke. Отдельный IPv6-only runtime smoke всё ещё завершался отказом: bootstrap AAAA разрешал DoH endpoint в `2606:4700:4700::1111`, но endpoint probe возвращал `HttpStatus(404)`; затем upstream не выбирался, и AAAA health check не запускался.
+
+Причина второго отказа — HTTP DoH emulator проверял POST `Host` буквально на равенство hostname, хотя endpoint использует нестандартный порт `:446`, и корректный HTTP authority header содержит `ipv6.bootstrap-audit.invalid:446`. GET handler уже отделял порт, POST handler — нет. Исправлено: POST handler нормализует hostname из Host authority перед сравнением, сохраняя точное hostname/path/content-type и framing validation. Добавлен регрессионный тест POST с явным `:446`. Коммиты: `5f8dcd061d6c39b2d40309a9d07c263098dd686e` (fix), `83be10f2a7c0a0ef4069362657348264aa2465a0` (test).
+
+На момент записи новый Rust push workflow на HEAD `83be10f2a7c0a0ef4069362657348264aa2465a0` queued; runtime PASS ещё не подтверждён. EML-015 остаётся IN PROGRESS.
