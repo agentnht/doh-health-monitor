@@ -34,7 +34,6 @@ const WAIT_BUDGET: Duration = Duration::from_millis(750);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(9);
 const SUCCESS_RECHECK: Duration = Duration::from_secs(10 * 60);
 const ANSWER_TTL: u32 = 60;
-const SERVER_UDP_PAYLOAD_SIZE: u16 = 4096;
 const PERSIST_DEBOUNCE: Duration = Duration::from_secs(1);
 const CACHE_REFRESH_INTERVAL: Duration = Duration::from_secs(3 * 60 * 60);
 const CACHE_REFRESH_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
@@ -1239,8 +1238,8 @@ pub(crate) fn append_minimal_opt(response: &mut Vec<u8>, query: &[u8], extended_
         0,
         0,
         41,
-        (SERVER_UDP_PAYLOAD_SIZE >> 8) as u8,
-        SERVER_UDP_PAYLOAD_SIZE as u8,
+        (crate::dns_server::SERVER_UDP_PAYLOAD_SIZE >> 8) as u8,
+        crate::dns_server::SERVER_UDP_PAYLOAD_SIZE as u8,
         extended_rcode,
         0,
         opt[7] & 0x80,
@@ -1818,7 +1817,10 @@ mod tests {
 
         let response = build_a_response(&query, &["1.1.1.1".into()]);
         let opt = extract_edns_opt(&response).unwrap();
-        assert_eq!(u16::from_be_bytes([opt[3], opt[4]]), SERVER_UDP_PAYLOAD_SIZE);
+        assert_eq!(
+            u16::from_be_bytes([opt[3], opt[4]]),
+            crate::dns_server::SERVER_UDP_PAYLOAD_SIZE
+        );
         assert_eq!(opt[7], 0x80);
         assert_eq!(opt[8], 0);
         assert!(crate::dns_cache::validate_dns_sections(&response));
