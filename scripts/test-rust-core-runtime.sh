@@ -148,17 +148,41 @@ cleanup() {
     fi
     if [[ "$LOOPBACK_ADD_ATTEMPTED" == "1" ]] \
         && sudo -n ip -o -4 addr show dev lo | grep -Fq " $LOOPBACK_LABEL"; then
-        sudo -n ip addr del 1.1.1.1/32 dev lo label "$LOOPBACK_LABEL" 2>/dev/null || true
+        if ! sudo -n ip addr del 1.1.1.1/32 dev lo label "$LOOPBACK_LABEL"; then
+            echo "failed to remove audit-owned loopback address $LOOPBACK_LABEL" >&2
+            [[ "$status" != "0" ]] || status=1
+        elif sudo -n ip -o -4 addr show dev lo | grep -Fq " $LOOPBACK_LABEL"; then
+            echo "audit-owned loopback address remains after cleanup: $LOOPBACK_LABEL" >&2
+            [[ "$status" != "0" ]] || status=1
+        fi
     fi
     if [[ "$CERT_INSTALL_ATTEMPTED" == "1" ]]; then
         if [[ "$CERT_PREEXISTING" == "1" ]]; then
-            sudo -n cp -a "$CERT_BACKUP" "$CERT_PATH" || true
+            if ! sudo -n cp -a "$CERT_BACKUP" "$CERT_PATH"; then
+                echo "failed to restore pre-existing audit CA file" >&2
+                [[ "$status" != "0" ]] || status=1
+            elif ! sudo -n cmp -s "$CERT_BACKUP" "$CERT_PATH"; then
+                echo "pre-existing audit CA file differs after restoration" >&2
+                [[ "$status" != "0" ]] || status=1
+            fi
         else
-            sudo -n rm -f "$CERT_PATH" || true
+            if ! sudo -n rm -f "$CERT_PATH"; then
+                echo "failed to remove audit-created CA file" >&2
+                [[ "$status" != "0" ]] || status=1
+            elif sudo -n test -e "$CERT_PATH"; then
+                echo "audit-created CA file remains after cleanup" >&2
+                [[ "$status" != "0" ]] || status=1
+            fi
         fi
-        sudo -n update-ca-certificates >/dev/null 2>&1 || true
+        if ! sudo -n update-ca-certificates >/dev/null; then
+            echo "failed to refresh CA trust store after cleanup" >&2
+            [[ "$status" != "0" ]] || status=1
+        fi
     fi
-    rm -rf "$TMP"
+    if ! rm -rf "$TMP"; then
+        echo "failed to remove runtime audit temporary directory" >&2
+        [[ "$status" != "0" ]] || status=1
+    fi
     exit "$status"
 }
 # Install EXIT cleanup before inspecting host state so even a failed
