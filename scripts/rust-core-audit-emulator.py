@@ -556,7 +556,7 @@ assert handshake_response[2] & 0x80 and (handshake_response[3] & 0x0F) == 2, (
 assert struct.unpack_from("!H", handshake_response, 6)[0] == 0
 # Let the emulator's bounded reset window expire before the shell continues
 # with the later in-flight-shutdown fixture.
-time.sleep(4.1)
+time.sleep(6.1)
 
 print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
       f"{len(tcp_cases)} TCP edge streams, 32 idle DNS/TCP peers, 32 stalled HTTP headers and bodies, "
