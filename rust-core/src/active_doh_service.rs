@@ -2653,6 +2653,9 @@ fn handle_dns_query_until(
         .is_some_and(|source| crate::dns_diagnostic::strip_loopback_marker(&mut request, source));
     let query = request.as_slice();
     let flags = u16::from_be_bytes([query[2], query[3]]);
+    if flags & 0x0040 != 0 {
+        return dns_error_response(query, 1);
+    }
     if (flags >> 11) & 0x0f != 0 {
         return dns_server::notimp_response(query);
     }
@@ -4885,6 +4888,17 @@ mod tests {
         assert_eq!(opt[7], 0x80);
         assert_eq!(opt[8], 0);
         assert!(crate::dns_cache::validate_dns_sections(&badvers));
+    }
+
+    #[test]
+    fn dns_error_response_clears_reserved_query_header_bit() {
+        let mut query = smartdns_query("alpha.example", 1, false);
+        query[2] |= 0x40;
+        let response = dns_error_response(&query, 1);
+        assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 1);
+        assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x0040, 0);
+        assert_eq!(u16::from_be_bytes([response[4], response[5]]), 1);
+        assert!(crate::dns_cache::validate_dns_sections(&response));
     }
 
     #[test]
