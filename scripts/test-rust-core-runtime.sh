@@ -29,6 +29,8 @@ CERT_PREEXISTING=0
 CERT_INSTALL_ATTEMPTED=0
 LOOPBACK_ADD_ATTEMPTED=0
 LOOPBACK_LABEL="lo:ra-${BASHPID}"
+IPV6_ADDRESS="2606:4700:4700::1111"
+IPV6_ADDR_ADD_ATTEMPTED=0
 DATA="$TMP/data"
 LOG="$TMP/daemon.log"
 mkdir -m 700 "$DATA"
@@ -116,6 +118,9 @@ UNTRUSTED_HTTPS_PID=""
 UNTRUSTED_HTTPS_LAUNCH_PID=""
 EXPIRED_HTTPS_PID=""
 EXPIRED_HTTPS_LAUNCH_PID=""
+IPV6_HTTPS_PID=""
+IPV6_HTTPS_LAUNCH_PID=""
+IPV6_DAEMON_PID=""
 SLOW_QUERY_PID=""
 cleanup() {
     local status=$?
@@ -143,6 +148,10 @@ cleanup() {
         kill -TERM "$WEB_PID" 2>/dev/null || true
         wait "$WEB_PID" 2>/dev/null || true
     fi
+    if [[ -n "$IPV6_DAEMON_PID" ]] && kill -0 "$IPV6_DAEMON_PID" 2>/dev/null; then
+        kill -TERM "$IPV6_DAEMON_PID" 2>/dev/null || true
+        wait "$IPV6_DAEMON_PID" 2>/dev/null || true
+    fi
     if [[ -n "$HTTPS_PID" ]]; then
         sudo -n kill -TERM "$HTTPS_PID" 2>/dev/null || true
     elif [[ -n "$HTTPS_LAUNCH_PID" ]]; then
@@ -167,6 +176,14 @@ cleanup() {
     if [[ -n "$EXPIRED_HTTPS_LAUNCH_PID" ]]; then
         wait "$EXPIRED_HTTPS_LAUNCH_PID" 2>/dev/null || true
     fi
+    if [[ -n "$IPV6_HTTPS_PID" ]]; then
+        sudo -n kill -TERM "$IPV6_HTTPS_PID" 2>/dev/null || true
+    elif [[ -n "$IPV6_HTTPS_LAUNCH_PID" ]]; then
+        sudo -n kill -TERM "$IPV6_HTTPS_LAUNCH_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$IPV6_HTTPS_LAUNCH_PID" ]]; then
+        wait "$IPV6_HTTPS_LAUNCH_PID" 2>/dev/null || true
+    fi
     if [[ -n "$BOOTSTRAP_PID" ]]; then
         sudo -n kill -TERM "$BOOTSTRAP_PID" 2>/dev/null || true
     elif [[ -n "$BOOTSTRAP_LAUNCH_PID" ]]; then
@@ -174,6 +191,16 @@ cleanup() {
     fi
     if [[ -n "$BOOTSTRAP_LAUNCH_PID" ]]; then
         wait "$BOOTSTRAP_LAUNCH_PID" 2>/dev/null || true
+    fi
+    if [[ "$IPV6_ADDR_ADD_ATTEMPTED" == "1" ]] \
+        && sudo -n ip -o -6 addr show dev lo | grep -Fq "$IPV6_ADDRESS/128"; then
+        if ! sudo -n ip -6 addr del "$IPV6_ADDRESS/128" dev lo; then
+            echo "failed to remove audit-owned IPv6 loopback address $IPV6_ADDRESS" >&2
+            [[ "$status" != "0" ]] || status=1
+        elif sudo -n ip -o -6 addr show dev lo | grep -Fq "$IPV6_ADDRESS/128"; then
+            echo "audit-owned IPv6 loopback address remains after cleanup: $IPV6_ADDRESS" >&2
+            [[ "$status" != "0" ]] || status=1
+        fi
     fi
     if [[ "$LOOPBACK_ADD_ATTEMPTED" == "1" ]] \
         && sudo -n ip -o -4 addr show dev lo | grep -Fq " $LOOPBACK_LABEL"; then
@@ -243,7 +270,7 @@ cat > "$TMP/doh-server.ext" <<'EOF'
 basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
-subjectAltName=DNS:valid.bootstrap-audit.invalid,DNS:probe.bootstrap-audit.invalid
+subjectAltName=DNS:valid.bootstrap-audit.invalid,DNS:probe.bootstrap-audit.invalid,DNS:ipv6.bootstrap-audit.invalid
 EOF
 openssl x509 -req -in "$TMP/doh-server.csr" \
     -CA "$TMP/audit-ca.crt" -CAkey "$TMP/audit-ca.key" -CAcreateserial \
