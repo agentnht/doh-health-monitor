@@ -248,6 +248,18 @@ def tcp_client(conn):
             pass
 
 
+def tcp_accept_worker(sock):
+    sock.settimeout(0.2)
+    while not STOP.is_set():
+        try:
+            conn, _ = sock.accept()
+        except socket.timeout:
+            continue
+        except OSError:
+            return
+        threading.Thread(target=tcp_client, args=(conn,), daemon=True).start()
+
+
 def stop_handler(_signum, _frame):
     STOP.set()
 
@@ -265,12 +277,28 @@ def main():
     tcp.listen(32)
     tcp.settimeout(0.2)
 
+    ipv6_udp = None
+    ipv6_tcp = None
+    if os.environ.get("BOOTSTRAP_IPV6") == "1":
+        ipv6_udp = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+        ipv6_tcp = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        for sock in (ipv6_udp, ipv6_tcp):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        ipv6_udp.bind(("::1", PORT))
+        ipv6_tcp.bind(("::1", PORT))
+        ipv6_tcp.listen(32)
+
     pid_file = os.environ.get("BOOTSTRAP_PID_FILE")
     if pid_file:
         with open(pid_file, "w", encoding="ascii") as stream:
             stream.write(str(os.getpid()))
 
     threading.Thread(target=udp_worker, args=(udp,), daemon=True).start()
+    if ipv6_udp is not None and ipv6_tcp is not None:
+        threading.Thread(target=udp_worker, args=(ipv6_udp,), daemon=True).start()
+        threading.Thread(target=tcp_accept_worker, args=(ipv6_tcp,), daemon=True).start()
+        print("BOOTSTRAP_DNS_EMULATOR_IPV6_READY", flush=True)
     print("BOOTSTRAP_DNS_EMULATOR_READY", flush=True)
     try:
         while not STOP.is_set():
@@ -285,6 +313,11 @@ def main():
         STOP.set()
         udp.close()
         tcp.close()
+        if ipv6_udp is not None:
+            ipv6_udp.close()
+        if ipv6_tcp is not None:
+            ipv6_tcp.close()
+
 
 
 if __name__ == "__main__":
