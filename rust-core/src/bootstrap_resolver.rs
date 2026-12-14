@@ -52,17 +52,6 @@ impl BootstrapResolver {
         Ok(Self { resolvers, timeout })
     }
 
-    pub fn resolve(&self, hostname: &str) -> Result<Vec<IpAddr>, BootstrapError> {
-        self.resolve_detailed(hostname)
-            .map(|result| result.addresses)
-    }
-
-    /// Resolve addresses while retaining the actual bootstrap server that
-    /// supplied the first usable answer for status diagnostics.
-    pub fn resolve_detailed(&self, hostname: &str) -> Result<BootstrapResolution, BootstrapError> {
-        self.resolve_detailed_until(hostname, &AtomicBool::new(false))
-    }
-
     pub fn resolve_detailed_until(
         &self,
         hostname: &str,
@@ -866,7 +855,9 @@ mod tests {
         });
 
         let resolver = BootstrapResolver::new(vec![address], Duration::from_secs(1)).unwrap();
-        let result = resolver.resolve_detailed("dns.example").unwrap();
+        let result = resolver
+            .resolve_detailed_until("dns.example", &AtomicBool::new(false))
+            .unwrap();
         responder.join().unwrap();
 
         assert_eq!(result.addresses, vec!["1.1.1.1".parse::<IpAddr>().unwrap()]);
