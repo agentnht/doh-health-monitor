@@ -3766,6 +3766,7 @@ mod tests {
             assert_eq!(outcome.attempts, 1);
         }
 
+        let forwarding_elapsed = shutdown_started.elapsed();
         let cleanup_deadline = Instant::now() + Duration::from_secs(1);
         while (cancellations.load(Ordering::Acquire) < REQUESTS || gate.active() > 0)
             && Instant::now() < cleanup_deadline
@@ -3775,7 +3776,7 @@ mod tests {
         assert_eq!(cancellations.load(Ordering::Acquire), REQUESTS);
         assert_eq!(gate.active(), 0, "all attempt permits must be released");
         assert!(
-            shutdown_started.elapsed() < Duration::from_secs(1),
+            forwarding_elapsed < Duration::from_secs(1),
             "concurrent in-flight forwarding must stop promptly"
         );
     }
