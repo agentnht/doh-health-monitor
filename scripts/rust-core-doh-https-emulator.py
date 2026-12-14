@@ -137,6 +137,10 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(400)
             return
         name, qtype, _, question_end = parsed
+        if name == "coalesce.audit.test":
+            # Keep the upstream response open long enough for the synchronized
+            # client burst to reach the daemon's single-flight registry.
+            time.sleep(0.2)
         global STALE_QUERY_COUNT
         if name == "stale.audit.test":
             with STALE_QUERY_LOCK:
