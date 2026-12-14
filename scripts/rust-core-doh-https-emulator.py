@@ -181,8 +181,8 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             # the terminating CRLF pair.
             self.close_connection = True
             self.wfile.write(
-                b"HTTP/1.1 200 OK\\r\\n"
-                b"Content-Type: application/dns-message\\r\\n"
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: application/dns-message\r\n"
             )
             self.wfile.flush()
             print(
@@ -192,7 +192,7 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             time.sleep(5)
             try:
                 self.wfile.write(
-                    f"Content-Length: {len(response)}\\r\\nConnection: close\\r\\n\\r\\n".encode()
+                    f"Content-Length: {len(response)}\r\nConnection: close\r\n\r\n".encode()
                     + response
                 )
                 self.wfile.flush()
