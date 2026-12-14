@@ -101,11 +101,14 @@ def log_transport(
     extended_rcode=False,
     dropped=False,
     delayed=False,
+    duplicate=False,
 ):
     if dropped:
         state = "dropped"
     elif delayed:
         state = "delayed-TC" if truncated else "delayed"
+    elif duplicate:
+        state = "duplicate-TC" if truncated else "duplicate"
     elif extended_rcode:
         state = "extended-rcode"
     elif malformed_authority:
@@ -151,6 +154,19 @@ def udp_worker(sock):
                 args=(sock, response, peer, name, qtype),
                 daemon=True,
             ).start()
+            continue
+        if name == "duplicate.bootstrap-audit.invalid" and qtype == 1:
+            # Send the same TC datagram twice; the resolver should consume one
+            # response and continue with TCP fallback without poisoning state.
+            response = make_response(packet, parsed, truncated=True, include_a=False)
+            try:
+                sock.sendto(response, peer)
+                log_transport("UDP", name, qtype, True)
+                time.sleep(0.02)
+                sock.sendto(response, peer)
+            except OSError:
+                continue
+            log_transport("UDP", name, qtype, True, duplicate=True)
             continue
         # Force TCP fallback for A. AAAA returns an ordinary empty NOERROR.
         truncated = qtype == 1
