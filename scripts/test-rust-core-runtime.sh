@@ -76,6 +76,10 @@ config["http_listen"] = f"127.0.0.1:{http_port}"
 config["reload_interval_seconds"] = 300
 # Permit the one-second stale-cache fixture used by the live DoH emulator.
 config["cache"]["min_ttl_seconds"] = 0
+# Keep deliberately slow HTTP responses above the client timeout while the
+# overall DNS deadline still bounds the test query.
+config["doh_timeout_seconds"] = 3
+config["dns_query_timeout_seconds"] = 4
 config["upstreams"] = [
     {"id": "valid", "name": "Valid bootstrap endpoint"},
     {"id": "truncated", "name": "Truncated bootstrap endpoint"},
@@ -535,6 +539,16 @@ for spec in \
         exit 1
     }
 done
+grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=slow-headers.audit.test qtype=1 status=slow-headers-start' "$TMP/doh-https.log" || {
+    cat "$TMP/doh-https.log" >&2
+    echo "slow DoH response headers were not exercised" >&2
+    exit 1
+}
+grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=slow-body.audit.test qtype=1 status=slow-body-start' "$TMP/doh-https.log" || {
+    cat "$TMP/doh-https.log" >&2
+    echo "slow DoH response body was not exercised" >&2
+    exit 1
+}
 # Restore the deliberately check-free fixture used by the feature-toggle
 # validation below; the DoH probe fixture above is only for this integration test.
 printf 'smoke.test;A;0;;;0\n' > "$DATA/tst-domen.txt"
