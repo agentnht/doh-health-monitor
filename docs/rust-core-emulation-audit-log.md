@@ -308,3 +308,10 @@ Rust workflow `49364335998` прошёл все шаги: rustfmt, cargo check, 
 Short-body scenario выявил ожидаемую retry semantics: `DohError::Transport` инициирует ровно одну повторную попытку в pooled DNS client; после второй неудачи запрос возвращает SERVFAIL. Shell assertion сначала ошибочно ожидал одну попытку, затем был уточнён до двух, не ослабляя ограничение. HTTP status/content-type/oversize errors не повторяются. Итоговый Rust runtime smoke прошёл, black-box audit завершился success, 10 Python regression tests — OK. EML-006: PASS (CI).
 
 Оставшиеся отдельные fault-injection направления: DNS/TCP persistent pipelining и disconnects в середине frame; UDP loss/delay/duplication/reordering; TLS expired/untrusted certificate; HTTP delayed body/slow headers и connection reset на разных фазах; IPv6 path; длительная нагрузка, cache churn и worker saturation. Это ещё не покрыто текущим PASS.
+
+
+## 12. EML-007 — DNS/TCP persistent framing and disconnect coverage — 2026-12-14
+
+Rust workflow `49367047306` завершился success на кодовом HEAD `94e3321b7d7698b2f12f7ff4f7afaac3516de0c2`; общий CI `49367065671` также success. Black-box harness расширен: malformed TCP stream corpus теперь включает disconnect после неполного DNS message body; затем отдельное persistent TCP соединение получает два DNS length-prefixed запроса подряд и обязано вернуть оба ответа с правильными transaction IDs и структурно валидными A RR. Это подтверждает, что неполный frame не ломает listener и TCP handler продолжает обслуживать соединение после первого ответа. Итоговый Rust runtime smoke прошёл, release-layout archive и extracted-layout smoke прошли, оба артефакта загружены. EML-007: PASS (CI).
+
+Следующие fault-injection этапы: UDP loss/delay/duplication/reordering; TLS untrusted/expired certificate; HTTP slow headers/body и connection reset на фазах handshake/request/response; IPv6; длительная нагрузка, cache churn и worker saturation. Они пока не считаются покрытыми.
