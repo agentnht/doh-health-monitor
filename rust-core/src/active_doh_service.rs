@@ -1583,6 +1583,20 @@ impl ActiveDohService {
             ),
         );
 
+        for candidate in &cycle.candidates {
+            for probe in candidate.endpoint_probes.iter().filter(|probe| !probe.success) {
+                crate::logging::emit(
+                    "WARN",
+                    format_args!(
+                        "ACTIVE_DOH endpoint probe failed server={} ip={} error={}",
+                        candidate.server_id,
+                        probe.ip,
+                        probe.error.as_deref().unwrap_or("unknown")
+                    ),
+                );
+            }
+        }
+
         let previous_snapshot = self
             .resolver
             .snapshot
