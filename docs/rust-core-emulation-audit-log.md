@@ -384,3 +384,19 @@ HEAD `ca903dcaf2cb1f98e4f54f4ebf71069e3d88e9cc` прошёл Rust push workflow 
 DoH HTTPS emulator переведён с TLS-wrapped listening socket на raw TCP listener с TLS wrapping принятых соединений, чтобы детерминированно инжектировать RST до TLS handshake. Добавлены три fault cases: `request-reset.audit.test` — reset после полного приёма HTTP request до status line; `response-reset.audit.test` — reset после отправки части DNS body при большем Content-Length; `tls-handshake-reset.audit.test` — bounded reset новых TLS handshakes, активируемый успешным `arm-handshake-reset.audit.test` и завершающийся до последующих smoke сценариев. Для всех reset queries проверяется DNS SERVFAIL без answer records; shell дополнительно проверяет emulator markers и фактический `TLS_HANDSHAKE_RESET` log. CI log: `Rust black-box audit emulator passed ... TLS-handshake/request/response TCP reset cases`; runtime smoke passed. EML-014: PASS (CI).
 
 Остаются не покрытыми текущими PASS: IPv6; длительная нагрузка, cache churn и worker saturation. Полноценный Plugin Manager lifecycle под реальным systemd и проверка на реальной сети/VPS также остаются отдельными задачами.
+
+
+## 21. EML-015 — IPv6 coverage review started — 2026-12-14
+
+Проверка начата на текущем HEAD ветки `experiment/rust-core` (исходники: `scripts/rust-core-bootstrap-dns-emulator.py`, `scripts/test-rust-core-runtime.sh`, `scripts/test-rust-core-emulators.py`). На этом этапе IPv6 ещё НЕ PASS.
+
+Обнаружен существенный пробел в прежней тестовой заготовке: bootstrap emulator содержит fixture `ipv6.bootstrap-audit.invalid` и формирует AAAA RDATA `2606:4700:4700::1111`, но его UDP/TCP sockets создаются только через `socket.AF_INET` и bind выполняется на `127.0.0.1:53`. Runtime config также задаёт bootstrap resolver `127.0.0.1`; в upstream list нет IPv6-specific DoH endpoint, а shell harness не отправляет IPv6 client traffic. Следовательно, наличие AAAA fixture не доказывает IPv6 transport, IPv6 listener, IPv6 bootstrap resolver или IPv6 DoH connectivity. Предыдущий план EML-015 уточнён: сначала требуется отдельный dual-stack/IPv6 transport harness, а затем проверки Rust daemon.
+
+План EML-015:
+1. Проверить фактическую IPv6 поддержку Rust DNS listener и bootstrap resolver по Rust source/config, не выводя её из AAAA fixture.
+2. Добавить независимые IPv6 UDP/TCP bootstrap listeners на `::1` и явно проверять получение DNS запросов по IPv6; сохранить IPv4 fixtures без изменения их поведения.
+3. Проверить IPv6 DNS client path к daemon (UDP и TCP), если он заявлен конфигурацией/реализацией; отдельно проверить IPv6 DoH upstream через `::1` с корректным SAN/IP SAN и bootstrap semantics.
+4. Отдельно проверить отсутствие IPv6 route/connection и документировать ожидаемый fallback на IPv4 только если такой fallback предусмотрен кодом.
+5. Проверить тестовый runner на окружениях без IPv6 loopback: явный skip допустим только с диагностикой и не может считаться PASS IPv6.
+
+До добавления и выполнения этих тестов EML-015 остаётся TODO; текущий статус — REVIEWED (coverage gap confirmed). Не менять Rust runtime behavior без отдельного подтверждения дефекта в Rust source.
