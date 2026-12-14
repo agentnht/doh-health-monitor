@@ -557,11 +557,46 @@ fn records_in_section(packet: &[u8], wanted: usize) -> Option<Vec<Record>> {
 /// CNAME that can satisfy the question through alias resolution. The caller
 /// must validate the DNS header, question, and complete message first.
 pub(crate) fn answer_contains_qtype(packet: &[u8], qtype: u16) -> bool {
-    records_in_section(packet, 0).is_some_and(|records| {
-        records
-            .iter()
-            .any(|record| qtype == 255 || record.kind == qtype || record.kind == 5)
-    })
+    let Some((mut current, question_end)) = decode_name(packet, DNS_HEADER_LEN) else {
+        return false;
+    };
+    if read_u16(packet, question_end) != Some(qtype) {
+        return false;
+    }
+    let Some(records) = records_in_section(packet, 0) else {
+        return false;
+    };
+    let mut visited = HashSet::new();
+    loop {
+        if !visited.insert(current.clone()) {
+            return false;
+        }
+        let mut alias: Option<Vec<Vec<u8>>> = None;
+        for record in &records {
+            let Some((owner, _)) = decode_name(packet, record.start) else {
+                return false;
+            };
+            if owner != current {
+                continue;
+            }
+            if qtype == 255 || record.kind == qtype {
+                return true;
+            }
+            if record.kind == 5 {
+                let Some((target, end)) = decode_name(packet, record.rdata_offset) else {
+                    return false;
+                };
+                if end != record.end || alias.as_ref().is_some_and(|known| known != &target) {
+                    return false;
+                }
+                alias = Some(target);
+            }
+        }
+        let Some(target) = alias else {
+            return false;
+        };
+        current = target;
+    }
 }
 
 /// Validate that all declared DNS resource-record sections are fully present
