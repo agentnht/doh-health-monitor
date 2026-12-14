@@ -71,12 +71,13 @@ def make_dns_response(query, parsed):
         )
         answer_count = 1
     elif name != "negative-no-soa.audit.test" and qclass == 1 and qtype == 28:
-        # The IPv6 runtime smoke uses an AAAA health-check target. Use a
-        # documentation-prefix address, never a public production address.
+        # The IPv6 runtime smoke requires a globally routable AAAA answer so
+        # ActiveDoH can pin its HTTPS verification connection. The harness
+        # binds this address locally; no external network traffic is used.
         answer = (
             b"\xC0\x0C"
             + struct.pack("!HHIH", 28, 1, 60, 16)
-            + socket.inet_pton(socket.AF_INET6, "2001:db8::123")
+            + socket.inet_pton(socket.AF_INET6, "2606:4700:4700::1111")
         )
         answer_count = 1
     query_flags = struct.unpack_from("!H", query, 2)[0]
