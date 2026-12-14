@@ -29,6 +29,7 @@ CERT_PREEXISTING=0
 CERT_INSTALL_ATTEMPTED=0
 LOOPBACK_ADDED=0
 LOOPBACK_ADD_ATTEMPTED=0
+LOOPBACK_LABEL="lo:ra-$"
 DATA="$TMP/data"
 LOG="$TMP/daemon.log"
 mkdir -m 700 "$DATA"
@@ -147,8 +148,8 @@ cleanup() {
         wait "$BOOTSTRAP_LAUNCH_PID" 2>/dev/null || true
     fi
     if [[ "$LOOPBACK_ADD_ATTEMPTED" == "1" ]] \
-        && sudo -n ip -o -4 addr show dev lo | grep -Fq ' label lo:audit'; then
-        sudo -n ip addr del 1.1.1.1/32 dev lo label lo:audit 2>/dev/null || true
+        && sudo -n ip -o -4 addr show dev lo | grep -Fq " label $LOOPBACK_LABEL"; then
+        sudo -n ip addr del 1.1.1.1/32 dev lo label "$LOOPBACK_LABEL" 2>/dev/null || true
     fi
     if [[ "$CERT_INSTALL_ATTEMPTED" == "1" ]]; then
         if [[ "$CERT_PREEXISTING" == "1" ]]; then
@@ -200,9 +201,9 @@ sudo -n install -m 0644 "$TMP/audit-ca.crt" "$CERT_PATH"
 sudo -n update-ca-certificates >/dev/null
 if [[ "$LOOPBACK_PREEXISTING" != "1" ]]; then
     # Label the test-owned address so cleanup can identify it even if the
-    # process is interrupted between ip addr add and setting LOOPBACK_ADDED.
+    # process is interrupted between ip addr add and recording completion.
     LOOPBACK_ADD_ATTEMPTED=1
-    sudo -n ip addr add 1.1.1.1/32 dev lo label lo:audit
+    sudo -n ip addr add 1.1.1.1/32 dev lo label "$LOOPBACK_LABEL"
     LOOPBACK_ADDED=1
 fi
 
