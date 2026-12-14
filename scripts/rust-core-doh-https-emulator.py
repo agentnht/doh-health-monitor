@@ -65,9 +65,18 @@ def make_dns_response(query, parsed):
     elif name != "negative-no-soa.audit.test" and qclass == 1 and qtype == 1:
         address = "1.1.1.1" if name == PROBE_NAME else "192.0.2.123"
         answer = (
-            b"\xC0\x0C"
+            b"\\xC0\\x0C"
             + struct.pack("!HHIH", 1, 1, 60, 4)
             + socket.inet_aton(address)
+        )
+        answer_count = 1
+    elif name != "negative-no-soa.audit.test" and qclass == 1 and qtype == 28:
+        # The IPv6 runtime smoke uses an AAAA health-check target. Use a
+        # documentation-prefix address, never a public production address.
+        answer = (
+            b"\\xC0\\x0C"
+            + struct.pack("!HHIH", 28, 1, 60, 16)
+            + socket.inet_pton(socket.AF_INET6, "2001:db8::123")
         )
         answer_count = 1
     query_flags = struct.unpack_from("!H", query, 2)[0]
