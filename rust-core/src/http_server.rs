@@ -167,12 +167,19 @@ fn is_loopback_host(value: &str) -> bool {
         let Some(end) = value.find(']') else {
             return false;
         };
-        if !value[end + 1..].is_empty() && !value[end + 1..].starts_with(':') {
+        let suffix = &value[end + 1..];
+        if !valid_host_port_suffix(suffix) {
             return false;
         }
         &value[1..end]
     } else if value.matches(':').count() == 1 {
-        value.split_once(':').map(|(host, _)| host).unwrap_or(value)
+        let Some((host, port)) = value.split_once(':') else {
+            return false;
+        };
+        if host.is_empty() || port.is_empty() || port.parse::<u16>().is_err() {
+            return false;
+        }
+        host
     } else {
         value
     };
@@ -181,6 +188,13 @@ fn is_loopback_host(value: &str) -> bool {
     }
     host.parse::<IpAddr>()
         .is_ok_and(|address| address.is_loopback())
+}
+
+fn valid_host_port_suffix(suffix: &str) -> bool {
+    suffix.is_empty()
+        || suffix
+            .strip_prefix(':')
+            .is_some_and(|port| !port.is_empty() && port.parse::<u16>().is_ok())
 }
 
 fn valid_origin(origin: Option<&str>, host: &str) -> bool {
@@ -3773,6 +3787,21 @@ mod tests {
             response_for(&matching_origin, "status", &mut session, &|| "{}".into()).status,
             200
         );
+
+        for host in [
+            "localhost:bad",
+            "localhost:",
+            "127.0.0.1:65536",
+            "[::1]:not-a-port",
+            "[::1]:65536",
+        ] {
+            let malformed_host = format!("GET /healthz HTTP/1.1\\r\\nHost: {host}\\r\\n\\r\\n");
+            assert_eq!(
+                response_for(malformed_host.as_bytes(), "status", &mut session, &|| "{}".into()).status,
+                403,
+                "accepted malformed loopback Host: {host}"
+            );
+        }
     }
 
     #[test]
