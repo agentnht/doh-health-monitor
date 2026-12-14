@@ -4224,6 +4224,80 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_inflight_responses_cannot_write_after_config_publication() {
+        use std::sync::{Arc, Barrier};
+
+        const WRITERS: usize = 24;
+        let service = failure_test_service();
+        let resolver = Arc::clone(&service.resolver);
+        let settings = Arc::new(ResolverSettings::from_config(service.config()));
+        let old_scope = FailureScope {
+            config_generation: 1,
+            selection_generation: 1,
+        };
+        let mut positive_response = failure_query(&["race", "config", "publish"]);
+        positive_response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        positive_response[6..8].copy_from_slice(&1u16.to_be_bytes());
+        positive_response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        positive_response.extend_from_slice(&60u32.to_be_bytes());
+        positive_response.extend_from_slice(&[0, 4, 192, 0, 2, 45]);
+        let response = Arc::new(positive_response);
+        let start = Arc::new(Barrier::new(WRITERS + 1));
+
+        // Hold the cache-scope lock while all simulated in-flight requests
+        // reach their write point. Publish a new config generation before
+        // releasing the lock; old responses must all be rejected.
+        let publication_guard = resolver
+            .cache_scope_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let writers = (0..WRITERS)
+            .map(|index| {
+                let resolver = Arc::clone(&resolver);
+                let settings = Arc::clone(&settings);
+                let response = Arc::clone(&response);
+                let start = Arc::clone(&start);
+                thread::spawn(move || {
+                    start.wait();
+                    resolver.store_response_if_scope_current(
+                        &settings,
+                        &format!("config-failure-{index}"),
+                        &format!("config-fresh-{index}"),
+                        None,
+                        response.as_slice(),
+                        old_scope,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+
+        start.wait();
+        {
+            let mut snapshot = resolver
+                .snapshot
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            snapshot.config_generation = old_scope.config_generation + 1;
+            snapshot.selection_generation = old_scope.selection_generation;
+        }
+        drop(publication_guard);
+
+        for writer in writers {
+            assert!(
+                !writer
+                    .join()
+                    .expect("in-flight config cache writer must not panic"),
+                "an old-config response must be rejected after publication"
+            );
+        }
+        assert_eq!(
+            resolver.cache.stats().entries,
+            0,
+            "no response from the previous config may repopulate the cache"
+        );
+    }
+
+    #[test]
     fn resolver_cache_keys_keep_fresh_and_stale_entries_in_distinct_scopes() {
         let first = FailureScope {
             config_generation: 4,
