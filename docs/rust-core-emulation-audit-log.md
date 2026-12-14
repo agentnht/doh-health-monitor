@@ -448,3 +448,25 @@ Root cause: `rust-core/src/doh_client.rs` во всех pinned HTTPS GET/POST va
 Исправление: pinned HTTPS transport теперь валидирует ожидаемый hostname отдельно, сохраняя разрешённый порт из разобранного URL. Парсер по-прежнему отвергает port 0 и некорректные authorities; IP pinning, TLS hostname/SNI, redirect policy и peer verification остаются без ослабления. Добавлен unit regression test: custom port 8443 допустим при точном hostname, чужой hostname отвергается. Реальный IPv6 runtime smoke на порту 446 остаётся обязательной интеграционной проверкой.
 
 Статус: исправление подготовлено на `experiment/rust-core`; EML-015 остаётся IN PROGRESS до успешного CI runtime smoke.
+
+### EML-015 final verification — IPv6 runtime coverage PASS — 2026-12-15
+
+Проверка завершена на HEAD `6e2eb0cf6a6d4777f01750c1b964cc1ab90a240f`. Оба Rust workflow и общий CI на этом exact HEAD завершились `success`:
+
+- Rust push: [49397308696](https://github.com/agentnht/doh-health-monitor/actions/runs/49397308696)
+- Rust PR: [49397318276](https://github.com/agentnht/doh-health-monitor/actions/runs/49397318276)
+- General CI: [49397318275](https://github.com/agentnht/doh-health-monitor/actions/runs/49397318275)
+
+В обоих Rust job успешно прошли committed rustfmt, all-targets, runtime script syntax, unit tests, Clippy, Linux x86_64 executable build, embedded UI verification, real daemon + Plugin Manager entrypoint smoke, canonical release-layout ZIP assembly, sidecar ZIP assembly, extracted release-layout smoke и artifact upload.
+
+Лог runtime smoke явно подтверждает: `Rust runtime smoke passed: DNS/HTTP stress, DoH validation, bootstrap fallback, TLS verification, IPv6 AAAA bootstrap and pinned HTTPS, and prompt SIGTERM cancellation of an in-flight DoH request.` Это сообщение получено в обоих Rust job, включая повторный запуск runtime smoke на распакованном release-layout ZIP. Дополнительно в том же runtime выполнены 14/14 Python emulator tests; присутствуют отдельные подтверждения IPv6 bootstrap UDP truncation и TCP fallback, а также корректного AAAA ответа.
+
+Тем самым подтверждены все критерии EML-015:
+- IPv6 bootstrap DNS transport и AAAA bootstrap;
+- IPv6 UDP truncation с TCP fallback;
+- IPv6 DNS listener/client path в runtime сценарии;
+- IPv6 pinned HTTPS DoH endpoint и health path;
+- endpoint использует explicit non-default port 446 с сохранённой проверкой hostname/TLS;
+- runtime smoke проходит как из обычного build output, так и из распакованного release-layout ZIP.
+
+В CI опубликованы release artifacts; PR #52 остаётся open Draft, merge не выполнялся. EML-015: **PASS (CI)**. Это закрывает именно IPv6 coverage stage; общий аудит Python-эмуляторов остаётся IN PROGRESS из-за независимых EML findings и TODO, перечисленных выше.
