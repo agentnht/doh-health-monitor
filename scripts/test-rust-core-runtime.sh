@@ -31,7 +31,7 @@ if sudo -n test -e "$CERT_PATH"; then
     CERT_PREEXISTING=1
     sudo -n cp -a "$CERT_PATH" "$CERT_BACKUP"
 fi
-if sudo -n ip -o -4 addr show dev lo | grep -Eq ' inet 1\\.1\\.1\\.1/32([[:space:]]|$)'; then
+if sudo -n ip -o -4 addr show dev lo | grep -Eq ' inet 1[.]1[.]1[.]1/32([[:space:]]|$)'; then
     LOOPBACK_PREEXISTING=1
 else
     LOOPBACK_PREEXISTING=0
