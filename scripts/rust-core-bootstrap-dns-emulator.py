@@ -41,7 +41,15 @@ def parse_query(packet):
     return ".".join(labels), qtype, qclass, end
 
 
-def make_response(query, parsed, *, truncated, include_a, malformed_authority=False):
+def make_response(
+    query,
+    parsed,
+    *,
+    truncated,
+    include_a,
+    malformed_authority=False,
+    extended_rcode=False,
+):
     _, qtype, qclass, question_end = parsed
     if qclass != 1:
         include_a = False
@@ -58,9 +66,15 @@ def make_response(query, parsed, *, truncated, include_a, malformed_authority=Fa
         )
         answer_count = 1
     authority_count = 1 if malformed_authority else 0
-    header = query[:2] + struct.pack("!HHHHH", flags, 1, answer_count, authority_count, 0)
-    return header + query[12:question_end] + answer
-
+    additional = b""
+    if extended_rcode:
+        # Root-owned OPT with Extended RCODE=1 and no options.
+        additional = b"\x00" + struct.pack("!HHIH", 41, 1232, 0x01000000, 0)
+    additional_count = 1 if extended_rcode else 0
+    header = query[:2] + struct.pack(
+        "!HHHHH", flags, 1, answer_count, authority_count, additional_count
+    )
+    return header + query[12:question_end] + answer + additional
 
 def recv_exact(sock, size):
     data = bytearray()
@@ -72,10 +86,21 @@ def recv_exact(sock, size):
     return bytes(data)
 
 
-def log_transport(transport, name, qtype, truncated, malformed_authority=False):
-    state = "malformed-authority" if malformed_authority else ("TC" if truncated else "complete")
+def log_transport(
+    transport,
+    name,
+    qtype,
+    truncated,
+    malformed_authority=False,
+    extended_rcode=False,
+):
+    if extended_rcode:
+        state = "extended-rcode"
+    elif malformed_authority:
+        state = "malformed-authority"
+    else:
+        state = "TC" if truncated else "complete"
     print(f"{transport} {name} qtype={qtype} response={state}", flush=True)
-
 
 def udp_worker(sock):
     sock.settimeout(0.2)
@@ -112,6 +137,7 @@ def tcp_client(conn):
             return
         name, qtype, _, _ = parsed
         malformed_authority = name.startswith("malformed.") and qtype == 1
+        extended_rcode = name.startswith("extended.") and qtype == 1
         if qtype != 1:
             truncated = False
             include_a = False
@@ -128,9 +154,12 @@ def tcp_client(conn):
             truncated=truncated,
             include_a=include_a,
             malformed_authority=malformed_authority,
+            extended_rcode=extended_rcode,
         )
         conn.sendall(struct.pack("!H", len(response)) + response)
-        log_transport("TCP", name, qtype, truncated, malformed_authority)
+        log_transport(
+            "TCP", name, qtype, truncated, malformed_authority, extended_rcode
+        )
     except (OSError, ValueError, struct.error, ConnectionError):
         pass
     finally:
