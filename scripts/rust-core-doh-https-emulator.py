@@ -89,13 +89,13 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
         if len(hosts) != 1:
             self.send_error(400)
             return
-        if hosts[0] not in {PROBE_NAME, VALID_DOH_HOST} or self.path != "/":
+        host = hosts[0].split(":", 1)[0].lower()
+        if host not in {PROBE_NAME, VALID_DOH_HOST} or self.path != "/":
             self.send_error(404)
             return
         if self.headers.get_all("Transfer-Encoding") or len(lengths) > 1 or (lengths and lengths[0] != "0"):
             self.send_error(400)
             return
-        host = hosts[0]
         body = b"ok"
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
