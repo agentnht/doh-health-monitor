@@ -27,9 +27,8 @@ CERT_PATH="/usr/local/share/ca-certificates/rust-core-audit-ca.crt"
 CERT_BACKUP="$TMP/original-rust-core-audit-ca.crt"
 CERT_PREEXISTING=0
 CERT_INSTALL_ATTEMPTED=0
-LOOPBACK_ADDED=0
 LOOPBACK_ADD_ATTEMPTED=0
-LOOPBACK_LABEL="lo:ra-$"
+LOOPBACK_LABEL="lo:ra-${BASHPID}"
 DATA="$TMP/data"
 LOG="$TMP/daemon.log"
 mkdir -m 700 "$DATA"
@@ -204,7 +203,6 @@ if [[ "$LOOPBACK_PREEXISTING" != "1" ]]; then
     # process is interrupted between ip addr add and recording completion.
     LOOPBACK_ADD_ATTEMPTED=1
     sudo -n ip addr add 1.1.1.1/32 dev lo label "$LOOPBACK_LABEL"
-    LOOPBACK_ADDED=1
 fi
 
 sudo -n env DOH_HTTPS_PID_FILE="$TMP/doh-https.pid" python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \
