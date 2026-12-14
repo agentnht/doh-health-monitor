@@ -83,8 +83,9 @@ config["upstreams"] = [
     {"id": "malformed", "name": "Malformed bootstrap authority section"},
     {"id": "extended", "name": "EDNS extended RCODE bootstrap response"},
     {"id": "loss", "name": "Dropped bootstrap UDP response"},
+    {"id": "delay", "name": "Delayed bootstrap UDP response"},
 ]
-config["groups"] = [{"id": "google", "upstreams": ["valid", "truncated", "badcert", "malformed", "extended", "loss"]}]
+config["groups"] = [{"id": "google", "upstreams": ["valid", "truncated", "badcert", "malformed", "extended", "loss", "delay"]}]
 config["bootstrap_resolvers"] = ["127.0.0.1"]
 config["smartdns_enabled"] = False
 config["smart_hosts_enabled"] = False
@@ -93,7 +94,7 @@ with open(path, "w", encoding="utf-8") as stream:
     json.dump(config, stream)
     stream.write("\n")
 PY
-printf 'valid;https://valid.bootstrap-audit.invalid/dns-query\ntruncated;https://truncated.bootstrap-audit.invalid/dns-query\nbadcert;https://badcert.bootstrap-audit.invalid/dns-query\nmalformed;https://malformed.bootstrap-audit.invalid/dns-query\nextended;https://extended.bootstrap-audit.invalid/dns-query\nloss;https://loss.bootstrap-audit.invalid/dns-query\n' > "$DATA/doh-servers.txt"
+printf 'valid;https://valid.bootstrap-audit.invalid/dns-query\ntruncated;https://truncated.bootstrap-audit.invalid/dns-query\nbadcert;https://badcert.bootstrap-audit.invalid/dns-query\nmalformed;https://malformed.bootstrap-audit.invalid/dns-query\nextended;https://extended.bootstrap-audit.invalid/dns-query\nloss;https://loss.bootstrap-audit.invalid/dns-query\ndelay;https://delay.bootstrap-audit.invalid/dns-query\n' > "$DATA/doh-servers.txt"
 printf 'probe.bootstrap-audit.invalid;A;1;https://probe.bootstrap-audit.invalid/;200;0\n' > "$DATA/tst-domen.txt"
 
 PID=""
@@ -309,10 +310,14 @@ for _ in $(seq 1 200); do
         && grep -Fq 'TCP malformed.bootstrap-audit.invalid qtype=1 response=malformed-authority' "$TMP/bootstrap-dns.log" \
         && grep -Fq 'TCP extended.bootstrap-audit.invalid qtype=1 response=extended-rcode' "$TMP/bootstrap-dns.log" \
         && grep -Fq 'UDP loss.bootstrap-audit.invalid qtype=1 response=dropped' "$TMP/bootstrap-dns.log" \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=6' "$LOG" | grep -Fq 'resolved=2' \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=6' "$LOG" | grep -Fq 'resolution_failed=4' \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=6' "$LOG" | grep -Fq 'endpoint_probe_successes=1' \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=6' "$LOG" | grep -Fq 'endpoint_probe_failures=1' \
+        && grep -Fq 'UDP delay.bootstrap-audit.invalid qtype=1 response=scheduled' "$TMP/bootstrap-dns.log" \
+        && grep -Fq 'UDP delay.bootstrap-audit.invalid qtype=1 response=delayed-TC' "$TMP/bootstrap-dns.log" \
+        && grep -Fq 'TCP delay.bootstrap-audit.invalid qtype=1 response=complete' "$TMP/bootstrap-dns.log" \
+        && awk '/UDP valid.bootstrap-audit.invalid qtype=1 response=TC/ { fast=NR } /UDP delay.bootstrap-audit.invalid qtype=1 response=delayed-TC/ { delayed=NR } END { exit !(fast > 0 && delayed > fast) }' "$TMP/bootstrap-dns.log" \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=7' "$LOG" | grep -Fq 'resolved=3' \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=7' "$LOG" | grep -Fq 'resolution_failed=4' \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=7' "$LOG" | grep -Fq 'endpoint_probe_successes=1' \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=7' "$LOG" | grep -Fq 'endpoint_probe_failures=2' \
         && grep -Fq 'ACTIVE_DOH selected server=valid' "$LOG" \
         && grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=example.com qtype=1 status=200' "$TMP/doh-https.log" \
         && grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=probe.bootstrap-audit.invalid qtype=1 status=200' "$TMP/doh-https.log" \
