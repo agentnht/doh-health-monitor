@@ -158,7 +158,7 @@ cleanup() {
     fi
     if [[ "$CERT_INSTALL_ATTEMPTED" == "1" ]]; then
         if [[ "$CERT_PREEXISTING" == "1" ]]; then
-            sudo -n install -m 0644 "$CERT_BACKUP" "$CERT_PATH" || true
+            sudo -n cp -a "$CERT_BACKUP" "$CERT_PATH" || true
         else
             sudo -n rm -f "$CERT_PATH" || true
         fi
