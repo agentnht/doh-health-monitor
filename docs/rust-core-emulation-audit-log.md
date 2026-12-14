@@ -315,3 +315,14 @@ Short-body scenario выявил ожидаемую retry semantics: `DohError::
 Rust workflow `49367047306` завершился success на кодовом HEAD `94e3321b7d7698b2f12f7ff4f7afaac3516de0c2`; общий CI `49367065671` также success. Black-box harness расширен: malformed TCP stream corpus теперь включает disconnect после неполного DNS message body; затем отдельное persistent TCP соединение получает два DNS length-prefixed запроса подряд и обязано вернуть оба ответа с правильными transaction IDs и структурно валидными A RR. Это подтверждает, что неполный frame не ломает listener и TCP handler продолжает обслуживать соединение после первого ответа. Итоговый Rust runtime smoke прошёл, release-layout archive и extracted-layout smoke прошли, оба артефакта загружены. EML-007: PASS (CI).
 
 Следующие fault-injection этапы: UDP loss/delay/duplication/reordering; TLS untrusted/expired certificate; HTTP slow headers/body и connection reset на фазах handshake/request/response; IPv6; длительная нагрузка, cache churn и worker saturation. Они пока не считаются покрытыми.
+
+
+## 13. EML-008 — bootstrap DNS UDP packet loss — 2026-12-14
+
+Кодовый HEAD `e5c838fdae5646f08ff2f216d2a3c86dd3cff140` прошёл Rust push workflow `49368148860` и Rust PR workflow `49368162256` — оба success; общий Go CI `49368162294` также success. Оба Rust workflow прошли весь набор шагов, включая unit tests, Clippy, real daemon + preservation smoke, release-layout build, extracted-layout smoke и artifact upload. Загружены оба release candidate artifacts.
+
+Bootstrap DNS emulator теперь намеренно теряет UDP A response для `loss.bootstrap-audit.invalid`, логирует `response=dropped` и не отправляет datagram. Runtime config включает шестого DoH-кандидата `loss`. Shell harness проверяет потерянный запрос в emulator log и точные counters `configured=6`, `resolution_failed=4`; остальные кандидаты должны продолжить resolution/probe, и рабочий `valid` endpoint выбирается. Полный runtime smoke прошёл. EML-008: PASS (CI).
+
+EML-007 success summary теперь точно сообщает о двух последовательных DNS/TCP queries в одном persistent connection. Тест неполного frame и последующего успешного pipelining прошёл на тех же двух зелёных Rust workflows.
+
+Оставшиеся отдельные fault-injection направления: delayed/duplicate/reordered UDP responses; TLS untrusted/expired certificates; HTTP slow headers/body и connection reset на handshake/request/response; IPv6; длительная нагрузка, cache churn и worker saturation. Они пока не покрыты текущими PASS.
