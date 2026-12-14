@@ -1,0 +1,215 @@
+# Журнал аудита Python-эмуляции Rust Core
+
+> Это отдельный рабочий журнал аудита тестового стенда и Python-эмуляторов. Он не заменяет и не переписывает исторический [отчёт аудита Rust Core](rust-core-audit-report.md): тот документ фиксирует аудит Rust/Go parity и его собственные baseline/статусы. Здесь учитываются только проверки эмуляторов, harness, воспроизводимости и сетевой fault injection.
+
+**Репозиторий:** `agentnht/doh-health-monitor`  
+**Рабочая ветка:** `experiment/rust-core`  
+**PR:** [#52 (Draft)](https://github.com/agentnht/doh-health-monitor/pull/52)  
+**Базовый проверенный HEAD для этой записи:** `48253d074274a6114f43064de0007069400adf67`  
+**Дата записи:** 2026-12-14  
+**Статус журнала:** аудит продолжается; завершение не заявляется.
+
+## 1. Назначение и правила ведения
+
+Журнал отвечает на четыре вопроса:
+
+1. Какие Python-эмуляторы и harness-файлы проверены по исходникам?
+2. Какие сценарии реально выполнялись в CI на настоящем Rust daemon?
+3. Какие дефекты тестового стенда найдены, исправлены и повторно проверены?
+4. Какие сценарии остаются непокрытыми или требуют внешней приёмки?
+
+Статусы:
+- **PASS** — сценарий выполнен, есть подтверждение в CI или отдельном тесте.
+- **REVIEWED** — исходник прочитан, но поведение ещё не подтверждено отдельным тестом.
+- **ISSUE** — найден дефект/риск, исправление и регрессия ещё не подтверждены.
+- **TODO** — проверка ещё не выполнена.
+- **LIMITATION** — ограничение метода, которое нельзя трактовать как пройденный тест.
+
+Каждая последующая запись должна содержать дату, commit SHA, изменённые файлы, команды/CI run, результаты, новые дефекты и остаточные ограничения. Нельзя переносить PASS на другой HEAD без повторной проверки.
+
+## 2. Объект аудита
+
+| Файл | Назначение | Начальный статус |
+|---|---|---|
+| `scripts/rust-core-bootstrap-dns-emulator.py` | UDP/TCP DNS bootstrap fixture для проверки resolver fallback и отказных DNS-ответов | REVIEWED; требуется отдельная проверка самого эмулятора |
+| `scripts/rust-core-doh-https-emulator.py` | Локальный TLS DoH upstream, HTTP/DNS fixtures, управляемые ответы и ошибки | REVIEWED; требуется усиление HTTP-контракта и отдельные тесты |
+| `scripts/rust-core-audit-emulator.py` | Black-box malformed-packet, concurrency и responsiveness harness против Rust daemon | REVIEWED; основной сценарий PASS в CI |
+| `scripts/test-rust-core-runtime.sh` | Оркестрация сертификатов, loopback, эмуляторов, daemon, проверок и cleanup | REVIEWED; найден риск небезопасного cleanup |
+
+## 3. Что уже выполнено на HEAD 48253d0
+
+### 3.1 Runtime black-box harness — PASS
+
+CI Rust run [49357044705](https://github.com/agentnht/doh-health-monitor/actions/runs/49357044705), job ID `151893593935`, выполнил `scripts/test-rust-core-runtime.sh` с настоящим Rust daemon.
+
+В логе есть явное сообщение:
+
+```
+Rust black-box audit emulator passed: 1610 malformed DNS datagrams,
+5 TCP edge streams, 32 idle DNS/TCP peers, 32 stalled HTTP headers
+and bodies, 32 concurrent DNS/UDP queries, 1 DNS/TCP query,
+end-to-end DoH success, invalid-response/failure-cache and
+malformed-answer and invalid-RDATA checks, 32-way same-key DNS
+coalescing, and 20 valid DNS/health rounds.
+```
+
+Также CI сообщил:
+
+```
+Rust runtime smoke passed: DNS/HTTP stress, DoH validation,
+bootstrap fallback, TLS verification and prompt SIGTERM cancellation
+of an in-flight DoH request.
+```
+
+Фактически пройденные сценарии:
+
+| Сценарий | Результат |
+|---|---|
+| 1 610 malformed DNS UDP datagrams, включая seeded random corpus | PASS |
+| DNS reserved Z bit rejection | PASS в harness |
+| Некорректный EDNS Padding до local DNS handlers | PASS в harness |
+| 5 DNS/TCP framing edge streams | PASS |
+| 32 idle DNS/TCP peers при сохранении доступности health/DNS | PASS |
+| 32 незавершённых HTTP headers | PASS |
+| 32 незавершённых HTTP bodies | PASS |
+| 32 параллельных корректных DNS/UDP-запроса с проверкой ID | PASS |
+| Один корректный DNS/TCP запрос с length-prefixed response | PASS |
+| End-to-end запрос через выбранный TLS DoH upstream | PASS |
+| Отказ от DoH ответа с mismatched DNS transaction ID и проверка failure cache | PASS |
+| Отказ от усечённого Answer section без TC flag | PASS |
+| Отказ от некорректной A RDATA length | PASS |
+| Отказ от duplicate SVCB SvcParam key | PASS |
+| Отказ от malformed ECS и non-zero EDNS Padding | PASS |
+| Stale positive answer после upstream 503; повторные запросы не создают лишние upstream обращения | PASS |
+| NXDOMAIN/NODATA и SOA-derived negative TTL; NXDOMAIN без SOA не кэшируется | PASS |
+| 20 последовательных DNS + /healthz rounds после fault injection | PASS |
+| 32 одинаковых DNS-запроса и single-flight/coalescing | PASS; см. ограничение синхронизации ниже |
+| SIGTERM во время незавершённого DoH запроса | PASS в runtime smoke |
+
+### 3.2 Bootstrap DNS / TLS DoH интеграция — PASS
+
+Тот же runtime smoke подтверждает:
+
+- UDP DNS truncation запускает TCP fallback.
+- TCP ответ, который всё ещё имеет TC=1, не принимается как полный.
+- Проверяются malformed Authority и EDNS extended RCODE.
+- Неверный TLS certificate hostname не проходит проверку.
+- Валидный endpoint выбирается, после чего запросы проходят через TLS DoH.
+- Проверяются DoH probe POST и GET.
+- Rust daemon не публикует Web UI routes на daemon HTTP listener.
+
+### 3.3 Сопутствующие runtime сценарии — PASS
+
+В runtime smoke также входят token-protected status API, LucX event socket, отдельный Web UI bootstrap/session/logout и одноразовый токен, feature toggles/idempotence, local-host DNS по UDP/TCP и EOF shutdown управляющего pipe временного Web UI.
+
+### 3.4 Остальные CI проверки — PASS
+
+В Rust job на этом HEAD успешно прошли committed rustfmt, all-targets checks, runtime script syntax, Rust unit tests (338 tests), Clippy, Linux x86_64 executable build, embedded UI verification, daemon/Plugin Manager entrypoint smoke, canonical release-layout ZIP assembly и extracted release-layout smoke с загрузкой артефакта.
+
+Go CI run [49357044506](https://github.com/agentnht/doh-health-monitor/actions/runs/49357044506) также завершился успешно. Это подтверждает отсутствие регрессии в проверяемом Go CI, но не является отдельным аудитом Python эмуляторов.
+
+## 4. Результаты чтения исходников и найденные риски
+
+### EML-001 — cleanup может удалить чужое состояние
+
+**Файл:** `scripts/test-rust-core-runtime.sh`  
+**Статус:** ISSUE; исправление не внесено.
+
+Cleanup безусловно выполняет удаление:
+
+- адреса `1.1.1.1/32` с loopback интерфейса;
+- сертификата `/usr/local/share/ca-certificates/rust-core-audit-ca.crt`;
+- затем запускает `update-ca-certificates`.
+
+Перед установкой скрипт не фиксирует, существовали ли адрес и сертификат до теста. На чистом CI это прошло, но на повторно используемом хосте cleanup может удалить ресурс, который не принадлежал текущему запуску.
+
+**Требуемое исправление:** перед изменениями записывать исходное состояние; устанавливать/добавлять только при отсутствии; удалять только созданное этим запуском; при наличии исходного файла сохранять и восстанавливать его содержимое/атрибуты. Проверить поведение при ошибке на каждом промежуточном шаге. Предпочтительнее изоляция в network namespace, если это совместимо с тестовой средой.
+
+### EML-002 — устойчивость DNS emulator к не-ASCII QNAME
+
+**Файл:** `scripts/rust-core-bootstrap-dns-emulator.py`  
+**Статус:** ISSUE; требуется отдельный regression test.
+
+При разборе DNS QNAME строгий ASCII decode может выбросить `UnicodeDecodeError`. Нужно проверить, перехватывает ли его worker boundary: необработанное исключение не должно завершать UDP worker или снижать число обслуживающих workers. Аналогичный путь нужно проверить в HTTPS DoH emulator при разборе DNS payload.
+
+**Требуемое исправление:** malformed packet должен быть отвергнут контролируемо; исключение не должно завершать серверный worker. Добавить тест, который посылает не-ASCII label, затем валидный запрос и проверяет, что валидный запрос всё ещё обслуживается.
+
+### EML-003 — HTTP contract в HTTPS emulator недостаточно строгий
+
+**Файл:** `scripts/rust-core-doh-https-emulator.py`  
+**Статус:** ISSUE / REVIEW; требуется уточнить все маршруты и фикстуры по полному исходнику и добавить assertions.
+
+Текущая проверка не должна считать успешным произвольный Host/path. Для DoH endpoint важно проверять ожидаемые Host, path, method, Content-Type, Content-Length и корректность DNS message body. Отдельно проверить поведение при частичном теле, лишнем теле, некорректном Content-Length, закрытии клиента и timeout.
+
+**Требуемое исправление:** явная таблица допустимых Host/path/method и предсказуемые HTTP ошибки для недопустимых запросов; регрессионные тесты на каждый отказной случай.
+
+### EML-004 — concurrency test single-flight не гарантирует синхронный старт
+
+**Файл:** `scripts/rust-core-audit-emulator.py`  
+**Статус:** REVIEWED; усиление теста требуется.
+
+Используется ThreadPoolExecutor на 32 workers. Это проверяет конкурентный вызов, но не гарантирует, что все клиенты дошли до отправки в один узкий временной интервал. Нужен start barrier/event и контроль, что все клиенты готовы до одновременного выпуска запросов. Проверку ровно одной DoH-транзакции оставить обязательной.
+
+### EML-005 — часть DNS assertions проверяет байтовую подстроку
+
+**Файл:** `scripts/rust-core-audit-emulator.py`  
+**Статус:** REVIEWED; усиление требуется.
+
+В нескольких местах наличие A-записи определяется поиском байтов `c0 00 02 7b` в полном DNS response. Это не доказывает, что байты находятся в ожидаемом RR/RDATA. Следует использовать полноценный parser для Question/Answer/Authority/Additional, проверить RR type/class/RDLENGTH и извлечённый IP. TTL следует читать по структурно определённому offset, а не через позицию относительно конца пакета.
+
+## 5. Что ещё предстоит
+
+### 5.1 Самостоятельные тесты эмуляторов
+
+- [ ] Unit tests bootstrap DNS emulator: валидные UDP/TCP запросы, malformed header/QNAME, non-ASCII labels, truncation, transaction ID, qtype, bounds.
+- [ ] Unit tests HTTPS DoH emulator: TLS lifecycle, SNI/Host/path, методы, Content-Type, Content-Length, partial body, disconnect, timeout, concurrency.
+- [ ] Unit tests audit harness helpers: DNS query encoder/parser, TCP framing, RR parser и TTL extraction.
+- [ ] Проверка readiness/PID file и cleanup при раннем падении каждого процесса.
+- [ ] Проверка повторного запуска и параллельных запусков harness без конфликтов портов, сертификатов, адресов и PID files.
+
+### 5.2 Расширение fault injection
+
+- [ ] Частичные DNS/TCP length prefix и payload с задержкой между фрагментами.
+- [ ] Peer disconnect до и после length prefix, во время тела и перед ответом.
+- [ ] UDP loss/delay/duplicate/reorder в контролируемой локальной среде.
+- [ ] TLS: expired certificate, untrusted CA, wrong SAN/hostname, SNI mismatch, handshake timeout, abrupt close.
+- [ ] HTTP: 4xx/5xx, redirect, неверные Content-Type/Content-Length, chunked/unsupported framing, oversized body, slow headers/body.
+- [ ] DoH: неверный ID, вопрос, QDCOUNT, TC, RCODE, секции RR, EDNS options, compression loops/pointers и граничные размеры.
+- [ ] IPv6 bootstrap/DoH, если поддерживается production contract.
+- [ ] Длительная нагрузка, разные query keys, churn cache, worker saturation и shutdown под нагрузкой.
+
+### 5.3 Интеграционные ограничения
+
+- [ ] Реальный Plugin Manager lifecycle (install/start/stop/restart) с настоящим systemd unit и PID-owned sockets.
+- [ ] Реальная доставка/повторная доставка LucX events.
+- [ ] Проверка custom/local CA и реального сетевого поведения на целевом VPS.
+- [ ] Проверка candidate ZIP на целевой платформе.
+
+Эти пункты не считаются пройденными только потому, что CI smoke завершился успешно.
+
+## 6. Текущая сводка
+
+| Область | Статус |
+|---|---|
+| Runtime smoke на настоящем Rust daemon | PASS |
+| DNS malformed corpus и TCP framing smoke | PASS в CI |
+| TLS DoH и bootstrap fallback smoke | PASS в CI |
+| Cache / negative TTL / stale / single-flight smoke | PASS в CI |
+| Самостоятельная корректность Python DNS emulator | ISSUE / требуется regression suite |
+| Самостоятельная корректность Python HTTPS emulator | REVIEW / ISSUE |
+| Cleanup / сохранность исходного состояния хоста | ISSUE |
+| Синхронизация concurrency harness | REVIEW / усилить |
+| Структурный разбор DNS ответов в harness | REVIEW / усилить |
+| Расширенная fault injection | TODO |
+| Реальный Plugin Manager lifecycle | TODO / внешняя приёмка |
+
+**Общий статус:** runtime smoke пройден на зафиксированном HEAD, но аудит эмуляторов как самостоятельных тестовых инструментов НЕ завершён. Ни один ISSUE выше не считается исправленным до коммита и повторного CI/regression run.
+
+## 7. История записей
+
+### 2026-12-14 — начальная запись
+
+- Проверены исходники трёх Python скриптов и shell orchestrator на HEAD `48253d074274a6114f43064de0007069400adf67`.
+- Сверены CI run `49357044705` и `49357044506`; Rust runtime black-box harness и release-layout smoke завершились успешно.
+- Зафиксированы EML-001…EML-005 и оставшаяся матрица проверок.
+- Изменения в Python/shell код пока не внесены; это baseline findings для следующего этапа.
