@@ -167,7 +167,10 @@ mod tests {
         let packet = response(&edns_query, &hosts).unwrap();
         assert_eq!(u16::from_be_bytes(packet[10..12].try_into().unwrap()), 1);
         let opt = extract_edns_opt(&packet).unwrap();
-        assert_eq!(u16::from_be_bytes([opt[3], opt[4]]), crate::dns_server::SERVER_UDP_PAYLOAD_SIZE);
+        assert_eq!(
+            u16::from_be_bytes([opt[3], opt[4]]),
+            crate::dns_server::SERVER_UDP_PAYLOAD_SIZE
+        );
         assert_eq!(opt[7], 0x80);
         assert_eq!(opt[8], 0);
         assert_ne!(u16::from_be_bytes([packet[2], packet[3]]) & 0x0010, 0);
