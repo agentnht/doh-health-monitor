@@ -426,3 +426,14 @@ DoH HTTPS emulator переведён с TLS-wrapped listening socket на raw T
 Причина второго отказа — HTTP DoH emulator проверял POST `Host` буквально на равенство hostname, хотя endpoint использует нестандартный порт `:446`, и корректный HTTP authority header содержит `ipv6.bootstrap-audit.invalid:446`. GET handler уже отделял порт, POST handler — нет. Исправлено: POST handler нормализует hostname из Host authority перед сравнением, сохраняя точное hostname/path/content-type и framing validation. Добавлен регрессионный тест POST с явным `:446`. Коммиты: `5f8dcd061d6c39b2d40309a9d07c263098dd686e` (fix), `83be10f2a7c0a0ef4069362657348264aa2465a0` (test).
 
 На момент записи новый Rust push workflow на HEAD `83be10f2a7c0a0ef4069362657348264aa2465a0` queued; runtime PASS ещё не подтверждён. EML-015 остаётся IN PROGRESS.
+
+
+### EML-015 CI failure diagnosis and AAAA fixture correction — 2026-12-15
+
+На HEAD `902fe00d77953b4ae304fab9fe39a947179d6afb` оба Rust workflow завершились failure на шаге `Smoke-test the real daemon and Plugin Manager entrypoint`; общий CI завершился success. Rust formatting, all-targets, unit tests, Clippy, Linux build и embedded UI verification прошли. Основной black-box emulator прогнал 14 Python tests и общий runtime stress успешно; отказ произошёл только в отдельном IPv6-only сценарии.
+
+Точная причина по daemon log: `HEALTH upstream=ipv6 ... DNS returned no globally routable address for pinned HTTPS verification`. В `scripts/rust-core-doh-https-emulator.py` AAAA health fixture намеренно возвращал `2001:db8::123` — documentation-only префикс, который Rust ActiveDoH корректно отфильтровывает как непубличный. Из-за этого endpoint probe не мог выбрать IP для pinned HTTPS health request, несмотря на то что IPv6 bootstrap transport и HTTPS endpoint настроены.
+
+Исправлена именно тестовая fixture, не production Rust filtering: AAAA answer теперь возвращает `2606:4700:4700::1111`, тот же адрес, который runtime harness назначает локальному IPv6 loopback alias и на который привязывает HTTPS emulator. Регрессионный тест проверяет точный AAAA RDATA. Это позволяет проверять глобальный-address eligibility и pinned IPv6 HTTPS путь без обращения к внешней сети. Не ослаблялись проверки глобальной маршрутизируемости.
+
+Статус на момент записи: fixture correction подготовлена на ветке `experiment/rust-core`; Python emulator tests и новый CI ещё должны подтвердить её. EML-015 остаётся IN PROGRESS, не PASS.
