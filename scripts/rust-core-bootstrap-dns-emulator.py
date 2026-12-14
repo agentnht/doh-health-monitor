@@ -17,6 +17,7 @@ import time
 
 HOST = "127.0.0.1"
 PORT = 53
+IPV6_BOOTSTRAP_ADDRESS = "2606:4700:4700::1111"
 STOP = threading.Event()
 
 
@@ -53,12 +54,14 @@ def make_response(
     *,
     truncated,
     include_a,
+    include_aaaa=False,
     malformed_authority=False,
     extended_rcode=False,
 ):
-    _, qtype, qclass, question_end = parsed
+    name, qtype, qclass, question_end = parsed
     if qclass != 1:
         include_a = False
+        include_aaaa = False
     flags = 0x8000 | (struct.unpack_from("!H", query, 2)[0] & 0x0100) | 0x0080
     if truncated:
         flags |= 0x0200
@@ -69,6 +72,13 @@ def make_response(
             b"\xC0\x0C"
             + struct.pack("!HHIH", 1, 1, 60, 4)
             + socket.inet_aton("1.1.1.1")
+        )
+        answer_count = 1
+    elif include_aaaa and qtype == 28 and name == "ipv6.bootstrap-audit.invalid":
+        answer = (
+            b"\xC0\x0C"
+            + struct.pack("!HHIH", 28, 1, 60, 16)
+            + socket.inet_pton(socket.AF_INET6, IPV6_BOOTSTRAP_ADDRESS)
         )
         answer_count = 1
     authority_count = 1 if malformed_authority else 0
@@ -139,6 +149,20 @@ def udp_worker(sock):
         if parsed is None:
             continue
         name, qtype, _, _ = parsed
+        if name == "ipv6.bootstrap-audit.invalid":
+            response = make_response(
+                packet,
+                parsed,
+                truncated=False,
+                include_a=False,
+                include_aaaa=(qtype == 28),
+            )
+            try:
+                sock.sendto(response, peer)
+            except OSError:
+                return
+            log_transport("UDP", name, qtype, False)
+            continue
         if name == "loss.bootstrap-audit.invalid" and qtype == 1:
             # Simulate one lost bootstrap UDP datagram: deliberately do not
             # send a response, allowing the resolver deadline to expire.
@@ -191,6 +215,7 @@ def tcp_client(conn):
         name, qtype, _, _ = parsed
         malformed_authority = name.startswith("malformed.") and qtype == 1
         extended_rcode = name.startswith("extended.") and qtype == 1
+        include_aaaa = name == "ipv6.bootstrap-audit.invalid" and qtype == 28
         if qtype != 1:
             truncated = False
             include_a = False
@@ -206,6 +231,7 @@ def tcp_client(conn):
             parsed,
             truncated=truncated,
             include_a=include_a,
+            include_aaaa=include_aaaa,
             malformed_authority=malformed_authority,
             extended_rcode=extended_rcode,
         )
