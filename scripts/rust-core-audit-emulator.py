@@ -59,6 +59,87 @@ def parse_dns_query(packet):
     return ".".join(labels), qtype, qclass, offset + 4
 
 
+def read_dns_name(packet, offset):
+    labels = []
+    cursor = offset
+    resume = None
+    visited = set()
+    while True:
+        if cursor >= len(packet):
+            raise AssertionError("DNS name exceeds packet bounds")
+        length = packet[cursor]
+        if length & 0xC0 == 0xC0:
+            if cursor + 1 >= len(packet):
+                raise AssertionError("truncated DNS compression pointer")
+            pointer = ((length & 0x3F) << 8) | packet[cursor + 1]
+            if pointer >= cursor or pointer >= len(packet) or pointer in visited:
+                raise AssertionError("invalid or cyclic DNS compression pointer")
+            visited.add(pointer)
+            if resume is None:
+                resume = cursor + 2
+            cursor = pointer
+            continue
+        if length & 0xC0:
+            raise AssertionError("reserved DNS label encoding")
+        cursor += 1
+        if length == 0:
+            return b".".join(labels), (resume if resume is not None else cursor)
+        if length > 63 or cursor + length > len(packet):
+            raise AssertionError("invalid DNS label length")
+        labels.append(packet[cursor:cursor + length])
+        cursor += length
+
+
+def parse_dns_message(packet):
+    if len(packet) < 12:
+        raise AssertionError("short DNS header")
+    qdcount, ancount, nscount, arcount = struct.unpack_from("!HHHH", packet, 4)
+    offset = 12
+    questions = []
+    for _ in range(qdcount):
+        name, offset = read_dns_name(packet, offset)
+        if offset + 4 > len(packet):
+            raise AssertionError("truncated DNS question")
+        qtype, qclass = struct.unpack_from("!HH", packet, offset)
+        questions.append((name, qtype, qclass))
+        offset += 4
+    sections = {"answer": [], "authority": [], "additional": []}
+    for section, count in (("answer", ancount), ("authority", nscount), ("additional", arcount)):
+        for _ in range(count):
+            owner, offset = read_dns_name(packet, offset)
+            if offset + 10 > len(packet):
+                raise AssertionError("truncated DNS RR header")
+            rrtype, rrclass, ttl, rdlength = struct.unpack_from("!HHIH", packet, offset)
+            offset += 10
+            if offset + rdlength > len(packet):
+                raise AssertionError("truncated DNS RR RDATA")
+            rdata = packet[offset:offset + rdlength]
+            sections[section].append({
+                "owner": owner, "type": rrtype, "class": rrclass,
+                "ttl": ttl, "rdata": rdata,
+            })
+            offset += rdlength
+    if offset != len(packet):
+        raise AssertionError("unexpected trailing bytes after DNS sections")
+    return {"questions": questions, **sections}
+
+
+def assert_a_answer(packet, expected="192.0.2.123"):
+    message = parse_dns_message(packet)
+    expected_bytes = socket.inet_aton(expected)
+    assert any(rr["type"] == 1 and rr["class"] == 1 and
+               len(rr["rdata"]) == 4 and rr["rdata"] == expected_bytes
+               for rr in message["answer"]), packet.hex()
+
+
+def a_record_ttl(packet):
+    message = parse_dns_message(packet)
+    records = [rr for rr in message["answer"]
+               if rr["type"] == 1 and rr["class"] == 1 and len(rr["rdata"]) == 4]
+    assert records, packet.hex()
+    return records[0]["ttl"]
+
+
 def recv_exact(sock, size):
     data = bytearray()
     while len(data) < size:
@@ -75,7 +156,7 @@ def assert_dns_alive():
         sock.sendto(query, ("127.0.0.1", dns_port))
         response, _ = sock.recvfrom(4096)
     assert response[:2] == query[:2] and len(response) >= 12 and response[2] & 0x80
-    assert b"\xc0\x00\x02\x7b" in response, response.hex()
+    assert_a_answer(response)
 
 # Reserved DNS Z bit must be rejected before local/forwarded resolution.
 reserved_query = bytearray(valid_dns_query(0xB0F0))
@@ -244,7 +325,8 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         if len(response) >= 12 and response[:2] in {
             identifier.to_bytes(2, "big") for identifier in expected_ids
         }:
-            assert response[2] & 0x80 and b"\xc0\x00\x02\x7b" in response
+            assert response[2] & 0x80
+            assert_a_answer(response)
             received_ids.add(int.from_bytes(response[:2], "big"))
 assert received_ids == expected_ids, f"lost DNS/UDP responses: {expected_ids - received_ids}"
 
@@ -256,7 +338,7 @@ with socket.create_connection(("127.0.0.1", dns_port), timeout=1) as conn:
     response_length = int.from_bytes(recv_exact(conn, 2), "big")
     response = recv_exact(conn, response_length)
 assert response[:2] == query[:2] and response[2] & 0x80
-assert b"\xc0\x00\x02\x7b" in response
+assert_a_answer(response)
 
 # 8. The selected TLS DoH upstream must answer an uncached query end-to-end.
 upstream_ok = False
@@ -273,7 +355,8 @@ for attempt in range(20):
         response[:2] == query[:2]
         and response[2] & 0x80
         and (response[3] & 0x0F) == 0
-        and b"\xc0\x00\x02\x7b" in response
+        assert response[2] & 0x80
+        assert_a_answer(response)
     ):
         upstream_ok = True
         break
@@ -343,19 +426,19 @@ for name, identifier in (
 stale_first_query, stale_first_response = query_dns_once("stale.audit.test", 0xD005)
 assert stale_first_response[:2] == stale_first_query[:2]
 assert stale_first_response[2] & 0x80 and (stale_first_response[3] & 0x0F) == 0
-assert b"\xc0\x00\x02\x7b" in stale_first_response, stale_first_response.hex()
-assert int.from_bytes(stale_first_response[-10:-6], "big") == 1
+assert_a_answer(stale_first_response)
+assert a_record_ttl(stale_first_response) == 1
 time.sleep(1.15)
 stale_second_query, stale_second_response = query_dns_once("stale.audit.test", 0xD006)
 assert stale_second_response[:2] == stale_second_query[:2]
 assert stale_second_response[2] & 0x80 and (stale_second_response[3] & 0x0F) == 0
-assert b"\xc0\x00\x02\x7b" in stale_second_response, stale_second_response.hex()
-assert int.from_bytes(stale_second_response[-10:-6], "big") == 1
+assert_a_answer(stale_second_response)
+assert a_record_ttl(stale_second_response) == 1
 stale_third_query, stale_third_response = query_dns_once("stale.audit.test", 0xD007)
 assert stale_third_response[:2] == stale_third_query[:2]
 assert stale_third_response[2] & 0x80 and (stale_third_response[3] & 0x0F) == 0
-assert b"\xc0\x00\x02\x7b" in stale_third_response, stale_third_response.hex()
-assert int.from_bytes(stale_third_response[-10:-6], "big") == 1
+assert_a_answer(stale_third_response)
+assert a_record_ttl(stale_third_response) == 1
 
 # 13. NXDOMAIN and NOERROR/NODATA require SOA-derived negative TTLs;
 # NXDOMAIN without SOA must never enter the response cache.
@@ -371,13 +454,12 @@ for name, expected_rcode, expected_forwards in (
     assert first_response[2] & 0x80 and (first_response[3] & 0x0F) == expected_rcode
     assert second_response[2] & 0x80 and (second_response[3] & 0x0F) == expected_rcode
     if expected_forwards == 1:
-        parsed_response = parse_dns_query(first_response)
-        assert parsed_response is not None
-        soa_ttl_offset = parsed_response[3] + 6
-        # The first response is forwarded unchanged from upstream (TTL=60).
-        # The cache stores a normalized copy capped by negative_ttl_seconds=15.
-        assert int.from_bytes(first_response[soa_ttl_offset:soa_ttl_offset + 4], "big") == 60, first_response.hex()
-        assert int.from_bytes(second_response[soa_ttl_offset:soa_ttl_offset + 4], "big") <= 15, second_response.hex()
+        first_message = parse_dns_message(first_response)
+        second_message = parse_dns_message(second_response)
+        first_soa = [rr for rr in first_message["authority"] if rr["type"] == 6 and rr["class"] == 1]
+        second_soa = [rr for rr in second_message["authority"] if rr["type"] == 6 and rr["class"] == 1]
+        assert first_soa and first_soa[0]["ttl"] == 60, first_response.hex()
+        assert second_soa and second_soa[0]["ttl"] <= 15, second_response.hex()
 
 # 14. Sustained valid DNS and health checks after fault injection.
 for _ in range(20):
@@ -399,7 +481,8 @@ def coalesced_query(identifier):
         udp.sendto(query, ("127.0.0.1", dns_port))
         response, _ = udp.recvfrom(4096)
     assert response[:2] == query[:2] and response[2] & 0x80
-    assert (response[3] & 0x0F) == 0 and b"\xc0\x00\x02\x7b" in response, response.hex()
+    assert (response[3] & 0x0F) == 0
+    assert_a_answer(response)
     return response
 
 with ThreadPoolExecutor(max_workers=32) as pool:
