@@ -911,13 +911,15 @@ read -r IPV6_DNS_PORT IPV6_HTTP_PORT < <(python3 - <<'PY'
 import socket
 
 for _ in range(100):
-    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    tcp = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    udp = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
     http = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        tcp.bind(("127.0.0.1", 0))
+        tcp.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        udp.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        tcp.bind(("::1", 0))
         port = tcp.getsockname()[1]
-        udp.bind(("127.0.0.1", port))
+        udp.bind(("::1", port))
         http.bind(("127.0.0.1", 0))
         print(port, http.getsockname()[1])
         break
@@ -938,8 +940,8 @@ import sys
 path, dns_port, http_port = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 with open(path, encoding="utf-8") as stream:
     config = json.load(stream)
-config["dns_listen_udp"] = f"127.0.0.1:{dns_port}"
-config["dns_listen_tcp"] = f"127.0.0.1:{dns_port}"
+config["dns_listen_udp"] = f"[::1]:{dns_port}"
+config["dns_listen_tcp"] = f"[::1]:{dns_port}"
 config["http_listen"] = f"127.0.0.1:{http_port}"
 config["bootstrap_resolvers"] = ["127.0.0.1"]
 config["ipv6_enabled"] = True
@@ -1035,30 +1037,52 @@ import sys
 port = int(sys.argv[1])
 labels = ("ipv6-connect", "audit", "test")
 qname = b"".join(bytes((len(label),)) + label.encode("ascii") for label in labels) + b"\x00"
-query = struct.pack("!HHHHHH", 0xD066, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 1, 1)
-udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-udp.settimeout(6)
-udp.sendto(query, ("127.0.0.1", port))
-response, _ = udp.recvfrom(4096)
-udp.close()
-assert response[:2] == b"\xD0\x66", "IPv6 DoH DNS response transaction ID mismatch"
-flags, qdcount, ancount = struct.unpack_from("!HHH", response, 2)
-assert flags & 0x8000 and (flags & 0x000F) == 0, response.hex()
-assert qdcount == 1 and ancount == 1, response.hex()
-offset = 12
-while response[offset]:
-    offset += response[offset] + 1
-offset += 5
-if response[offset] & 0xC0 == 0xC0:
-    offset += 2
-else:
+
+
+def make_query(identifier):
+    return struct.pack("!HHHHHH", identifier, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 1, 1)
+
+
+def check_response(response, identifier):
+    assert response[:2] == struct.pack("!H", identifier), "IPv6 DNS transaction ID mismatch"
+    flags, qdcount, ancount = struct.unpack_from("!HHH", response, 2)
+    assert flags & 0x8000 and (flags & 0x000F) == 0, response.hex()
+    assert qdcount == 1 and ancount == 1, response.hex()
+    offset = 12
     while response[offset]:
         offset += response[offset] + 1
-    offset += 1
-rtype, rclass, _ttl, rdlength = struct.unpack_from("!HHIH", response, offset)
-offset += 10
-assert rtype == 1 and rclass == 1 and rdlength == 4, response.hex()
-assert response[offset:offset + 4] == socket.inet_aton("192.0.2.123"), response.hex()
+    offset += 5
+    if response[offset] & 0xC0 == 0xC0:
+        offset += 2
+    else:
+        while response[offset]:
+            offset += response[offset] + 1
+        offset += 1
+    rtype, rclass, _ttl, rdlength = struct.unpack_from("!HHIH", response, offset)
+    offset += 10
+    assert rtype == 1 and rclass == 1 and rdlength == 4, response.hex()
+    assert response[offset:offset + 4] == socket.inet_aton("192.0.2.123"), response.hex()
+
+
+udp_query = make_query(0xD066)
+with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as udp:
+    udp.settimeout(6)
+    udp.sendto(udp_query, ("::1", port))
+    udp_response, _ = udp.recvfrom(4096)
+check_response(udp_response, 0xD066)
+
+tcp_query = make_query(0xD067)
+with socket.create_connection(("::1", port), timeout=6) as tcp:
+    tcp.sendall(struct.pack("!H", len(tcp_query)) + tcp_query)
+    prefix = tcp.recv(2)
+    assert len(prefix) == 2, "IPv6 DNS/TCP response omitted frame length"
+    length = struct.unpack("!H", prefix)[0]
+    response = bytearray()
+    while len(response) < length:
+        chunk = tcp.recv(length - len(response))
+        assert chunk, "IPv6 DNS/TCP response ended mid-frame"
+        response.extend(chunk)
+check_response(bytes(response), 0xD067)
 PY
 
 grep -Fq 'UDP ipv6.bootstrap-audit.invalid qtype=28 response=complete' "$TMP/bootstrap-dns.log" || {
