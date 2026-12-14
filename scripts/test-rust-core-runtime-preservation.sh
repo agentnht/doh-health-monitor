@@ -6,7 +6,7 @@ BIN="${1:-$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-mo
 CERT_PATH="/usr/local/share/ca-certificates/rust-core-audit-ca.crt"
 TMP="$(mktemp -d)"
 PREEXISTING_LABEL="lo:pre-${BASHPID}"
-CERT_CLEANUP_NEEDED=1
+CERT_CLEANUP_NEEDED=0
 IP_ADD_ATTEMPTED=0
 
 command -v sudo >/dev/null
@@ -24,11 +24,12 @@ cleanup_fixture() {
             [[ "$status" != "0" ]] || status=1
         fi
     fi
-    if [[ "$CERT_CLEANUP_NEEDED" == "1" ]] && sudo -n test -e "$CERT_PATH"; then
+    if [[ "$CERT_CLEANUP_NEEDED" == "1" ]]; then
         if ! sudo -n rm -f "$CERT_PATH"; then
             echo "failed to remove pre-existing-CA fixture" >&2
             [[ "$status" != "0" ]] || status=1
-        elif ! sudo -n update-ca-certificates >/dev/null; then
+        fi
+        if ! sudo -n update-ca-certificates >/dev/null; then
             echo "failed to refresh trust store after fixture cleanup" >&2
             [[ "$status" != "0" ]] || status=1
         fi
@@ -48,6 +49,7 @@ if sudo -n ip -o -4 addr show dev lo | grep -Eq ' inet 1[.]1[.]1[.]1/32([[:space
     echo "refusing to overwrite an unexpected pre-existing loopback address" >&2
     exit 1
 fi
+CERT_CLEANUP_NEEDED=1
 
 # First pass: the smoke script must create and then remove its own CA/address.
 bash "$ROOT/scripts/test-rust-core-runtime.sh" "$BIN"
