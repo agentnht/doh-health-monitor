@@ -3797,7 +3797,13 @@ mod tests {
         ] {
             let malformed_host = format!("GET /healthz HTTP/1.1\r\nHost: {host}\r\n\r\n");
             assert_eq!(
-                response_for(malformed_host.as_bytes(), "status", &mut session, &|| "{}".into()).status,
+                response_for(
+                    malformed_host.as_bytes(),
+                    "status",
+                    &mut session,
+                    &|| "{}".into(),
+                )
+                .status,
                 403,
                 "accepted malformed loopback Host: {host}"
             );
