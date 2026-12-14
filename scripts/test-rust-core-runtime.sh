@@ -147,7 +147,7 @@ cleanup() {
         wait "$BOOTSTRAP_LAUNCH_PID" 2>/dev/null || true
     fi
     if [[ "$LOOPBACK_ADD_ATTEMPTED" == "1" ]] \
-        && sudo -n ip -o -4 addr show dev lo | grep -Fq " label $LOOPBACK_LABEL"; then
+        && sudo -n ip -o -4 addr show dev lo | grep -Fq " $LOOPBACK_LABEL"; then
         sudo -n ip addr del 1.1.1.1/32 dev lo label "$LOOPBACK_LABEL" 2>/dev/null || true
     fi
     if [[ "$CERT_INSTALL_ATTEMPTED" == "1" ]]; then
