@@ -86,6 +86,23 @@ class HttpsEmulatorHttpContractTests(unittest.TestCase):
                 pass
         return b"".join(chunks).split(b"\r\n", 1)[0]
 
+    def test_valid_doh_post_accepts_explicit_endpoint_port(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1.0)
+        try:
+            conn.request(
+                "POST", "/dns-query", body=dns_query(b"example.test", qtype=1),
+                headers={
+                    "Host": f"{https.VALID_DOH_HOST}:446",
+                    "Content-Type": "application/dns-message",
+                },
+            )
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Content-Type"), "application/dns-message")
+            self.assertTrue(response.read())
+        finally:
+            conn.close()
+
     def test_valid_doh_post_requires_exact_host_path_and_content_type(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1.0)
         try:
