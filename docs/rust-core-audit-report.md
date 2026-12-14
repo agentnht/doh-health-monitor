@@ -643,3 +643,25 @@ Regression tests cover cancellation before an ActiveDoH cycle, no probe transpor
 **Go CI [49281764095](https://github.com/agentnht/doh-health-monitor/actions/runs/49281764095) на том же HEAD — success:** 24/24 шага, включая Go tests/coverage, race detector, DNS fuzz smoke, staticcheck, govulncheck и Linux amd64 package.
 
 **Итог:** устаревшие in-flight ответы отвергаются при независимой смене как `selection_generation`, так и `config_generation`; оба сценария подтверждены конкурентными Rust tests на общем зелёном Rust/Go CI HEAD. Это проверяет generation/cache synchronization на уровне resolver. Полная сетево-интеграционная гонка с одновременно выполняемыми внешними DoH HTTP requests и реальным hot reload всё ещё отдельный сценарий и не заявляется как покрытый этими unit tests.
+
+
+### 13.20. Concurrent in-flight shutdown cancellation stress — HEAD `6d12af73de19a52d1e8f8e842d0828baceba9f3f` (2026-12-14)
+
+Добавлен `active_doh_service::tests::daemon_shutdown_cancels_many_concurrent_dns_forwarding_attempts`:
+- Одновременно запускаются 24 DNS forwarding calls с одним активным DoH endpoint на каждый вызов и отдельным тестовым `DnsRequestGate`.
+- Test barrier синхронизирует старт; тест ждёт подтверждения, что все 24 send closures действительно начали работу, и только затем поднимает общий shutdown flag.
+- Каждый closure обязан получить cancellation token, выйти по отмене и зафиксировать cancellation. Каждый внешний forwarding call должен завершиться без DNS response и с одним запущенным attempt.
+- Проверяется возврат всех 24 cancellation closures и освобождение всех gate permits. Время возврата внешних forwarding calls измеряется отдельно от bounded cleanup внутренних worker threads, чтобы не смешивать latency shutdown и планирование cleanup.
+
+**Rust workflow [49282809860](https://github.com/agentnht/doh-health-monitor/actions/runs/49282809860) на HEAD `6d12af7` — success.** Оба запуска unit tests (обычный и внутри canonical release build) дали **332 passed, 0 failed**. В логах явно отмечены как `ok`:
+- `concurrent_inflight_responses_cannot_write_after_config_publication`;
+- `concurrent_inflight_responses_cannot_write_after_selection_publication`;
+- `daemon_shutdown_cancels_many_concurrent_dns_forwarding_attempts`.
+
+Также успешно завершились formatting, all-targets check, script syntax, strict Clippy, Linux x86_64 musl build, binary/static-link/CPU baseline verification, daemon + Plugin Manager runtime smoke, canonical release-layout archive, experimental sidecar ZIP и smoke-test извлечённого plugin. Оба release artifacts загружены.
+
+**Go CI [49282822988](https://github.com/agentnht/doh-health-monitor/actions/runs/49282822988) на том же HEAD — success:** 24/24 шага.
+
+**История:** прогон на промежуточном SHA `43918ed` остановился на единственном rustfmt переносе строки; исправление — `6d12af7`. На конечном SHA форматирование и все тесты прошли.
+
+**Итог:** теперь подтверждены три отдельные concurrency guarantees: старый cache writer не переживает selection publication; старый cache writer не переживает config publication; 24 одновременно активных DoH forwarding calls отменяются при общем shutdown, не возвращают ответ и освобождают permits. Это всё ещё не заменяет отдельный live-provider/network fault-injection test с реальными HTTPS соединениями и параллельным hot reload на VPS.
