@@ -403,10 +403,7 @@ pub fn parse_response(
     // collecting every owner/target and address RRset from the full section.
     let mut current = query_name.clone();
     let mut visited = BTreeSet::from([current.clone()]);
-    loop {
-        let Some(targets) = cname_targets.get(&current) else {
-            break;
-        };
+    while let Some(targets) = cname_targets.get(&current) {
         if targets.len() != 1 || addresses.contains_key(&current) {
             return Err(BootstrapError::InvalidResponse);
         }
