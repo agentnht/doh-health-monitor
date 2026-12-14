@@ -2574,10 +2574,11 @@ where
                                         hedge_deadline = Instant::now() + hedge_delay;
                                         hedge_launched = false;
                                     }
-                                } else if hedged {
-                                    hedge_launched = true;
                                 } else {
-                                    break;
+                                    // A full gate is transient: preserve the
+                                    // remaining IP and retry before the deadline.
+                                    hedge_deadline = Instant::now() + Duration::from_millis(10);
+                                    hedge_launched = false;
                                 }
                             }
                         }
@@ -3755,6 +3756,8 @@ mod tests {
         const REQUESTS: usize = 48;
         use std::sync::{Arc, Barrier};
 
+        let gate: &'static DnsRequestGate =
+            Box::leak(Box::new(DnsRequestGate::new(DOH_FORWARD_ATTEMPT_LIMIT)));
         let start = Arc::new(Barrier::new(REQUESTS));
         let active = Arc::new(AtomicUsize::new(0));
         let maximum = Arc::new(AtomicUsize::new(0));
@@ -3768,12 +3771,13 @@ mod tests {
                 thread::spawn(move || {
                     let candidate = forwarding_candidate();
                     start.wait();
-                    let outcome = forward_candidate_hedged_with(
+                    let outcome = forward_candidate_hedged_with_gate(
                         &candidate,
                         &[0; 12],
                         Instant::now() + Duration::from_secs(3),
                         Duration::from_secs(2),
                         None,
+                        gate,
                         move |ip, _query, _timeout, cancellation| {
                             let now_active = active.fetch_add(1, Ordering::AcqRel) + 1;
                             maximum.fetch_max(now_active, Ordering::Relaxed);
@@ -3804,7 +3808,7 @@ mod tests {
 
         let cleanup_deadline = Instant::now() + Duration::from_secs(1);
         while (finished.load(Ordering::Acquire) < REQUESTS * 2
-            || DOH_FORWARD_ATTEMPT_GATE.active() > 0)
+            || gate.active() > 0)
             && Instant::now() < cleanup_deadline
         {
             thread::sleep(Duration::from_millis(2));
@@ -3812,7 +3816,7 @@ mod tests {
         assert_eq!(finished.load(Ordering::Acquire), REQUESTS * 2);
         assert_eq!(active.load(Ordering::Acquire), 0);
         assert!(maximum.load(Ordering::Relaxed) <= DOH_FORWARD_ATTEMPT_LIMIT);
-        assert_eq!(DOH_FORWARD_ATTEMPT_GATE.active(), 0);
+        assert_eq!(gate.active(), 0);
     }
 
     #[test]
