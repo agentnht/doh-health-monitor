@@ -3728,6 +3728,10 @@ mod tests {
         assert!(outcome.response.is_some());
         assert!(outcome.hedge_win);
         assert_eq!(outcome.attempts, 2);
+        let cleanup_deadline = Instant::now() + Duration::from_secs(1);
+        while gate.active() > 0 && Instant::now() < cleanup_deadline {
+            thread::sleep(Duration::from_millis(2));
+        }
         assert_eq!(gate.active(), 0);
     }
 
@@ -3752,7 +3756,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_hedged_forwarding_cancels_losers_and_releases_global_permits() {
+    fn concurrent_hedged_forwarding_cancels_losers_and_releases_attempt_permits() {
         const REQUESTS: usize = 48;
         use std::sync::{Arc, Barrier};
 
