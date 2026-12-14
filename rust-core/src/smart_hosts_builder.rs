@@ -830,11 +830,19 @@ fn public_bootstrap_ips(resolved: Vec<IpAddr>) -> Vec<IpAddr> {
         .filter(|ip| match ip {
             IpAddr::V4(ip) => crate::smart_hosts::is_public_ipv4(ip),
             IpAddr::V6(ip) => {
-                !ip.is_unspecified()
-                    && !ip.is_loopback()
-                    && !ip.is_multicast()
-                    && !ip.is_unique_local()
-                    && !ip.is_unicast_link_local()
+                let octets = ip.octets();
+                // Only global-unicast space is eligible for pinned public HTTPS.
+                // Exclude IANA special-purpose, documentation, and transition ranges.
+                (octets[0] & 0xe0) == 0x20
+                    && !(octets[0] == 0x20
+                        && octets[1] == 0x01
+                        && octets[2] <= 0x01)
+                    && !(octets[0] == 0x20
+                        && octets[1] == 0x01
+                        && octets[2] == 0x0d
+                        && octets[3] == 0xb8)
+                    && !(octets[0] == 0x20 && octets[1] == 0x02)
+                    && octets[0] != 0x3f
             }
         })
         .collect::<BTreeSet<_>>()
@@ -1759,6 +1767,31 @@ fn rfc3339_utc(value: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_bootstrap_filter_rejects_non_global_ipv6_ranges() {
+        let input = [
+            "2606:4700:4700::1111",
+            "2001:4860:4860::8888",
+            "2001:db8::1",
+            "2002::1",
+            "3f00::1",
+            "fc00::1",
+            "fe80::1",
+            "::1",
+        ];
+        let resolved = input
+            .into_iter()
+            .map(|value| value.parse::<IpAddr>().unwrap())
+            .collect();
+        assert_eq!(
+            public_bootstrap_ips(resolved),
+            vec![
+                "2001:4860:4860::8888".parse::<IpAddr>().unwrap(),
+                "2606:4700:4700::1111".parse::<IpAddr>().unwrap(),
+            ]
+        );
+    }
 
     #[test]
     fn gemini_access_requires_allowed_https_redirect_or_success_without_region_block() {
