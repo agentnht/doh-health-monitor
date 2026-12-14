@@ -12,7 +12,7 @@ import urllib.parse
 
 
 PROBE_NAME = "probe.bootstrap-audit.invalid"
-VALID_DOH_HOST = "valid.bootstrap-audit.invalid"
+VALID_DOH_HOST = os.environ.get("DOH_HTTPS_VALID_HOST", "valid.bootstrap-audit.invalid")
 STALE_QUERY_COUNT = 0
 STALE_QUERY_LOCK = threading.Lock()
 
@@ -394,8 +394,9 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
 class DoHHTTPServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, server_address, context):
+    def __init__(self, server_address, context, address_family=socket.AF_INET):
         self.tls_context = context
+        self.address_family = address_family
         self.reset_tls_handshakes_until = 0.0
         super().__init__(server_address, DoHHandler)
 
@@ -422,14 +423,16 @@ class DoHHTTPServer(http.server.ThreadingHTTPServer):
 
 
 def main():
-    if len(sys.argv) != 4:
-        raise SystemExit("usage: rust-core-doh-https-emulator.py CERT KEY PORT")
+    if len(sys.argv) not in (4, 5):
+        raise SystemExit("usage: rust-core-doh-https-emulator.py CERT KEY PORT [BIND_HOST]")
     cert, key, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    bind_host = sys.argv[4] if len(sys.argv) == 5 else "1.1.1.1"
+    address_family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.set_alpn_protocols(["http/1.1"])
     context.load_cert_chain(certfile=cert, keyfile=key)
-    server = DoHHTTPServer(("1.1.1.1", port), context)
+    server = DoHHTTPServer((bind_host, port), context, address_family)
     pid_file = os.environ.get("DOH_HTTPS_PID_FILE")
     if pid_file:
         with open(pid_file, "w", encoding="ascii") as stream:
