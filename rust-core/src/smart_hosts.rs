@@ -1227,11 +1227,7 @@ pub(crate) fn badvers_response(query: &[u8]) -> Vec<u8> {
     response
 }
 
-pub(crate) fn append_minimal_opt(
-    response: &mut Vec<u8>,
-    query: &[u8],
-    extended_rcode: u8,
-) {
+pub(crate) fn append_minimal_opt(response: &mut Vec<u8>, query: &[u8], extended_rcode: u8) {
     let Some(opt) = extract_edns_opt(query) else {
         return;
     };
