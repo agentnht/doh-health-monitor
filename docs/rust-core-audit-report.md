@@ -605,3 +605,26 @@ Regression tests cover cancellation before an ActiveDoH cycle, no probe transpor
 **Границы результата:** эти проверки доказывают прохождение CI emulator/runtime сценариев на чистом GitHub Actions runner. Они не являются VPS acceptance: не проверяют реальный systemd unit, реальные PID-owned production listeners, внешнего DoH provider, сетевые условия конкретного VPS или полный root-mode Plugin Manager preflight. Скрипт runtime smoke намеренно проверяет privilege guard для `check` без запуска полноценной проверки systemd/PID на VPS. Также TLS emulator предлагает ALPN только `http/1.1`; он не заменяет отдельный live ALPN `h2` assertion, который фиксируется в предыдущих разделах отчёта.
 
 **Итог:** скриптовое black-box покрытие DNS/bootstrap/DoH/cache/concurrency/runtime/UI/shutdown на HEAD `5a7519b` подтверждено зелёным Rust workflow; Go CI на том же HEAD также зелёный. VPS/provider acceptance и production systemd preflight остаются явно вне этой проверки.
+
+
+### 13.18. Concurrent in-flight cache publication regression — HEAD `1cbdc0bf497ec7df6d9ce68074168dce0c5d6186` (2026-12-14)
+
+Добавлен Rust regression test `active_doh_service::tests::concurrent_inflight_responses_cannot_write_after_selection_publication`:
+- 24 независимых writer threads одновременно подходят к точке записи DNS cache.
+- Тест удерживает тот же `cache_scope_lock`, который сериализует публикацию selection и запись ответа; публикует новое `selection_generation`, после чего отпускает lock.
+- Каждый writer пытается записать валидный положительный DNS-ответ с A RR, используя старый `FailureScope`. Все 24 записи обязаны вернуть `false`; cache должен остаться пустым.
+- Важно: regression использует cacheable positive response, а не SERVFAIL, чтобы тест не проходил ложно из-за штатного отказа кэшировать SERVFAIL.
+
+**Rust workflow [49281077502](https://github.com/agentnht/doh-health-monitor/actions/runs/49281077502) на HEAD `1cbdc0b` — success.** Подтверждены:
+- committed rustfmt check, `cargo check --all-targets --locked`, runtime script syntax и strict Clippy;
+- `cargo test --locked`: **330 passed, 0 failed**; новый concurrent regression test явно отмечен `ok`;
+- Linux x86_64 musl release build, self-check бинарника, static-link и x86-64 baseline verification;
+- полный daemon + Plugin Manager runtime smoke;
+- canonical release-layout archive build, experimental sidecar ZIP assembly и smoke-test извлечённого release-layout plugin;
+- оба release artifacts успешно загружены: `doh-health-monitor-rust-linux-amd64-experimental` и `doh-health-monitor-rust-release-layout-candidate`.
+
+**Go CI [49281077317](https://github.com/agentnht/doh-health-monitor/actions/runs/49281077317) на том же HEAD — success:** все 24 шага, включая Go tests/coverage, race detector, DNS fuzz smoke, staticcheck, govulncheck и Linux amd64 package.
+
+**История проверки:** первый коммит теста `5d3367d` был остановлен rustfmt check; исправление форматирования внесено в `a52dd2d`. При повторном анализе теста выявлено, что SERVFAIL мог не попасть в cache независимо от generation guard; тест усилен положительным cacheable DNS-ответом в `1cbdc0b`. Именно конечный HEAD `1cbdc0b` прошёл оба полных workflow.
+
+**Итог:** конкурентная защита от записи DNS-ответов старого selection generation теперь подтверждена исполняемым Rust-тестом и зелёными Rust/Go CI на одном и том же HEAD. Это не заменяет отдельный нагрузочный тест одновременного переключения конфигурации при реальных сетевых DoH-запросах; этот сценарий остаётся следующим отдельным объектом аудита.
