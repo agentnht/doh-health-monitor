@@ -1126,7 +1126,7 @@ mod tests {
     #[test]
     fn dns_query_and_response_validators_reject_reserved_header_bit() {
         let mut malformed_query = query();
-        malformed_query[2] |= 0x40;
+        malformed_query[3] |= 0x40;
         assert_eq!(
             validate_dns_query(&malformed_query, Duration::from_secs(1)),
             Err(DohError::InvalidDnsResponse)
@@ -1134,7 +1134,7 @@ mod tests {
 
         let query = query();
         let mut malformed_response = response();
-        malformed_response[2] |= 0x40;
+        malformed_response[3] |= 0x40;
         assert!(!validate_dns_response(&query, &malformed_response));
     }
 
