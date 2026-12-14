@@ -1218,6 +1218,7 @@ fn error_response(query: &[u8], rcode: u16) -> Vec<u8> {
         response.extend_from_slice(&query[12..end]);
         response[4..6].copy_from_slice(&1u16.to_be_bytes());
     }
+    append_minimal_opt(&mut response, query, 0);
     response
 }
 
@@ -1824,6 +1825,21 @@ mod tests {
         assert_eq!(opt[7], 0x80);
         assert_eq!(opt[8], 0);
         assert_ne!(u16::from_be_bytes([response[2], response[3]]) & 0x0010, 0);
+        assert!(crate::dns_cache::validate_dns_sections(&response));
+    }
+
+    #[test]
+    fn smart_hosts_error_reply_includes_minimal_opt_and_preserves_cd() {
+        let mut query = vec![0x12, 0x34, 0x01, 0x10, 0, 1, 0, 0, 0, 0, 0, 1];
+        query.extend_from_slice(&[1, b'x', 0, 0, 28, 0, 1]);
+        query[10..12].copy_from_slice(&1u16.to_be_bytes());
+        query.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+
+        let response = build_a_response(&query, &["1.1.1.1".into()]);
+        let opt = extract_edns_opt(&response).unwrap();
+        assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 1);
+        assert_ne!(u16::from_be_bytes([response[2], response[3]]) & 0x0010, 0);
+        assert_eq!(u16::from_be_bytes([opt[3], opt[4]]), crate::dns_server::SERVER_UDP_PAYLOAD_SIZE);
         assert!(crate::dns_cache::validate_dns_sections(&response));
     }
 
