@@ -549,6 +549,26 @@ grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=slow-body.audit.test qty
     echo "slow DoH response body was not exercised" >&2
     exit 1
 }
+grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=request-reset.audit.test qtype=1 status=request-reset' "$TMP/doh-https.log" || {
+    cat "$TMP/doh-https.log" >&2
+    echo "DoH request-stage TCP reset was not exercised" >&2
+    exit 1
+}
+grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=response-reset.audit.test qtype=1 status=response-reset' "$TMP/doh-https.log" || {
+    cat "$TMP/doh-https.log" >&2
+    echo "DoH response-stage TCP reset was not exercised" >&2
+    exit 1
+}
+grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=arm-handshake-reset.audit.test qtype=1 status=handshake-reset-armed' "$TMP/doh-https.log" || {
+    cat "$TMP/doh-https.log" >&2
+    echo "TLS handshake reset fixture was not armed" >&2
+    exit 1
+}
+grep -Fq 'TLS_HANDSHAKE_RESET' "$TMP/doh-https.log" || {
+    cat "$TMP/doh-https.log" >&2
+    echo "DoH TLS handshake TCP reset was not exercised" >&2
+    exit 1
+}
 # Restore the deliberately check-free fixture used by the feature-toggle
 # validation below; the DoH probe fixture above is only for this integration test.
 printf 'smoke.test;A;0;;;0\n' > "$DATA/tst-domen.txt"
