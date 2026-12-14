@@ -82,10 +82,14 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         hosts = self.headers.get_all("Host", [])
+        lengths = self.headers.get_all("Content-Length", [])
+        if self.request_version != "HTTP/1.1":
+            self.send_error(400)
+            return
         if len(hosts) != 1 or hosts[0] != PROBE_NAME or self.path != "/":
             self.send_error(404)
             return
-        if self.headers.get_all("Transfer-Encoding") or self.headers.get_all("Content-Length"):
+        if self.headers.get_all("Transfer-Encoding") or len(lengths) > 1 or (lengths and lengths[0] != "0"):
             self.send_error(400)
             return
         host = hosts[0]
@@ -99,7 +103,7 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         hosts = self.headers.get_all("Host", [])
-        if len(hosts) != 1:
+        if self.request_version != "HTTP/1.1" or len(hosts) != 1:
             self.send_error(400)
             return
         host = hosts[0]
