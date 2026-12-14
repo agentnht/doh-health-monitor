@@ -3781,6 +3781,86 @@ mod tests {
     }
 
     #[test]
+    fn daemon_shutdown_cancels_concurrent_hedged_dns_forwarding_attempts() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{Arc, Barrier};
+
+        const REQUESTS: usize = 24;
+        const ATTEMPTS: usize = REQUESTS * 2;
+        let mut candidate = forwarding_candidate();
+        // Use the deterministic fallback hedge delay and keep both probed IPs.
+        candidate.url = "not-an-https-endpoint".into();
+        let gate: &'static DnsRequestGate = Box::leak(Box::new(DnsRequestGate::new(ATTEMPTS)));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let cancellations = Arc::new(AtomicUsize::new(0));
+        let start = Arc::new(Barrier::new(REQUESTS));
+        let (started_tx, started_rx) = mpsc::channel();
+
+        let workers = (0..REQUESTS)
+            .map(|_| {
+                let candidate = candidate.clone();
+                let shutdown = Arc::clone(&shutdown);
+                let cancellations = Arc::clone(&cancellations);
+                let start = Arc::clone(&start);
+                let started_tx = started_tx.clone();
+                thread::spawn(move || {
+                    start.wait();
+                    forward_candidate_hedged_with_gate(
+                        &candidate,
+                        &[0; 12],
+                        Instant::now() + Duration::from_secs(4),
+                        Duration::from_secs(4),
+                        Some(&shutdown),
+                        gate,
+                        move |_ip, _query, _timeout, cancellation| {
+                            started_tx.send(()).unwrap();
+                            while !cancellation.load(Ordering::Acquire) {
+                                thread::sleep(Duration::from_millis(1));
+                            }
+                            cancellations.fetch_add(1, Ordering::AcqRel);
+                            Err(doh_client::DohError::Cancelled)
+                        },
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+
+        let started_deadline = Instant::now() + Duration::from_secs(3);
+        for _ in 0..ATTEMPTS {
+            let remaining = started_deadline.saturating_duration_since(Instant::now());
+            assert!(
+                started_rx.recv_timeout(remaining).is_ok(),
+                "both concurrent hedge attempts must start before shutdown"
+            );
+        }
+
+        let shutdown_started = Instant::now();
+        shutdown.store(true, Ordering::Release);
+        for worker in workers {
+            let outcome = worker.join().expect("hedged forwarding worker must not panic");
+            assert!(
+                outcome.response.is_none(),
+                "shutdown must not return a response from an in-flight hedge"
+            );
+            assert_eq!(outcome.attempts, 2);
+        }
+
+        let forwarding_elapsed = shutdown_started.elapsed();
+        let cleanup_deadline = Instant::now() + Duration::from_secs(1);
+        while (cancellations.load(Ordering::Acquire) < ATTEMPTS || gate.active() > 0)
+            && Instant::now() < cleanup_deadline
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(cancellations.load(Ordering::Acquire), ATTEMPTS);
+        assert_eq!(gate.active(), 0, "all hedged attempt permits must be released");
+        assert!(
+            forwarding_elapsed < Duration::from_secs(1),
+            "concurrent hedged forwarding must stop promptly"
+        );
+    }
+
+    #[test]
     fn hedge_retries_after_attempt_gate_capacity_is_released() {
         let gate: &'static DnsRequestGate = Box::leak(Box::new(DnsRequestGate::new(2)));
         let blocker = gate.try_acquire().unwrap();
