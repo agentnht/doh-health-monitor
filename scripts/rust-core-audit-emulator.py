@@ -89,6 +89,21 @@ assert reserved_response[:2] == reserved_query[:2]
 assert reserved_flags & 0x8000 and reserved_flags & 0x000F == 1, reserved_response.hex()
 assert reserved_flags & 0x0040 == 0, reserved_response.hex()
 
+# Malformed EDNS Padding must be rejected before local DNS answer handlers.
+malformed_edns_query = bytearray(valid_dns_query(0xB0F1))
+malformed_edns_query[10:12] = (1).to_bytes(2, "big")
+# OPT: UDP size 1232, one Padding option with a forbidden non-zero byte.
+malformed_edns_query.extend((0, 0, 41, 0x04, 0xD0, 0, 0, 0, 0, 0, 5, 0, 12, 0, 1, 0xFF))
+malformed_edns_query = bytes(malformed_edns_query)
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.settimeout(2)
+    sock.sendto(malformed_edns_query, ("127.0.0.1", dns_port))
+    malformed_edns_response, _ = sock.recvfrom(4096)
+malformed_edns_flags = struct.unpack_from("!H", malformed_edns_response, 2)[0]
+assert malformed_edns_response[:2] == malformed_edns_query[:2]
+assert malformed_edns_flags & 0x8000 and malformed_edns_flags & 0x000F == 1, malformed_edns_response.hex()
+assert struct.unpack_from("!H", malformed_edns_response, 6)[0] == 0, malformed_edns_response.hex()
+
 # 1. Deterministic malformed/edge DNS packet corpus plus seeded random packets.
 corpus = [
     b"", b"\x00", bytes(11), bytes(12),
