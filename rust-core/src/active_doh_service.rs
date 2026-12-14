@@ -2899,7 +2899,7 @@ fn smart_hosts_nodata_response(query: &[u8]) -> Vec<u8> {
     }
     let flags = u16::from_be_bytes([query[2], query[3]]);
     let mut response = query[..12].to_vec();
-    response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8080).to_be_bytes());
+    response[2..4].copy_from_slice(&((flags & 0x7910) | 0x8080).to_be_bytes());
     response[4..6].copy_from_slice(&1u16.to_be_bytes());
     response[6..12].fill(0);
     response.extend_from_slice(&query[12..question_end]);
@@ -3306,7 +3306,7 @@ fn smart_dns_response(
         return crate::smart_hosts::badvers_response(query);
     }
     let mut response = query[..12].to_vec();
-    response[2..4].copy_from_slice(&((query_flags & 0x7900) | 0x8080).to_be_bytes());
+    response[2..4].copy_from_slice(&((query_flags & 0x7910) | 0x8080).to_be_bytes());
     response[4..6].copy_from_slice(&1u16.to_be_bytes());
     response[6..12].fill(0);
     response.extend_from_slice(&query[12..question_end]);
@@ -3361,7 +3361,7 @@ fn dns_error_response(query: &[u8], rcode: u16) -> Vec<u8> {
     }
     let flags = u16::from_be_bytes([query[2], query[3]]);
     let mut response = query[..12].to_vec();
-    response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8080 | (rcode & 0x000f)).to_be_bytes());
+    response[2..4].copy_from_slice(&((flags & 0x7910) | 0x8080 | (rcode & 0x000f)).to_be_bytes());
     response[4..12].fill(0);
     if let Some((_, _, _, end)) = question_info(query) {
         response.extend_from_slice(&query[12..end]);
@@ -4921,7 +4921,19 @@ mod tests {
         assert_eq!(u16::from_be_bytes([response[10], response[11]]), 1);
         assert_eq!(
             &response[response.len() - 11..],
-            &[0, 0, 41, 4, 208, 0, 0, 0x80, 0, 0, 0]
+            &[
+                0,
+                0,
+                41,
+                (crate::dns_server::SERVER_UDP_PAYLOAD_SIZE >> 8) as u8,
+                crate::dns_server::SERVER_UDP_PAYLOAD_SIZE as u8,
+                0,
+                0,
+                0x80,
+                0,
+                0,
+                0
+            ]
         );
     }
 
