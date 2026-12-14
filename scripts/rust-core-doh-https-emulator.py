@@ -15,6 +15,9 @@ PROBE_NAME = "probe.bootstrap-audit.invalid"
 VALID_DOH_HOST = os.environ.get("DOH_HTTPS_VALID_HOST", "valid.bootstrap-audit.invalid")
 STALE_QUERY_COUNT = 0
 STALE_QUERY_LOCK = threading.Lock()
+SATURATION_ACTIVE = 0
+SATURATION_MAX_ACTIVE = 0
+SATURATION_LOCK = threading.Lock()
 
 
 def parse_dns_query(packet):
@@ -174,6 +177,26 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             except OSError:
                 pass
             return
+        if name.startswith("saturation-"):
+            global SATURATION_ACTIVE, SATURATION_MAX_ACTIVE
+            with SATURATION_LOCK:
+                SATURATION_ACTIVE += 1
+                SATURATION_MAX_ACTIVE = max(SATURATION_MAX_ACTIVE, SATURATION_ACTIVE)
+                active = SATURATION_ACTIVE
+                maximum = SATURATION_MAX_ACTIVE
+            print(
+                f"SATURATION_START qname={name} active={active} max_active={maximum}",
+                flush=True,
+            )
+            time.sleep(0.45)
+            with SATURATION_LOCK:
+                SATURATION_ACTIVE -= 1
+                active = SATURATION_ACTIVE
+                maximum = SATURATION_MAX_ACTIVE
+            print(
+                f"SATURATION_DONE qname={name} active={active} max_active={maximum}",
+                flush=True,
+            )
         if name == "coalesce.audit.test":
             # Keep the upstream response open long enough for the synchronized
             # client burst to reach the daemon's single-flight registry.
