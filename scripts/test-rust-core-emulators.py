@@ -204,6 +204,59 @@ class DnsEmulatorParserTests(unittest.TestCase):
             worker.join(timeout=1.0)
             bootstrap.STOP.clear()
 
+    def test_bootstrap_ipv6_udp_truncation_and_tcp_fallback(self):
+        bootstrap.STOP.clear()
+        udp_server = None
+        tcp_server = None
+        try:
+            udp_server = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+            tcp_server = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            udp_server.bind(("::1", 0))
+            port = udp_server.getsockname()[1]
+            tcp_server.bind(("::1", port))
+            tcp_server.listen(4)
+            tcp_server.settimeout(1.0)
+        except OSError as error:
+            for candidate in (udp_server, tcp_server):
+                if candidate is not None:
+                    candidate.close()
+            self.skipTest(f"IPv6 loopback is unavailable: {error}")
+
+        worker = threading.Thread(target=bootstrap.udp_worker, args=(udp_server,), daemon=True)
+        worker.start()
+        accept_worker = threading.Thread(
+            target=bootstrap.tcp_accept_worker, args=(tcp_server,), daemon=True
+        )
+        accept_worker.start()
+        query = dns_query(b"ipv6-transport.audit.test", 0x6A61, qtype=1)
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as client:
+                client.settimeout(1.0)
+                client.sendto(query, ("::1", port))
+                truncated, _ = client.recvfrom(4096)
+            self.assertEqual(truncated[:2], b"\\x6a\\x61")
+            self.assertTrue(truncated[2] & 0x02, "IPv6 UDP response did not set TC")
+            with socket.create_connection(("::1", port), timeout=1.0) as client:
+                client.sendall(struct.pack("!H", len(query)) + query)
+                prefix = client.recv(2)
+                self.assertEqual(len(prefix), 2)
+                length = struct.unpack("!H", prefix)[0]
+                response = bytearray()
+                while len(response) < length:
+                    chunk = client.recv(length - len(response))
+                    self.assertTrue(chunk, "IPv6 DNS/TCP response ended mid-frame")
+                    response.extend(chunk)
+            self.assertEqual(bytes(response[:2]), b"\\x6a\\x61")
+            self.assertFalse(response[2] & 0x02, "IPv6 TCP fallback remained truncated")
+            self.assertEqual(struct.unpack_from("!H", response, 6)[0], 1)
+        finally:
+            bootstrap.STOP.set()
+            udp_server.close()
+            tcp_server.close()
+            worker.join(timeout=1.0)
+            accept_worker.join(timeout=1.0)
+            bootstrap.STOP.clear()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
