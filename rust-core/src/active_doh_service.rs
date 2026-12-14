@@ -4141,8 +4141,7 @@ mod tests {
 
         start.wait();
         let waiting_deadline = Instant::now() + Duration::from_secs(1);
-        while resolver.dns_coalesced.load(Ordering::Relaxed)
-            < initial_coalesced + WAITERS as u64
+        while resolver.dns_coalesced.load(Ordering::Relaxed) < initial_coalesced + WAITERS as u64
             && Instant::now() < waiting_deadline
         {
             thread::sleep(Duration::from_millis(1));
