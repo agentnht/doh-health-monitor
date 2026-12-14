@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Focused regression tests for the Python DNS emulator parsers/workers."""
 import importlib.util
+import http.client
+import http.server
 import pathlib
 import socket
 import struct
@@ -24,6 +26,104 @@ https = load_module("rust_core_https_emulator", "rust-core-doh-https-emulator.py
 def dns_query(name, identifier=0x1234, qtype=28):
     labels = b"".join(bytes((len(label),)) + label for label in name.split(b"."))
     return struct.pack("!HHHHHH", identifier, 0x0100, 1, 0, 0, 0) + labels + b"\x00" + struct.pack("!HH", qtype, 1)
+
+
+class HttpsEmulatorHttpContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), https.DoHHandler)
+        cls.server.daemon_threads = True
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.port = cls.server.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=1.0)
+
+    def raw_request(self, request):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=1.0) as sock:
+            sock.sendall(request)
+            chunks = []
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        return b"".join(chunks).split(b"\\r\\n", 1)[0]
+
+    def test_valid_doh_post_requires_exact_host_path_and_content_type(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1.0)
+        try:
+            conn.request("POST", "/dns-query", body=dns_query(b"example.test", qtype=1),
+                         headers={"Host": https.VALID_DOH_HOST,
+                                  "Content-Type": "application/dns-message"})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Content-Type"), "application/dns-message")
+            self.assertTrue(response.read())
+        finally:
+            conn.close()
+
+    def test_post_rejects_wrong_host_and_path(self):
+        for host, path in (( "wrong.example", "/dns-query"),
+                           (https.VALID_DOH_HOST, "/wrong")):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1.0)
+            try:
+                conn.request("POST", path, body=dns_query(b"example.test", qtype=1),
+                             headers={"Host": host, "Content-Type": "application/dns-message"})
+                response = conn.getresponse()
+                self.assertEqual(response.status, 404)
+                response.read()
+            finally:
+                conn.close()
+
+    def test_get_accepts_only_probe_host_and_root_path(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1.0)
+        try:
+            conn.request("GET", "/", headers={"Host": https.PROBE_NAME})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            response.read()
+        finally:
+            conn.close()
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1.0)
+        try:
+            conn.request("GET", "/other", headers={"Host": https.PROBE_NAME})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 404)
+            response.read()
+        finally:
+            conn.close()
+
+    def test_post_rejects_missing_duplicate_and_chunked_framing(self):
+        prefix = (b"POST /dns-query HTTP/1.1\\r\\n"
+                  b"Host: valid.bootstrap-audit.invalid\\r\\n"
+                  b"Content-Type: application/dns-message\\r\\n")
+        cases = (
+            prefix + b"Connection: close\\r\\n\\r\\n",
+            prefix + b"Content-Length: 12\\r\\nContent-Length: 12\\r\\n"
+                     b"Connection: close\\r\\n\\r\\n",
+            prefix + b"Transfer-Encoding: chunked\\r\\nConnection: close\\r\\n\\r\\n",
+        )
+        for request in cases:
+            status = self.raw_request(request)
+            self.assertIn(status, (b"HTTP/1.1 400 Bad Request",))
+
+    def test_post_rejects_wrong_content_type_and_invalid_length(self):
+        cases = (
+            b"POST /dns-query HTTP/1.1\\r\\nHost: valid.bootstrap-audit.invalid\\r\\n"
+            b"Content-Type: text/plain\\r\\nContent-Length: 12\\r\\nConnection: close\\r\\n\\r\\n"
+            + b"x" * 12,
+            b"POST /dns-query HTTP/1.1\\r\\nHost: valid.bootstrap-audit.invalid\\r\\n"
+            b"Content-Type: application/dns-message\\r\\nContent-Length: nope\\r\\n"
+            b"Connection: close\\r\\n\\r\\n",
+        )
+        for request in cases:
+            status = self.raw_request(request)
+            self.assertIn(status, (b"HTTP/1.1 400 Bad Request", b"HTTP/1.1 415 Unsupported Media Type"))
 
 
 class DnsEmulatorParserTests(unittest.TestCase):
