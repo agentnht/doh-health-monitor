@@ -1207,6 +1207,14 @@ pub fn build_a_response(query: &[u8], addresses: &[String]) -> Vec<u8> {
 }
 
 fn error_response(query: &[u8], rcode: u16) -> Vec<u8> {
+    error_response_with_extended_rcode(query, rcode, 0)
+}
+
+fn error_response_with_extended_rcode(
+    query: &[u8],
+    rcode: u16,
+    extended_rcode: u8,
+) -> Vec<u8> {
     if query.len() < 12 {
         return Vec::new();
     }
@@ -1218,14 +1226,12 @@ fn error_response(query: &[u8], rcode: u16) -> Vec<u8> {
         response.extend_from_slice(&query[12..end]);
         response[4..6].copy_from_slice(&1u16.to_be_bytes());
     }
-    append_minimal_opt(&mut response, query, 0);
+    append_minimal_opt(&mut response, query, extended_rcode);
     response
 }
 
 pub(crate) fn badvers_response(query: &[u8]) -> Vec<u8> {
-    let mut response = error_response(query, 0);
-    append_minimal_opt(&mut response, query, 1);
-    response
+    error_response_with_extended_rcode(query, 0, 1)
 }
 
 pub(crate) fn append_minimal_opt(response: &mut Vec<u8>, query: &[u8], extended_rcode: u8) {
