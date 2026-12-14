@@ -400,3 +400,11 @@ DoH HTTPS emulator переведён с TLS-wrapped listening socket на raw T
 5. Проверить тестовый runner на окружениях без IPv6 loopback: явный skip допустим только с диагностикой и не может считаться PASS IPv6.
 
 До добавления и выполнения этих тестов EML-015 остаётся TODO; текущий статус — REVIEWED (coverage gap confirmed). Не менять Rust runtime behavior без отдельного подтверждения дефекта в Rust source.
+
+### EML-015 source review follow-up
+
+Дополнительно просмотрены `rust-core/src/bootstrap_resolver.rs`, `dns_server.rs`, `doh_client.rs`, `config.rs` и `main.rs` на том же исходном HEAD до записи журнала. Bootstrap resolver выбирает IPv4/IPv6 wildcard bind для UDP по семейству `SocketAddr`, TCP fallback подключается к тому же literal resolver address; DNS daemon создаёт UDP/TCP sockets из конфигурационных `SocketAddr`, а `doh_client.rs` использует `IpAddr` для pinned bootstrap peer. Это подтверждает наличие IPv6-capable code paths, но текущие unit tests, найденные в resolver/server, в основном привязаны к `127.0.0.1`; полноценного end-to-end IPv6 integration smoke не обнаружено.
+
+Важное ограничение плана: `ipv6_enabled` имеет default `false`; перед тестом надо проверить его точную семантику в local-host AAAA synthesis, не трактовать его как глобальный переключатель bind IPv6 listeners. DNS listener bind адрес задаётся отдельно через `dns_listen_udp` и `dns_listen_tcp`. Для EML-015 нужно явно настроить `[::1]:port` и `bootstrap_resolvers=["::1"]`, затем проверять IPv6 transport независимо от local-host IPv6 feature.
+
+Текущая запись добавлена коммитом `80ac623fc2143ebff3587e83d6597b7de6b11dca`. Это документация coverage gap, не кодовое исправление и не PASS. Следующий технический шаг — добавить IPv6 bootstrap emulator sockets и отдельный runtime smoke путь с IPv6-only bootstrap resolver, сохранив текущий IPv4 smoke.
