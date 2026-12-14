@@ -4621,6 +4621,68 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_failure_cache_readers_cannot_serve_after_selection_publication() {
+        use std::sync::{Arc, Barrier};
+
+        const READERS: usize = 24;
+        let service = failure_test_service();
+        let resolver = Arc::clone(&service.resolver);
+        let scope = FailureScope {
+            config_generation: 1,
+            selection_generation: 1,
+        };
+        let query = failure_query(&["race", "failure", "cache"]);
+        let response = dns_server::servfail_response(&query);
+        resolver.store_failure(
+            "concurrent-failure-cache",
+            &response,
+            scope,
+            Duration::from_secs(5),
+        );
+
+        let start = Arc::new(Barrier::new(READERS + 1));
+        let publication_guard = resolver
+            .cache_scope_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let readers = (0..READERS)
+            .map(|_| {
+                let resolver = Arc::clone(&resolver);
+                let start = Arc::clone(&start);
+                thread::spawn(move || {
+                    start.wait();
+                    resolver.cached_failure_if_scope_current(
+                        "concurrent-failure-cache",
+                        0x1234,
+                        scope,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+
+        start.wait();
+        {
+            let mut snapshot = resolver
+                .snapshot
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            snapshot.config_generation = scope.config_generation;
+            snapshot.selection_generation = scope.selection_generation + 1;
+        }
+        drop(publication_guard);
+
+        for reader in readers {
+            assert!(
+                reader
+                    .join()
+                    .expect("concurrent failure-cache reader must not panic")
+                    .is_none(),
+                "a failure response from the old selection must not be served"
+            );
+        }
+    }
+
+    #[test]
     fn resolver_cache_keys_keep_fresh_and_stale_entries_in_distinct_scopes() {
         let first = FailureScope {
             config_generation: 4,
