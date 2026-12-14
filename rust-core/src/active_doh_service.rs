@@ -3302,13 +3302,16 @@ fn smart_dns_response(
     if query_flags & 0x8000 != 0 {
         return dns_error_response(query, 1);
     }
+    if extract_edns_opt(query).is_some_and(|opt| opt.get(6).is_some_and(|version| *version != 0)) {
+        return crate::smart_hosts::badvers_response(query);
+    }
     let mut response = query[..12].to_vec();
     response[2..4].copy_from_slice(&((query_flags & 0x7900) | 0x8080).to_be_bytes());
     response[4..6].copy_from_slice(&1u16.to_be_bytes());
     response[6..12].fill(0);
     response.extend_from_slice(&query[12..question_end]);
     if qclass != 1 || !matches!(qtype, 1 | 28) || (qtype == 28 && !ipv6_enabled) {
-        append_smartdns_opt(&mut response, query);
+        crate::smart_hosts::append_minimal_opt(&mut response, query, 0);
         return response;
     }
     let now = SystemTime::now();
@@ -3327,7 +3330,7 @@ fn smart_dns_response(
         current.ipv6.as_deref()
     };
     let Some(raw_ip) = raw_ip else {
-        append_smartdns_opt(&mut response, query);
+        crate::smart_hosts::append_minimal_opt(&mut response, query, 0);
         return response;
     };
     let Ok(ip) = raw_ip.parse::<IpAddr>() else {
@@ -3337,7 +3340,7 @@ fn smart_dns_response(
         (1, IpAddr::V4(ip)) => ip.octets().to_vec(),
         (28, IpAddr::V6(ip)) if ip.to_ipv4_mapped().is_none() => ip.octets().to_vec(),
         _ => {
-            append_smartdns_opt(&mut response, query);
+            crate::smart_hosts::append_minimal_opt(&mut response, query, 0);
             return response;
         }
     };
@@ -3348,7 +3351,7 @@ fn smart_dns_response(
     response.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
     response.extend_from_slice(&rdata);
     response[6..8].copy_from_slice(&1u16.to_be_bytes());
-    append_smartdns_opt(&mut response, query);
+    crate::smart_hosts::append_minimal_opt(&mut response, query, 0);
     response
 }
 
@@ -3367,17 +3370,6 @@ fn dns_error_response(query: &[u8], rcode: u16) -> Vec<u8> {
     response
 }
 
-fn append_smartdns_opt(response: &mut Vec<u8>, query: &[u8]) {
-    let Some(opt) = extract_edns_opt(query) else {
-        return;
-    };
-    if opt.len() < 11 {
-        return;
-    }
-    response.extend_from_slice(&[0, 0, 41, opt[3], opt[4], 0, opt[6], 0, opt[8] & 0x80, 0, 0]);
-    let arcount = u16::from_be_bytes([response[10], response[11]]).saturating_add(1);
-    response[10..12].copy_from_slice(&arcount.to_be_bytes());
-}
 fn endpoint_hostname(url: &str) -> String {
     let authority = url
         .strip_prefix("https://")
@@ -4876,6 +4868,21 @@ mod tests {
     }
 
     #[test]
+    fn smartdns_returns_badvers_for_unsupported_edns_version() {
+        let mut query = smartdns_query("alpha.example", 1, true);
+        let opt_offset = query.len() - 11;
+        query[opt_offset + 6] = 1;
+        let response = smart_dns_response(&query, None, true);
+        let opt = extract_edns_opt(&response).unwrap();
+        assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 0);
+        assert_eq!(opt[5], 1);
+        assert_eq!(opt[6], 0);
+        assert_eq!(opt[7], 0x80);
+        assert_eq!(opt[8], 0);
+        assert!(crate::dns_cache::validate_dns_sections(&response));
+    }
+
+    #[test]
     fn smartdns_servfails_without_verified_address_and_nodatas_when_ipv6_is_disabled() {
         let a = smart_dns_response(&smartdns_query("alpha.example", 1, false), None, true);
         assert_eq!(u16::from_be_bytes([a[2], a[3]]) & 0x000f, 2);
@@ -4911,7 +4918,7 @@ mod tests {
         assert_eq!(u16::from_be_bytes([response[10], response[11]]), 1);
         assert_eq!(
             &response[response.len() - 11..],
-            &[0, 0, 41, 4, 208, 0, 0, 0, 0x80, 0, 0]
+            &[0, 0, 41, 4, 208, 0, 0, 0x80, 0, 0, 0]
         );
     }
 
