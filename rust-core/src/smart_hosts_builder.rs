@@ -834,9 +834,7 @@ fn public_bootstrap_ips(resolved: Vec<IpAddr>) -> Vec<IpAddr> {
                 // Only global-unicast space is eligible for pinned public HTTPS.
                 // Exclude IANA special-purpose, documentation, and transition ranges.
                 (octets[0] & 0xe0) == 0x20
-                    && !(octets[0] == 0x20
-                        && octets[1] == 0x01
-                        && octets[2] <= 0x01)
+                    && !(octets[0] == 0x20 && octets[1] == 0x01 && octets[2] <= 0x01)
                     && !(octets[0] == 0x20
                         && octets[1] == 0x01
                         && octets[2] == 0x0d
