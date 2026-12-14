@@ -656,7 +656,7 @@ fn validate_dns_query(query: &[u8], timeout: Duration) -> Result<(), DohError> {
     if query.len() < 12
         || query.len() > MAX_DOH_RESPONSE
         || timeout.is_zero()
-        || read_u16(query, 2).is_none_or(|flags| flags & 0x8000 != 0)
+        || read_u16(query, 2).is_none_or(|flags| flags & (0x8000 | 0x0040) != 0)
         || question(query).is_none()
         || !crate::dns_cache::validate_dns_sections(query)
         || !dns_query_ecs_scope_is_zero(query)
@@ -1075,6 +1075,7 @@ pub fn validate_dns_response(query: &[u8], response: &[u8]) -> bool {
     let query_flags = read_u16(query, 2).unwrap_or(0);
     let response_flags = read_u16(response, 2).unwrap_or(0);
     if response_flags & 0x8000 == 0
+        || response_flags & 0x0040 != 0
         || response_flags & 0x7800 != query_flags & 0x7800
         || read_u16(response, 4) != Some(1)
     {
@@ -1120,6 +1121,21 @@ mod tests {
             validate_dns_query(&query_with_ecs_scope(1), timeout),
             Err(DohError::InvalidDnsResponse)
         );
+    }
+
+    #[test]
+    fn dns_query_and_response_validators_reject_reserved_header_bit() {
+        let mut malformed_query = query();
+        malformed_query[2] |= 0x40;
+        assert_eq!(
+            validate_dns_query(&malformed_query, Duration::from_secs(1)),
+            Err(DohError::InvalidDnsResponse)
+        );
+
+        let query = query();
+        let mut malformed_response = response();
+        malformed_response[2] |= 0x40;
+        assert!(!validate_dns_response(&query, &malformed_response));
     }
 
     #[test]
