@@ -117,6 +117,12 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
         if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
             self.send_error(400)
             return
+        # A DNS message is at most 65535 bytes; cap decimal width before
+        # int() so attacker-controlled giant digit strings cannot raise
+        # Python's integer-conversion limit inside the HTTP worker.
+        if len(lengths[0]) > 5:
+            self.send_error(413)
+            return
         length = int(lengths[0])
         if length < 12:
             self.send_error(400)
