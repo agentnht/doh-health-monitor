@@ -408,3 +408,12 @@ DoH HTTPS emulator переведён с TLS-wrapped listening socket на raw T
 Важное ограничение плана: `ipv6_enabled` имеет default `false`; перед тестом надо проверить его точную семантику в local-host AAAA synthesis, не трактовать его как глобальный переключатель bind IPv6 listeners. DNS listener bind адрес задаётся отдельно через `dns_listen_udp` и `dns_listen_tcp`. Для EML-015 нужно явно настроить `[::1]:port` и `bootstrap_resolvers=["::1"]`, затем проверять IPv6 transport независимо от local-host IPv6 feature.
 
 Текущая запись добавлена коммитом `80ac623fc2143ebff3587e83d6597b7de6b11dca`. Это документация coverage gap, не кодовое исправление и не PASS. Следующий технический шаг — добавить IPv6 bootstrap emulator sockets и отдельный runtime smoke путь с IPv6-only bootstrap resolver, сохранив текущий IPv4 smoke.
+
+
+### EML-015 runtime failure diagnosis and emulator fix — 2026-12-15
+
+На HEAD `69eefdae124fe3c6721ed26e2b6fcdc137f8a668` оба Rust runtime workflow завершились failure на шаге real daemon smoke; общий CI прошёл. Из job logs подтверждено, что bootstrap DNS обслуживает IPv4/IPv6 запросы, включая UDP TC и TCP fallback. Endpoint probes завершались с `InvalidDnsResponse` для `valid`; пять отрицательных TLS fixtures завершались `Transport` до HTTP request, как и ожидается для недоверенных/неверных сертификатов.
+
+Причина `InvalidDnsResponse` локализована в `scripts/rust-core-doh-https-emulator.py`: A и AAAA answer owner name использовал литерал `b"\\\\xC0\\\\x0C"` (ASCII-последовательность вместо DNS compression pointer bytes `C0 0C`). Исправлено на корректный двухбайтовый pointer `b"\\xC0\\x0C"`. В `scripts/test-rust-core-emulators.py` добавлены точные проверки pointer bytes для A и AAAA ответов, а также A RDATA. Изменения: emulator commit `6abb15e2590969615b38e0917f71513225dce1b2`, regression tests commit `0b3666d0b681caaf213a9b09f8d19bb06c170941`.
+
+На момент записи исправление отправлено в `experiment/rust-core`, но новый Rust runtime workflow ещё не появился/не завершился. Поэтому это root-cause fix submitted, не подтверждённый PASS. EML-015 остаётся IN PROGRESS до успешного CI и полного IPv6 runtime smoke.
