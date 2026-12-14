@@ -143,6 +143,7 @@ cleanup() {
     fi
     if [[ -n "$HTTPS_LAUNCH_PID" ]]; then
         wait "$HTTPS_LAUNCH_PID" 2>/dev/null || true
+    fi
     if [[ -n "$UNTRUSTED_HTTPS_PID" ]]; then
         sudo -n kill -TERM "$UNTRUSTED_HTTPS_PID" 2>/dev/null || true
     elif [[ -n "$UNTRUSTED_HTTPS_LAUNCH_PID" ]]; then
@@ -150,7 +151,6 @@ cleanup() {
     fi
     if [[ -n "$UNTRUSTED_HTTPS_LAUNCH_PID" ]]; then
         wait "$UNTRUSTED_HTTPS_LAUNCH_PID" 2>/dev/null || true
-    fi
     fi
     if [[ -n "$BOOTSTRAP_PID" ]]; then
         sudo -n kill -TERM "$BOOTSTRAP_PID" 2>/dev/null || true
