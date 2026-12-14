@@ -52,7 +52,7 @@ class HttpsEmulatorHttpContractTests(unittest.TestCase):
                 if not chunk:
                     break
                 chunks.append(chunk)
-        return b"".join(chunks).split(b"\\r\\n", 1)[0]
+        return b"".join(chunks).split(b"\r\n", 1)[0]
 
     def test_valid_doh_post_requires_exact_host_path_and_content_type(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1.0)
@@ -99,14 +99,14 @@ class HttpsEmulatorHttpContractTests(unittest.TestCase):
             conn.close()
 
     def test_post_rejects_missing_duplicate_and_chunked_framing(self):
-        prefix = (b"POST /dns-query HTTP/1.1\\r\\n"
-                  b"Host: valid.bootstrap-audit.invalid\\r\\n"
-                  b"Content-Type: application/dns-message\\r\\n")
+        prefix = (b"POST /dns-query HTTP/1.1\r\n"
+                  b"Host: valid.bootstrap-audit.invalid\r\n"
+                  b"Content-Type: application/dns-message\r\n")
         cases = (
-            prefix + b"Connection: close\\r\\n\\r\\n",
-            prefix + b"Content-Length: 12\\r\\nContent-Length: 12\\r\\n"
-                     b"Connection: close\\r\\n\\r\\n",
-            prefix + b"Transfer-Encoding: chunked\\r\\nConnection: close\\r\\n\\r\\n",
+            prefix + b"Connection: close\r\n\r\n",
+            prefix + b"Content-Length: 12\r\nContent-Length: 12\r\n"
+                     b"Connection: close\r\n\r\n",
+            prefix + b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
         )
         for request in cases:
             status = self.raw_request(request)
@@ -114,12 +114,12 @@ class HttpsEmulatorHttpContractTests(unittest.TestCase):
 
     def test_post_rejects_wrong_content_type_and_invalid_length(self):
         cases = (
-            b"POST /dns-query HTTP/1.1\\r\\nHost: valid.bootstrap-audit.invalid\\r\\n"
-            b"Content-Type: text/plain\\r\\nContent-Length: 12\\r\\nConnection: close\\r\\n\\r\\n"
+            b"POST /dns-query HTTP/1.1\r\nHost: valid.bootstrap-audit.invalid\r\n"
+            b"Content-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\n"
             + b"x" * 12,
-            b"POST /dns-query HTTP/1.1\\r\\nHost: valid.bootstrap-audit.invalid\\r\\n"
-            b"Content-Type: application/dns-message\\r\\nContent-Length: nope\\r\\n"
-            b"Connection: close\\r\\n\\r\\n",
+            b"POST /dns-query HTTP/1.1\r\nHost: valid.bootstrap-audit.invalid\r\n"
+            b"Content-Type: application/dns-message\r\nContent-Length: nope\r\n"
+            b"Connection: close\r\n\r\n",
         )
         for request in cases:
             status = self.raw_request(request)
