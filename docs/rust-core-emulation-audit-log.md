@@ -297,3 +297,14 @@ Python regression suite расширен до 10 tests. Помимо преды�
 Rust workflow `49364335998` прошёл все шаги: rustfmt, cargo check, unit tests, Clippy, Linux x86_64 build, executable/UI verification, runtime + preservation smoke, canonical release-layout build, extracted-layout smoke и artifact upload. Загружены `doh-health-monitor-rust-release-layout-candidate` и `doh-health-monitor-rust-linux-amd64-experimental`. Общий Go CI `49364335991` также прошёл; Go runtime не изменялся.
 
 Эти статусы закрывают именно EML-001…005 в рамках перечисленных regression/smoke сценариев. Расширенный длительный fault-injection, нестабильная сеть и реальный systemd lifecycle Plugin Manager остаются отдельными этапами аудита.
+
+
+## 11. EML-006 — DoH HTTP response fault injection — 2026-12-14
+
+Кодовый HEAD `10b375892d2bf9673b1eb2ecdf02f3d9ec7e6bcc` прошёл Rust push workflow `49365935189`, Rust PR workflow `49365949446` и общий Go CI `49365949581` — все success.
+
+В `scripts/rust-core-doh-https-emulator.py` добавлены пять response fault modes: HTTP 404, HTTP 503, HTTP 200 с `Content-Type: text/plain`, HTTP 200 с укороченным телом при завышенном Content-Length и HTTP 200 с 65 536-byte body. `scripts/rust-core-audit-emulator.py` проверяет, что каждый из этих случаев превращается в DNS SERVFAIL с корректным transaction ID и нулём Answer RR. `scripts/test-rust-core-runtime.sh` проверяет точное количество upstream attempts: 404 — 1, 503 — 1, invalid Content-Type — 1, short body — 2, oversize body — 1.
+
+Short-body scenario выявил ожидаемую retry semantics: `DohError::Transport` инициирует ровно одну повторную попытку в pooled DNS client; после второй неудачи запрос возвращает SERVFAIL. Shell assertion сначала ошибочно ожидал одну попытку, затем был уточнён до двух, не ослабляя ограничение. HTTP status/content-type/oversize errors не повторяются. Итоговый Rust runtime smoke прошёл, black-box audit завершился success, 10 Python regression tests — OK. EML-006: PASS (CI).
+
+Оставшиеся отдельные fault-injection направления: DNS/TCP persistent pipelining и disconnects в середине frame; UDP loss/delay/duplication/reordering; TLS expired/untrusted certificate; HTTP delayed body/slow headers и connection reset на разных фазах; IPv6 path; длительная нагрузка, cache churn и worker saturation. Это ещё не покрыто текущим PASS.
