@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 pub const MAX_DNS_MESSAGE: usize = 65_535;
 pub const UDP_RESPONSE_LIMIT: usize = 512;
-const MAX_UDP_RESPONSE_LIMIT: usize = 65_535;
+pub(crate) const SERVER_UDP_PAYLOAD_SIZE: u16 = 4096;
+const MAX_UDP_RESPONSE_LIMIT: usize = SERVER_UDP_PAYLOAD_SIZE as usize;
 const UDP_QUEUE_CAPACITY: usize = 256;
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const TCP_READ_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -612,6 +613,10 @@ mod tests {
         query.extend_from_slice(&[0, 0, 41, 0x05, 0xdc, 0, 0, 0, 0, 0, 0]);
         assert_eq!(udp_response_limit(&query), 1500);
         let class_offset = query.len() - 8;
+        query[class_offset..class_offset + 2].copy_from_slice(&8192u16.to_be_bytes());
+        assert_eq!(udp_response_limit(&query), SERVER_UDP_PAYLOAD_SIZE as usize);
+        query[class_offset..class_offset + 2].copy_from_slice(&u16::MAX.to_be_bytes());
+        assert_eq!(udp_response_limit(&query), SERVER_UDP_PAYLOAD_SIZE as usize);
         query[class_offset..class_offset + 2].copy_from_slice(&1u16.to_be_bytes());
         assert_eq!(udp_response_limit(&query), 512);
     }
