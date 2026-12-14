@@ -428,7 +428,23 @@ for name, identifier in (
         f"malformed EDNS data for {name} was forwarded: " + invalid_response.hex()
     )
 
-# 14. A one-second positive answer must remain available as stale data after
+# 14. HTTP-level DoH failures must never be forwarded as successful DNS.
+for name, identifier in (
+    ("http-404.audit.test", 0xD00B),
+    ("http-503.audit.test", 0xD00C),
+    ("http-content-type.audit.test", 0xD00D),
+    ("http-short-body.audit.test", 0xD00E),
+    ("http-oversize-body.audit.test", 0xD00F),
+):
+    http_query, http_response = query_dns_once(name, identifier)
+    assert http_response[:2] == http_query[:2], (name, http_query.hex(), http_response.hex())
+    assert http_response[2] & 0x80 and (http_response[3] & 0x0F) == 2, (
+        f"HTTP fault {name} was not converted to DNS SERVFAIL: " + http_response.hex()
+    )
+    assert struct.unpack_from("!H", http_response, 6)[0] == 0, http_response.hex()
+
+
+# 15. A one-second positive answer must remain available as stale data after
 # the DoH server starts returning 503, and repeated queries must not hammer it.
 stale_first_query, stale_first_response = query_dns_once("stale.audit.test", 0xD005)
 assert stale_first_response[:2] == stale_first_query[:2]
