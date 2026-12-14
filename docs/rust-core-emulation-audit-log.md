@@ -232,3 +232,12 @@ CI подтверждение для текущего HEAD ожидается; E
 ### CI для текущего набора изменений
 
 Последний проверенный HEAD до этой записи: 6caa7194f947e58da354c6e98df25bd71b78c850. Rust Core workflow для последовательных коммитов был запущен; итоговый статус нужно сверить по run, привязанному к актуальному HEAD. PR #52 остаётся Draft, base main не менялся.
+
+
+### EML-003 — HTTP contract в HTTPS emulator: исправление и tests добавлены
+
+DoH emulator теперь проверяет HTTP/1.1, ровно один Host, допустимые Host/path для GET и POST, запрет Transfer-Encoding, ровно один корректный Content-Length (POST), диапазон размера DNS body, единственный точный Content-Type application/dns-message и фактическую длину прочитанного тела. GET разрешён только для probe host на `/`; POST — только для valid DoH host на `/dns-query`. Ошибки malformed framing больше не приводят к ValueError/необработанному чтению тела.
+
+В scripts/test-rust-core-emulators.py добавлены HTTP handler tests: валидный DoH POST, неверные Host/path, GET allow/deny, отсутствующий/дублированный Content-Length, chunked framing, неправильный Content-Type и нечисловой Content-Length. Tests запускаются runtime smoke до системных изменений. Дополнительно cleanup trap отключает повторное срабатывание EXIT/INT/TERM во время собственного exit. Коммиты: 2dba470, 8748263, 9c68a46, 91c72f1, 030211f.
+
+Статус EML-003: IN_PROGRESS до завершения CI и подтверждения совместимости с реальными запросами Rust runtime smoke.
