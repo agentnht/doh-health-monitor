@@ -335,3 +335,12 @@ EML-007 success summary теперь точно сообщает о двух п�
 Bootstrap DNS emulator добавил кандидата `delay.bootstrap-audit.invalid`: UDP A response с TC=1 отправляется отдельным потоком с задержкой 500 ms, в то время как UDP worker продолжает отвечать другим параллельным запросам. Shell harness проверяет scheduled/delayed события, последующий TCP fallback и порядок логов: быстрый UDP response от `valid` обязан предшествовать delayed response. Проверены точные bootstrap counters `configured=7`, `resolved=3`, `resolution_failed=4`, `endpoint_probe_successes=1`, `endpoint_probe_failures=2`; выбранным остаётся `valid`. Полный runtime smoke прошёл. EML-009: PASS (CI).
 
 Итого EML-001…009 закрыты в рамках перечисленных регрессионных и fault-injection сценариев. Остались: duplicate UDP response delivery; TLS untrusted/expired certificates; HTTP slow headers/body и connection reset на handshake/request/response; IPv6; длительная нагрузка, cache churn и worker saturation. Они пока не покрыты текущими PASS.
+
+
+## 15. EML-010 — duplicate bootstrap UDP response — 2026-12-14
+
+Кодовый HEAD `8118cafe98008a48d6f1d66e9ecb45139777dac8` прошёл Rust push workflow `49371906171`, Rust PR workflow `49371890679` и общий Go CI `49371906230` — все success. Rust workflow полностью завершил unit tests, Clippy, Linux build, runtime + host-state preservation smoke, canonical release-layout build, extracted-layout smoke и artifact upload. Загружены оба release candidate artifacts.
+
+Bootstrap DNS emulator добавил `duplicate.bootstrap-audit.invalid`: для одного UDP A query отправляются два идентичных TC=1 datagram с интервалом 20 ms. Harness проверяет порядок первого ответа и duplicate response в emulator log, затем TCP fallback и успешное разрешение кандидата. Точные counters: `configured=8`, `resolved=4`, `resolution_failed=4`, `endpoint_probe_successes=1`, `endpoint_probe_failures=3`; выбранным остаётся `valid`. Полный runtime smoke прошёл. EML-010: PASS (CI).
+
+Итого EML-001…010 закрыты в рамках перечисленных регрессионных и fault-injection сценариев. Остаются: TLS untrusted/expired certificates; HTTP slow headers/body и connection reset на handshake/request/response; IPv6; длительная нагрузка, cache churn и worker saturation. Эти направления пока не покрыты текущими PASS.
