@@ -72,7 +72,7 @@ def read_dns_name(packet, offset):
             if cursor + 1 >= len(packet):
                 raise AssertionError("truncated DNS compression pointer")
             pointer = ((length & 0x3F) << 8) | packet[cursor + 1]
-            if pointer >= cursor or pointer >= len(packet) or pointer in visited:
+            if pointer < 12 or pointer >= cursor or pointer >= len(packet) or pointer in visited:
                 raise AssertionError("invalid or cyclic DNS compression pointer")
             visited.add(pointer)
             if resume is None:
@@ -126,16 +126,21 @@ def parse_dns_message(packet):
 
 def assert_a_answer(packet, expected="192.0.2.123"):
     message = parse_dns_message(packet)
+    assert message["questions"], packet.hex()
+    question_name = message["questions"][0][0]
     expected_bytes = socket.inet_aton(expected)
-    assert any(rr["type"] == 1 and rr["class"] == 1 and
-               len(rr["rdata"]) == 4 and rr["rdata"] == expected_bytes
-               for rr in message["answer"]), packet.hex()
+    assert any(rr["owner"] == question_name and rr["type"] == 1 and
+               rr["class"] == 1 and len(rr["rdata"]) == 4 and
+               rr["rdata"] == expected_bytes for rr in message["answer"]), packet.hex()
 
 
 def a_record_ttl(packet):
     message = parse_dns_message(packet)
+    assert message["questions"], packet.hex()
+    question_name = message["questions"][0][0]
     records = [rr for rr in message["answer"]
-               if rr["type"] == 1 and rr["class"] == 1 and len(rr["rdata"]) == 4]
+               if rr["owner"] == question_name and rr["type"] == 1 and
+               rr["class"] == 1 and len(rr["rdata"]) == 4]
     assert records, packet.hex()
     return records[0]["ttl"]
 
