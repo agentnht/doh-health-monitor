@@ -1180,9 +1180,7 @@ pub fn build_a_response(query: &[u8], addresses: &[String]) -> Vec<u8> {
         return error_response(query, 1);
     }
     if extract_edns_opt(query).is_some_and(|opt| opt.get(6).is_some_and(|version| *version != 0)) {
-        let mut response = error_response(query, 0);
-        append_minimal_opt(&mut response, query, 1);
-        return response;
+        return badvers_response(query);
     }
     let mut response = query[..12].to_vec();
     response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8080).to_be_bytes());
@@ -1223,7 +1221,17 @@ fn error_response(query: &[u8], rcode: u16) -> Vec<u8> {
     response
 }
 
-fn append_minimal_opt(response: &mut Vec<u8>, query: &[u8], extended_rcode: u8) {
+pub(crate) fn badvers_response(query: &[u8]) -> Vec<u8> {
+    let mut response = error_response(query, 0);
+    append_minimal_opt(&mut response, query, 1);
+    response
+}
+
+pub(crate) fn append_minimal_opt(
+    response: &mut Vec<u8>,
+    query: &[u8],
+    extended_rcode: u8,
+) {
     let Some(opt) = extract_edns_opt(query) else {
         return;
     };
