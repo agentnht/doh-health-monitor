@@ -94,6 +94,13 @@ fn parse_https_endpoint(url: &str) -> Result<HttpsEndpoint, DohError> {
     Ok(HttpsEndpoint { host, port })
 }
 
+fn validate_pinned_endpoint(endpoint: &HttpsEndpoint, expected_host: &str) -> Result<(), DohError> {
+    if !endpoint.host.eq_ignore_ascii_case(expected_host) {
+        return Err(DohError::InvalidEndpoint);
+    }
+    Ok(())
+}
+
 fn validate_bootstrap_ip(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr) -> Result<(), DohError> {
     if endpoint
         .host
@@ -790,9 +797,7 @@ pub fn send_pinned_https_get_cancellable(
         return Err(DohError::InvalidEndpoint);
     }
     let endpoint = parse_https_endpoint(url)?;
-    if endpoint.port != 443 || !endpoint.host.eq_ignore_ascii_case(expected_host) {
-        return Err(DohError::InvalidEndpoint);
-    }
+    validate_pinned_endpoint(&endpoint, expected_host)?;
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
     let client = async_dns_client(&endpoint, bootstrap_ip)?;
     let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
@@ -854,9 +859,7 @@ pub fn send_pinned_https_post(
         return Err(DohError::InvalidEndpoint);
     }
     let endpoint = parse_https_endpoint(url)?;
-    if endpoint.port != 443 || !endpoint.host.eq_ignore_ascii_case(expected_host) {
-        return Err(DohError::InvalidEndpoint);
-    }
+    validate_pinned_endpoint(&endpoint, expected_host)?;
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
     let client = pinned_client(&endpoint, bootstrap_ip, timeout)?;
     let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
@@ -909,9 +912,7 @@ pub fn send_pinned_https_post_cancellable(
         return Err(DohError::InvalidEndpoint);
     }
     let endpoint = parse_https_endpoint(url)?;
-    if endpoint.port != 443 || !endpoint.host.eq_ignore_ascii_case(expected_host) {
-        return Err(DohError::InvalidEndpoint);
-    }
+    validate_pinned_endpoint(&endpoint, expected_host)?;
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
     let client = async_dns_client(&endpoint, bootstrap_ip)?;
     let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
@@ -961,9 +962,7 @@ pub fn send_pinned_https_get_detailed(
         return Err(DohError::InvalidEndpoint);
     }
     let endpoint = parse_https_endpoint(url)?;
-    if endpoint.port != 443 || !endpoint.host.eq_ignore_ascii_case(expected_host) {
-        return Err(DohError::InvalidEndpoint);
-    }
+    validate_pinned_endpoint(&endpoint, expected_host)?;
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
     let client = pinned_client(&endpoint, bootstrap_ip, timeout)?;
     let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
@@ -1536,7 +1535,7 @@ mod tests {
     }
 
     #[test]
-    fn pinned_https_get_rejects_host_port_and_scheme_mismatches_before_network_io() {
+    fn pinned_https_get_rejects_host_and_scheme_mismatches_before_network_io() {
         let ip = "1.1.1.1".parse().unwrap();
         let timeout = Duration::from_secs(1);
         assert_eq!(
@@ -1548,11 +1547,18 @@ mod tests {
             Err(DohError::InvalidEndpoint)
         );
         assert_eq!(
-            send_pinned_https_get("https://example.com:8443/", "example.com", ip, timeout),
+            send_pinned_https_get("https://user@example.com/", "example.com", ip, timeout),
             Err(DohError::InvalidEndpoint)
         );
+    }
+
+    #[test]
+    fn pinned_https_endpoint_accepts_explicit_non_default_port() {
+        let endpoint = parse_https_endpoint("https://example.com:8443/dns-query").unwrap();
+        assert_eq!(endpoint.port, 8443);
+        assert_eq!(validate_pinned_endpoint(&endpoint, "example.com"), Ok(()));
         assert_eq!(
-            send_pinned_https_get("https://user@example.com/", "example.com", ip, timeout),
+            validate_pinned_endpoint(&endpoint, "other.example"),
             Err(DohError::InvalidEndpoint)
         );
     }
