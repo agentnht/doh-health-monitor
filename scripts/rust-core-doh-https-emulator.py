@@ -118,8 +118,10 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
         if self.request_version != "HTTP/1.1" or len(hosts) != 1:
             self.send_error(400)
             return
-        host = hosts[0]
-        if host != VALID_DOH_HOST or self.path != "/dns-query":
+        # HTTP Host carries an explicit port for non-default DoH endpoints.
+        # Validate the hostname independently of that authority port.
+        host = hosts[0].split(":", 1)[0].lower()
+        if host != VALID_DOH_HOST.lower() or self.path != "/dns-query":
             self.send_error(404)
             return
         if self.headers.get_all("Transfer-Encoding"):
