@@ -3734,7 +3734,8 @@ mod tests {
         }
 
         let cleanup_deadline = Instant::now() + Duration::from_secs(1);
-        while finished.load(Ordering::Acquire) < REQUESTS * 2
+        while (finished.load(Ordering::Acquire) < REQUESTS * 2
+            || DOH_FORWARD_ATTEMPT_GATE.active() > 0)
             && Instant::now() < cleanup_deadline
         {
             thread::sleep(Duration::from_millis(2));
