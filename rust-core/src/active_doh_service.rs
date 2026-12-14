@@ -4204,8 +4204,7 @@ mod tests {
 
         start.wait();
         let waiting_deadline = Instant::now() + Duration::from_secs(1);
-        while resolver.dns_coalesced.load(Ordering::Relaxed)
-            < initial_coalesced + WAITERS as u64
+        while resolver.dns_coalesced.load(Ordering::Relaxed) < initial_coalesced + WAITERS as u64
             && Instant::now() < waiting_deadline
         {
             thread::sleep(Duration::from_millis(1));
@@ -4219,9 +4218,7 @@ mod tests {
         drop(owner);
         for waiter in waiters {
             assert!(
-                waiter
-                    .join()
-                    .expect("single-flight waiter must not panic"),
+                waiter.join().expect("single-flight waiter must not panic"),
                 "dropping the owner must allow every waiter to acquire and release the flight"
             );
         }
