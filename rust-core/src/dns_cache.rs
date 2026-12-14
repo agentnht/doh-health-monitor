@@ -553,6 +553,17 @@ fn records_in_section(packet: &[u8], wanted: usize) -> Option<Vec<Record>> {
     (offset == packet.len()).then_some(found)
 }
 
+/// Return whether the Answer section contains the requested RR type or a
+/// CNAME that can satisfy the question through alias resolution. The caller
+/// must validate the DNS header, question, and complete message first.
+pub(crate) fn answer_contains_qtype(packet: &[u8], qtype: u16) -> bool {
+    records_in_section(packet, 0).is_some_and(|records| {
+        records
+            .iter()
+            .any(|record| qtype == 255 || record.kind == qtype || record.kind == 5)
+    })
+}
+
 /// Validate that all declared DNS resource-record sections are fully present
 /// and that the message has no unparsed trailing bytes.
 pub fn validate_dns_sections(packet: &[u8]) -> bool {
