@@ -628,3 +628,18 @@ Regression tests cover cancellation before an ActiveDoH cycle, no probe transpor
 **История проверки:** первый коммит теста `5d3367d` был остановлен rustfmt check; исправление форматирования внесено в `a52dd2d`. При повторном анализе теста выявлено, что SERVFAIL мог не попасть в cache независимо от generation guard; тест усилен положительным cacheable DNS-ответом в `1cbdc0b`. Именно конечный HEAD `1cbdc0b` прошёл оба полных workflow.
 
 **Итог:** конкурентная защита от записи DNS-ответов старого selection generation теперь подтверждена исполняемым Rust-тестом и зелёными Rust/Go CI на одном и том же HEAD. Это не заменяет отдельный нагрузочный тест одновременного переключения конфигурации при реальных сетевых DoH-запросах; этот сценарий остаётся следующим отдельным объектом аудита.
+
+
+### 13.19. Concurrent config-generation cache publication regression — HEAD `ab0ae644f2c4c0abb4a8b54bece7859018411f02` (2026-12-14)
+
+Добавлен отдельный Rust regression test `active_doh_service::tests::concurrent_inflight_responses_cannot_write_after_config_publication`, дополняющий selection-generation test из 13.18:
+- 24 writer threads одновременно достигают точки записи DNS cache.
+- Под тем же `cache_scope_lock` публикуется новый `config_generation`, при этом `selection_generation` остаётся прежним.
+- Все 24 попытки записи валидного положительного DNS-ответа со старым `FailureScope` обязаны вернуть `false`; DNS cache должен остаться пустым.
+- Тем самым config и selection generation проверяются независимо, а не одним составным изменением.
+
+**Rust workflow [49281764111](https://github.com/agentnht/doh-health-monitor/actions/runs/49281764111) на HEAD `ab0ae64` — success.** В логе `cargo test --locked` явно подтверждены оба новых теста (`...after_config_publication ... ok` и `...after_selection_publication ... ok`): **331 passed, 0 failed**. Повторный запуск unit tests внутри canonical release build также дал 331/331. Успешны formatting, all-targets check, script syntax, strict Clippy, Linux x86_64 musl build, executable/static-link/CPU-baseline verification, daemon + Plugin Manager runtime smoke, canonical release-layout archive, experimental sidecar ZIP и smoke-test распакованного plugin. Оба release artifacts загружены.
+
+**Go CI [49281764095](https://github.com/agentnht/doh-health-monitor/actions/runs/49281764095) на том же HEAD — success:** 24/24 шага, включая Go tests/coverage, race detector, DNS fuzz smoke, staticcheck, govulncheck и Linux amd64 package.
+
+**Итог:** устаревшие in-flight ответы отвергаются при независимой смене как `selection_generation`, так и `config_generation`; оба сценария подтверждены конкурентными Rust tests на общем зелёном Rust/Go CI HEAD. Это проверяет generation/cache synchronization на уровне resolver. Полная сетево-интеграционная гонка с одновременно выполняемыми внешними DoH HTTP requests и реальным hot reload всё ещё отдельный сценарий и не заявляется как покрытый этими unit tests.
