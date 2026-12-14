@@ -454,7 +454,22 @@ for name, identifier in (
     assert struct.unpack_from("!H", http_response, 6)[0] == 0, http_response.hex()
 
 
-# 15. A one-second positive answer must remain available as stale data after
+# 15. TCP resets after the complete request and during the HTTP response
+# must be converted to SERVFAIL rather than hanging or leaking a partial DNS RR.
+for name, identifier in (
+    ("request-reset.audit.test", 0xD012),
+    ("response-reset.audit.test", 0xD013),
+):
+    reset_query, reset_response = query_dns_once(name, identifier)
+    assert reset_response[:2] == reset_query[:2], (name, reset_query.hex(), reset_response.hex())
+    assert reset_response[2] & 0x80 and (reset_response[3] & 0x0F) == 2, (
+        f"TCP reset for {name} was not converted to DNS SERVFAIL: "
+        + reset_response.hex()
+    )
+    assert struct.unpack_from("!H", reset_response, 6)[0] == 0, reset_response.hex()
+
+
+# 16. A one-second positive answer must remain available as stale data after
 # the DoH server starts returning 503, and repeated queries must not hammer it.
 stale_first_query, stale_first_response = query_dns_once("stale.audit.test", 0xD005)
 assert stale_first_response[:2] == stale_first_query[:2]
@@ -524,6 +539,25 @@ with ThreadPoolExecutor(max_workers=32) as pool:
     coalesced_responses = [future.result(timeout=5) for future in futures]
 assert len(coalesced_responses) == 32
 
+# 17. Arm a short window of TLS handshake resets only after every other
+# upstream scenario has completed, then verify the daemon returns SERVFAIL.
+arm_query, arm_response = query_dns_once("arm-handshake-reset.audit.test", 0xD014)
+assert arm_response[:2] == arm_query[:2]
+assert arm_response[2] & 0x80 and (arm_response[3] & 0x0F) == 0
+assert_a_answer(arm_response)
+handshake_query, handshake_response = query_dns_once(
+    "tls-handshake-reset.audit.test", 0xD015
+)
+assert handshake_response[:2] == handshake_query[:2]
+assert handshake_response[2] & 0x80 and (handshake_response[3] & 0x0F) == 2, (
+    "TLS handshake reset was not converted to DNS SERVFAIL: "
+    + handshake_response.hex()
+)
+assert struct.unpack_from("!H", handshake_response, 6)[0] == 0
+# Let the emulator's bounded reset window expire before the shell continues
+# with the later in-flight-shutdown fixture.
+time.sleep(4.1)
+
 print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
       f"{len(tcp_cases)} TCP edge streams, 32 idle DNS/TCP peers, 32 stalled HTTP headers and bodies, "
-      "two slow DoH response-header/body timeout cases, 32 concurrent DNS/UDP queries, 2 sequential DNS/TCP queries over one persistent connection, end-to-end DoH success, invalid-response/failure-cache and malformed-answer and invalid-RDATA checks, 32-way same-key DNS coalescing, and 20 valid DNS/health rounds.")
+      "two slow DoH response-header/body timeout cases, TLS-handshake/request/response TCP reset cases, 32 concurrent DNS/UDP queries, 2 sequential DNS/TCP queries over one persistent connection, end-to-end DoH success, invalid-response/failure-cache and malformed-answer and invalid-RDATA checks, 32-way same-key DNS coalescing, and 20 valid DNS/health rounds.")
