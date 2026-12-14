@@ -862,12 +862,16 @@ fn github_get(
     }
     let resolver = BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
         .map_err(|error| format!("bootstrap resolver: {error:?}"))?;
-    let mut ips = public_bootstrap_ips(
-        resolver
-            .resolve_detailed_until(hostname, shutdown)
-            .map_err(|error| format!("resolve {hostname}: {error:?}"))?
-            .addresses,
-    );
+    let resolution = resolver
+        .resolve_detailed_until(hostname, shutdown)
+        .map_err(|error| {
+            if error == crate::bootstrap_resolver::BootstrapError::Cancelled {
+                "Builder source fetch cancelled".to_string()
+            } else {
+                format!("resolve {hostname}: {error:?}")
+            }
+        })?;
+    let mut ips = public_bootstrap_ips(resolution.addresses);
     if ips.is_empty() {
         return Err(format!("no public bootstrap IP for {hostname}"));
     }
@@ -911,12 +915,16 @@ fn github_get_limited(
     }
     let resolver = BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
         .map_err(|error| format!("bootstrap resolver: {error:?}"))?;
-    let ips = public_bootstrap_ips(
-        resolver
-            .resolve_detailed_until(hostname, shutdown)
-            .map_err(|error| format!("resolve {hostname}: {error:?}"))?
-            .addresses,
-    );
+    let resolution = resolver
+        .resolve_detailed_until(hostname, shutdown)
+        .map_err(|error| {
+            if error == crate::bootstrap_resolver::BootstrapError::Cancelled {
+                "Builder source fetch cancelled".to_string()
+            } else {
+                format!("resolve {hostname}: {error:?}")
+            }
+        })?;
+    let ips = public_bootstrap_ips(resolution.addresses);
     if ips.is_empty() {
         return Err(format!("no public bootstrap IP for {hostname}"));
     }
