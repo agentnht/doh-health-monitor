@@ -355,9 +355,11 @@ for attempt in range(20):
         response[:2] == query[:2]
         and response[2] & 0x80
         and (response[3] & 0x0F) == 0
-        assert response[2] & 0x80
-        assert_a_answer(response)
     ):
+        try:
+            assert_a_answer(response)
+        except AssertionError:
+            continue
         upstream_ok = True
         break
 assert upstream_ok, "selected DoH upstream did not answer upstream.audit.test"
