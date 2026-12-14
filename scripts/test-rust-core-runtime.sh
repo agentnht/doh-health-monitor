@@ -954,7 +954,7 @@ config["cache"]["min_ttl_seconds"] = 0
 config["health"]["interval_seconds"] = 1500
 config["gemini_api"]["enabled"] = False
 config["upstreams"] = [{"id": "ipv6", "name": "IPv6 DoH endpoint"}]
-config["groups"] = [{"id": "ipv6", "upstreams": ["ipv6"]}]
+config["groups"] = [{"id": "google", "upstreams": ["ipv6"]}]
 with open(path, "w", encoding="utf-8") as stream:
     json.dump(config, stream)
 with open(path.rsplit("/", 1)[0] + "/doh-servers.txt", "w", encoding="utf-8") as stream:
