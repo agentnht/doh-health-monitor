@@ -9,6 +9,7 @@ import random
 import socket
 import struct
 import sys
+import threading
 import time
 import urllib.request
 
@@ -388,10 +389,13 @@ for _ in range(20):
 # coalesced into one upstream DoH transaction while preserving each DNS ID.
 from concurrent.futures import ThreadPoolExecutor
 
+coalesce_start = threading.Barrier(33)
+
 def coalesced_query(identifier):
     query = dns_query("coalesce.audit.test", identifier)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.settimeout(4)
+        coalesce_start.wait(timeout=4)
         udp.sendto(query, ("127.0.0.1", dns_port))
         response, _ = udp.recvfrom(4096)
     assert response[:2] == query[:2] and response[2] & 0x80
@@ -399,7 +403,9 @@ def coalesced_query(identifier):
     return response
 
 with ThreadPoolExecutor(max_workers=32) as pool:
-    coalesced_responses = list(pool.map(coalesced_query, range(0xE000, 0xE020)))
+    futures = [pool.submit(coalesced_query, identifier) for identifier in range(0xE000, 0xE020)]
+    coalesce_start.wait(timeout=4)
+    coalesced_responses = [future.result(timeout=5) for future in futures]
 assert len(coalesced_responses) == 32
 
 print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
