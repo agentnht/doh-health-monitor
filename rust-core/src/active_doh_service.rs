@@ -4853,7 +4853,10 @@ mod tests {
         let opt = extract_edns_opt(&response).unwrap();
         assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 1);
         assert_ne!(u16::from_be_bytes([response[2], response[3]]) & 0x0010, 0);
-        assert_eq!(u16::from_be_bytes([opt[3], opt[4]]), crate::dns_server::SERVER_UDP_PAYLOAD_SIZE);
+        assert_eq!(
+            u16::from_be_bytes([opt[3], opt[4]]),
+            crate::dns_server::SERVER_UDP_PAYLOAD_SIZE
+        );
         assert!(crate::dns_cache::validate_dns_sections(&response));
     }
 
