@@ -698,3 +698,18 @@ Regression tests cover cancellation before an ActiveDoH cycle, no probe transpor
 **Go CI [49284409920](https://github.com/agentnht/doh-health-monitor/actions/runs/49284409920) на том же HEAD — success:** 24/24 шага, включая Go tests/coverage, race detector, DNS fuzz and resilience benchmark smoke, staticcheck, govulncheck и Linux amd64 package.
 
 **Итог:** concurrency coverage теперь включает оба направления cache-scope guard: старые in-flight ответы не могут записаться после смены generation, а уже сохранённые ответы старого selection не могут быть прочитаны конкурентными readers после публикации нового selection.
+
+
+### 13.23. Concurrent stale-cache read isolation across config publication — HEAD `183d1cd97e5ec5d2fb937ac230cf8fdf9405a9a0` (2026-12-14)
+
+Добавлен `active_doh_service::tests::concurrent_stale_readers_cannot_serve_after_config_publication`:
+- Сохраняется положительный DNS answer с коротким TTL, после чего он переходит в stale window.
+- 24 reader threads синхронно подходят к `stale_response_if_config_current` при удерживаемом `cache_scope_lock`.
+- Публикуется новый `config_generation`, не меняя `selection_generation`; все 24 readers должны получить `None`.
+- Физическая stale entry остаётся в cache (проверяется `stats().entries == 1`), но старый config больше не может получить её как stale fallback.
+
+**Rust workflow [49285379985](https://github.com/agentnht/doh-health-monitor/actions/runs/49285379985) на HEAD `183d1cd` — success:** **335 passed, 0 failed** в обычном и повторном unit-test прогоне canonical release build; новый concurrent stale-reader test явно отмечен `ok`. Успешны rustfmt, all-targets check, script syntax, strict Clippy, Linux x86_64 musl build, executable/static-link/CPU baseline verification, daemon + Plugin Manager runtime smoke, canonical archive, experimental ZIP, extracted-plugin smoke и оба artifact uploads.
+
+**Go CI [49285389578](https://github.com/agentnht/doh-health-monitor/actions/runs/49285389578) на том же HEAD — success:** 24/24 шага, включая race detector, DNS fuzz, resilience benchmark smoke, staticcheck, govulncheck и Linux amd64 package.
+
+**Итог:** свежие cache reads после смены selection generation и stale fallback reads после смены config generation теперь проверены конкурентными reader tests; старые entries могут оставаться физически сохранёнными в пределах TTL/stale window, но generation guards не позволяют выдать их клиенту.
