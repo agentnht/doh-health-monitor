@@ -1359,6 +1359,9 @@ where
                 }
             }
         }
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("Builder source refresh cancelled".into());
+        }
     }
 
     let mut domain_sources = BTreeMap::<String, BTreeSet<String>>::new();
