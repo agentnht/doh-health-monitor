@@ -84,7 +84,7 @@ jobs:
             exit 1
           fi
       - name: Smoke-test the real daemon and Plugin Manager entrypoint
-        run: bash scripts/test-rust-core-runtime.sh rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor
+        run: bash scripts/test-rust-core-runtime-preservation.sh rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor
       # Prove the canonical script creates dist/ on a clean checkout.
       - name: Build canonical release-layout plugin archive
         run: |
