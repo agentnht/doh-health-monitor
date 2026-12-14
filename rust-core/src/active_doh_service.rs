@@ -4160,7 +4160,9 @@ mod tests {
             config_generation: 1,
             selection_generation: 1,
         };
-        let response = Arc::new(dns_server::servfail_response(&failure_query(&["race", "publish", "test"])));
+        let response = Arc::new(dns_server::servfail_response(&failure_query(&[
+            "race", "publish", "test",
+        ])));
         let start = Arc::new(Barrier::new(WRITERS + 1));
 
         // Hold the same lock used by selection publication while all simulated
@@ -4204,7 +4206,9 @@ mod tests {
 
         for writer in writers {
             assert!(
-                !writer.join().expect("in-flight cache writer must not panic"),
+                !writer
+                    .join()
+                    .expect("in-flight cache writer must not panic"),
                 "an old-generation response must be rejected after publication"
             );
         }
