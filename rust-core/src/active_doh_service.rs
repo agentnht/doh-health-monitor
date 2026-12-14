@@ -4602,6 +4602,58 @@ mod tests {
     }
 
     #[test]
+    fn dns_request_gate_stays_bounded_under_concurrent_contention() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        const LIMIT: usize = 8;
+        const WORKERS: usize = 48;
+        const ITERATIONS: usize = 128;
+
+        let gate = Arc::new(DnsRequestGate::new(LIMIT));
+        let start = Arc::new(Barrier::new(WORKERS));
+        let maximum = Arc::new(AtomicUsize::new(0));
+        let completed = Arc::new(AtomicUsize::new(0));
+
+        let workers = (0..WORKERS)
+            .map(|_| {
+                let gate = Arc::clone(&gate);
+                let start = Arc::clone(&start);
+                let maximum = Arc::clone(&maximum);
+                let completed = Arc::clone(&completed);
+                std::thread::spawn(move || {
+                    start.wait();
+                    for _ in 0..ITERATIONS {
+                        let permit = loop {
+                            if let Some(permit) = gate.try_acquire() {
+                                break permit;
+                            }
+                            std::thread::yield_now();
+                        };
+                        let active = gate.active();
+                        maximum.fetch_max(active, Ordering::Relaxed);
+                        // Keep the permit live while other workers contend.
+                        for _ in 0..4 {
+                            std::thread::yield_now();
+                        }
+                        completed.fetch_add(1, Ordering::Relaxed);
+                        drop(permit);
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+
+        for worker in workers {
+            worker.join().expect("gate stress worker must not panic");
+        }
+
+        assert_eq!(completed.load(Ordering::Relaxed), WORKERS * ITERATIONS);
+        assert!(maximum.load(Ordering::Relaxed) <= LIMIT);
+        assert_eq!(gate.active(), 0);
+        assert!(gate.try_acquire().is_some());
+    }
+
+    #[test]
     fn dns_concurrency_changes_require_restart_and_do_not_partially_hot_reload_config() {
         let dir = temp_dir();
         Config::load_directory(&dir).unwrap();
