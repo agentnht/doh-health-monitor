@@ -114,6 +114,7 @@ HTTPS_LAUNCH_PID=""
 SLOW_QUERY_PID=""
 cleanup() {
     local status=$?
+    trap - EXIT INT TERM
     if [[ -n "$WEB_WRITE_FD" ]]; then
         eval "exec ${WEB_WRITE_FD}>&-" || true
         WEB_WRITE_FD=""
