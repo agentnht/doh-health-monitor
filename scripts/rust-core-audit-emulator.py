@@ -77,8 +77,9 @@ def assert_dns_alive():
     assert b"\xc0\x00\x02\x7b" in response, response.hex()
 
 # Reserved DNS Z bit must be rejected before local/forwarded resolution.
-reserved_query = valid_dns_query(0xB0F0)
+reserved_query = bytearray(valid_dns_query(0xB0F0))
 reserved_query[3] |= 0x40
+reserved_query = bytes(reserved_query)
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
     sock.settimeout(2)
     sock.sendto(reserved_query, ("127.0.0.1", dns_port))
