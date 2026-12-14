@@ -502,6 +502,9 @@ impl Config {
         let dns_listen_udp = listen(take(&mut root, "dns_listen_udp"), "")?;
         let dns_listen_tcp = listen(take(&mut root, "dns_listen_tcp"), "")?;
         let http_listen = listen(take(&mut root, "http_listen"), "")?;
+        if dns_listen_tcp == http_listen {
+            return Err("DNS TCP and HTTP listeners must use different socket addresses".into());
+        }
         let reload_interval_seconds =
             integer(take(&mut root, "reload_interval_seconds"), 0)? as u64;
         let dns_query_timeout_seconds =
@@ -1150,6 +1153,7 @@ mod tests {
     #[test]
     fn validates_loopback_listeners_and_numeric_ranges() {
         assert!(Config::from_json(&config(r#""dns_listen_udp":"0.0.0.0:53""#)).is_err());
+        assert!(Config::from_json(&config(r#""http_listen":"127.0.0.1:5355""#)).is_err());
         assert!(Config::from_json(&config(r#""reload_interval_seconds":0"#)).is_err());
         assert!(
             Config::from_json(&config(r#""bootstrap_resolvers":["resolver.example"]"#)).is_err()
