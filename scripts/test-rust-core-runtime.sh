@@ -68,8 +68,9 @@ config["upstreams"] = [
     {"id": "truncated", "name": "Truncated bootstrap endpoint"},
     {"id": "badcert", "name": "Wrong certificate hostname"},
     {"id": "malformed", "name": "Malformed bootstrap authority section"},
+    {"id": "extended", "name": "EDNS extended RCODE bootstrap response"},
 ]
-config["groups"] = [{"id": "google", "upstreams": ["valid", "truncated", "badcert", "malformed"]}]
+config["groups"] = [{"id": "google", "upstreams": ["valid", "truncated", "badcert", "malformed", "extended"]}]
 config["bootstrap_resolvers"] = ["127.0.0.1"]
 config["smartdns_enabled"] = False
 config["smart_hosts_enabled"] = False
@@ -78,7 +79,7 @@ with open(path, "w", encoding="utf-8") as stream:
     json.dump(config, stream)
     stream.write("\n")
 PY
-printf 'valid;https://valid.bootstrap-audit.invalid/dns-query\ntruncated;https://truncated.bootstrap-audit.invalid/dns-query\nbadcert;https://badcert.bootstrap-audit.invalid/dns-query\nmalformed;https://malformed.bootstrap-audit.invalid/dns-query\n' > "$DATA/doh-servers.txt"
+printf 'valid;https://valid.bootstrap-audit.invalid/dns-query\ntruncated;https://truncated.bootstrap-audit.invalid/dns-query\nbadcert;https://badcert.bootstrap-audit.invalid/dns-query\nmalformed;https://malformed.bootstrap-audit.invalid/dns-query\nextended;https://extended.bootstrap-audit.invalid/dns-query\n' > "$DATA/doh-servers.txt"
 printf 'probe.bootstrap-audit.invalid;A;1;https://probe.bootstrap-audit.invalid/;200;0\n' > "$DATA/tst-domen.txt"
 
 PID=""
@@ -237,8 +238,9 @@ for _ in $(seq 1 200); do
         && grep -Fq 'TCP truncated.bootstrap-audit.invalid qtype=1 response=TC' "$TMP/bootstrap-dns.log" \
         && grep -Fq 'TCP badcert.bootstrap-audit.invalid qtype=1 response=complete' "$TMP/bootstrap-dns.log" \
         && grep -Fq 'TCP malformed.bootstrap-audit.invalid qtype=1 response=malformed-authority' "$TMP/bootstrap-dns.log" \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=4' "$LOG" | grep -Fq 'resolved=2' \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=4' "$LOG" | grep -Fq 'resolution_failed=2' \
+        && grep -Fq 'TCP extended.bootstrap-audit.invalid qtype=1 response=extended-rcode' "$TMP/bootstrap-dns.log" \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=5' "$LOG" | grep -Fq 'resolved=2' \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=5' "$LOG" | grep -Fq 'resolution_failed=3' \
         && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=4' "$LOG" | grep -Fq 'endpoint_probe_successes=1' \
         && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=4' "$LOG" | grep -Fq 'endpoint_probe_failures=1' \
         && grep -Fq 'ACTIVE_DOH selected server=valid' "$LOG" \
