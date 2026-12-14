@@ -437,3 +437,14 @@ DoH HTTPS emulator переведён с TLS-wrapped listening socket на raw T
 Исправлена именно тестовая fixture, не production Rust filtering: AAAA answer теперь возвращает `2606:4700:4700::1111`, тот же адрес, который runtime harness назначает локальному IPv6 loopback alias и на который привязывает HTTPS emulator. Регрессионный тест проверяет точный AAAA RDATA. Это позволяет проверять глобальный-address eligibility и pinned IPv6 HTTPS путь без обращения к внешней сети. Не ослаблялись проверки глобальной маршрутизируемости.
 
 Статус на момент записи: fixture correction подготовлена на ветке `experiment/rust-core`; Python emulator tests и новый CI ещё должны подтвердить её. EML-015 остаётся IN PROGRESS, не PASS.
+
+
+### EML-015 second IPv6 runtime failure — non-default HTTPS port rejected — 2026-12-15
+
+Повторный CI на HEAD `3cbbb2889090622f0a8bfc408c46164855c1efa7` подтвердил, что новая глобальная AAAA fixture работает: bootstrap refresh resolved=1, endpoint_probe_successes=1, а основной emulator stress и все 14 Python tests прошли. Но отдельный IPv6 health target не был выбран. Точная ошибка в daemon log: `HTTPS probe 2606:4700:4700::1111: InvalidEndpoint`.
+
+Root cause: `rust-core/src/doh_client.rs` во всех pinned HTTPS GET/POST variants жёстко требовал `endpoint.port == 443`. IPv6 runtime DoH URL использует корректный явный порт `446`; endpoint probe уже проходил, но обязательный HTTPS health GET отвергался до сети. Это несогласованность transport API и endpoint URL, не проблема IPv6 routing/TLS.
+
+Исправление: pinned HTTPS transport теперь валидирует ожидаемый hostname отдельно, сохраняя разрешённый порт из разобранного URL. Парсер по-прежнему отвергает port 0 и некорректные authorities; IP pinning, TLS hostname/SNI, redirect policy и peer verification остаются без ослабления. Добавлен unit regression test: custom port 8443 допустим при точном hostname, чужой hostname отвергается. Реальный IPv6 runtime smoke на порту 446 остаётся обязательной интеграционной проверкой.
+
+Статус: исправление подготовлено на `experiment/rust-core`; EML-015 остаётся IN PROGRESS до успешного CI runtime smoke.
