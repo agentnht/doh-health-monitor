@@ -234,7 +234,7 @@ class DnsEmulatorParserTests(unittest.TestCase):
                 client.settimeout(1.0)
                 client.sendto(query, ("::1", port))
                 truncated, _ = client.recvfrom(4096)
-            self.assertEqual(truncated[:2], b"\\x6a\\x61")
+            self.assertEqual(truncated[:2], b"\x6a\x61")
             self.assertTrue(truncated[2] & 0x02, "IPv6 UDP response did not set TC")
             with socket.create_connection(("::1", port), timeout=1.0) as client:
                 client.sendall(struct.pack("!H", len(query)) + query)
@@ -246,7 +246,7 @@ class DnsEmulatorParserTests(unittest.TestCase):
                     chunk = client.recv(length - len(response))
                     self.assertTrue(chunk, "IPv6 DNS/TCP response ended mid-frame")
                     response.extend(chunk)
-            self.assertEqual(bytes(response[:2]), b"\\x6a\\x61")
+            self.assertEqual(bytes(response[:2]), b"\x6a\x61")
             self.assertFalse(response[2] & 0x02, "IPv6 TCP fallback remained truncated")
             self.assertEqual(struct.unpack_from("!H", response, 6)[0], 1)
         finally:
