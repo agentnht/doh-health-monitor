@@ -383,7 +383,7 @@ assert upstream_ok, "selected DoH upstream did not answer upstream.audit.test"
 def query_dns_once(name, identifier):
     query = dns_query(name, identifier)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-        udp.settimeout(2)
+        udp.settimeout(6)
         udp.sendto(query, ("127.0.0.1", dns_port))
         response, _ = udp.recvfrom(4096)
     return query, response
@@ -443,6 +443,8 @@ for name, identifier in (
     ("http-content-type.audit.test", 0xD00D),
     ("http-short-body.audit.test", 0xD00E),
     ("http-oversize-body.audit.test", 0xD00F),
+    ("slow-headers.audit.test", 0xD010),
+    ("slow-body.audit.test", 0xD011),
 ):
     http_query, http_response = query_dns_once(name, identifier)
     assert http_response[:2] == http_query[:2], (name, http_query.hex(), http_response.hex())
@@ -524,4 +526,4 @@ assert len(coalesced_responses) == 32
 
 print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
       f"{len(tcp_cases)} TCP edge streams, 32 idle DNS/TCP peers, 32 stalled HTTP headers and bodies, "
-      "32 concurrent DNS/UDP queries, 2 sequential DNS/TCP queries over one persistent connection, end-to-end DoH success, invalid-response/failure-cache and malformed-answer and invalid-RDATA checks, 32-way same-key DNS coalescing, and 20 valid DNS/health rounds.")
+      "two slow DoH response-header/body timeout cases, 32 concurrent DNS/UDP queries, 2 sequential DNS/TCP queries over one persistent connection, end-to-end DoH success, invalid-response/failure-cache and malformed-answer and invalid-RDATA checks, 32-way same-key DNS coalescing, and 20 valid DNS/health rounds.")
