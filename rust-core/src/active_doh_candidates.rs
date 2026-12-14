@@ -14,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_PARALLEL_LOOKUPS: usize = 6;
+const MAX_ENDPOINT_IPS_PER_FAMILY: usize = 8;
+const MAX_ENDPOINT_IPS: usize = MAX_ENDPOINT_IPS_PER_FAMILY * 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpstreamEndpoint {
@@ -207,6 +209,14 @@ where
                         resolved_at = previous.resolved_at;
                         candidate_source = "cache".into();
                     }
+                    let ipv4 = ipv4
+                        .into_iter()
+                        .take(MAX_ENDPOINT_IPS_PER_FAMILY)
+                        .collect::<BTreeSet<_>>();
+                    let ipv6 = ipv6
+                        .into_iter()
+                        .take(MAX_ENDPOINT_IPS_PER_FAMILY)
+                        .collect::<BTreeSet<_>>();
                     let probe_ips = ipv4
                         .iter()
                         .chain(ipv6.iter())
@@ -285,6 +295,7 @@ fn probe_endpoint_ips_until<F>(
 where
     F: Fn(&str, IpAddr, Duration) -> Result<Duration, String> + Sync,
 {
+    let ips = &ips[..ips.len().min(MAX_ENDPOINT_IPS)];
     if ips.is_empty() {
         return (Vec::new(), None);
     }
@@ -449,6 +460,29 @@ mod tests {
             .unwrap()
             .is_empty()
         );
+    }
+
+    #[test]
+    fn endpoint_probe_count_is_bounded_for_large_dns_answers() {
+        use std::sync::atomic::AtomicUsize;
+
+        let ips = (1..=128)
+            .map(|last| IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, last)))
+            .collect::<Vec<_>>();
+        let calls = AtomicUsize::new(0);
+        let (probes, selected) = probe_endpoint_ips(
+            "https://dns.example/dns-query",
+            &ips,
+            Duration::from_secs(1),
+            "dns",
+            &|_, _, _| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(Duration::from_millis(5))
+            },
+        );
+        assert_eq!(probes.len(), MAX_ENDPOINT_IPS);
+        assert_eq!(calls.load(Ordering::Relaxed), MAX_ENDPOINT_IPS);
+        assert!(selected.is_some());
     }
 
     #[test]
