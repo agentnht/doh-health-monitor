@@ -245,11 +245,11 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
 # payloads must not crash the listener or poison subsequent connections.
 tcp_cases = [
     b"",
-    b"\\x00",
-    b"\\x00\\x00",
-    b"\\x00\\x0b" + bytes(11),
-    b"\\x00\\x0c" + rng.randbytes(5),
-    b"\\xff\\xff" + rng.randbytes(1024),
+    b"\x00",
+    b"\x00\x00",
+    b"\x00\x0b" + bytes(11),
+    b"\x00\x0c" + rng.randbytes(5),
+    b"\xff\xff" + rng.randbytes(1024),
 ]
 for payload in tcp_cases:
     try:
