@@ -4544,6 +4544,83 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_stale_readers_cannot_serve_after_config_publication() {
+        use std::sync::{Arc, Barrier};
+
+        const READERS: usize = 24;
+        let service = failure_test_service();
+        let resolver = Arc::clone(&service.resolver);
+        let settings = Arc::new(ResolverSettings::from_config(service.config()));
+        let old_scope = FailureScope {
+            config_generation: 1,
+            selection_generation: 1,
+        };
+        let mut positive_response = failure_query(&["race", "stale", "config"]);
+        positive_response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        positive_response[6..8].copy_from_slice(&1u16.to_be_bytes());
+        positive_response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        positive_response.extend_from_slice(&60u32.to_be_bytes());
+        positive_response.extend_from_slice(&[0, 4, 192, 0, 2, 47]);
+        let stale_key = ResolverCacheKeys::new("concurrent-old-config", old_scope).stale;
+        assert!(resolver.cache.store_with_ttl(
+            &stale_key,
+            &positive_response,
+            Duration::from_millis(10),
+            settings.cache_limits,
+        ));
+        thread::sleep(Duration::from_millis(20));
+
+        let start = Arc::new(Barrier::new(READERS + 1));
+        let publication_guard = resolver
+            .cache_scope_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let readers = (0..READERS)
+            .map(|_| {
+                let resolver = Arc::clone(&resolver);
+                let settings = Arc::clone(&settings);
+                let start = Arc::clone(&start);
+                let stale_key = stale_key.clone();
+                thread::spawn(move || {
+                    start.wait();
+                    resolver.stale_response_if_config_current(
+                        &settings,
+                        Some(&stale_key),
+                        0x1234,
+                        old_scope.config_generation,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+
+        start.wait();
+        {
+            let mut snapshot = resolver
+                .snapshot
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            snapshot.config_generation = old_scope.config_generation + 1;
+            snapshot.selection_generation = old_scope.selection_generation;
+        }
+        drop(publication_guard);
+
+        for reader in readers {
+            assert!(
+                reader
+                    .join()
+                    .expect("concurrent stale cache reader must not panic")
+                    .is_none(),
+                "a stale answer from the old config must not be served after publication"
+            );
+        }
+        assert_eq!(
+            resolver.cache.stats().entries,
+            1,
+            "the stale physical entry may remain but must be unreachable"
+        );
+    }
+
+    #[test]
     fn resolver_cache_keys_keep_fresh_and_stale_entries_in_distinct_scopes() {
         let first = FailureScope {
             config_generation: 4,
