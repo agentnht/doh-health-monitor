@@ -847,6 +847,21 @@ mod tests {
     }
 
     #[test]
+    fn bootstrap_timeout_is_shared_across_resolvers_and_address_families() {
+        let first = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let second = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let resolver = BootstrapResolver::new(
+            vec![first.local_addr().unwrap(), second.local_addr().unwrap()],
+            Duration::from_millis(150),
+        )
+        .unwrap();
+        let started = Instant::now();
+        let result = resolver.resolve_detailed_until("dns.example", &AtomicBool::new(false));
+        assert_eq!(result, Err(BootstrapError::Timeout));
+        assert!(started.elapsed() < Duration::from_millis(350));
+    }
+
+    #[test]
     fn detailed_resolution_reports_the_server_that_supplied_the_answer() {
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();
         let address = server.local_addr().unwrap();
