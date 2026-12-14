@@ -4171,6 +4171,71 @@ mod tests {
     }
 
     #[test]
+    fn dropping_dns_single_flight_owner_releases_all_concurrent_waiters() {
+        use std::sync::{Arc, Barrier};
+
+        const WAITERS: usize = 24;
+        let service = failure_test_service();
+        let resolver = Arc::clone(&service.resolver);
+        let key = "single-flight-owner-release.example A";
+        let owner = resolver
+            .acquire_dns_flight(key, Instant::now() + Duration::from_secs(3), None)
+            .expect("first request must own the single flight");
+        let start = Arc::new(Barrier::new(WAITERS + 1));
+        let initial_coalesced = resolver.dns_coalesced.load(Ordering::Relaxed);
+
+        let waiters = (0..WAITERS)
+            .map(|_| {
+                let resolver = Arc::clone(&resolver);
+                let start = Arc::clone(&start);
+                thread::spawn(move || {
+                    start.wait();
+                    let flight = resolver.acquire_dns_flight(
+                        key,
+                        Instant::now() + Duration::from_secs(3),
+                        None,
+                    );
+                    let acquired = flight.is_some();
+                    drop(flight);
+                    acquired
+                })
+            })
+            .collect::<Vec<_>>();
+
+        start.wait();
+        let waiting_deadline = Instant::now() + Duration::from_secs(1);
+        while resolver.dns_coalesced.load(Ordering::Relaxed)
+            < initial_coalesced + WAITERS as u64
+            && Instant::now() < waiting_deadline
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            resolver.dns_coalesced.load(Ordering::Relaxed),
+            initial_coalesced + WAITERS as u64,
+            "all waiters must be queued behind the owner before it is dropped"
+        );
+
+        drop(owner);
+        for waiter in waiters {
+            assert!(
+                waiter
+                    .join()
+                    .expect("single-flight waiter must not panic"),
+                "dropping the owner must allow every waiter to acquire and release the flight"
+            );
+        }
+        assert!(
+            !resolver
+                .inflight
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .contains(key),
+            "all single-flight ownership must be released"
+        );
+    }
+
+    #[test]
     fn process_status_parser_converts_memory_and_thread_metrics() {
         let status = "Name:\ttest\nVmSize:\t2048 kB\nVmRSS:\t512 kB\nThreads:\t7\n";
         assert_eq!(
