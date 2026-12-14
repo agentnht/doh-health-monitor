@@ -4883,6 +4883,33 @@ mod tests {
     }
 
     #[test]
+    fn smart_hosts_nodata_preserves_do_and_returns_badvers_for_unsupported_edns() {
+        let mut query = smartdns_query("alpha.example", 28, true);
+        let opt_start = query.len() - 11;
+        query[opt_start + 7] = 0x80; // DO bit.
+        query[opt_start + 8] = 0xff; // Reserved flags must not be echoed.
+
+        let response = smart_hosts_nodata_response(&query);
+        let opt = crate::dns_cache::extract_edns_opt(&response).unwrap();
+        assert_eq!(opt[5], 0);
+        assert_eq!(opt[6], 0);
+        assert_eq!(opt[7], 0x80);
+        assert_eq!(opt[8], 0);
+        assert!(crate::dns_cache::validate_dns_sections(&response));
+
+        query[opt_start + 6] = 1; // Unsupported EDNS version.
+        let badvers = smart_hosts_nodata_response(&query);
+        let opt = crate::dns_cache::extract_edns_opt(&badvers).unwrap();
+        assert_eq!(u16::from_be_bytes([badvers[2], badvers[3]]) & 0x000f, 0);
+        assert_eq!(u16::from_be_bytes([badvers[6], badvers[7]]), 0);
+        assert_eq!(opt[5], 1); // Extended RCODE BADVERS.
+        assert_eq!(opt[6], 0); // Supported version.
+        assert_eq!(opt[7], 0x80);
+        assert_eq!(opt[8], 0);
+        assert!(crate::dns_cache::validate_dns_sections(&badvers));
+    }
+
+    #[test]
     fn smartdns_servfails_without_verified_address_and_nodatas_when_ipv6_is_disabled() {
         let a = smart_dns_response(&smartdns_query("alpha.example", 1, false), None, true);
         assert_eq!(u16::from_be_bytes([a[2], a[3]]) & 0x000f, 2);
