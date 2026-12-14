@@ -28,15 +28,6 @@ CERT_BACKUP="$TMP/original-rust-core-audit-ca.crt"
 CERT_PREEXISTING=0
 CERT_INSTALL_ATTEMPTED=0
 LOOPBACK_ADDED=0
-if sudo -n test -e "$CERT_PATH"; then
-    CERT_PREEXISTING=1
-    sudo -n cp -a "$CERT_PATH" "$CERT_BACKUP"
-fi
-if sudo -n ip -o -4 addr show dev lo | grep -Eq ' inet 1[.]1[.]1[.]1/32([[:space:]]|$)'; then
-    LOOPBACK_PREEXISTING=1
-else
-    LOOPBACK_PREEXISTING=0
-fi
 DATA="$TMP/data"
 LOG="$TMP/daemon.log"
 mkdir -m 700 "$DATA"
@@ -168,7 +159,22 @@ cleanup() {
     rm -rf "$TMP"
     exit "$status"
 }
-trap cleanup EXIT INT TERM
+# Install EXIT cleanup before inspecting host state so even a failed
+# snapshot/check cannot leave the temporary directory behind. Signal handlers
+# exit with conventional statuses; EXIT then performs cleanup exactly once.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if sudo -n test -e "$CERT_PATH"; then
+    CERT_PREEXISTING=1
+    sudo -n cp -a "$CERT_PATH" "$CERT_BACKUP"
+fi
+if sudo -n ip -o -4 addr show dev lo | grep -Eq ' inet 1[.]1[.]1[.]1/32([[:space:]]|$)'; then
+    LOOPBACK_PREEXISTING=1
+else
+    LOOPBACK_PREEXISTING=0
+fi
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
     -keyout "$TMP/audit-ca.key" -out "$TMP/audit-ca.crt" \
