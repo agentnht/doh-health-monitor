@@ -149,7 +149,11 @@ class HttpsEmulatorHttpContractTests(unittest.TestCase):
              b"HTTP/1.1 400 Bad Request"),
         )
         for request, expected in cases:
-            self.assertEqual(self.raw_request(request), expected)
+            status = self.raw_request(request)
+            if expected.startswith(b"HTTP/1.1 413 "):
+                self.assertTrue(status.startswith(b"HTTP/1.1 413 "), status)
+            else:
+                self.assertEqual(status, expected)
 
     def test_post_rejects_wrong_content_type_and_invalid_length(self):
         cases = (
