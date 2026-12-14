@@ -1210,11 +1210,7 @@ fn error_response(query: &[u8], rcode: u16) -> Vec<u8> {
     error_response_with_extended_rcode(query, rcode, 0)
 }
 
-fn error_response_with_extended_rcode(
-    query: &[u8],
-    rcode: u16,
-    extended_rcode: u8,
-) -> Vec<u8> {
+fn error_response_with_extended_rcode(query: &[u8], rcode: u16, extended_rcode: u8) -> Vec<u8> {
     if query.len() < 12 {
         return Vec::new();
     }
