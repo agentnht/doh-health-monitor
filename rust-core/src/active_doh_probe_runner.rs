@@ -355,7 +355,7 @@ fn probe_candidate(
                 };
                 if response.get(2).is_some_and(|flags| flags & 0x02 != 0)
                     || response.get(3).is_none_or(|rcode| rcode & 0x0f != 0)
-                    || response.get(6..8).is_none_or(|count| count == [0, 0])
+                    || !crate::dns_cache::answer_contains_qtype(&response, *qtype)
                 {
                     last_error = format!("DNS QType {qtype} returned no successful answer");
                     continue;
@@ -414,7 +414,7 @@ fn probe_candidate(
                     };
                     if response.get(2).is_some_and(|flags| flags & 0x02 != 0)
                         || response.get(3).is_none_or(|rcode| rcode & 0x0f != 0)
-                        || response.get(6..8).is_none_or(|count| count == [0, 0])
+                        || !crate::dns_cache::answer_contains_qtype(&response, qtype)
                     {
                         continue;
                     }
@@ -880,6 +880,7 @@ mod tests {
         https_domains: Mutex<Vec<String>>,
         fail_dns_pair: Option<(String, String)>,
         truncated_dns: bool,
+        answer_type: Option<u16>,
         dns_delay: Duration,
         https_delay: Duration,
     }
@@ -940,8 +941,9 @@ mod tests {
                 *query.get(query.len() - 4).ok_or("missing QType")?,
                 *query.get(query.len() - 3).ok_or("missing QType")?,
             ]);
-            if qtype != 1 {
-                return Err("test transport only supports A records".into());
+            let answer_type = self.answer_type.unwrap_or(qtype);
+            if answer_type != 1 {
+                return Err("test transport only supports A answer records".into());
             }
             let mut response = query.to_vec();
             response[2] |= 0x80;
@@ -950,7 +952,7 @@ mod tests {
             }
             response[6..8].copy_from_slice(&1u16.to_be_bytes());
             response.extend_from_slice(&[0xc0, 0x0c]);
-            response.extend_from_slice(&1u16.to_be_bytes());
+            response.extend_from_slice(&answer_type.to_be_bytes());
             response.extend_from_slice(&1u16.to_be_bytes());
             response.extend_from_slice(&300u32.to_be_bytes());
             response.extend_from_slice(&4u16.to_be_bytes());
@@ -978,6 +980,39 @@ mod tests {
                 .push(expected_host.to_string());
             Ok((200, b"ok".to_vec()))
         }
+    }
+
+    #[test]
+    fn probe_rejects_answer_section_without_requested_qtype() {
+        let target = ProbeTarget {
+            domain: "health.example".into(),
+            qtypes: vec![2],
+            required: true,
+            http_url: None,
+            expected_status: Vec::new(),
+            verify_oidc: false,
+        };
+        let transport = RecordingSuccessTransport {
+            answer_type: Some(1),
+            ..Default::default()
+        };
+        let results = run_probe_cycle_with_transport(
+            &[candidate("one")],
+            &[target],
+            ProbePlan::new(false, true),
+            &[2],
+            Duration::from_secs(1),
+            1,
+            SystemTime::now(),
+            &AtomicBool::new(false),
+            &transport,
+        )
+        .unwrap();
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].dns_ok);
+        assert!(!results[0].success);
+        assert!(!results[0].http_checked);
+        assert!(transport.https_domains.lock().unwrap().is_empty());
     }
 
     #[test]
