@@ -369,7 +369,7 @@ fn https_hostname(url: &str) -> Option<String> {
     Some(host.to_ascii_lowercase())
 }
 
-fn is_public_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, c, _] = ip.octets();
