@@ -85,8 +85,9 @@ config["upstreams"] = [
     {"id": "loss", "name": "Dropped bootstrap UDP response"},
     {"id": "delay", "name": "Delayed bootstrap UDP response"},
     {"id": "duplicate", "name": "Duplicated bootstrap UDP response"},
+    {"id": "untrusted", "name": "Untrusted TLS certificate"},
 ]
-config["groups"] = [{"id": "google", "upstreams": ["valid", "truncated", "badcert", "malformed", "extended", "loss", "delay", "duplicate"]}]
+config["groups"] = [{"id": "google", "upstreams": ["valid", "truncated", "badcert", "malformed", "extended", "loss", "delay", "duplicate", "untrusted"]}]
 config["bootstrap_resolvers"] = ["127.0.0.1"]
 config["smartdns_enabled"] = False
 config["smart_hosts_enabled"] = False
@@ -95,7 +96,7 @@ with open(path, "w", encoding="utf-8") as stream:
     json.dump(config, stream)
     stream.write("\n")
 PY
-printf 'valid;https://valid.bootstrap-audit.invalid/dns-query\ntruncated;https://truncated.bootstrap-audit.invalid/dns-query\nbadcert;https://badcert.bootstrap-audit.invalid/dns-query\nmalformed;https://malformed.bootstrap-audit.invalid/dns-query\nextended;https://extended.bootstrap-audit.invalid/dns-query\nloss;https://loss.bootstrap-audit.invalid/dns-query\ndelay;https://delay.bootstrap-audit.invalid/dns-query\nduplicate;https://duplicate.bootstrap-audit.invalid/dns-query\n' > "$DATA/doh-servers.txt"
+printf 'valid;https://valid.bootstrap-audit.invalid/dns-query\ntruncated;https://truncated.bootstrap-audit.invalid/dns-query\nbadcert;https://badcert.bootstrap-audit.invalid/dns-query\nmalformed;https://malformed.bootstrap-audit.invalid/dns-query\nextended;https://extended.bootstrap-audit.invalid/dns-query\nloss;https://loss.bootstrap-audit.invalid/dns-query\ndelay;https://delay.bootstrap-audit.invalid/dns-query\nduplicate;https://duplicate.bootstrap-audit.invalid/dns-query\nuntrusted;https://untrusted.bootstrap-audit.invalid:444/dns-query\n' > "$DATA/doh-servers.txt"
 printf 'probe.bootstrap-audit.invalid;A;1;https://probe.bootstrap-audit.invalid/;200;0\n' > "$DATA/tst-domen.txt"
 
 PID=""
@@ -106,6 +107,8 @@ BOOTSTRAP_PID=""
 BOOTSTRAP_LAUNCH_PID=""
 HTTPS_PID=""
 HTTPS_LAUNCH_PID=""
+UNTRUSTED_HTTPS_PID=""
+UNTRUSTED_HTTPS_LAUNCH_PID=""
 SLOW_QUERY_PID=""
 cleanup() {
     local status=$?
@@ -140,6 +143,14 @@ cleanup() {
     fi
     if [[ -n "$HTTPS_LAUNCH_PID" ]]; then
         wait "$HTTPS_LAUNCH_PID" 2>/dev/null || true
+    if [[ -n "$UNTRUSTED_HTTPS_PID" ]]; then
+        sudo -n kill -TERM "$UNTRUSTED_HTTPS_PID" 2>/dev/null || true
+    elif [[ -n "$UNTRUSTED_HTTPS_LAUNCH_PID" ]]; then
+        sudo -n kill -TERM "$UNTRUSTED_HTTPS_LAUNCH_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$UNTRUSTED_HTTPS_LAUNCH_PID" ]]; then
+        wait "$UNTRUSTED_HTTPS_LAUNCH_PID" 2>/dev/null || true
+    fi
     fi
     if [[ -n "$BOOTSTRAP_PID" ]]; then
         sudo -n kill -TERM "$BOOTSTRAP_PID" 2>/dev/null || true
@@ -222,6 +233,13 @@ EOF
 openssl x509 -req -in "$TMP/doh-server.csr" \
     -CA "$TMP/audit-ca.crt" -CAkey "$TMP/audit-ca.key" -CAcreateserial \
     -out "$TMP/doh-server.crt" -days 1 -sha256 -extfile "$TMP/doh-server.ext"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+    -keyout "$TMP/untrusted-server.key" -out "$TMP/untrusted-server.crt" \
+    -subj "/CN=untrusted.bootstrap-audit.invalid" \
+    -addext "basicConstraints=critical,CA:FALSE" \
+    -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
+    -addext "extendedKeyUsage=serverAuth" \
+    -addext "subjectAltName=DNS:untrusted.bootstrap-audit.invalid"
 CERT_INSTALL_ATTEMPTED=1
 sudo -n install -m 0644 "$TMP/audit-ca.crt" "$CERT_PATH"
 sudo -n update-ca-certificates >/dev/null
@@ -252,6 +270,29 @@ done
 grep -Fq 'DOH_HTTPS_EMULATOR_READY' "$TMP/doh-https.log" || {
     cat "$TMP/doh-https.log" >&2
     echo "Python TLS DoH emulator did not become ready" >&2
+    exit 1
+}
+
+sudo -n env DOH_HTTPS_PID_FILE="$TMP/untrusted-doh-https.pid" python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \
+    "$TMP/untrusted-server.crt" "$TMP/untrusted-server.key" 444 >"$TMP/untrusted-doh-https.log" 2>&1 &
+UNTRUSTED_HTTPS_LAUNCH_PID=$!
+for _ in $(seq 1 50); do
+    if [[ -s "$TMP/untrusted-doh-https.pid" ]]; then
+        UNTRUSTED_HTTPS_PID="$(cat "$TMP/untrusted-doh-https.pid")"
+    fi
+    if grep -Fq "DOH_HTTPS_EMULATOR_READY" "$TMP/untrusted-doh-https.log" 2>/dev/null; then
+        break
+    fi
+    if ! kill -0 "$UNTRUSTED_HTTPS_LAUNCH_PID" 2>/dev/null; then
+        cat "$TMP/untrusted-doh-https.log" >&2
+        echo "Untrusted TLS DoH emulator failed to start" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+grep -Fq "DOH_HTTPS_EMULATOR_READY" "$TMP/untrusted-doh-https.log" || {
+    cat "$TMP/untrusted-doh-https.log" >&2
+    echo "Untrusted TLS DoH emulator did not become ready" >&2
     exit 1
 }
 
@@ -317,12 +358,15 @@ for _ in $(seq 1 200); do
         && grep -Fq 'UDP duplicate.bootstrap-audit.invalid qtype=1 response=TC' "$TMP/bootstrap-dns.log" \
         && grep -Fq 'UDP duplicate.bootstrap-audit.invalid qtype=1 response=duplicate-TC' "$TMP/bootstrap-dns.log" \
         && grep -Fq 'TCP duplicate.bootstrap-audit.invalid qtype=1 response=complete' "$TMP/bootstrap-dns.log" \
+        && grep -Fq "TCP untrusted.bootstrap-audit.invalid qtype=1 response=complete" "$TMP/bootstrap-dns.log" \
+        && grep -Fq "DOH_HTTPS_EMULATOR_READY" "$TMP/untrusted-doh-https.log" \
+        && ! grep -Eq "^(GET|POST) host=untrusted.bootstrap-audit.invalid" "$TMP/untrusted-doh-https.log" \
         && awk '/UDP duplicate.bootstrap-audit.invalid qtype=1 response=TC/ { first=NR } /UDP duplicate.bootstrap-audit.invalid qtype=1 response=duplicate-TC/ { duplicate=NR } END { exit !(first > 0 && duplicate > first) }' "$TMP/bootstrap-dns.log" \
         && awk '/UDP valid.bootstrap-audit.invalid qtype=1 response=TC/ { fast=NR } /UDP delay.bootstrap-audit.invalid qtype=1 response=delayed-TC/ { delayed=NR } END { exit !(fast > 0 && delayed > fast) }' "$TMP/bootstrap-dns.log" \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=8' "$LOG" | grep -Fq 'resolved=4' \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=8' "$LOG" | grep -Fq 'resolution_failed=4' \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=8' "$LOG" | grep -Fq 'endpoint_probe_successes=1' \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=8' "$LOG" | grep -Fq 'endpoint_probe_failures=3' \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=9' "$LOG" | grep -Fq 'resolved=5' \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=9' "$LOG" | grep -Fq 'resolution_failed=4' \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=9' "$LOG" | grep -Fq 'endpoint_probe_successes=1' \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=9' "$LOG" | grep -Fq 'endpoint_probe_failures=4' \
         && grep -Fq 'ACTIVE_DOH selected server=valid' "$LOG" \
         && grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=example.com qtype=1 status=200' "$TMP/doh-https.log" \
         && grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=probe.bootstrap-audit.invalid qtype=1 status=200' "$TMP/doh-https.log" \
