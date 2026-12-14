@@ -420,7 +420,7 @@ pub fn servfail_response(query: &[u8]) -> Vec<u8> {
     let mut response = query[..12].to_vec();
     let flags = u16::from_be_bytes([query[2], query[3]]);
     response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8082).to_be_bytes());
-    response[6..12].fill(0);
+    response[4..12].fill(0);
     if let Some(question_end) = question_end(query) {
         response.extend_from_slice(&query[12..question_end]);
         response[4..6].copy_from_slice(&1u16.to_be_bytes());
@@ -441,7 +441,7 @@ pub fn notimp_response(query: &[u8]) -> Vec<u8> {
     let flags = u16::from_be_bytes([query[2], query[3]]);
     let mut response = query[..12].to_vec();
     response[2..4].copy_from_slice(&((flags & 0x7900) | 0x8084).to_be_bytes());
-    response[6..12].fill(0);
+    response[4..12].fill(0);
     if let Some(end) = question_end(query) {
         response.extend_from_slice(&query[12..end]);
         response[4..6].copy_from_slice(&1u16.to_be_bytes());
