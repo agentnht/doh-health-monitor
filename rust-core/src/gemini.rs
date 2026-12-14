@@ -414,7 +414,7 @@ mod tests {
         ] {
             let ip = raw.parse::<IpAddr>().unwrap();
             assert!(
-                crate::active_doh_candidates::is_public_ip(ip) == false,
+                !crate::active_doh_candidates::is_public_ip(ip),
                 "unexpected public Gemini API address: {raw}"
             );
         }
