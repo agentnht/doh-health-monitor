@@ -321,6 +321,45 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
     }
 }
 
+fn extended_rcode(packet: &[u8]) -> Option<u8> {
+    let question_count = read_u16(packet, 4)? as usize;
+    let section_counts = [
+        read_u16(packet, 6)? as usize,
+        read_u16(packet, 8)? as usize,
+        read_u16(packet, 10)? as usize,
+    ];
+    let mut cursor = 12usize;
+    for _ in 0..question_count {
+        cursor = decode_name(packet, cursor)?.1.checked_add(4)?;
+        if cursor > packet.len() {
+            return None;
+        }
+    }
+    let mut result = 0;
+    for (section, count) in section_counts.into_iter().enumerate() {
+        for _ in 0..count {
+            let (owner, fixed) = decode_name(packet, cursor)?;
+            let _ = owner;
+            let kind = read_u16(packet, fixed)?;
+            let ttl_offset = fixed.checked_add(4)?;
+            let rdlength = read_u16(packet, fixed.checked_add(8)?)? as usize;
+            let data_start = fixed.checked_add(10)?;
+            let end = data_start.checked_add(rdlength)?;
+            if end > packet.len() {
+                return None;
+            }
+            if kind == 41 {
+                if section != 2 || result != 0 {
+                    return None;
+                }
+                result = *packet.get(ttl_offset)?;
+            }
+            cursor = end;
+        }
+    }
+    (cursor == packet.len()).then_some(result)
+}
+
 pub fn parse_response(
     query: &[u8],
     response: &[u8],
@@ -331,10 +370,15 @@ pub fn parse_response(
         || query[..2] != response[..2]
         || response[2] & 0x80 == 0
         || response[2] & 0x02 != 0
+        || response[3] & 0x40 != 0
         || response[2] & 0x78 != query[2] & 0x78
         || read_u16(response, 4) != Some(1)
         || !crate::dns_cache::validate_dns_sections(response)
     {
+        return Err(BootstrapError::InvalidResponse);
+    }
+    let extended = extended_rcode(response).ok_or(BootstrapError::InvalidResponse)?;
+    if extended != 0 {
         return Err(BootstrapError::InvalidResponse);
     }
     let rcode = response[3] & 0x0f;
@@ -752,6 +796,31 @@ mod tests {
         truncated[2] |= 0x02;
         assert_eq!(
             parse_response(&query, &truncated, 1),
+            Err(BootstrapError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn rejects_reserved_dns_header_bit_and_extended_edns_rcode() {
+        let query = build_query("dns.example", 1).unwrap();
+        let valid = answer(&query, 1, &[192, 0, 2, 10]);
+
+        let mut reserved = valid.clone();
+        reserved[3] |= 0x40;
+        assert_eq!(
+            parse_response(&query, &reserved, 1),
+            Err(BootstrapError::InvalidResponse)
+        );
+
+        let mut extended_error = valid;
+        extended_error[10..12].copy_from_slice(&1u16.to_be_bytes());
+        extended_error.extend_from_slice(&[0]); // OPT owner: root.
+        extended_error.extend_from_slice(&41u16.to_be_bytes());
+        extended_error.extend_from_slice(&1232u16.to_be_bytes());
+        extended_error.extend_from_slice(&0x0100_0000u32.to_be_bytes()); // Extended RCODE = 1.
+        extended_error.extend_from_slice(&0u16.to_be_bytes());
+        assert_eq!(
+            parse_response(&query, &extended_error, 1),
             Err(BootstrapError::InvalidResponse)
         );
     }
