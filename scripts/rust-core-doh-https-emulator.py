@@ -146,6 +146,22 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(400)
             return
         name, qtype, _, question_end = parsed
+        if name == "request-reset.audit.test":
+            # The full HTTP request has arrived; reset the TCP stream before
+            # any HTTP status line can be written.
+            self.close_connection = True
+            print(
+                f"POST host={host} qname={name} qtype={qtype} status=request-reset",
+                flush=True,
+            )
+            try:
+                self.connection.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+                )
+                self.connection.close()
+            except OSError:
+                pass
+            return
         if name == "coalesce.audit.test":
             # Keep the upstream response open long enough for the synchronized
             # client burst to reach the daemon's single-flight registry.
@@ -175,6 +191,30 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             )
             time.sleep(8)
         response = make_dns_response(query, parsed)
+        if name == "response-reset.audit.test":
+            # Return a syntactically valid response prefix, advertise a longer
+            # body, then reset the stream before the declared Content-Length.
+            self.close_connection = True
+            midpoint = max(1, len(response) // 2)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/dns-message")
+            self.send_header("Content-Length", str(len(response) + 8))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(response[:midpoint])
+            self.wfile.flush()
+            print(
+                f"POST host={host} qname={name} qtype={qtype} status=response-reset",
+                flush=True,
+            )
+            try:
+                self.connection.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+                )
+                self.connection.close()
+            except OSError:
+                pass
+            return
         if name == "slow-headers.audit.test":
             # Flush an intentionally incomplete response header block. The
             # client must enforce its total DoH deadline while waiting for
@@ -322,6 +362,24 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
             print(f"POST host={host} qname={name} qtype={qtype} status=200", flush=True)
             return
+        if name == "arm-handshake-reset.audit.test":
+            # Close this successful request's connection and reset subsequent
+            # TLS handshakes for a bounded window, exercising connect failures
+            # without poisoning later runtime-smoke requests.
+            self.close_connection = True
+            self.server.reset_tls_handshakes_until = time.monotonic() + 8.0
+            self.send_response(200)
+            self.send_header("Content-Type", "application/dns-message")
+            self.send_header("Content-Length", str(len(response)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(response)
+            self.wfile.flush()
+            print(
+                f"POST host={host} qname={name} qtype={qtype} status=handshake-reset-armed",
+                flush=True,
+            )
+            return
         self.send_response(200)
         self.send_header("Content-Type", "application/dns-message")
         self.send_header("Content-Length", str(len(response)))
@@ -333,17 +391,45 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
         return
 
 
+class DoHHTTPServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, server_address, context):
+        self.tls_context = context
+        self.reset_tls_handshakes_until = 0.0
+        super().__init__(server_address, DoHHandler)
+
+    def get_request(self):
+        request, client_address = super().get_request()
+        if time.monotonic() < self.reset_tls_handshakes_until:
+            try:
+                request.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+                )
+            finally:
+                request.close()
+            print("TLS_HANDSHAKE_RESET", flush=True)
+            raise ConnectionResetError("audit TLS handshake reset")
+        try:
+            return self.tls_context.wrap_socket(request, server_side=True), client_address
+        except OSError:
+            request.close()
+            raise
+
+    def handle_error(self, request, client_address):
+        # Expected TLS handshake resets must not print noisy tracebacks.
+        return
+
+
 def main():
     if len(sys.argv) != 4:
         raise SystemExit("usage: rust-core-doh-https-emulator.py CERT KEY PORT")
     cert, key, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
-    server = http.server.ThreadingHTTPServer(("1.1.1.1", port), DoHHandler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.set_alpn_protocols(["http/1.1"])
     context.load_cert_chain(certfile=cert, keyfile=key)
-    server.socket = context.wrap_socket(server.socket, server_side=True)
-    server.daemon_threads = True
+    server = DoHHTTPServer(("1.1.1.1", port), context)
     pid_file = os.environ.get("DOH_HTTPS_PID_FILE")
     if pid_file:
         with open(pid_file, "w", encoding="ascii") as stream:
