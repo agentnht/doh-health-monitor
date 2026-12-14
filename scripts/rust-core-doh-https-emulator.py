@@ -30,7 +30,11 @@ def parse_dns_query(packet):
             break
         if length & 0xC0 or length > 63 or offset + length > len(packet):
             return None
-        labels.append(packet[offset:offset + length].decode("ascii", "strict").lower())
+        try:
+            label = packet[offset:offset + length].decode("ascii", "strict").lower()
+        except UnicodeDecodeError:
+            return None
+        labels.append(label)
         offset += length
     if offset + 4 > len(packet):
         return None
