@@ -1,6 +1,6 @@
 # DoH DNS Proxy & Health Monitor для LucX-UI
 
-**Версия пакета:** 3.2.0  \n**Ревизия Web UI:** 3.2.1_b1  
+**Версия:** 3.2.0  \n**Ревизия Web UI:** 3.2.1_b1  
 **Платформа:** Linux x86-64 (`amd64`), статический Go-бинарник  
 **Тип:** LucX-UI sidecar, `apiVersion: 1`  
 **Режим Gemini API:** необязательный, управляется параметром `gemini_api.enabled`
