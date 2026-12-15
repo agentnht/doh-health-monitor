@@ -965,9 +965,7 @@ mod tests {
         let make_packet = |padding: &[u8]| {
             let mut packet = base_packet(0x8180, 1, 0, 0);
             packet[10..12].copy_from_slice(&1u16.to_be_bytes());
-            packet.extend_from_slice(&[
-                0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 6, 0, 12,
-            ]);
+            packet.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 6, 0, 12]);
             packet.extend_from_slice(&(padding.len() as u16).to_be_bytes());
             packet.extend_from_slice(padding);
             packet
