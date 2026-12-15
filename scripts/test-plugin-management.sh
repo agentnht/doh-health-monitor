@@ -3,6 +3,8 @@ set -Eeuo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 TEST_TMP_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$TEST_TMP_DIR"' EXIT
+export DHM_TEST_MODE=1
+export DHM_TEST_TMP_DIR="$TEST_TMP_DIR"
 export DHM_SYSTEMD_UNIT_DIR="$TEST_TMP_DIR/systemd"
 export DHM_SYSTEMD_HEALTHCHECK_PATH="$TEST_TMP_DIR/libexec/doh-health-monitor-healthcheck"
 mkdir -p "$DHM_SYSTEMD_UNIT_DIR" "$(dirname -- "$DHM_SYSTEMD_HEALTHCHECK_PATH")"
