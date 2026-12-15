@@ -26,9 +26,7 @@ This matrix separates Go behavior, Rust behavior, and the normative target archi
 
 1. LucX VPS / Plugin Manager acceptance with the real service lifecycle and event socket.
 2. Validate native trust-store behavior against the target VPS, including any custom/local CA.
-3. Decide whether HTTP/2 and hedge attempts are mandatory for functional parity; current Rust transport does not implement them.
 4. Close `/status` schema differences or explicitly version/document them.
-5. Verify actual connected peer address for Builder requests.
 6. Inspect the exact candidate ZIP manifest/content and complete LucX acceptance before considering any production switch.
 
 **Production Go and `main` remain unchanged.** The Rust branch stays Draft until these items are closed.
@@ -69,7 +67,6 @@ This matrix separates Go behavior, Rust behavior, and the normative target archi
 2. Проверка реальной доставки событий LucX через Unix socket.
 3. Проверка системного trust store и custom/local CA целевого VPS.
 4. Закрытие или формальное согласование отличий `/status`.
-5. Решение о необходимости HTTP/2, hedge attempts и фактического connected peer для parity.
 6. Нормативное разрешение противоречия по group `active_upstream`.
 7. Проверка фактического candidate ZIP/manifest на целевой платформе.
 
@@ -82,14 +79,14 @@ Rust `/status` теперь также публикует:
 
 - `doh_bootstrap` — ограниченный снимок endpoint bootstrap IP и endpoint probe outcomes по upstream;
 - `last_reload` и `last_error` — время последнего успешного reload callback и последнюю ошибку reload;
-- `hedge_wins: 0` — поле схемы есть, но hedging не реализован и счётчик остаётся нулевым.
+- Исторический снимок до H5: `hedge_wins` присутствовал как 0; после H5 delayed concurrent hedging реализован и счётчик стал рабочим.
 
 В `process` Rust сообщает Linux `threads`, RSS, virtual memory и CPU time. Go-specific allocator heap и goroutine metrics не подменяются приблизительными значениями. Поэтому паритет status — **частичный**, хотя ранее отсутствовавшие top-level поля bootstrap/reload теперь присутствуют. Точный CI acceptance ожидается для нового code HEAD.
 
 
 ## Результат финальной проверки status parity и M11 — HEAD `a8d05a0`
 
-- Rust `/status` публикует `doh_bootstrap`, `last_reload`, `last_error`; `hedge_wins` присутствует как 0 без имитации hedging.
+- Rust `/status` публикует `doh_bootstrap`, `last_reload`, `last_error`; `hedge_wins` теперь является рабочим счётчиком после реализации H5.
 - `process` публикует `threads`, RSS, virtual memory и CPU time. Go allocator heap и goroutine metrics не подменяются неточными значениями; это остаётся различием схемы.
 - `doh_bootstrap` основан на Rust endpoint candidates/probes и не полностью повторяет Go resolver telemetry (`resolved_by`, `candidate_source`, `last_probe_at`, probe source/error пока отсутствуют).
 - M11 закрыт: во всех 24 Rust source files отсутствует `#[allow(dead_code)]`; строгий Clippy `-D warnings` прошёл.
@@ -104,7 +101,7 @@ Rust `/status` теперь также публикует:
 
 Это закрывает основную функциональную часть H5, но пока не полный Go parity: delay фиксирован 250 мс, без per-IP EWMA; активные проигравшие запросы не отменяются транспортом, а завершаются в пределах своего timeout. Добавлены три регрессионных теста; результаты CI для HEAD `8ce0942` ожидаются.
 
-VPS acceptance временно исключена из текущего этапа по решению пользователя. M1 (нормативное противоречие), M2 (достоверный connected peer API), H4 (HTTP/2) и M12/M13 (другие документы вне разрешённой области) остаются явно открытыми, не маскируются как исправленные.
+VPS acceptance временно исключена из текущего этапа по решению пользователя. M1 (нормативное противоречие) остаётся открытым; M2 (connected-peer observation) и H4 (HTTP/2) закрыты последующими изменениями. M12/M13 остаются вне разрешённой области.
 
 
 ## Итоговая проверка H5 и локального CI — HEAD `bf1a594`
@@ -113,7 +110,7 @@ Rust workflow [48824705878](https://github.com/agentnht/doh-health-monitor/actio
 
 Go CI [48824551910](https://github.com/agentnht/doh-health-monitor/actions/runs/48824551910) — **success**: vet, tests/coverage, race, fuzz smoke, resilience benchmarks, staticcheck, govulncheck и Linux package.
 
-H5 теперь имеет delayed concurrent bootstrap-IP attempts, fast retry при transport error, одну alternate попытку после SERVFAIL/REFUSED, query deadline и реальный `hedge_wins`. Остаются фиксированный 250 ms hedge delay вместо per-IP EWMA и невозможность немедленно прервать синхронный проигравший ureq call; его timeout ограничен query deadline. Три новых теста включены в общий зелёный suite. VPS acceptance отложена отдельно; M1, H4, M2, M12/M13 остаются открытыми.
+H5 теперь имеет delayed concurrent bootstrap-IP attempts, fast retry при transport error, одну alternate попытку после SERVFAIL/REFUSED, query deadline и реальный `hedge_wins`. Остаются фиксированный 250 ms hedge delay вместо per-IP EWMA и невозможность немедленно прервать синхронный проигравший ureq call; его timeout ограничен query deadline. Три новых теста включены в общий зелёный suite. VPS acceptance отложена отдельно; M1 остаётся открытым; H4 и M2 закрыты последующими изменениями; M12/M13 остаются вне разрешённой области.
 
 ## Дополнение по результатам EML-020 — 2026-12-15
 
