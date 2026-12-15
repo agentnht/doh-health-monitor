@@ -683,6 +683,167 @@ assert sustained_total >= 800, sustained_total
 assert_dns_alive()
 assert health() < 1.5
 
+# 21. Deterministic client-facing UDP fault injection through a local proxy.
+# Each forwarded request uses an isolated upstream socket, preserving the
+# original client address and transaction ID while faults are applied.
+class UdpFaultProxy:
+    def __init__(self, target_port):
+        self.target = ("127.0.0.1", target_port)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.settimeout(0.2)
+        self.port = self.sock.getsockname()[1]
+        self.stop_event = threading.Event()
+        self.lock = threading.Lock()
+        self.seen = {}
+        self.reorder_waiters = []
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        while not self.stop_event.is_set():
+            try:
+                packet, client = self.sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            threading.Thread(
+                target=self._handle, args=(packet, client), daemon=True
+            ).start()
+
+    def _handle(self, packet, client):
+        parsed = parse_dns_query(packet)
+        if not parsed:
+            return
+        name = parsed[0]
+        with self.lock:
+            count = self.seen.get(name, 0) + 1
+            self.seen[name] = count
+        # First request is lost; the client's retry must still complete.
+        if name == "fault-drop-request.audit.test" and count == 1:
+            return
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as upstream:
+                upstream.settimeout(3)
+                upstream.sendto(packet, self.target)
+                response, _ = upstream.recvfrom(4096)
+        except (OSError, socket.timeout):
+            return
+        # First response is lost; a retry is answered from the daemon/cache.
+        if name == "fault-drop-response.audit.test" and count == 1:
+            return
+        if name == "fault-delay.audit.test":
+            time.sleep(0.18)
+        if name in ("fault-reorder-a.audit.test", "fault-reorder-b.audit.test"):
+            item = (client, response)
+            release = None
+            with self.lock:
+                self.reorder_waiters.append(item)
+                if len(self.reorder_waiters) == 2:
+                    release = list(reversed(self.reorder_waiters))
+                    self.reorder_waiters.clear()
+            if release is not None:
+                for destination, data in release:
+                    try:
+                        self.sock.sendto(data, destination)
+                    except OSError:
+                        pass
+            else:
+                # The paired query must arrive promptly; do not silently
+                # convert a missing partner into a passing test.
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    with self.lock:
+                        if not any(x[0] == client and x[1] == response
+                                   for x in self.reorder_waiters):
+                            return
+                    time.sleep(0.005)
+                return
+            return
+        try:
+            self.sock.sendto(response, client)
+            if name == "fault-duplicate.audit.test":
+                self.sock.sendto(response, client)
+        except OSError:
+            pass
+
+    def close(self):
+        self.stop_event.set()
+        self.sock.close()
+        self.thread.join(timeout=1)
+
+
+def query_via_fault_proxy(proxy, name, identifier, attempts=3, timeout=0.35):
+    query = dns_query(name, identifier)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.settimeout(timeout)
+        for _ in range(attempts):
+            client.sendto(query, ("127.0.0.1", proxy.port))
+            try:
+                response, _ = client.recvfrom(4096)
+                assert response[:2] == query[:2], (name, query.hex(), response.hex())
+                assert response[2] & 0x80, (name, response.hex())
+                assert (response[3] & 0x0F) == 0, (name, response.hex())
+                assert_a_answer(response)
+                return response
+            except socket.timeout:
+                continue
+    raise AssertionError(f"UDP fault-injection query timed out: {name}")
+
+
+fault_proxy = UdpFaultProxy(dns_port)
+try:
+    # Packet loss on each direction is recovered by a same-ID client retry.
+    request_loss_response = query_via_fault_proxy(
+        fault_proxy, "fault-drop-request.audit.test", 0xF101
+    )
+    response_loss_response = query_via_fault_proxy(
+        fault_proxy, "fault-drop-response.audit.test", 0xF102
+    )
+    assert request_loss_response[:2] == b"\xF1\x01"
+    assert response_loss_response[:2] == b"\xF1\x02"
+    assert fault_proxy.seen.get("fault-drop-request.audit.test") == 2
+    assert fault_proxy.seen.get("fault-drop-response.audit.test") == 2
+
+    # A bounded 180ms network delay must not cause SERVFAIL or miscorrelation.
+    delay_started = time.monotonic()
+    delayed_response = query_via_fault_proxy(
+        fault_proxy, "fault-delay.audit.test", 0xF103
+    )
+    delay_elapsed = time.monotonic() - delay_started
+    assert delayed_response[:2] == b"\xF1\x03"
+    assert 0.15 <= delay_elapsed < 1.5, delay_elapsed
+
+    # Duplicate delivery must not poison the next independent DNS transaction.
+    duplicate_response = query_via_fault_proxy(
+        fault_proxy, "fault-duplicate.audit.test", 0xF104
+    )
+    assert duplicate_response[:2] == b"\xF1\x04"
+    after_duplicate = query_via_fault_proxy(
+        fault_proxy, "fault-after-duplicate.audit.test", 0xF105
+    )
+    assert after_duplicate[:2] == b"\xF1\x05"
+
+    # Two distinct concurrent queries are deliberately returned in reverse
+    # order; each client must receive its own transaction ID and QNAME answer.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reordered = list(pool.map(
+            lambda item: query_via_fault_proxy(fault_proxy, item[0], item[1]),
+            (
+                ("fault-reorder-a.audit.test", 0xF106),
+                ("fault-reorder-b.audit.test", 0xF107),
+            ),
+        ))
+    assert [response[:2] for response in reordered] == [b"\xF1\x06", b"\xF1\x07"]
+    assert fault_proxy.seen.get("fault-reorder-a.audit.test") == 1
+    assert fault_proxy.seen.get("fault-reorder-b.audit.test") == 1
+    assert_dns_alive()
+    assert health() < 1.5
+finally:
+    fault_proxy.close()
+
 # 17. Arm a short window of TLS handshake resets only after every other
 # upstream scenario has completed, then verify the daemon returns SERVFAIL.
 arm_query, arm_response = query_dns_once("arm-handshake-reset.audit.test", 0xD014)
