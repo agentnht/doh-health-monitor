@@ -740,16 +740,16 @@ ActiveDoHSelector выбирает **Upstream**, то есть DoH-сервер-
 
 Это не тот же алгоритм, что глобальный ActiveDoHSelector: он не ранжирует кандидатов по Score/EWMA и не применяет ActiveDoH-гистерезис.
 
-В целевой архитектуре для группы, которая формирует пул глобального ActiveDoH, **не должно быть двух конкурирующих решений о том, какой сервер активен**.
+**Нормативное решение: вариант C — Health Monitor и ActiveDoH selection публикуются раздельно.**
 
-Поэтому:
+- `groups.<group>.active_upstream` — независимая проекция состояния Health Monitor для данной группы. Она выбирается по правилам Health Monitor (в текущем Go as-built: первый `up` Upstream в порядке конфигурации, иначе первый не-`down`). Это поле не является псевдонимом глобального ActiveDoH selection.
+- Глобальный выбор ActiveDoH публикуется отдельно в существующем поле/объекте `active_doh` status. Его единственный источник — глобальный Selection state / ActiveDoHSelector.
+- Health state каждого участника группы остаётся самостоятельным. Переключение ActiveDoH само по себе не должно менять `active_upstream`, если результаты Health Monitor не изменились; изменение здоровья само по себе не означает переключения ActiveDoH.
+- Web UI и API должны позволять отдельно определить рабочее состояние группы и глобально выбранный ActiveDoH Upstream.
 
-- глобальный Selection state является единственным источником выбранного ActiveDoH Upstream;
-- groups.<group>.active_upstream для группы ActiveDoH отражает этот же выбранный ID, а не независимо вычисляет «первый здоровый» Upstream;
-- Health state каждого участника группы остаётся самостоятельным и показывает его фактические результаты;
-- UI может отдельно отображать здоровье, выбранность и причину удержания/переключения.
+Поэтому допустимо, что `groups.google.active_upstream` и `active_doh.server_id` (точное имя поля определяется существующей status schema) содержат разные ID. Это не конфликт: поля отвечают на разные вопросы. Реализация должна сохранять обе величины, не подменять одну другой и не выводить глобальный выбор из group projection.
 
-В текущей сгенерированной конфигурации PR #46 все DoH-кандидаты находятся в одной группе google, поэтому groups.google.active_upstream и ActiveDoH.ServerID должны указывать на один и тот же выбранный Upstream после приведения реализации к этому контракту.
+Это решение сохраняет семантику Go Health Monitor и явно отделяет её от ActiveDoH Selector. Rust должен быть приведён к этому контракту отдельным изменением реализации; до такого изменения его текущее отображение глобального selection в `active_upstream` считается расхождением.
 
 ## 13. Как из выбранного Upstream получается IPv4 SmartDNS
 
@@ -896,7 +896,7 @@ activeDoHLoop имеет собственный интервал и вызыва
 | Результаты здоровья | HealthEntry из Health Monitor | Единый снимок результатов Health Monitor |
 | Score и EWMA ActiveDoH | Рассчитываются по отдельному набору ProbeResult | Рассчитываются по тем же результатам, что обновляют Health state |
 | Гистерезис активного сервера | Уже реализован в ActiveDoHSelector | Сохраняется, но применяется к результатам общего цикла |
-| groups.<group>.active_upstream | Выбирается отдельно по состоянию группы и порядку Upstream | Отражает единый Selection state для группы ActiveDoH |
+| groups.<group>.active_upstream | Независимая Health Monitor projection группы по состоянию Upstream | Сохраняет независимую Health Monitor projection; глобальный выбор публикуется отдельно в active_doh status |
 | Периодический интервал | Health Monitor — отдельно; ActiveDoH — отдельно | Один интервал Health Monitor |
 
 ### 15.4. Какие части существующего ActiveDoH сохраняются
@@ -1055,7 +1055,7 @@ HealthEntry после этого может оставаться агрегир
 | Bootstrap IP | IP, полученный при разрешении hostname DoH endpoint-а |
 | Фактический IPv4 соединения | IPv4 удалённой стороны установленного HTTP-соединения, полученный через RemoteAddr |
 | SmartDNS active IPv4 | Проверенный IPv4 выбранного DoH endpoint-а, используемый SmartDNS |
-| groups.<group>.active_upstream | В целевой модели — отображение единого выбранного Upstream для соответствующей группы, а не второй независимый selector |
+| groups.<group>.active_upstream | Независимая проекция Health Monitor для группы; не alias глобального ActiveDoH selection |
 
 ## 17. Главные инварианты архитектуры
 

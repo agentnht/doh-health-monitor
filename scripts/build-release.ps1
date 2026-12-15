@@ -2,6 +2,9 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+# The production Windows release path remains the Go plugin until the Rust
+# sidecar has completed migration and operational acceptance. Build the Rust
+# experimental sidecar separately with build-rust-core-release.sh on Linux.
 $manifest = Get-Content manifest.json -Raw | ConvertFrom-Json
 $version = $manifest.version
 $id = $manifest.id

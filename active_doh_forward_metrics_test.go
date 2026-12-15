@@ -11,14 +11,17 @@ import (
 	"lucx-doh-health-monitor/internal/activedoh"
 )
 
+type activeDoHMetricsRoundTripper func(*http.Request) (*http.Response, error)
+
+func (roundTrip activeDoHMetricsRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	return roundTrip(request)
+}
+
 func TestSendActiveDoHMetricsRecordHedgeWinAndLatency(t *testing.T) {
 	query := makeDNSQuery("hedge-metrics.example.test", 1)
 	var requests atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		attempt := requests.Add(1)
-		if attempt == 1 {
-			time.Sleep(100 * time.Millisecond)
-		}
+		requests.Add(1)
 		w.Header().Set("Content-Type", "application/dns-message")
 		_, _ = w.Write(testAResponse(query, 30))
 	}))
@@ -30,9 +33,22 @@ func TestSendActiveDoHMetricsRecordHedgeWinAndLatency(t *testing.T) {
 	}
 	var extraAttempts, hedgeWins, qualityRejections atomic.Uint64
 	var latencySamples atomic.Uint64
+	baseTransport := server.Client().Transport
+	clientFactory := func(ip, _ string, _ time.Duration) *http.Client {
+		return &http.Client{Transport: activeDoHMetricsRoundTripper(func(req *http.Request) (*http.Response, error) {
+			if ip == "1.1.1.1" {
+				// Hold the primary attempt until the hedged attempt wins and
+				// cancels its context. This makes the metric assertion independent
+				// of scheduler/TLS arrival order under the race detector.
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			}
+			return baseTransport.RoundTrip(req)
+		})}
+	}
 	response, err := sendActiveDoHWithClientFactoryAndMetrics(
 		context.Background(), candidate, query, time.Second,
-		func(string, string, time.Duration) *http.Client { return server.Client() },
+		clientFactory,
 		&activeDoHForwardMetrics{
 			extraAttempts: &extraAttempts, hedgeWins: &hedgeWins,
 			qualityRejections: &qualityRejections, hedgeDelay: 10 * time.Millisecond,
@@ -47,6 +63,9 @@ func TestSendActiveDoHMetricsRecordHedgeWinAndLatency(t *testing.T) {
 	}
 	if got := extraAttempts.Load(); got != 1 {
 		t.Fatalf("extra attempts=%d, want 1", got)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("server requests=%d, want 1 completed hedged request", got)
 	}
 	if got := hedgeWins.Load(); got != 1 {
 		t.Fatalf("hedge wins=%d, want 1", got)

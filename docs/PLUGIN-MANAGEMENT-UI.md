@@ -1,10 +1,10 @@
 # Plugin management UI
 
-**Status:** Current management interface for DoH Health Monitor 2.5.0.
+**Status:** Current production Go management interface; UI revision 3.2.1_b1. The sidecar package version is tracked separately by manifest.json (3.2.0 in the repository snapshot used for this document).
 
 ## Purpose and scope
 
-The plugin has two operator interfaces:
+This document describes the production Go plugin's operator interface. The experimental Rust core has a corresponding embedded Web UI and a separate temporary `web` process, but it is not the production runtime and does not change the Go management contract described here.\n\nThe production plugin has two operator interfaces:
 
 1. An interactive SSH menu bundled in the plugin ZIP.
 2. An on-demand browser UI reachable only through an SSH local port-forward.
