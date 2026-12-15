@@ -896,7 +896,7 @@ activeDoHLoop имеет собственный интервал и вызыва
 | Результаты здоровья | HealthEntry из Health Monitor | Единый снимок результатов Health Monitor |
 | Score и EWMA ActiveDoH | Рассчитываются по отдельному набору ProbeResult | Рассчитываются по тем же результатам, что обновляют Health state |
 | Гистерезис активного сервера | Уже реализован в ActiveDoHSelector | Сохраняется, но применяется к результатам общего цикла |
-| groups.<group>.active_upstream | Выбирается отдельно по состоянию группы и порядку Upstream | Отражает единый Selection state для группы ActiveDoH |
+| groups.<group>.active_upstream | Независимая Health Monitor projection группы по состоянию Upstream | Сохраняет независимую Health Monitor projection; глобальный выбор публикуется отдельно в active_doh status |
 | Периодический интервал | Health Monitor — отдельно; ActiveDoH — отдельно | Один интервал Health Monitor |
 
 ### 15.4. Какие части существующего ActiveDoH сохраняются
