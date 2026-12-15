@@ -600,4 +600,11 @@ EML-019: **PASS (CI, mocked lifecycle contract)**. PR #52 остаётся open 
 
 Информационные замечания: ранний SMART_HOSTS runtime disabled log до START; `rustup stable` без точного pin compiler toolchain; глобальный `cache_scope_lock` показывает до 7% overhead на 1 CPU в сообщённом workload. Это не блокеры. Lockfile фиксирует версии зависимостей, но не compiler toolchain.
 
-Проверки CI для EML-020 ожидаются на новом branch HEAD; до их завершения этап отмечен **IN PROGRESS**, а не PASS.
+Итог EML-020 на HEAD `08d197a2ebf7812f4ac36c76f28ba1d32dca6657`: **PASS**. Повторный полный Rust CI завершился успешно: rustfmt, all-target check, runtime smoke script syntax, 339 unit tests, Clippy, Linux x86_64 build, embedded UI verification, daemon + Plugin Manager smoke, canonical release archive, sidecar ZIP, extracted release-layout smoke и artifact upload — все успешны. Общий Go CI на том же HEAD также завершился успешно, включая shell helper tests (в том числе production path override guard), go vet, Go tests/coverage, race detector, fuzz/benchmark smoke, staticcheck, govulncheck и package build.
+
+Во время проверки выявлены и исправлены только тестовые ожидания:
+- EDNS unit-test fixture теперь формирует корректный OPT RDLENGTH для переменной длины Padding.
+- Runtime emulator теперь проверяет успешную обработку ненулевого Padding (RFC 7830), а malformed ECS остаётся отрицательным тестом.
+- Устаревшие утверждения emulator о необходимости отклонять ненулевой Padding удалены.
+
+Первоначальные промежуточные CI failures были связаны с форматированием теста, некорректной длиной тестового OPT RDATA и устаревшими ожиданиями emulator; все исправлены, полный повторный CI прошёл.
