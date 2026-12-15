@@ -288,9 +288,36 @@ run_check() {
 readonly SYSTEMD_SERVICE_NAME="doh-health-monitor.service"
 readonly SYSTEMD_TIMER_NAME="doh-health-monitor-healthcheck.timer"
 readonly SYSTEMD_HEALTHCHECK_SERVICE="doh-health-monitor-healthcheck.service"
-readonly SYSTEMD_HEALTHCHECK_PATH="${DHM_SYSTEMD_HEALTHCHECK_PATH:-/usr/local/libexec/doh-health-monitor-healthcheck}"
 readonly PANEL_AUTOSTART_SERVICE_NAME="doh-health-monitor-panel-autostart.service"
-readonly SYSTEMD_UNIT_DIR="${DHM_SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+
+# Production paths are constants. Test overrides are accepted only with an
+# explicit test-mode opt-in and beneath a private mktemp -d directory.
+if [[ "${DHM_TEST_MODE:-0}" == "1" ]]; then
+  test_root="${DHM_TEST_TMP_DIR:-}"
+  [[ -n "$test_root" ]] || { printf '[ERROR] DHM_TEST_TMP_DIR is required in test mode.\n' >&2; return 1 2>/dev/null || exit 1; }
+  test_root="$(realpath -e -- "$test_root")" || { printf '[ERROR] Invalid test temporary directory.\n' >&2; return 1 2>/dev/null || exit 1; }
+  case "$test_root" in
+    /tmp/tmp.*|/var/tmp/tmp.*) ;;
+    *) printf '[ERROR] Test directory must be a mktemp -d directory under /tmp or /var/tmp.\n' >&2; return 1 2>/dev/null || exit 1 ;;
+  esac
+  [[ -d "$test_root" && ! -L "$test_root" ]] || { printf '[ERROR] Test directory must be a real directory.\n' >&2; return 1 2>/dev/null || exit 1; }
+  [[ "$(stat -c '%u:%a' -- "$test_root" 2>/dev/null)" == "$(id -u):700" ]] || {
+    printf '[ERROR] Test directory must be owned by the current user with mode 0700.\n' >&2
+    return 1 2>/dev/null || exit 1
+  }
+  test_unit_dir="$(realpath -e -- "${DHM_SYSTEMD_UNIT_DIR:-}")" || { printf '[ERROR] Invalid test unit directory.\n' >&2; return 1 2>/dev/null || exit 1; }
+  test_health_parent="$(realpath -e -- "$(dirname -- "${DHM_SYSTEMD_HEALTHCHECK_PATH:-}")")" || {
+    printf '[ERROR] Invalid test healthcheck directory.\n' >&2
+    return 1 2>/dev/null || exit 1
+  }
+  case "$test_unit_dir/" in "$test_root/"*) ;; *) printf '[ERROR] Test unit directory escapes test root.\n' >&2; return 1 2>/dev/null || exit 1 ;; esac
+  case "$test_health_parent/" in "$test_root/"*) ;; *) printf '[ERROR] Test healthcheck path escapes test root.\n' >&2; return 1 2>/dev/null || exit 1 ;; esac
+  readonly SYSTEMD_UNIT_DIR="$test_unit_dir"
+  readonly SYSTEMD_HEALTHCHECK_PATH="$test_health_parent/$(basename -- "$DHM_SYSTEMD_HEALTHCHECK_PATH")"
+else
+  readonly SYSTEMD_UNIT_DIR="/etc/systemd/system"
+  readonly SYSTEMD_HEALTHCHECK_PATH="/usr/local/libexec/doh-health-monitor-healthcheck"
+fi
 readonly PANEL_API_TOKEN_NAME="doh-health-monitor-plugin-management"
 readonly PANEL_API_LOCK_PATH="/run/lock/doh-health-monitor-panel-api.lock"
 
