@@ -5584,11 +5584,17 @@ mod tests {
         let mut snapshot = ResolverSnapshot::default();
         snapshot.upstream_health.insert(
             "provider-a".into(),
-            UpstreamHealthStatus { state: "up".into(), ..UpstreamHealthStatus::default() },
+            UpstreamHealthStatus {
+                state: "up".into(),
+                ..UpstreamHealthStatus::default()
+            },
         );
         snapshot.upstream_health.insert(
             "provider-b".into(),
-            UpstreamHealthStatus { state: "up".into(), ..UpstreamHealthStatus::default() },
+            UpstreamHealthStatus {
+                state: "up".into(),
+                ..UpstreamHealthStatus::default()
+            },
         );
         let mut config = Config::default_config();
         config.groups[0].upstreams = vec!["provider-a".into(), "provider-b".into()];
@@ -5604,15 +5610,24 @@ mod tests {
         let mut snapshot = ResolverSnapshot::default();
         snapshot.upstream_health.insert(
             "provider-a".into(),
-            UpstreamHealthStatus { state: "down".into(), ..UpstreamHealthStatus::default() },
+            UpstreamHealthStatus {
+                state: "down".into(),
+                ..UpstreamHealthStatus::default()
+            },
         );
         snapshot.upstream_health.insert(
             "provider-b".into(),
-            UpstreamHealthStatus { state: "unknown".into(), ..UpstreamHealthStatus::default() },
+            UpstreamHealthStatus {
+                state: "unknown".into(),
+                ..UpstreamHealthStatus::default()
+            },
         );
         snapshot.upstream_health.insert(
             "provider-c".into(),
-            UpstreamHealthStatus { state: "up".into(), ..UpstreamHealthStatus::default() },
+            UpstreamHealthStatus {
+                state: "up".into(),
+                ..UpstreamHealthStatus::default()
+            },
         );
         let mut config = Config::default_config();
         config.groups[0].upstreams = vec![
@@ -5625,7 +5640,11 @@ mod tests {
         // Any "up" wins over earlier unknown states.
         assert_eq!(group_active_upstream(&snapshot, &settings), "provider-c");
 
-        snapshot.upstream_health.get_mut("provider-c").unwrap().state = "down".into();
+        snapshot
+            .upstream_health
+            .get_mut("provider-c")
+            .unwrap()
+            .state = "down".into();
         assert_eq!(group_active_upstream(&snapshot, &settings), "provider-b");
     }
 
@@ -5634,7 +5653,10 @@ mod tests {
         let mut snapshot = ResolverSnapshot::default();
         snapshot.upstream_health.insert(
             "provider-a".into(),
-            UpstreamHealthStatus { state: "down".into(), ..UpstreamHealthStatus::default() },
+            UpstreamHealthStatus {
+                state: "down".into(),
+                ..UpstreamHealthStatus::default()
+            },
         );
         let mut config = Config::default_config();
         config.groups[0].upstreams = vec!["provider-a".into()];
