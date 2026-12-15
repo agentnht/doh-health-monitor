@@ -2,7 +2,7 @@ name: Rust core experiment
 
 on:
   push:
-    branches: [experiment/rust-core]
+    branches: [experiment/rust-isolated]
   pull_request:
     branches: [main]
     paths:
