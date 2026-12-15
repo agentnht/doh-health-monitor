@@ -494,3 +494,32 @@ Root cause: `rust-core/src/doh_client.rs` во всех pinned HTTPS GET/POST va
 В обоих Rust runs прошли formatting, all-targets, Python harness syntax, unit tests, Clippy, Linux x86_64 build, embedded UI, real daemon/Plugin Manager entrypoint smoke, canonical archive, sidecar ZIP, extracted release-layout smoke и artifact upload. Общий CI прошёл Go tests/coverage, race detector, DNS fuzz, resilience benchmark, staticcheck, govulncheck и test package build. Оба Rust run опубликовали release-layout candidate и experimental Linux amd64 artifacts.
 
 EML-016: **PASS (CI)**. Изменений production Rust runtime behavior не потребовалось; этап добавил воспроизводимое stress coverage. Общий аудит Python-эмуляторов остаётся IN PROGRESS: расширенная fault injection (включая UDP loss/delay/duplicate/reorder beyond current bootstrap fixtures), длительные soak/cache churn beyond bounded CI run, реальный systemd Plugin Manager lifecycle и проверка на целевом VPS/реальной сети остаются отдельными задачами.
+
+
+## 23. EML-017 — client-facing UDP loss, delay, duplication and reordering — 2026-12-15
+
+Проверка выполнена на HEAD \`f752a5cbc6dd7d721a50f1e7fc9fd3d0e2cfd8bd\`. Production Rust runtime code не менялся. В \`scripts/rust-core-audit-emulator.py\` добавлен локальный UDP fault-injection proxy между тестовыми DNS clients и настоящим Rust daemon. Каждый проксируемый запрос отправляется daemon с отдельного upstream UDP socket; proxy сохраняет исходного client destination и transaction ID для ответа.
+
+Fault scenarios:
+1. **Client-to-daemon request loss:** первый запрос \`fault-drop-request.audit.test\` намеренно отброшен. Клиент повторяет тот же DNS transaction; второй запрос получает успешный ответ. Проверено ровно два полученных proxy datagrams.
+2. **Daemon-to-client response loss:** первый ответ daemon намеренно отброшен proxy после получения от upstream socket. Повторный запрос с тем же transaction ID успешно обслуживается daemon; проверено ровно два полученных proxy datagrams.
+3. **Bounded response delay:** ответ для \`fault-delay.audit.test\` задерживается на 180 ms; клиент получает валидный NOERROR A response, измеренная задержка должна быть не менее 150 ms и менее 1.5 s.
+4. **Response duplication:** proxy отправляет клиенту два одинаковых DNS datagrams. Первый ответ проверяется; затем отдельный запрос с новым transaction ID успешно проходит, то есть дубликат не повреждает последующую транзакцию.
+5. **Response reordering:** два параллельных уникальных QNAME обслуживаются одновременно, а proxy отправляет полученные ответы в обратном порядке. Каждый client проверяет свой transaction ID и валидный A response; число upstream запросов для каждого QNAME остаётся равным одному.
+
+После fault scenarios дополнительно проверены обычный DNS A query и \`/healthz\` (<1.5 s). Fault injection реализована только в Python test harness; конфигурация production Rust daemon и его transport semantics не ослаблялись.
+
+Оба Rust workflow выполнили black-box harness на обычном Linux build output и повторно на extracted release-layout plugin; все четыре runtime smoke исполнения (push/PR × обычный/extracted layout) завершились success. В обоих Rust workflow прошли committed formatting, all-targets, Python/runtime script syntax, unit tests, Clippy, Linux x86_64 build, embedded UI verification, real daemon + Plugin Manager smoke, canonical release-layout archive, sidecar ZIP, extracted release-layout smoke и artifact upload. General CI также завершился success.
+
+Подтверждённые CI runs на exact HEAD:
+- Rust push: [49455287877](https://github.com/agentnht/doh-health-monitor/actions/runs/49455287877) — success.
+- Rust PR: [49455296160](https://github.com/agentnht/doh-health-monitor/actions/runs/49455296160) — success.
+- General CI: [49455296192](https://github.com/agentnht/doh-health-monitor/actions/runs/49455296192) — success.
+
+Artifacts:
+- PR release-layout candidate: [16839998888](https://github.com/agentnht/doh-health-monitor/actions/runs/49455296160/artifacts/16839998888).
+- PR experimental Linux amd64: [16839799572](https://github.com/agentnht/doh-health-monitor/actions/runs/49455296160/artifacts/16839799572).
+- Push release-layout candidate: [16840047983](https://github.com/agentnht/doh-health-monitor/actions/runs/49455287877/artifacts/16840047983).
+- Push experimental Linux amd64: [16840302364](https://github.com/agentnht/doh-health-monitor/actions/runs/49455287877/artifacts/16840302364).
+
+EML-017: **PASS (CI)**. PR #52 остаётся open Draft; merge не выполнялся, \`main\` не изменялась. Общий аудит остаётся IN PROGRESS: расширенный длительный soak, systemd Plugin Manager lifecycle в реальном окружении и проверка на целевом VPS/реальной сети остаются отдельными этапами.
