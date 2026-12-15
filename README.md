@@ -922,7 +922,7 @@ dig +tcp @127.0.0.1 -p 5355 example.com A +time=5 +tries=1
 3. Запускает go vet ./... и go test ./....
 4. Собирает Linux/amd64 Go binary с CGO_ENABLED=0, -trimpath и stripped linker flags.
 5. Формирует staging layout с bin/doh-health-monitor, manifest.json, scripts/plugin-management.sh и scripts/check-dns-integration.sh.
-6. Создаёт dist/doh-health-monitor-v<version>.zip и выводит SHA-256.
+6. Создаёт dist/doh-health-monitor-v<version>.zip и выводит SHA-256. Для текущего manifest version 3.2.0 фактическое имя пакета — dist/doh-health-monitor-v3.2.0.zip.
 
 Именно этот Go package layout используется production release workflow. Для воспроизводимой проверки production релиза ориентируйтесь также на .github/workflows/ci.yml и .github/workflows/release.yml.
 
