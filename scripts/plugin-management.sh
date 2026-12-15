@@ -69,7 +69,7 @@ detect_panel_cwd() {
   elif [[ -n "$selected" ]]; then
     printf '%s\n' "$selected"
   else
-    # Same fallback used by the Go integration package when x-ui is not found.
+    # Keep the same fallback path when x-ui is not found.
     printf '%s\n' "/usr/local/x-ui"
   fi
 }
@@ -208,7 +208,7 @@ detect_plugin_service() {
   local panel_load="" standalone_load="" panel_active=0 standalone_active=0
 
   if ! command -v systemctl >/dev/null 2>&1; then
-    # Let the Go checker report the missing preflight tool with its usual message.
+    # Let the plugin checker report the missing preflight tool.
     printf '%s\n' "$PANEL_SERVICE_NAME"
     return 0
   fi
@@ -236,7 +236,7 @@ detect_plugin_service() {
     return 0
   fi
 
-  # If neither unit is running, use the only installed unit so the Go checker
+  # If neither unit is running, use the only installed unit so the plugin checker
   # can report that it is inactive. Do not guess when both managers are installed.
   if [[ "$standalone_load" == "loaded" && "$panel_load" == "loaded" ]]; then
     fail "Обе службы DoH Health Monitor установлены, но ни одна не активна. Запустите выбранный менеджер процесса или удалите неиспользуемый unit."
@@ -252,13 +252,13 @@ detect_plugin_service() {
 
 run_check() {
   local checker_file="" package_scripts_dir="" rc plugin_service
-  printf 'Проверка состояния плагина через Go read-only command...\n'
+  printf 'Проверка состояния плагина через read-only command...\n'
   if ! plugin_service="$(detect_plugin_service)"; then
     return 1
   fi
   printf '[INFO] Используется служба плагина: %s\n' "$plugin_service"
   if ! "$PLUGIN_BIN" check --plugin-service "$plugin_service"; then
-    fail "Go-проверка плагина завершилась с ошибкой."
+    fail "Проверка плагина завершилась с ошибкой."
     return 1
   fi
 
