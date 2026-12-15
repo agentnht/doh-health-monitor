@@ -54,7 +54,8 @@ systemctl() {
   local command="$1" service
   case "$command" in
     show) service="$4" ;;
-    is-active|is-enabled|enable) service="$2" ;;
+    is-active) service="$3" ;;
+    is-enabled|enable) service="$2" ;;
     disable) service="$3" ;;
     daemon-reload|reset-failed) service="" ;;
     *) return 1 ;;
