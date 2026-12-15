@@ -424,10 +424,11 @@ assert bad_svcb_response[2] & 0x80 and (bad_svcb_response[3] & 0x0F) == 2, (
     + bad_svcb_response.hex()
 )
 
-# 13. Malformed ECS and nonzero EDNS padding must be rejected end-to-end.
+# 13. Malformed ECS must still be rejected end-to-end. EDNS Padding octets
+# are deliberately not in this invalid-input list: RFC 7830 requires accepting
+# arbitrary values, and the non-zero Padding acceptance case is tested above.
 for name, identifier in (
     ("malformed-ecs.audit.test", 0xD009),
-    ("malformed-padding.audit.test", 0xD00A),
 ):
     invalid_query, invalid_response = query_dns_once(name, identifier)
     assert invalid_response[:2] == invalid_query[:2], (
