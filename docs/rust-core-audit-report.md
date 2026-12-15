@@ -746,3 +746,14 @@ Regression tests cover cancellation before an ActiveDoH cycle, no probe transpor
 **История проверки:** первый вариант тестового harness не компилировался из-за Rust borrow lifetime (`E0515`), поскольку пытался вернуть `DnsFlightGuard` из потока, владеющего локальным Arc. Это исправлено в `c183300`; финальный SHA прошёл все проверки.
 
 **Итог:** shutdown concurrency coverage теперь проверяет не только активные HTTP/DoH attempts и hedge workers, но и запросы, ожидающие освобождения DNS single-flight owner. При shutdown waiters не должны оставаться заблокированными до исходного query deadline.
+
+### 13.26. Дополнение аудита: HTTP response batching, EDNS Padding и root test seams — 2026-12-15
+
+Проверены четыре замечания, отделённые по компоненту и уровню риска.
+
+1. **HTTP response batching (низкий приоритет, Rust).** `http_server.rs::write_response` ранее выполнял несколько `write!` непосредственно в `TcpStream` для status line и каждой строки заголовка. Ответ теперь полностью собирается в буфер заголовков + body и передаётся одним `write_all`. Это сокращает системные вызовы записи на уровне приложения; оно не гарантирует один TCP segment или один `recv` у клиента.
+2. **EDNS Padding (низкий приоритет, RFC conformance, Rust).** Удалена проверка, требовавшая нулевые байты в option code 12. Валидатор по-прежнему проверяет структуру и длину опции, но принимает любые значения Padding octets, как требует RFC 7830 §3. Тест переименован и проверяет empty, zero, non-zero и 0xff payload.
+3. **Привилегированные path overrides (средний приоритет, общий Plugin Manager script).** Удалены безусловные `DHM_SYSTEMD_UNIT_DIR` и `DHM_SYSTEMD_HEALTHCHECK_PATH` overrides. Production defaults теперь фиксированы. Для shell harness оставлен явный `DHM_TEST_MODE=1`; overrides принимаются только внутри приватного `mktemp -d` root под /tmp или /var/tmp, с проверкой owner/mode 0700 и containment для unit directory и healthcheck parent. Test harness проверяет, что без test flag environment overrides игнорируются. Это устраняет влияние случайно сохранённого root environment на production пути; test mode остаётся намеренным тестовым интерфейсом и не должен передаваться обычной root-сессии.
+4. **Информационные наблюдения.** Стартовый порядок логов (SMART_HOSTS runtime disabled до START), незакреплённый `rustup stable` toolchain и измеренная цена глобального `cache_scope_lock` (до 7% на 1 CPU в указанном workload) занесены как наблюдения, не как блокеры. `Cargo.lock` фиксирует зависимости, но сам по себе не фиксирует версию Rust compiler/toolchain.
+
+Кодовые изменения внесены; окончательный статус проверки зависит от CI на новом HEAD.
