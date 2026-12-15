@@ -552,3 +552,40 @@ Artifacts:
 - PR experimental Linux amd64: [16840269776](https://github.com/agentnht/doh-health-monitor/actions/runs/49456887538/artifacts/16840269776).
 
 EML-018: **PASS (CI)**. PR #52 остаётся open Draft; merge не выполнялся, \`main\` не изменялась. Общий аудит остаётся IN PROGRESS: systemd Plugin Manager lifecycle в реальном systemd окружении и проверка на целевом VPS/реальной сети остаются отдельными этапами.
+
+
+## 25. EML-019 — systemd Plugin Manager lifecycle and rollback contract — 2026-12-15
+
+Проверка выполнена на HEAD \`0f357d2125e2ae0b6dda5a6ebc50587f7de47b2d\`. В \`scripts/plugin-management.sh\` исправлены два отказных пути:
+- Если \`systemctl daemon-reload\` или \`systemctl enable\` не проходит при установке panel API-autostart unit, новый unit удаляется, выполняется best-effort повторный \`daemon-reload\`, а операция возвращает ошибку вместо оставления частично установленного unit.
+- При отключении unit \`disable --now\` больше не игнорируется безусловно. Если команда завершилась ошибкой и unit всё ещё active, операция прерывается, файл unit сохраняется. Перед удалением unit дополнительно проверяется, что служба уже не active.
+
+Для безопасного lifecycle harness пути \`SYSTEMD_UNIT_DIR\` и \`SYSTEMD_HEALTHCHECK_PATH\` теперь допускают env override через \`DHM_SYSTEMD_UNIT_DIR\` и \`DHM_SYSTEMD_HEALTHCHECK_PATH\`; production defaults остаются \`/etc/systemd/system\` и \`/usr/local/libexec/doh-health-monitor-healthcheck\`.
+
+В \`scripts/test-plugin-management.sh\` добавлен изолированный временный systemd unit directory, mock \`systemctl\` state machine и stub Panel API. Проверены:
+1. Установка panel API-autostart unit, его enable и правильный \`After=network-online.target x-ui.service\` / \`ExecStart\`.
+2. Остановка и удаление legacy standalone service, healthcheck service и timer.
+3. Отказ \`systemctl enable\`: новый unit удаляется, enabled state не подменяется ложным успехом.
+4. Отказ \`disable --now\` при active unit: операция завершается ошибкой, unit file остаётся на месте.
+5. Успешный \`disable --now\`: unit переходит в inactive/disabled, файл удаляется, выполняется \`daemon-reload\`.
+
+Подтверждённый test output:
+- \`[PASS] systemd autostart installation enables the unit and removes legacy standalone units\`
+- \`[PASS] systemd enable failure rolls back the newly installed unit\`
+- \`[PASS] systemd disable failure preserves active unit; successful disable stops and removes it\`
+- \`All plugin management shell tests passed.\`
+
+Важно: это детерминированная проверка systemd lifecycle contract через mock \`systemctl\`, а не запуск службы под настоящим systemd PID 1. Реальный systemd boot/start/stop и взаимодействие с фактической панелью на целевом VPS остаются отдельным EML-этапом; этот PASS не подменяет такую проверку.
+
+Подтверждённые CI runs на exact HEAD:
+- Rust push: [49459517271](https://github.com/agentnht/doh-health-monitor/actions/runs/49459517271) — success.
+- Rust PR: [49459507545](https://github.com/agentnht/doh-health-monitor/actions/runs/49459507545) — success.
+- General CI: [49459517283](https://github.com/agentnht/doh-health-monitor/actions/runs/49459517283) — success.
+
+Artifacts:
+- Push release-layout candidate: [16841797946](https://github.com/agentnht/doh-health-monitor/actions/runs/49459517271/artifacts/16841797946).
+- Push experimental Linux amd64: [16842333363](https://github.com/agentnht/doh-health-monitor/actions/runs/49459517271/artifacts/16842333363).
+- PR release-layout candidate: [16840994627](https://github.com/agentnht/doh-health-monitor/actions/runs/49459507545/artifacts/16840994627).
+- PR experimental Linux amd64: [16840889665](https://github.com/agentnht/doh-health-monitor/actions/runs/49459507545/artifacts/16840889665).
+
+EML-019: **PASS (CI, mocked lifecycle contract)**. PR #52 остаётся open Draft; merge не выполнялся, \`main\` не изменялась. Общий аудит остаётся IN PROGRESS до реального systemd/VPS/network validation.
