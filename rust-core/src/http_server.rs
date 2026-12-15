@@ -3072,22 +3072,32 @@ fn response_for_with_shutdown(
 }
 
 fn write_response(stream: &mut TcpStream, response: HttpResponse) -> std::io::Result<()> {
+    use std::fmt::Write as FmtWrite;
+
+    let mut headers = String::with_capacity(256);
     write!(
-        stream,
+        &mut headers,
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
         response.status,
         response.reason,
         response.content_type,
         response.body.len(),
-    )?;
+    )
+    .expect("writing an HTTP header to String cannot fail");
     for (name, value) in SECURITY_HEADERS {
-        write!(stream, "{name}: {value}\r\n")?;
+        write!(&mut headers, "{name}: {value}\r\n")
+            .expect("writing an HTTP header to String cannot fail");
     }
     for (name, value) in response.headers {
-        write!(stream, "{name}: {value}\r\n")?;
+        write!(&mut headers, "{name}: {value}\r\n")
+            .expect("writing an HTTP header to String cannot fail");
     }
-    stream.write_all(b"\r\n")?;
-    stream.write_all(&response.body)
+    headers.push_str("\r\n");
+
+    let mut output = Vec::with_capacity(headers.len() + response.body.len());
+    output.extend_from_slice(headers.as_bytes());
+    output.extend_from_slice(&response.body);
+    stream.write_all(&output)
 }
 
 fn handle_connection(
