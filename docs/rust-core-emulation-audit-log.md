@@ -523,3 +523,32 @@ Artifacts:
 - Push experimental Linux amd64: [16840302364](https://github.com/agentnht/doh-health-monitor/actions/runs/49455287877/artifacts/16840302364).
 
 EML-017: **PASS (CI)**. PR #52 остаётся open Draft; merge не выполнялся, \`main\` не изменялась. Общий аудит остаётся IN PROGRESS: расширенный длительный soak, systemd Plugin Manager lifecycle в реальном окружении и проверка на целевом VPS/реальной сети остаются отдельными этапами.
+
+
+## 24. EML-018 — extended client-facing DNS/UDP soak — 2026-12-15
+
+Проверка выполнена на HEAD \`ac873d481ef0e4270dbbda5421af96eba2442ccc\`. Production Rust runtime code и runtime configuration не менялись. В \`scripts/rust-core-audit-emulator.py\` добавлен 30-секундный black-box soak на реальном daemon после предыдущих cache churn, gate saturation и UDP fault-injection сценариев.
+
+Workload:
+- 8 параллельных UDP clients в течение 30 секунд;
+- каждый клиент чередует один повторяющийся hot QNAME и уникальные churn QNAME (hot:churn = 9:1);
+- между запросами каждого клиента — 50 ms pacing, чтобы проверять устойчивость и cache churn без намеренного повторного насыщения 32-slot request gate;
+- каждый полученный ответ проверяется на точный DNS transaction ID, успешный QR/NOERROR, точное QNAME/QTYPE/QCLASS и валидный A RR;
+- минимальный объём — 400 успешных ответов на клиента и 3200 суммарно;
+- во время soak каждые 250 ms проверяется \`/healthz\`, latency должна быть <1.5 s;
+- после завершения soak выполняются отдельные fresh DNS A query и health check для проверки восстановления.
+
+На exact HEAD все Rust jobs прошли обычный runtime smoke, затем повторили его из extracted release-layout plugin. Следовательно, 30-second soak прошёл в обоих layout для push и PR (четыре runtime исполнения). General CI также завершился success.
+
+Подтверждённые CI runs на exact HEAD:
+- Rust push: [49456882272](https://github.com/agentnht/doh-health-monitor/actions/runs/49456882272) — success.
+- Rust PR: [49456887538](https://github.com/agentnht/doh-health-monitor/actions/runs/49456887538) — success.
+- General CI: [49456887570](https://github.com/agentnht/doh-health-monitor/actions/runs/49456887570) — success.
+
+Artifacts:
+- Push release-layout candidate: [16841975818](https://github.com/agentnht/doh-health-monitor/actions/runs/49456882272/artifacts/16841975818).
+- Push experimental Linux amd64: [16842045553](https://github.com/agentnht/doh-health-monitor/actions/runs/49456882272/artifacts/16842045553).
+- PR release-layout candidate: [16842045561](https://github.com/agentnht/doh-health-monitor/actions/runs/49456887538/artifacts/16842045561).
+- PR experimental Linux amd64: [16840269776](https://github.com/agentnht/doh-health-monitor/actions/runs/49456887538/artifacts/16840269776).
+
+EML-018: **PASS (CI)**. PR #52 остаётся open Draft; merge не выполнялся, \`main\` не изменялась. Общий аудит остаётся IN PROGRESS: systemd Plugin Manager lifecycle в реальном systemd окружении и проверка на целевом VPS/реальной сети остаются отдельными этапами.
