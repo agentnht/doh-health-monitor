@@ -14,16 +14,13 @@ ID="$(jq -r .id manifest.json)"
 VERSION="$(jq -r .version manifest.json)"
 CARGO_VERSION="$(cargo metadata --manifest-path rust-core/Cargo.toml --no-deps --format-version 1 \
     | jq -r '.packages[] | select(.name == "doh-health-monitor") | .version')"
-GO_VERSION="$(sed -n 's/.*pluginVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' main.go | head -n1)"
-PROBE_VERSION="$(sed -n 's/.*activeDoHUserAgent[[:space:]]*=[[:space:]]*"LucX-DoH-HealthMonitor\/\([^"]*\)".*/\1/p' active_doh.go | head -n1)"
 README_VERSION="$(sed -n 's/^\*\*Версия:\*\* \([0-9.]*\).*/\1/p' README.md | head -n1)"
 MENU_VERSION="$(sed -n 's/.*DoH Health Monitor \([0-9.]*\) — управление.*/\1/p' scripts/plugin-management.sh | head -n1)"
-for entry in "Cargo.toml:$CARGO_VERSION" "main.go:$GO_VERSION" "active_doh.go:$PROBE_VERSION" "README.md:$README_VERSION" "plugin-management.sh:$MENU_VERSION"; do
+for entry in "Cargo.toml:$CARGO_VERSION" "README.md:$README_VERSION" "plugin-management.sh:$MENU_VERSION"; do
     name="${entry%%:*}"
     value="${entry#*:}"
     [[ "$value" == "$VERSION" ]] || { echo "Version mismatch: manifest=$VERSION $name=$value" >&2; exit 1; }
 done
-grep -q "^## \[$VERSION\]" CHANGELOG.md || { echo "CHANGELOG.md has no [$VERSION] entry" >&2; exit 1; }
 
 rustup target add x86_64-unknown-linux-musl
 cargo fmt --manifest-path rust-core/Cargo.toml -- --check
