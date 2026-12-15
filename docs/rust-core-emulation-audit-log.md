@@ -589,3 +589,15 @@ Artifacts:
 - PR experimental Linux amd64: [16840889665](https://github.com/agentnht/doh-health-monitor/actions/runs/49459507545/artifacts/16840889665).
 
 EML-019: **PASS (CI, mocked lifecycle contract)**. PR #52 остаётся open Draft; merge не выполнялся, \`main\` не изменялась. Общий аудит остаётся IN PROGRESS до реального systemd/VPS/network validation.
+
+## 26. EML-020 — review findings: HTTP batching, EDNS Padding and privileged test paths — 2026-12-15
+
+Внесены исправления по результатам дополнительного code review:
+
+- `rust-core/src/http_server.rs`: `write_response` формирует HTTP status line, headers и body в одном `Vec<u8>` и выполняет один `TcpStream::write_all`. Это устраняет десятки мелких write-вызовов на уровне приложения, но не обещает один TCP segment/один client recv.
+- `rust-core/src/dns_cache.rs`: `validate_rdata` больше не отвергает EDNS option code 12 из-за ненулевых octets. Структурная проверка option framing сохранена. Регрессионный тест `dns_section_validator_accepts_arbitrary_edns_padding_octets` покрывает пустой, нулевой, ненулевой и `0xff` padding. Основание: RFC 7830 §3 требует принимать Padding octets любого значения.
+- `scripts/plugin-management.sh`: production пути `/etc/systemd/system` и `/usr/local/libexec/doh-health-monitor-healthcheck` стали фиксированными. Test-only overrides требуют явного `DHM_TEST_MODE=1`, приватного `mktemp -d` root (owner=current euid, mode 0700, под /tmp или /var/tmp) и containment проверок. `scripts/test-plugin-management.sh` проверяет, что без test mode переменные окружения игнорируются.
+
+Информационные замечания: ранний SMART_HOSTS runtime disabled log до START; `rustup stable` без точного pin compiler toolchain; глобальный `cache_scope_lock` показывает до 7% overhead на 1 CPU в сообщённом workload. Это не блокеры. Lockfile фиксирует версии зависимостей, но не compiler toolchain.
+
+Проверки CI для EML-020 ожидаются на новом branch HEAD; до их завершения этап отмечен **IN PROGRESS**, а не PASS.
