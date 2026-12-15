@@ -844,6 +844,53 @@ try:
 finally:
     fault_proxy.close()
 
+# 22. Thirty-second client-facing DNS/UDP soak with hot keys and cache churn.
+# Every request is checked for its own transaction ID, QNAME and valid A RR.
+def udp_soak_worker(worker_id):
+    deadline = time.monotonic() + 30.0
+    count = 0
+    iteration = 0
+    while time.monotonic() < deadline:
+        if iteration % 10 == 0:
+            name = f"soak-churn-{worker_id}-{iteration:05d}.audit.test"
+        else:
+            name = f"soak-hot-{worker_id}.audit.test"
+        identifier = (0x9000 + worker_id * 0x600 + iteration) & 0xFFFF
+        query, response = query_dns_once(name, identifier)
+        assert response[:2] == query[:2], (name, query.hex(), response.hex())
+        assert response[2] & 0x80, (name, response.hex())
+        assert (response[3] & 0x0F) == 0, (name, response.hex())
+        message = parse_dns_message(response)
+        assert message["questions"] == [(name.encode("ascii"), 1, 1)], (
+            name, message["questions"]
+        )
+        assert_a_answer(response)
+        count += 1
+        iteration += 1
+        time.sleep(0.05)
+    return count
+
+
+soak_started = time.monotonic()
+with ThreadPoolExecutor(max_workers=8) as pool:
+    soak_futures = [
+        pool.submit(udp_soak_worker, worker_id) for worker_id in range(8)
+    ]
+    while not all(future.done() for future in soak_futures):
+        health_elapsed = health()
+        assert health_elapsed < 1.5, (
+            f"/healthz latency during 30-second UDP soak: {health_elapsed:.3f}s"
+        )
+        time.sleep(0.25)
+    soak_counts = [future.result(timeout=2) for future in soak_futures]
+soak_elapsed = time.monotonic() - soak_started
+soak_total = sum(soak_counts)
+assert soak_elapsed >= 29.0, soak_elapsed
+assert min(soak_counts) >= 400, soak_counts
+assert soak_total >= 3200, soak_total
+assert_dns_alive()
+assert health() < 1.5
+
 # 17. Arm a short window of TLS handshake resets only after every other
 # upstream scenario has completed, then verify the daemon returns SERVFAIL.
 arm_query, arm_response = query_dns_once("arm-handshake-reset.audit.test", 0xD014)
@@ -865,4 +912,4 @@ time.sleep(6.1)
 
 print(f"Rust black-box audit emulator passed: {len(corpus)} malformed DNS datagrams, "
       f"{len(tcp_cases)} TCP edge streams, 32 idle DNS/TCP peers, 32 stalled HTTP headers and bodies, "
-      "two slow DoH response-header/body timeout cases, TLS-handshake/request/response TCP reset cases, 32 concurrent DNS/UDP queries, 2 sequential DNS/TCP queries over one persistent connection, end-to-end DoH success, invalid-response/failure-cache and malformed-answer and invalid-RDATA checks, 96-key FIFO cache churn with eviction verification, 32-way same-key DNS coalescing, 48-client DNS gate saturation with bounded upstream concurrency, six seconds of 8-client sustained load and post-load recovery.")
+      "two slow DoH response-header/body timeout cases, TLS-handshake/request/response TCP reset cases, 32 concurrent DNS/UDP queries, 2 sequential DNS/TCP queries over one persistent connection, end-to-end DoH success, invalid-response/failure-cache and malformed-answer and invalid-RDATA checks, 96-key FIFO cache churn with eviction verification, 32-way same-key DNS coalescing, 48-client DNS gate saturation with bounded upstream concurrency, six seconds of 8-client sustained load, 30-second 8-client UDP soak with hot keys/cache churn and post-load recovery.")
