@@ -294,8 +294,10 @@ DNS handler при base miss получает/проверяет typed per-domai
 - Group.Upstreams — ссылки на ID; это не IP-адреса и не список установленных TCP-соединений.
 - Group.Checks — контрольные домены и параметры проверок.
 - ActiveDoHSelector выбирает один глобальный активный DoH-кандидат.
-- groups.<group>.active_upstream — отдельное поле статуса Health Monitor. Оно не является псевдонимом ActiveDoHSelector.Current().Candidate.ServerID.
-- Web UI должен показывать эти состояния раздельно.
+- groups.<group>.active_upstream — отдельная проекция Health Monitor для конкретной группы; она не является псевдонимом ActiveDoHSelector.Current().Candidate.ServerID.
+- Глобальный выбор публикуется отдельно в существующем поле/объекте active_doh status; его источник — ActiveDoHSelector.
+- Допустимо, что active_upstream и active_doh.server_id содержат разные ID: это независимые состояния, а не рассинхронизация.
+- Web UI/API должны показывать здоровье группы и глобальную выбранность ActiveDoH раздельно.
 
 ### 3.3. Не смешивать адреса
 
