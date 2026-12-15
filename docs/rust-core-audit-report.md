@@ -757,3 +757,5 @@ Regression tests cover cancellation before an ActiveDoH cycle, no probe transpor
 4. **Информационные наблюдения.** Стартовый порядок логов (SMART_HOSTS runtime disabled до START), незакреплённый `rustup stable` toolchain и измеренная цена глобального `cache_scope_lock` (до 7% на 1 CPU в указанном workload) занесены как наблюдения, не как блокеры. `Cargo.lock` фиксирует зависимости, но сам по себе не фиксирует версию Rust compiler/toolchain.
 
 Кодовые изменения внесены; окончательный статус проверки зависит от CI на новом HEAD.
+
+**EML-020 verification update — 2026-12-15:** итоговый HEAD `08d197a2ebf7812f4ac36c76f28ba1d32dca6657` прошёл полный Rust CI: formatting, all targets, 339 unit tests, Clippy, Linux x86_64 build, embedded UI verification, daemon/Plugin Manager runtime smoke, canonical release archive, sidecar ZIP, extracted release-layout smoke и artifact upload. Общий Go CI на том же HEAD также завершился успешно. Во время проверки были синхронизированы тестовые ожидания: EDNS Padding с произвольными octets принимается, malformed ECS по-прежнему отвергается.
