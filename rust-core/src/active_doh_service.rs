@@ -1076,17 +1076,40 @@ fn doh_bootstrap_status_json(snapshot: &ResolverSnapshot) -> String {
     format!("{{{entries}}}")
 }
 
+fn group_active_upstream(snapshot: &ResolverSnapshot, settings: &ResolverSettings) -> String {
+    // Keep this projection independent from the global ActiveDoH selector.
+    // Match Go publishHealthState(): first "up" in configured order, otherwise
+    // first upstream that is not explicitly "down".
+    settings
+        .group_upstreams
+        .iter()
+        .find(|id| {
+            snapshot
+                .upstream_health
+                .get(*id)
+                .map(|state| state.state == "up")
+                .unwrap_or(false)
+        })
+        .or_else(|| {
+            settings.group_upstreams.iter().find(|id| {
+                snapshot
+                    .upstream_health
+                    .get(*id)
+                    .map(|state| state.state != "down")
+                    .unwrap_or(true)
+            })
+        })
+        .cloned()
+        .unwrap_or_default()
+}
+
 fn groups_status_json(snapshot: &ResolverSnapshot, settings: &ResolverSettings) -> String {
     use crate::config::json_quote;
 
     if settings.group_id.is_empty() {
         return "{}".into();
     }
-    let active = snapshot
-        .selected
-        .as_ref()
-        .map(|candidate| candidate.server_id.as_str())
-        .unwrap_or("");
+    let active = group_active_upstream(snapshot, settings);
     let upstreams = settings.group_upstreams.iter().map(|id| {
         let state = snapshot.upstream_health.get(id).cloned().unwrap_or_default();
         let last_check = if state.last_check_ms == 0 {
@@ -1116,7 +1139,7 @@ fn groups_status_json(snapshot: &ResolverSnapshot, settings: &ResolverSettings) 
     format!(
         "{{{}:{{\"active_upstream\":{},\"upstreams\":{{{}}}}}}}",
         json_quote(&settings.group_id),
-        json_quote(active),
+        json_quote(&active),
         upstreams,
     )
 }
@@ -5554,6 +5577,70 @@ mod tests {
         );
         assert_eq!(service.config_generation, original_generation);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn group_active_upstream_uses_health_state_in_configured_order_not_global_selection() {
+        let mut snapshot = ResolverSnapshot::default();
+        snapshot.upstream_health.insert(
+            "provider-a".into(),
+            UpstreamHealthStatus { state: "up".into(), ..UpstreamHealthStatus::default() },
+        );
+        snapshot.upstream_health.insert(
+            "provider-b".into(),
+            UpstreamHealthStatus { state: "up".into(), ..UpstreamHealthStatus::default() },
+        );
+        let mut config = Config::default_config();
+        config.groups[0].upstreams = vec!["provider-a".into(), "provider-b".into()];
+        let settings = ResolverSettings::from_config(&config);
+
+        // Global ActiveDoH may select provider-b; group health projection still
+        // reports provider-a because it is the first healthy member in group order.
+        assert_eq!(group_active_upstream(&snapshot, &settings), "provider-a");
+    }
+
+    #[test]
+    fn group_active_upstream_falls_back_to_first_not_down_member() {
+        let mut snapshot = ResolverSnapshot::default();
+        snapshot.upstream_health.insert(
+            "provider-a".into(),
+            UpstreamHealthStatus { state: "down".into(), ..UpstreamHealthStatus::default() },
+        );
+        snapshot.upstream_health.insert(
+            "provider-b".into(),
+            UpstreamHealthStatus { state: "unknown".into(), ..UpstreamHealthStatus::default() },
+        );
+        snapshot.upstream_health.insert(
+            "provider-c".into(),
+            UpstreamHealthStatus { state: "up".into(), ..UpstreamHealthStatus::default() },
+        );
+        let mut config = Config::default_config();
+        config.groups[0].upstreams = vec![
+            "provider-a".into(),
+            "provider-b".into(),
+            "provider-c".into(),
+        ];
+        let settings = ResolverSettings::from_config(&config);
+
+        // Any "up" wins over earlier unknown states.
+        assert_eq!(group_active_upstream(&snapshot, &settings), "provider-c");
+
+        snapshot.upstream_health.get_mut("provider-c").unwrap().state = "down".into();
+        assert_eq!(group_active_upstream(&snapshot, &settings), "provider-b");
+    }
+
+    #[test]
+    fn group_active_upstream_is_empty_when_every_member_is_down() {
+        let mut snapshot = ResolverSnapshot::default();
+        snapshot.upstream_health.insert(
+            "provider-a".into(),
+            UpstreamHealthStatus { state: "down".into(), ..UpstreamHealthStatus::default() },
+        );
+        let mut config = Config::default_config();
+        config.groups[0].upstreams = vec!["provider-a".into()];
+        let settings = ResolverSettings::from_config(&config);
+
+        assert!(group_active_upstream(&snapshot, &settings).is_empty());
     }
 
     #[test]
