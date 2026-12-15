@@ -147,6 +147,44 @@ grep -Fq 'ExecStart=/bin/bash "/usr/local/x-ui/bin/plugins/doh-health-monitor/sc
 grep -Fq 'Restart=on-failure' <<<"$unit" || fail_test "panel API startup retry policy"
 pass "boot unit invokes the root helper after x-ui.service and does not own the daemon"
 
+[[ "$(extract_panel_setting port $'port: 2053\nwebBasePath: /admin/')" == "2053" ]] || fail_test "panel port parser"
+[[ "$(extract_panel_setting webBasePath $'port: 2053\nwebBasePath: /admin/')" == "/admin/" ]] || fail_test "panel base path parser"
+[[ "$(panel_api_token_from_output $'noise\napiToken: AbCdEf0123456789_-AbCdEf0123456789_-AbCdEf0123456789_-')" == "AbCdEf0123456789_-AbCdEf0123456789_-AbCdEf0123456789_-" ]] || fail_test "CLI API token parser"
+panel_api_json_success '{"success":true,"obj":{}}' || fail_test "successful API response parser"
+if panel_api_json_success '{"success":false,"msg":"denied"}'; then fail_test "API error response accepted"; fi
+[[ "$(panel_api_json_running '{"success":true,"obj":{"running":true}}')" == "running" ]] || fail_test "running status parser"
+[[ "$(panel_api_json_running '{"success":true,"obj":{"running":false}}')" == "stopped" ]] || fail_test "stopped status parser"
+[[ "$(panel_api_token_id_from_response '{"success":true,"obj":[{"id":7,"name":"doh-health-monitor-plugin-management","scope":"admin"}]}')" == "7" ]] || fail_test "one-shot token ID parser"
+panel_api_host_valid "panel.example.com" || fail_test "valid panel webDomain rejected"
+panel_api_host_valid "192.0.2.10" || fail_test "valid IPv4 Host rejected"
+if panel_api_host_valid "-panel.example.com" || panel_api_host_valid "panel..example.com" || panel_api_host_valid "panel.example.com/path"; then
+  fail_test "invalid panel webDomain accepted"
+fi
+PANEL_API_HOST_HEADER="panel.example.com"
+PANEL_API_PORT="2053"
+PANEL_API_BASE_URL="http://127.0.0.1:2053/panel/api"
+PANEL_API_CURL_CONFIG="/run/test-curl-config"
+PANEL_API_INSECURE=0
+curl() { printf '%s\n' "$@"; }
+panel_api_request GET "/plugins/doh-health-monitor/status" || fail_test "mocked panel API request"
+grep -Fq 'Host: panel.example.com:2053' <<<"$PANEL_API_RESPONSE" || fail_test "panel webDomain Host header missing"
+grep -Fq 'http://127.0.0.1:2053/panel/api/plugins/doh-health-monitor/status' <<<"$PANEL_API_RESPONSE" || fail_test "API request must connect to loopback, not webDomain"
+unset -f curl
+pass "panel API Host override is sent while the TCP URL stays on loopback"
+pass "panel API response, status, token and webDomain parsers handle valid and rejected input"
+
+grep -Fq '4) Управление через LucX-UI API и автозапуск' <<<"$menu_output" || fail_test "panel API menu entry"
+grep -Fq '3) manage_smart_features' "$SCRIPT_DIR/plugin-management.sh" || fail_test "Smart Hosts / SmartDNS menu dispatch"
+grep -Fq '4) manage_panel_api_autostart' "$SCRIPT_DIR/plugin-management.sh" || fail_test "panel API menu dispatch"
+grep -Fq 'run_feature_cli smart-hosts enable' "$SCRIPT_DIR/plugin-management.sh" || fail_test "Smart Hosts enable action missing"
+grep -Fq 'run_feature_cli smartdns disable' "$SCRIPT_DIR/plugin-management.sh" || fail_test "SmartDNS disable action missing"
+grep -Fq '7) Настроить webDomain (Host) для API панели' "$SCRIPT_DIR/plugin-management.sh" || fail_test "panel webDomain submenu entry"
+grep -Fq '7) configure_panel_api_host' "$SCRIPT_DIR/plugin-management.sh" || fail_test "panel webDomain submenu dispatch"
+pass "panel API lifecycle, autostart and webDomain configuration are reachable from plugin-management menu"
+
+export SERVER_ADDRESS=203.0.113.8
+[[ "$(resolve_server_address)" == "203.0.113.8" ]] || fail_test "server address override"
+pass "explicit server address override"
 # Exercise install/disable/rollback transitions without touching host units.
 systemd_require_available() { return 0; }
 panel_api_begin() { return 0; }
@@ -187,7 +225,7 @@ grep -Fq 'ExecStart=/bin/bash ' "$panel_unit" || fail_test "installed unit ExecS
 pass "systemd autostart installation enables the unit and removes legacy standalone units"
 
 MOCK_FAIL_ENABLE=1
-if install_panel_api_autostart; then fail_test "failed systemctl enable was accepted"; fi
+if install_panel_api_autostart >/dev/null 2>&1; then fail_test "failed systemctl enable was accepted"; fi
 [[ ! -e "$panel_unit" ]] || fail_test "failed enable left a stale unit file"
 [[ "$MOCK_PANEL_AUTOSTART_ENABLED" == "enabled" ]] || fail_test "failed enable changed the enabled state"
 MOCK_FAIL_ENABLE=0
@@ -196,7 +234,7 @@ pass "systemd enable failure rolls back the newly installed unit"
 install_panel_api_autostart || fail_test "reinstall panel API autostart before disable test"
 MOCK_PANEL_AUTOSTART_ACTIVE="active"
 MOCK_FAIL_DISABLE=1
-if disable_panel_api_autostart; then fail_test "failed disable of active unit was accepted"; fi
+if disable_panel_api_autostart >/dev/null 2>&1; then fail_test "failed disable of active unit was accepted"; fi
 [[ -f "$panel_unit" ]] || fail_test "active unit file was deleted after failed disable"
 MOCK_FAIL_DISABLE=0
 disable_panel_api_autostart || fail_test "disable panel API autostart"
@@ -204,42 +242,4 @@ disable_panel_api_autostart || fail_test "disable panel API autostart"
 [[ "$MOCK_PANEL_AUTOSTART_ENABLED" == "disabled" && "$MOCK_PANEL_AUTOSTART_ACTIVE" == "inactive" ]] || fail_test "panel autostart did not reach disabled/inactive state"
 pass "systemd disable failure preserves active unit; successful disable stops and removes it"
 
-[[ "$(extract_panel_setting port $'port: 2053\nwebBasePath: /admin/')" == "2053" ]] || fail_test "panel port parser"
-[[ "$(extract_panel_setting webBasePath $'port: 2053\nwebBasePath: /admin/')" == "/admin/" ]] || fail_test "panel base path parser"
-[[ "$(panel_api_token_from_output $'noise\napiToken: AbCdEf0123456789_-AbCdEf0123456789_-AbCdEf0123456789_-')" == "AbCdEf0123456789_-AbCdEf0123456789_-AbCdEf0123456789_-" ]] || fail_test "CLI API token parser"
-panel_api_json_success '{"success":true,"obj":{}}' || fail_test "successful API response parser"
-if panel_api_json_success '{"success":false,"msg":"denied"}'; then fail_test "API error response accepted"; fi
-[[ "$(panel_api_json_running '{"success":true,"obj":{"running":true}}')" == "running" ]] || fail_test "running status parser"
-[[ "$(panel_api_json_running '{"success":true,"obj":{"running":false}}')" == "stopped" ]] || fail_test "stopped status parser"
-[[ "$(panel_api_token_id_from_response '{"success":true,"obj":[{"id":7,"name":"doh-health-monitor-plugin-management","scope":"admin"}]}')" == "7" ]] || fail_test "one-shot token ID parser"
-panel_api_host_valid "panel.example.com" || fail_test "valid panel webDomain rejected"
-panel_api_host_valid "192.0.2.10" || fail_test "valid IPv4 Host rejected"
-if panel_api_host_valid "-panel.example.com" || panel_api_host_valid "panel..example.com" || panel_api_host_valid "panel.example.com/path"; then
-  fail_test "invalid panel webDomain accepted"
-fi
-PANEL_API_HOST_HEADER="panel.example.com"
-PANEL_API_PORT="2053"
-PANEL_API_BASE_URL="http://127.0.0.1:2053/panel/api"
-PANEL_API_CURL_CONFIG="/run/test-curl-config"
-PANEL_API_INSECURE=0
-curl() { printf '%s\n' "$@"; }
-panel_api_request GET "/plugins/doh-health-monitor/status" || fail_test "mocked panel API request"
-grep -Fq 'Host: panel.example.com:2053' <<<"$PANEL_API_RESPONSE" || fail_test "panel webDomain Host header missing"
-grep -Fq 'http://127.0.0.1:2053/panel/api/plugins/doh-health-monitor/status' <<<"$PANEL_API_RESPONSE" || fail_test "API request must connect to loopback, not webDomain"
-unset -f curl
-pass "panel API Host override is sent while the TCP URL stays on loopback"
-pass "panel API response, status, token and webDomain parsers handle valid and rejected input"
-
-grep -Fq '4) Управление через LucX-UI API и автозапуск' <<<"$menu_output" || fail_test "panel API menu entry"
-grep -Fq '3) manage_smart_features' "$SCRIPT_DIR/plugin-management.sh" || fail_test "Smart Hosts / SmartDNS menu dispatch"
-grep -Fq '4) manage_panel_api_autostart' "$SCRIPT_DIR/plugin-management.sh" || fail_test "panel API menu dispatch"
-grep -Fq 'run_feature_cli smart-hosts enable' "$SCRIPT_DIR/plugin-management.sh" || fail_test "Smart Hosts enable action missing"
-grep -Fq 'run_feature_cli smartdns disable' "$SCRIPT_DIR/plugin-management.sh" || fail_test "SmartDNS disable action missing"
-grep -Fq '7) Настроить webDomain (Host) для API панели' "$SCRIPT_DIR/plugin-management.sh" || fail_test "panel webDomain submenu entry"
-grep -Fq '7) configure_panel_api_host' "$SCRIPT_DIR/plugin-management.sh" || fail_test "panel webDomain submenu dispatch"
-pass "panel API lifecycle, autostart and webDomain configuration are reachable from plugin-management menu"
-
-export SERVER_ADDRESS=203.0.113.8
-[[ "$(resolve_server_address)" == "203.0.113.8" ]] || fail_test "server address override"
-pass "explicit server address override"
 printf 'All plugin management shell tests passed.\n'
