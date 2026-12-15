@@ -1,4 +1,4 @@
-# Матрица функционального паритета Rust / Go
+| Group active_upstream / global ActiveDoH | Go publishHealthState() публикует независимую Health Monitor projection группы; глобальный выбор отдельно находится в active_doh status | Rust пока проецирует глобальный ActiveDoH selection в active_upstream группы; требуется исправить на независимую Health Monitor projection и сохранить active_doh отдельно | **Нормативный контракт согласован (C); Rust — implementation gap.** Разные ID в active_upstream и active_doh допустимы и ожидаемы. |
 
 **Репозиторий:** agentnht/doh-health-monitor  
 **Rust branch:** experiment/rust-core  
@@ -73,7 +73,7 @@ Go GitHub CI дополнительно выполняет:
 
 ## Открытые вопросы до production switch
 
-1. Согласовать нормативную семантику groups.<group>.active_upstream (см. ниже).
+1. Привести Rust status projection к согласованной семантике active_upstream / active_doh.
 2. Проверить install/start/restart/stop, manager timeout и доставку LucX events на реальном VPS.
 3. Проверить системный trust store и custom/local CA целевой системы.
 4. Согласовать различия /status или зафиксировать их как допустимую версионированную схему.
@@ -81,27 +81,11 @@ Go GitHub CI дополнительно выполняет:
 
 **Production Go и ветка main не заменяются экспериментальным Rust core.**
 
-## Отдельное решение: семантика groups.<group>.active_upstream
+## Зафиксированная семантика groups.<group>.active_upstream
 
-Документы сейчас противоречат друг другу:
+**Решение владельца контракта: вариант C — разделить Health Monitor и ActiveDoH selection.**
 
-- PLUGIN-ARCHITECTURE-AND-CODE-CONFORMANCE.md §3.2: поле — независимое состояние Health Monitor, не alias ActiveDoH.
-- DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md §12: для группы ActiveDoH поле отражает глобально выбранный ActiveDoH ID.
-- §16 того же terminology document повторяет alias-интерпретацию.
-- Go publishHealthState() реализует независимый first-healthy выбор.
-- Rust публикует в поле группы глобальный ActiveDoH selection.
-
-До согласования не менять реализацию и не называть расхождение исправленным.
-
-Варианты для утверждения:
-
-**A. Независимое поле Health Monitor (as-built Go).**  
-active_upstream остаётся first-healthy/health-state projection группы. Глобальный ActiveDoH selection публикуется отдельно. UI показывает оба состояния. Это сохраняет смысл Health Monitor и не смешивает «здоров» с «выбран глобальным selector».
-
-**B. Alias глобального ActiveDoH (target из §12).**  
-Для ActiveDoH-группы active_upstream всегда равен ActiveDoHSelector.Current().Candidate.ServerID. Тогда Go as-built должен быть признан несовместимым с целевым контрактом; отдельно нужно определить поведение для групп, не участвующих в глобальном ActiveDoH pool.
-
-**C. Развести поля явно.**  
-Оставить active_upstream для независимого Health Monitor state, а для глобального выбора использовать отдельное поле/объект active_doh (уже присутствующий в status). Это наиболее явно разделяет две state machine и не требует называть два разных значения одним термином.
-
-Решение по A/B/C должен подтвердить владелец архитектурного контракта. До этого Rust implementation остаётся без изменений, а документы должны помечать вопрос как OPEN.
+- `groups.<group>.active_upstream` — независимая Health Monitor projection группы (Go as-built: первый `up` Upstream в порядке конфигурации, иначе первый не-`down`).
+- Глобальный ActiveDoH selection публикуется отдельно в `active_doh` status.
+- Поля могут содержать разные ID. Это штатное состояние, а не ошибка согласованности.
+- Rust текущего snapshot ещё отражает глобальный ActiveDoH selection в `active_upstream`; это зафиксированный implementation gap. Исправление относится к отдельной задаче и не включено в данный документационный commit.
