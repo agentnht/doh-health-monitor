@@ -62,9 +62,9 @@ systemctl() {
   case "$command" in
     show)
       case "$service" in
-        "$PANEL_SERVICE_NAME") printf '%s\\n' "$MOCK_PANEL_LOAD" ;;
-        "$SYSTEMD_SERVICE_NAME") printf '%s\\n' "$MOCK_STANDALONE_LOAD" ;;
-        x-ui.service) printf '%s\\n' "$MOCK_XUI_LOAD" ;;
+        "$PANEL_SERVICE_NAME") printf '%s\n' "$MOCK_PANEL_LOAD" ;;
+        "$SYSTEMD_SERVICE_NAME") printf '%s\n' "$MOCK_STANDALONE_LOAD" ;;
+        x-ui.service) printf '%s\n' "$MOCK_XUI_LOAD" ;;
         *) return 1 ;;
       esac
       ;;
@@ -79,7 +79,7 @@ systemctl() {
       ;;
     is-enabled)
       [[ "$service" == "$PANEL_AUTOSTART_SERVICE_NAME" ]] || return 1
-      printf '%s\\n' "$MOCK_PANEL_AUTOSTART_ENABLED"
+      printf '%s\n' "$MOCK_PANEL_AUTOSTART_ENABLED"
       ;;
     disable)
       case "$service" in
@@ -150,7 +150,7 @@ pass "boot unit invokes the root helper after x-ui.service and does not own the 
 systemd_require_available() { return 0; }
 panel_api_begin() { return 0; }
 panel_api_finish() { return 0; }
-panel_api_read_plugin_state() { printf '%s\\n' "$MOCK_PLUGIN_STATE"; }
+panel_api_read_plugin_state() { printf '%s\n' "$MOCK_PLUGIN_STATE"; }
 panel_api_request() {
   local method="$1" path="$2"
   if [[ "$path" == */start ]]; then MOCK_PLUGIN_STATE="running"; fi
@@ -164,15 +164,15 @@ PLUGIN_BIN="$TEST_TMP_DIR/bin/doh-health-monitor"
 MANAGEMENT_SCRIPT_PATH="$SCRIPT_DIR/plugin-management.sh"
 PLUGIN_DATA_DIR="$TEST_TMP_DIR/plugin-data"
 mkdir -p "$(dirname -- "$PLUGIN_BIN")" "$PLUGIN_DATA_DIR"
-printf '#!/bin/sh\\nexit 0\\n' >"$PLUGIN_BIN"
+printf '#!/bin/sh\nexit 0\n' >"$PLUGIN_BIN"
 chmod 0755 "$PLUGIN_BIN"
 MOCK_PLUGIN_STATE="running"
 MOCK_STANDALONE_ACTIVE="active"
 MOCK_TIMER_ACTIVE="active"
-printf 'legacy service\\n' >"$SYSTEMD_UNIT_DIR/$SYSTEMD_SERVICE_NAME"
-printf 'legacy healthcheck service\\n' >"$SYSTEMD_UNIT_DIR/$SYSTEMD_HEALTHCHECK_SERVICE"
-printf 'legacy timer\\n' >"$SYSTEMD_UNIT_DIR/$SYSTEMD_TIMER_NAME"
-printf '#!/bin/sh\\n' >"$SYSTEMD_HEALTHCHECK_PATH"
+printf 'legacy service\n' >"$SYSTEMD_UNIT_DIR/$SYSTEMD_SERVICE_NAME"
+printf 'legacy healthcheck service\n' >"$SYSTEMD_UNIT_DIR/$SYSTEMD_HEALTHCHECK_SERVICE"
+printf 'legacy timer\n' >"$SYSTEMD_UNIT_DIR/$SYSTEMD_TIMER_NAME"
+printf '#!/bin/sh\n' >"$SYSTEMD_HEALTHCHECK_PATH"
 
 install_panel_api_autostart || fail_test "install panel API autostart"
 panel_unit="$SYSTEMD_UNIT_DIR/$PANEL_AUTOSTART_SERVICE_NAME"
