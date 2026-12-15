@@ -10,14 +10,11 @@ export DHM_SYSTEMD_HEALTHCHECK_PATH="$TEST_TMP_DIR/libexec/doh-health-monitor-he
 mkdir -p "$DHM_SYSTEMD_UNIT_DIR" "$(dirname -- "$DHM_SYSTEMD_HEALTHCHECK_PATH")"
 source "$SCRIPT_DIR/plugin-management.sh"
 fail_test() { printf '[FAIL] %s\n' "$*" >&2; exit 1; }
-(
-  unset DHM_TEST_MODE
-  export DHM_SYSTEMD_UNIT_DIR="$TEST_TMP_DIR/untrusted-systemd"
-  export DHM_SYSTEMD_HEALTHCHECK_PATH="$TEST_TMP_DIR/untrusted-healthcheck"
-  source "$SCRIPT_DIR/plugin-management.sh"
-  [[ "$SYSTEMD_UNIT_DIR" == "/etc/systemd/system" ]]
-  [[ "$SYSTEMD_HEALTHCHECK_PATH" == "/usr/local/libexec/doh-health-monitor-healthcheck" ]]
-) || fail_test "production mode must ignore environment path overrides"
+env -u DHM_TEST_MODE \
+  DHM_SYSTEMD_UNIT_DIR="$TEST_TMP_DIR/untrusted-systemd" \
+  DHM_SYSTEMD_HEALTHCHECK_PATH="$TEST_TMP_DIR/untrusted-healthcheck" \
+  bash -c 'source "$1/plugin-management.sh"; [[ "$SYSTEMD_UNIT_DIR" == "/etc/systemd/system" ]] && [[ "$SYSTEMD_HEALTHCHECK_PATH" == "/usr/local/libexec/doh-health-monitor-healthcheck" ]]' _ "$SCRIPT_DIR" \
+  || fail_test "production mode must ignore environment path overrides"
 printf '[PASS] production systemd paths ignore environment overrides without explicit test mode.\n'
 pass() { printf '[PASS] %s\n' "$*"; }
 
