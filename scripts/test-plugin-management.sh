@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+TEST_TMP_DIR="$(mktemp -d)"
+trap 'rm -rf -- "$TEST_TMP_DIR"' EXIT
+export DHM_SYSTEMD_UNIT_DIR="$TEST_TMP_DIR/systemd"
+export DHM_SYSTEMD_HEALTHCHECK_PATH="$TEST_TMP_DIR/libexec/doh-health-monitor-healthcheck"
+mkdir -p "$DHM_SYSTEMD_UNIT_DIR" "$(dirname -- "$DHM_SYSTEMD_HEALTHCHECK_PATH")"
 source "$SCRIPT_DIR/plugin-management.sh"
 fail_test() { printf '[FAIL] %s\n' "$*" >&2; exit 1; }
 pass() { printf '[PASS] %s\n' "$*"; }
@@ -36,16 +41,30 @@ pass "legacy DNS mode confirmation action is absent"
 # Simulate systemd unit states so the menu selects the active process manager.
 MOCK_PANEL_LOAD="loaded"
 MOCK_STANDALONE_LOAD="loaded"
+MOCK_XUI_LOAD="loaded"
 MOCK_PANEL_ACTIVE="inactive"
 MOCK_STANDALONE_ACTIVE="active"
+MOCK_TIMER_ACTIVE="active"
+MOCK_PANEL_AUTOSTART_ACTIVE="inactive"
+MOCK_PANEL_AUTOSTART_ENABLED="disabled"
+MOCK_FAIL_ENABLE=0
+MOCK_FAIL_DISABLE=0
+MOCK_DAEMON_RELOAD_COUNT=0
 systemctl() {
-  local command="${1:-}" service
-  service="${@: -1}"
+  local command="$1" service
+  case "$command" in
+    show) service="$4" ;;
+    is-active|is-enabled|enable) service="$2" ;;
+    disable) service="$3" ;;
+    daemon-reload|reset-failed) service="" ;;
+    *) return 1 ;;
+  esac
   case "$command" in
     show)
       case "$service" in
-        "$PANEL_SERVICE_NAME") printf '%s\n' "$MOCK_PANEL_LOAD" ;;
-        "$SYSTEMD_SERVICE_NAME") printf '%s\n' "$MOCK_STANDALONE_LOAD" ;;
+        "$PANEL_SERVICE_NAME") printf '%s\\n' "$MOCK_PANEL_LOAD" ;;
+        "$SYSTEMD_SERVICE_NAME") printf '%s\\n' "$MOCK_STANDALONE_LOAD" ;;
+        x-ui.service) printf '%s\\n' "$MOCK_XUI_LOAD" ;;
         *) return 1 ;;
       esac
       ;;
@@ -53,10 +72,38 @@ systemctl() {
       case "$service" in
         "$PANEL_SERVICE_NAME") [[ "$MOCK_PANEL_ACTIVE" == "active" ]] ;;
         "$SYSTEMD_SERVICE_NAME") [[ "$MOCK_STANDALONE_ACTIVE" == "active" ]] ;;
+        "$SYSTEMD_TIMER_NAME") [[ "$MOCK_TIMER_ACTIVE" == "active" ]] ;;
+        "$PANEL_AUTOSTART_SERVICE_NAME") [[ "$MOCK_PANEL_AUTOSTART_ACTIVE" == "active" ]] ;;
         *) return 1 ;;
       esac
       ;;
-    *) return 1 ;;
+    is-enabled)
+      [[ "$service" == "$PANEL_AUTOSTART_SERVICE_NAME" ]] || return 1
+      printf '%s\\n' "$MOCK_PANEL_AUTOSTART_ENABLED"
+      ;;
+    disable)
+      case "$service" in
+        "$SYSTEMD_TIMER_NAME") MOCK_TIMER_ACTIVE="inactive" ;;
+        "$SYSTEMD_SERVICE_NAME") MOCK_STANDALONE_ACTIVE="inactive" ;;
+        "$PANEL_AUTOSTART_SERVICE_NAME")
+          if (( MOCK_FAIL_DISABLE == 1 )); then return 1; fi
+          MOCK_PANEL_AUTOSTART_ACTIVE="inactive"
+          MOCK_PANEL_AUTOSTART_ENABLED="disabled"
+          ;;
+        *) return 1 ;;
+      esac
+      ;;
+    enable)
+      [[ "$service" == "$PANEL_AUTOSTART_SERVICE_NAME" ]] || return 1
+      if (( MOCK_FAIL_ENABLE == 1 )); then return 1; fi
+      MOCK_PANEL_AUTOSTART_ENABLED="enabled"
+      ;;
+    daemon-reload)
+      MOCK_DAEMON_RELOAD_COUNT=$((MOCK_DAEMON_RELOAD_COUNT + 1))
+      ;;
+    reset-failed)
+      return 0
+      ;;
   esac
 }
 
@@ -98,6 +145,63 @@ grep -Fq 'LUCX_PLUGIN_DATA=/usr/local/x-ui/bin/plugins/doh-health-monitor/data' 
 grep -Fq 'ExecStart=/bin/bash "/usr/local/x-ui/bin/plugins/doh-health-monitor/scripts/plugin-management.sh" --panel-api-start-on-boot' <<<"$unit" || fail_test "panel API startup command"
 grep -Fq 'Restart=on-failure' <<<"$unit" || fail_test "panel API startup retry policy"
 pass "boot unit invokes the root helper after x-ui.service and does not own the daemon"
+
+# Exercise install/disable/rollback transitions without touching host units.
+systemd_require_available() { return 0; }
+panel_api_begin() { return 0; }
+panel_api_finish() { return 0; }
+panel_api_read_plugin_state() { printf '%s\\n' "$MOCK_PLUGIN_STATE"; }
+panel_api_request() {
+  local method="$1" path="$2"
+  if [[ "$path" == */start ]]; then MOCK_PLUGIN_STATE="running"; fi
+  PANEL_API_RESPONSE='{"success":true,"obj":{}}'
+  return 0
+}
+panel_api_json_success() { [[ "$1" == *'"success":true'* ]]; }
+panel_api_wait_plugin_state() { [[ "$1" == "$MOCK_PLUGIN_STATE" ]]; }
+
+PLUGIN_BIN="$TEST_TMP_DIR/bin/doh-health-monitor"
+MANAGEMENT_SCRIPT_PATH="$SCRIPT_DIR/plugin-management.sh"
+PLUGIN_DATA_DIR="$TEST_TMP_DIR/plugin-data"
+mkdir -p "$(dirname -- "$PLUGIN_BIN")" "$PLUGIN_DATA_DIR"
+printf '#!/bin/sh\\nexit 0\\n' >"$PLUGIN_BIN"
+chmod 0755 "$PLUGIN_BIN"
+MOCK_PLUGIN_STATE="running"
+MOCK_STANDALONE_ACTIVE="active"
+MOCK_TIMER_ACTIVE="active"
+printf 'legacy service\\n' >"$SYSTEMD_UNIT_DIR/$SYSTEMD_SERVICE_NAME"
+printf 'legacy healthcheck service\\n' >"$SYSTEMD_UNIT_DIR/$SYSTEMD_HEALTHCHECK_SERVICE"
+printf 'legacy timer\\n' >"$SYSTEMD_UNIT_DIR/$SYSTEMD_TIMER_NAME"
+printf '#!/bin/sh\\n' >"$SYSTEMD_HEALTHCHECK_PATH"
+
+install_panel_api_autostart || fail_test "install panel API autostart"
+panel_unit="$SYSTEMD_UNIT_DIR/$PANEL_AUTOSTART_SERVICE_NAME"
+[[ -f "$panel_unit" ]] || fail_test "panel autostart unit was not installed"
+[[ "$MOCK_PANEL_AUTOSTART_ENABLED" == "enabled" ]] || fail_test "panel autostart unit was not enabled"
+[[ "$MOCK_STANDALONE_ACTIVE" == "inactive" && "$MOCK_TIMER_ACTIVE" == "inactive" ]] || fail_test "legacy standalone units were not stopped"
+[[ ! -e "$SYSTEMD_UNIT_DIR/$SYSTEMD_SERVICE_NAME" && ! -e "$SYSTEMD_UNIT_DIR/$SYSTEMD_HEALTHCHECK_SERVICE" && ! -e "$SYSTEMD_UNIT_DIR/$SYSTEMD_TIMER_NAME" ]] || fail_test "legacy unit files were not removed"
+[[ ! -e "$SYSTEMD_HEALTHCHECK_PATH" ]] || fail_test "legacy healthcheck helper was not removed"
+grep -Fq 'After=network-online.target x-ui.service' "$panel_unit" || fail_test "installed unit ordering"
+grep -Fq 'ExecStart=/bin/bash ' "$panel_unit" || fail_test "installed unit ExecStart"
+pass "systemd autostart installation enables the unit and removes legacy standalone units"
+
+MOCK_FAIL_ENABLE=1
+if install_panel_api_autostart; then fail_test "failed systemctl enable was accepted"; fi
+[[ ! -e "$panel_unit" ]] || fail_test "failed enable left a stale unit file"
+[[ "$MOCK_PANEL_AUTOSTART_ENABLED" == "enabled" ]] || fail_test "failed enable changed the enabled state"
+MOCK_FAIL_ENABLE=0
+pass "systemd enable failure rolls back the newly installed unit"
+
+install_panel_api_autostart || fail_test "reinstall panel API autostart before disable test"
+MOCK_PANEL_AUTOSTART_ACTIVE="active"
+MOCK_FAIL_DISABLE=1
+if disable_panel_api_autostart; then fail_test "failed disable of active unit was accepted"; fi
+[[ -f "$panel_unit" ]] || fail_test "active unit file was deleted after failed disable"
+MOCK_FAIL_DISABLE=0
+disable_panel_api_autostart || fail_test "disable panel API autostart"
+[[ ! -e "$panel_unit" ]] || fail_test "disabled unit file was not removed"
+[[ "$MOCK_PANEL_AUTOSTART_ENABLED" == "disabled" && "$MOCK_PANEL_AUTOSTART_ACTIVE" == "inactive" ]] || fail_test "panel autostart did not reach disabled/inactive state"
+pass "systemd disable failure preserves active unit; successful disable stops and removes it"
 
 [[ "$(extract_panel_setting port $'port: 2053\nwebBasePath: /admin/')" == "2053" ]] || fail_test "panel port parser"
 [[ "$(extract_panel_setting webBasePath $'port: 2053\nwebBasePath: /admin/')" == "/admin/" ]] || fail_test "panel base path parser"
