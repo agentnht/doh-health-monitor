@@ -449,9 +449,8 @@ fn valid_rdata(
                 if option_code == 8 && !valid_ecs_option(packet, cursor + 4, next) {
                     return false;
                 }
-                if option_code == 12 && packet[cursor + 4..next].iter().any(|byte| *byte != 0) {
-                    return false;
-                }
+                // RFC 7830 §3 requires receivers to accept Padding octets
+                // with any value; only the option's framing is validated here.
                 cursor = next;
             }
             cursor == end
@@ -962,17 +961,22 @@ mod tests {
     }
 
     #[test]
-    fn dns_section_validator_rejects_nonzero_edns_padding() {
-        let make_packet = |padding: [u8; 2]| {
+    fn dns_section_validator_accepts_arbitrary_edns_padding_octets() {
+        let make_packet = |padding: &[u8]| {
             let mut packet = base_packet(0x8180, 1, 0, 0);
             packet[10..12].copy_from_slice(&1u16.to_be_bytes());
-            packet.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 6, 0, 12, 0, 2]);
-            packet.extend_from_slice(&padding);
+            packet.extend_from_slice(&[
+                0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 6, 0, 12,
+            ]);
+            packet.extend_from_slice(&(padding.len() as u16).to_be_bytes());
+            packet.extend_from_slice(padding);
             packet
         };
 
-        assert!(validate_dns_sections(&make_packet([0, 0])));
-        assert!(!validate_dns_sections(&make_packet([0, 1])));
+        assert!(validate_dns_sections(&make_packet(&[])));
+        assert!(validate_dns_sections(&make_packet(&[0, 0])));
+        assert!(validate_dns_sections(&make_packet(&[0, 1])));
+        assert!(validate_dns_sections(&make_packet(&[0xff, 0xff])));
     }
 
     #[test]
