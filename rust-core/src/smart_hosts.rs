@@ -1608,6 +1608,9 @@ fn publish_src_generation(
             }
             fs::rename(&temporary, &generation_dir)
                 .map_err(|error| format!("publish immutable SRC generation: {error}"))?;
+            if let Ok(directory) = File::open(&root) {
+                directory.sync_all().map_err(|error| error.to_string())?;
+            }
             Ok::<(), String>(())
         })();
         if result.is_err() {
