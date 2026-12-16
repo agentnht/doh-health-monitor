@@ -1273,7 +1273,7 @@ for item in sys.argv[3:]:
             raise SystemExit("invalid numeric systemd template value")
         rendered = value
     else:
-        if not value.startswith("/") or not re.fullmatch(r"[A-Za-z0-9_./:-]+", value):
+        if not value.startswith("/") or not re.fullmatch(r"[A-Za-z0-9_./-]+", value):
             raise SystemExit("plugin paths contain unsupported characters for systemd unit rendering")
         rendered = '"' + value + '"'
     text = text.replace("@" + key + "@", rendered)
