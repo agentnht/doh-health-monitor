@@ -688,6 +688,17 @@ impl SmartHostsRuntime {
         provenance: &BTreeMap<String, Vec<String>>,
     ) -> Result<bool, String> {
         let source = parse_source(src)?;
+        if provenance.len() != source.domains.len()
+            || provenance
+                .iter()
+                .any(|(domain, source_ids)| {
+                    !source.domains.contains(domain)
+                        || source_ids.is_empty()
+                        || source_ids.iter().any(|source_id| source_id.trim().is_empty())
+                })
+        {
+            return Err("SRC provenance does not match the published membership catalog".into());
+        }
         let metadata = serialize_src_provenance(provenance);
         let _catalog_guard = self
             .catalog_lock
