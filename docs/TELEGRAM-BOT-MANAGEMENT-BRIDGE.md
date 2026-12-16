@@ -137,7 +137,7 @@ Broker должен отвергать неизвестные поля, чтоб
 - Отдельный Token вводится скрытым prompt дважды для подтверждения. Allowlist — положительные числовые Telegram user IDs. Token не попадает в argv, environment, stdout/stderr, broker IPC или registration.
 - Bot config хранится в plugin-local config/telegram-bot/bot.env с owner/group/mode root:doh-health-monitor-bot 0640; каталог root:doh-health-monitor-bot 0750.
 - Внешняя registration /var/lib/doh-health-monitor/telegram-bot-registration.json имеет root:root 0600, родительский каталог root:root 0700 и не содержит секретов.
-- Broker binary, root-owned копия plugin-management.sh и cleanup helper копируются в /usr/local/libexec/doh-health-monitor. Bot binary запускается из plugin directory непривилегированным bot user.
+- Bot/broker binaries, root-owned копия plugin-management.sh и cleanup helper копируются в /usr/local/libexec/doh-health-monitor. Bot service запускает staged bot binary от непривилегированного bot user. Plugin-local bot.env read-only bind-mounted в отдельный /run/doh-health-monitor-telegram-bot/bot.env runtime path.
 - Unit templates рендерятся с проверенными абсолютными путями и фиксированными UID/GID. После регистрации включаются broker, cleanup timer и bot.
 - Cleanup timer/service и registration создаются только при успешном явном activation. Если бот никогда не активировали, timer, bot/broker units и registration не существуют.
 
@@ -147,7 +147,7 @@ Cleanup watcher запускается каждые 5 минут и требуе
 
 - отдельный системный пользователь doh-health-monitor-bot без login shell;
 - не root;
-- config доступен только на чтение через primary group; root-owned bot.env имеет mode 0640, config directory — 0750;
+- config доступен только на чтение через primary group; root-owned bot.env имеет mode 0640, config directory — 0750; systemd bind-mounts его read-only в bot RuntimeDirectory, чтобы bot не зависел от traversal permissions plugin directory;
 - доступ к management socket через SupplementaryGroups=doh-health-monitor-management;
 - не имеет доступа к Panel API admin token или прямых root capabilities;
 - запускается после сети; systemd Wants/After задаёт запуск broker раньше bot, но bot не привязан к sidecar lifecycle;
@@ -237,7 +237,7 @@ Broker и bot units включаются только при ручной акт
 
 ## 7. Конфигурация и секреты
 
-Bot Token и allowlist хранятся внутри plugin directory в config/telegram-bot/bot.env. Бот получает через environment только путь DOH_TELEGRAM_BOT_CONFIG, не сам Token. Loader открывает файл с O_NOFOLLOW, принимает regular file до 16 KiB, запрещает group-write и любые права для others, проверяет только два разрешённых ключа без дубликатов и валидирует allowlist.
+Bot Token и allowlist хранятся внутри plugin directory в config/telegram-bot/bot.env. При запуске systemd read-only bind-mounts этот файл в /run/doh-health-monitor-telegram-bot/bot.env; bot получает через environment только путь к runtime mount DOH_TELEGRAM_BOT_CONFIG, не сам Token. Loader открывает файл с O_NOFOLLOW, принимает regular file до 16 KiB, запрещает group-write и любые права для others, проверяет только два разрешённых ключа без дубликатов и валидирует allowlist.
 
 При ручной активации config directory создаётся root:doh-health-monitor-bot 0750, bot.env — root:doh-health-monitor-bot 0640. Bot service читает секрет через primary group, не может его изменять; остальные пользователи не имеют доступа. Activation отклоняет symlink для config и config/telegram-bot и проверяет owner/group/mode каталога и файла. Права и ownership родительского plugin directory требуют проверки на целевом VPS.
 
@@ -245,7 +245,7 @@ Bot Token и allowlist хранятся внутри plugin directory в config/
 
 Unit templates используют placeholders @BOT_CONFIG@, @BOT_EXEC@, @BROKER_EXEC@, @BROKER_SCRIPT@, @PLUGIN_BIN@, @PLUGIN_DATA@ и numeric UID/GID. Activation renderer принимает только абсолютные пути с безопасным набором символов и отклоняет неразрешённые placeholders. Установка unit template без рендеринга запрещена.
 
-Broker binary и trusted helper scripts копируются в /usr/local/libexec/doh-health-monitor как root-owned files. Bot binary остаётся в plugin directory и запускается непривилегированным bot user. Cleanup удаляет broker/helper copies и systemd resources после подтверждённого удаления plugin directory.
+Bot/broker binaries и trusted helper scripts копируются в /usr/local/libexec/doh-health-monitor как root-owned files. Bot binary запускается непривилегированным bot user; plugin-local bot.env монтируется read-only в его runtime directory. Cleanup удаляет bot/broker/helper copies и systemd resources после подтверждённого удаления plugin directory.
 
 ## 8. Ошибки, повторные запросы и конкуренция
 
