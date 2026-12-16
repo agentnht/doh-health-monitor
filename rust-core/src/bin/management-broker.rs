@@ -393,8 +393,8 @@ mod tests {
 
     #[test]
     fn socket_request_round_trip_invokes_only_the_fixed_script_argument() {
-        use std::os::unix::fs::PermissionsExt;
         use std::net::Shutdown;
+        use std::os::unix::fs::PermissionsExt;
 
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
