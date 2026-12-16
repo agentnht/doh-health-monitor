@@ -187,7 +187,7 @@ A-запись самого сайта, полученная в ходе DoH-з�
 1. **Разделить SRC и SmartDNS list по владению и жизненному циклу.** Полный нормализованный SRC публикуется независимым updater-ом; SmartDNS list строится отдельным Prewarmer-ом для конкретного поколения SRC и не влияет на membership.
 2. **Сохранить членство домена при неуспешном подогреве.** Для такого домена хранить отсутствие пригодного кандидата или sentinel `0.0.0.0`; sentinel не должен попадать в DNS response.
 3. **Определить выбор кандидатного IP.** Если для домена несколько проверенных endpoint-ов, зафиксировать критерии выбора и актуальности. Если ни один не пригоден — fallback к активному SmartDNS endpoint.
-4. **Сохранить Runtime cache reset.** Найти прежние триггеры/инварианты сброса, восстановить их при необходимости и закрепить тестами. Не подменять это только migration version.
+4. **Сохранить Smart Hosts Runtime cache reset.** Найти прежние триггеры/инварианты сброса, восстановить их при необходимости и закрепить тестами. Не подменять это только migration version.
 5. **Встроить Quad DoH как отдельный upstream path.** URL задаётся в настройках; значение по умолчанию — `https://dns.quad9.net/dns-query`. Его DNS-ответ должен сохранять обычную семантику A-записи домена.
 6. **Сделать SRC источником membership для DNS Runtime.** Runtime определяет ветку по SRC независимо от флага Smart Hosts. Smart Hosts/Prewarmer отвечает только за производный SmartDNS list; ActiveDoH обслуживает SmartDNS как внутренний механизм.
 7. **Уточнить настройки и UI.** SmartDNS/Smart Hosts/Quad DoH должны отражать одну согласованную модель, без отдельного переключателя ActiveDoH как альтернативной DNS-ветки. Точная форма переключателей должна быть согласована с текущей конфигурационной совместимостью.
@@ -211,7 +211,7 @@ A-запись самого сайта, полученная в ходе DoH-з�
 
 - точный критерий пригодности и срок актуальности подогретого IP кандидата;
 - выбор одного IP, если у домена несколько успешно подогретых кандидатов;
-- точные триггеры и семантика обнуления Runtime cache;
+- точные триггеры и семантика обнуления Smart Hosts Runtime cache;
 - поведение при отсутствии активного SmartDNS endpoint-а и при одновременной недоступности Quad DoH;
 - правила TTL и кэширования ответов двух веток;
 - точная схема конфигурации Quad DoH и UI;
@@ -230,7 +230,7 @@ A-запись самого сайта, полученная в ходе DoH-з�
 - [DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md) — определения кандидатного IP и активного SmartDNS endpoint;
 - [DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#13-как-из-выбранного-upstream-получается-ipv4-smartdns) — действующий контракт глобального IP-ответа SmartDNS. Предложения этого Future Plan о доменно-зависимом выборе и отдельном fallback являются историческим proposal и не переопределяют текущую Smart Hosts Runtime Fallback Semantics;
 - [SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md](SMART-HOSTS-MULTI-SOURCE-BUILDER-SPEC.md) — разделение полного доменного каталога и результата подогрева;
-- [SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md) — приоритеты local-hosts/cache, fallback через активный endpoint, reset Runtime cache и семантика sentinel;
+- [SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md) — приоритеты local-hosts/Smart Hosts Runtime cache, fallback через активный endpoint, reset cache и семантика sentinel;
 - [PLUGIN-MANAGEMENT-UI.md](PLUGIN-MANAGEMENT-UI.md) и README — настройки Quad DoH, режимы и эксплуатационное описание;
 - сетевые/Xray инструкции — подтверждённый путь последующего трафика.
 
@@ -244,8 +244,8 @@ A-запись самого сайта, полученная в ходе DoH-з�
 - [ ] Полный доменный каталог не теряет домены из-за неуспешного подогрева.
 - [ ] Отдельный SmartDNS Prewarmer потребляет опубликованное поколение SRC и публикует только SmartDNS list; он не загружает источники и не меняет SRC.
 - [ ] `0.0.0.0` никогда не возвращается клиенту.
-- [ ] local-hosts имеет приоритет над Runtime cache и обеими DNS-ветками.
-- [ ] Runtime cache проверяется до ветвления и сбрасывается по восстановленным/зафиксированным правилам.
+- [ ] local-hosts имеет приоритет над Smart Hosts Runtime cache и обеими DNS-ветками.
+- [ ] Smart Hosts Runtime cache проверяется до SRC branching и сбрасывается по восстановленным/зафиксированным правилам.
 - [ ] Домен из каталога получает IP проверенного DoH-кандидата либо IP текущего активного SmartDNS endpoint-а.
 - [ ] Домен вне каталога разрешается через отдельный Quad DoH и получает реальный A-ответ домена.
 - [ ] A-запись сайта не подменяется IP DoH endpoint-а и наоборот.
@@ -463,7 +463,7 @@ SRC обновляется по собственному суточному ра
 - Quad DoH: реальная A-запись, timeout/upstream error, независимость от ActiveDoH;
 - DNS Runtime: приоритет local-hosts, cache, SRC membership и выбор ветки;
 - concurrency: coalescing не смешивает SmartDNS и Quad DoH;
-- lifecycle: disable/enable, reload, reset Runtime cache и restart;
+- lifecycle: disable/enable, reload, reset Smart Hosts Runtime cache и restart;
 - Xray: перехват TCP/UDP 53 и последующее TCP/TLS-соединение с сохранением SNI.
 
 Отдельно сохранить регрессионные тесты текущего контракта AAAA. Новая маршрутизация остаётся A-only и не должна случайно менять существующее подавление/обработку AAAA.
