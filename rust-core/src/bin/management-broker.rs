@@ -256,7 +256,7 @@ fn parse_args() -> Result<(PathBuf, PathBuf, u32, u32), String> {
 }
 
 fn run() -> Result<(), String> {
-    if libc::geteuid() != 0 {
+    if unsafe { libc::geteuid() } != 0 {
         return Err("management broker must run as root".into());
     }
     let (socket_path, script_path, allowed_uid, socket_gid) = parse_args()?;
@@ -388,13 +388,13 @@ mod tests {
     fn unix_peer_credentials_report_the_current_process_uid() {
         let (client, server) = UnixStream::pair().unwrap();
         let _client = client;
-        assert_eq!(peer_uid(&server).unwrap(), libc::geteuid());
+        assert_eq!(peer_uid(&server).unwrap(), unsafe { libc::geteuid() });
     }
 
     #[test]
     fn socket_request_round_trip_invokes_only_the_fixed_script_argument() {
         use std::os::unix::fs::PermissionsExt;
-        use std::os::unix::net::Shutdown;
+        use std::net::Shutdown;
 
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -412,7 +412,7 @@ mod tests {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
 
         let (mut client, server) = UnixStream::pair().unwrap();
-        let allowed_uid = libc::geteuid();
+        let allowed_uid = unsafe { libc::geteuid() };
         let script_for_thread = script.clone();
         let worker =
             std::thread::spawn(move || process_connection(server, allowed_uid, &script_for_thread));
@@ -436,7 +436,7 @@ mod tests {
     #[test]
     fn socket_peer_with_unapproved_uid_is_rejected_before_command_execution() {
         let (mut client, server) = UnixStream::pair().unwrap();
-        let denied_uid = libc::geteuid().wrapping_add(1);
+        let denied_uid = unsafe { libc::geteuid() }.wrapping_add(1);
         let worker = std::thread::spawn(move || {
             process_connection(server, denied_uid, Path::new("/nonexistent/script"))
         });
