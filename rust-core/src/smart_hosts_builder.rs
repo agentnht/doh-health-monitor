@@ -389,7 +389,8 @@ where
         return Err("Builder prewarm cancelled or timed out".into());
     }
     verify_before_publish()?;
-    let (source_changed, catalog) = publish_catalog(data_dir, manager, source_hash, domains, &verified)?;
+    let (source_changed, catalog) =
+        publish_catalog(data_dir, manager, source_hash, domains, &verified)?;
     Ok(PrewarmPublication {
         source_changed,
         catalog,
@@ -486,11 +487,22 @@ pub fn load_prewarm_state(data_dir: &Path) -> PrewarmState {
     let path = data_dir.join(PREWARM_STATE_FILE);
     let Ok(bytes) = read_regular_file(&path, 16 * 1024) else {
         let legacy = load_state(data_dir);
-        return PrewarmState { last_build_fingerprint: legacy.last_build_fingerprint, last_build_at: legacy.last_build_at, last_build_mode: legacy.last_build_mode };
+        return PrewarmState {
+            last_build_fingerprint: legacy.last_build_fingerprint,
+            last_build_at: legacy.last_build_at,
+            last_build_mode: legacy.last_build_mode,
+        };
     };
-    let Ok(text) = std::str::from_utf8(&bytes) else { return PrewarmState::default(); };
-    let Ok(Json::Object(mut root)) = config::parse_json_value(text) else { return PrewarmState::default(); };
-    let take = |root: &mut BTreeMap<String, Json>, key: &str| match root.remove(key) { Some(Json::String(value)) => value, _ => String::new() };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return PrewarmState::default();
+    };
+    let Ok(Json::Object(mut root)) = config::parse_json_value(text) else {
+        return PrewarmState::default();
+    };
+    let take = |root: &mut BTreeMap<String, Json>, key: &str| match root.remove(key) {
+        Some(Json::String(value)) => value,
+        _ => String::new(),
+    };
     PrewarmState {
         last_build_fingerprint: take(&mut root, "last_build_fingerprint"),
         last_build_at: take(&mut root, "last_build_at"),
@@ -1215,13 +1227,14 @@ pub fn src_updater_worker(
 ) {
     crate::logging::emit(
         "INFO",
-        format_args!("SRC_UPDATER started schedule_hours=24 smart_hosts_independent=true active_doh_independent=true"),
+        format_args!(
+            "SRC_UPDATER started schedule_hours=24 smart_hosts_independent=true active_doh_independent=true"
+        ),
     );
     let mut last_mode = String::new();
     let mut next_run = std::time::Instant::now();
     while !shutdown.load(std::sync::atomic::Ordering::Acquire) {
-        let config = crate::config::Config::load_directory(&data_dir);
-        match config {
+        match crate::config::Config::load_directory(&data_dir) {
             Ok((config, _)) => {
                 let mode = normalize_mode(&config.smart_hosts_source_mode);
                 let due = std::time::Instant::now() >= next_run || mode != last_mode;
@@ -1247,7 +1260,9 @@ pub fn src_updater_worker(
                         Err(error) => {
                             crate::logging::emit(
                                 "WARN",
-                                format_args!("SRC_UPDATER cycle failed; last-known-good retained=true retry_minutes=15 error={error}"),
+                                format_args!(
+                                    "SRC_UPDATER cycle failed; last-known-good retained=true retry_minutes=15 error={error}"
+                                ),
                             );
                             next_run = std::time::Instant::now() + SRC_RETRY_INTERVAL;
                         }
@@ -1257,7 +1272,9 @@ pub fn src_updater_worker(
             Err(error) => {
                 crate::logging::emit(
                     "WARN",
-                    format_args!("SRC_UPDATER config unavailable; retry_seconds=30 error={error}"),
+                    format_args!(
+                        "SRC_UPDATER config unavailable; retry_seconds=30 error={error}"
+                    ),
                 );
                 next_run = std::time::Instant::now() + Duration::from_secs(30);
             }
@@ -1279,40 +1296,93 @@ pub fn run_src_update_cycle(
     manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<SrcUpdateResult, String> {
-    if stop.load(std::sync::atomic::Ordering::Acquire) { return Err("SRC update cancelled".into()); }
+    if stop.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("SRC update cancelled".into());
+    }
     let specs = default_sources(mode);
     let started = std::time::Instant::now();
     const CYCLE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
     let (mut state, checkpoint_format) = load_state_detailed(data_dir);
     if matches!(checkpoint_format, "invalid" | "unreadable") {
-        crate::logging::emit("WARN", format_args!("SRC updater checkpoint unavailable reason={checkpoint_format}; defaults_used=true"));
+        crate::logging::emit(
+            "WARN",
+            format_args!(
+                "SRC updater checkpoint unavailable reason={checkpoint_format}; defaults_used=true"
+            ),
+        );
     }
-    fs::create_dir_all(data_dir.join(SOURCES_DIR)).map_err(|error| format!("create SRC source directory: {error}"))?;
+    fs::create_dir_all(data_dir.join(SOURCES_DIR))
+        .map_err(|error| format!("create SRC source directory: {error}"))?;
+
     let mut raw_by_id = BTreeMap::<String, Vec<u8>>::new();
     for spec in &specs {
-        if stop.load(std::sync::atomic::Ordering::Acquire) || started.elapsed() >= CYCLE_TIMEOUT {
+        if stop.load(std::sync::atomic::Ordering::Acquire)
+            || started.elapsed() >= CYCLE_TIMEOUT
+        {
             return Err("SRC update cancelled or timed out".into());
         }
-        let previous = state.source_files.get(&spec.id).cloned().unwrap_or_else(|| SourceState {
-            source_id: spec.id.clone(), repository: spec.repository.clone(), file_path: spec.path.clone(),
-            last_commit_sha: state.source_commits.get(&spec.id).cloned().unwrap_or_default(), ..SourceState::default()
-        });
-        match refresh_source(data_dir, spec, &previous, bootstrap_resolvers, HTTP_TIMEOUT, stop) {
+        let previous = state
+            .source_files
+            .get(&spec.id)
+            .cloned()
+            .unwrap_or_else(|| SourceState {
+                source_id: spec.id.clone(),
+                repository: spec.repository.clone(),
+                file_path: spec.path.clone(),
+                last_commit_sha: state
+                    .source_commits
+                    .get(&spec.id)
+                    .cloned()
+                    .unwrap_or_default(),
+                ..SourceState::default()
+            });
+        match refresh_source(
+            data_dir,
+            spec,
+            &previous,
+            bootstrap_resolvers,
+            HTTP_TIMEOUT,
+            stop,
+        ) {
             Ok(snapshot) => {
-                if !snapshot.state.last_commit_sha.is_empty() && snapshot.state.last_commit_sha != previous.last_commit_sha {
-                    crate::logging::emit("INFO", format_args!("SRC_UPDATER source updated id={} commit={}", spec.id, snapshot.state.last_commit_sha.chars().take(12).collect::<String>()));
+                if !snapshot.state.last_commit_sha.is_empty()
+                    && snapshot.state.last_commit_sha != previous.last_commit_sha
+                {
+                    crate::logging::emit(
+                        "INFO",
+                        format_args!(
+                            "SRC_UPDATER source updated id={} commit={}",
+                            spec.id,
+                            snapshot.state.last_commit_sha.chars().take(12).collect::<String>()
+                        ),
+                    );
                 }
-                state.source_commits.insert(spec.id.clone(), snapshot.state.last_commit_sha.clone());
-                state.source_files.insert(spec.id.clone(), snapshot.state.clone());
+                state
+                    .source_commits
+                    .insert(spec.id.clone(), snapshot.state.last_commit_sha.clone());
+                state
+                    .source_files
+                    .insert(spec.id.clone(), snapshot.state.clone());
                 raw_by_id.insert(spec.id.clone(), snapshot.content);
             }
             Err(error) => {
-                crate::logging::emit("WARN", format_args!("SRC_UPDATER source refresh failed id={} error={error}", spec.id));
+                crate::logging::emit(
+                    "WARN",
+                    format_args!(
+                        "SRC_UPDATER source refresh failed id={} error={error}",
+                        spec.id
+                    ),
+                );
                 let mut failed = previous;
-                failed.source_id = spec.id.clone(); failed.repository = spec.repository.clone(); failed.file_path = spec.path.clone();
-                failed.last_checked_at = rfc3339_utc(SystemTime::now()); failed.last_error = error;
+                failed.source_id = spec.id.clone();
+                failed.repository = spec.repository.clone();
+                failed.file_path = spec.path.clone();
+                failed.last_checked_at = rfc3339_utc(SystemTime::now());
+                failed.last_error = error;
                 state.source_files.insert(spec.id.clone(), failed.clone());
-                if let Ok(cached) = read_regular_file(&source_snapshot_path(data_dir, &spec.id)?, MAX_SOURCE_FILE_BYTES) {
+
+                let cached_path = source_snapshot_path(data_dir, &spec.id)?;
+                if let Ok(cached) = read_regular_file(&cached_path, MAX_SOURCE_FILE_BYTES) {
                     if snapshot_matches(&cached, &failed.content_hash, &spec.format) {
                         raw_by_id.insert(spec.id.clone(), cached);
                     } else if let Some(source) = state.source_files.get_mut(&spec.id) {
@@ -1322,37 +1392,72 @@ pub fn run_src_update_cycle(
             }
         }
     }
+
     let mut domain_sources = BTreeMap::<String, BTreeSet<String>>::new();
     let mut parsed_sources = BTreeSet::new();
     for spec in &specs {
-        let Some(raw) = raw_by_id.get(&spec.id) else { continue; };
+        let Some(raw) = raw_by_id.get(&spec.id) else {
+            continue;
+        };
         match parse_imported_domains(raw, &spec.format) {
             Ok(domains) => {
                 parsed_sources.insert(spec.id.clone());
-                for domain in domains { domain_sources.entry(domain).or_default().insert(spec.id.clone()); }
+                for domain in domains {
+                    domain_sources
+                        .entry(domain)
+                        .or_default()
+                        .insert(spec.id.clone());
+                }
             }
-            Err(_) => if let Some(source) = state.source_files.get_mut(&spec.id) {
-                source.last_error = "source format validation failed".into();
-            },
+            Err(_) => {
+                if let Some(source) = state.source_files.get_mut(&spec.id) {
+                    source.last_error = "source format validation failed".into();
+                }
+            }
         }
     }
-    restore_unavailable_domains(&mut domain_sources, &state.domain_sources, &specs, &parsed_sources);
-    if stop.load(std::sync::atomic::Ordering::Acquire) { return Err("SRC update cancelled".into()); }
-    if raw_by_id.is_empty() { return Err("no source snapshots are currently available; previous SRC retained".into()); }
-    if domain_sources.is_empty() || domain_sources.len() > MAX_DOMAINS {
-        return Err(format!("SRC aggregate invalid: domains={}", domain_sources.len()));
+    restore_unavailable_domains(
+        &mut domain_sources,
+        &state.domain_sources,
+        &specs,
+        &parsed_sources,
+    );
+    if stop.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("SRC update cancelled".into());
     }
+    if raw_by_id.is_empty() {
+        return Err("no source snapshots are currently available; previous SRC retained".into());
+    }
+    if domain_sources.is_empty() || domain_sources.len() > MAX_DOMAINS {
+        return Err(format!(
+            "SRC aggregate invalid: domains={}",
+            domain_sources.len()
+        ));
+    }
+
     let domains = domain_sources.keys().cloned().collect::<Vec<_>>();
-    let provenance = domain_sources.iter().map(|(domain, sources)| {
-        (domain.clone(), sources.iter().cloned().collect::<Vec<_>>())
-    }).collect::<BTreeMap<_, _>>();
+    let provenance = domain_sources
+        .iter()
+        .map(|(domain, sources)| {
+            (domain.clone(), sources.iter().cloned().collect::<Vec<_>>())
+        })
+        .collect::<BTreeMap<_, _>>();
     let raw_src = serialize_src(&domains);
-    if raw_src.is_empty() || raw_src.len() > MAX_SOURCE_FILE_BYTES { return Err("generated SRC snapshot size invalid".into()); }
+    if raw_src.is_empty() || raw_src.len() > MAX_SOURCE_FILE_BYTES {
+        return Err("generated SRC snapshot size invalid".into());
+    }
     state.domain_sources = provenance.clone();
-    save_state(data_dir, &state).map_err(|error| format!("persist SRC updater checkpoint: {error}"))?;
-    if stop.load(std::sync::atomic::Ordering::Acquire) { return Err("SRC update cancelled before publication".into()); }
+    save_state(data_dir, &state)
+        .map_err(|error| format!("persist SRC updater checkpoint: {error}"))?;
+    if stop.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("SRC update cancelled before publication".into());
+    }
     let published = manager.publish_src_snapshot(data_dir, &raw_src, &provenance)?;
-    Ok(SrcUpdateResult { published, domain_count: domains.len(), source_count: parsed_sources.len() })
+    Ok(SrcUpdateResult {
+        published,
+        domain_count: domains.len(),
+        source_count: parsed_sources.len(),
+    })
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1370,12 +1475,28 @@ pub fn run_cycle<F>(
     current_pool: F,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<BuildCycleResult, String>
-where F: Fn() -> ResolverPool,
+where
+    F: Fn() -> ResolverPool,
 {
     let result = run_cycle_inner(data_dir, mode, manager, initial_pool, current_pool, stop);
     match &result {
-        Ok(cycle) => crate::logging::emit("INFO", format_args!("SMARTDNS_PREWARM cycle complete published={} domains={} candidate_domains={} checked_pairs={} resolvers={}", cycle.published, cycle.domain_count, cycle.candidate_domain_count, cycle.checked_pairs, cycle.resolver_count)),
-        Err(error) => crate::logging::emit("WARN", format_args!("SMARTDNS_PREWARM cycle deferred: {error}; existing SRC retained=true")),
+        Ok(cycle) => crate::logging::emit(
+            "INFO",
+            format_args!(
+                "SMARTDNS_PREWARM cycle complete published={} domains={} candidate_domains={} checked_pairs={} resolvers={}",
+                cycle.published,
+                cycle.domain_count,
+                cycle.candidate_domain_count,
+                cycle.checked_pairs,
+                cycle.resolver_count
+            ),
+        ),
+        Err(error) => crate::logging::emit(
+            "WARN",
+            format_args!(
+                "SMARTDNS_PREWARM cycle deferred: {error}; existing SRC retained=true"
+            ),
+        ),
     }
     result
 }
@@ -1388,41 +1509,91 @@ fn run_cycle_inner<F>(
     current_pool: F,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<BuildCycleResult, String>
-where F: Fn() -> ResolverPool,
+where
+    F: Fn() -> ResolverPool,
 {
-    if stop.load(std::sync::atomic::Ordering::Acquire) { return Err("SmartDNS Prewarmer cancelled".into()); }
-    if !manager.status().enabled { return Err("Smart Hosts is disabled".into()); }
+    if stop.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("SmartDNS Prewarmer cancelled".into());
+    }
+    if !manager.status().enabled {
+        return Err("Smart Hosts is disabled".into());
+    }
     let domains = manager.source_domains_snapshot();
     let source_hash = manager.source_hash();
-    if domains.is_empty() || source_hash.is_empty() { return Err("no published SRC generation is available".into()); }
+    if domains.is_empty() || source_hash.is_empty() {
+        return Err("no published SRC generation is available".into());
+    }
     let admitted = initial_pool.admitted_resolvers();
-    if admitted.is_empty() { return Err("waiting for a current ActiveDoH pool with verified public IPv4 endpoints".into()); }
+    if admitted.is_empty() {
+        return Err("waiting for a current ActiveDoH pool with verified public IPv4 endpoints".into());
+    }
     let started = std::time::Instant::now();
     let before_preheat = current_pool();
-    if !initial_pool.same_ready_pool(&before_preheat) { return Err("ActiveDoH pool changed before SmartDNS prewarm".into()); }
-    if manager.source_hash() != source_hash { return Err("SRC generation changed before SmartDNS prewarm".into()); }
+    if !initial_pool.same_ready_pool(&before_preheat) {
+        return Err("ActiveDoH pool changed before SmartDNS prewarm".into());
+    }
+    if manager.source_hash() != source_hash {
+        return Err("SRC generation changed before SmartDNS prewarm".into());
+    }
+
     let state = load_state(data_dir);
-    let fingerprint = fingerprint(&default_sources(mode), &state.source_commits, &initial_pool.resolver_ips());
+    let fingerprint = fingerprint(
+        &default_sources(mode),
+        &state.source_commits,
+        &initial_pool.resolver_ips(),
+    );
     let prewarm_state = load_prewarm_state(data_dir);
     let incomplete = manager.domains_without_candidates() > 0;
     if !needs_build(&prewarm_state, mode, false, incomplete, &fingerprint) {
         let status = manager.status();
-        return Ok(BuildCycleResult { published: false, domain_count: domains.len(), candidate_domain_count: status.source_ipv4_candidates, checked_pairs: 0, resolver_count: admitted.len() });
+        return Ok(BuildCycleResult {
+            published: false,
+            domain_count: domains.len(),
+            candidate_domain_count: status.source_ipv4_candidates,
+            checked_pairs: 0,
+            resolver_count: admitted.len(),
+        });
     }
-    let PrewarmPublication { source_changed, catalog, checked_pairs } = prewarm_and_publish_with(
-        data_dir, manager, &domains, &source_hash, &admitted, started, stop,
+
+    let PrewarmPublication {
+        source_changed,
+        catalog,
+        checked_pairs,
+    } = prewarm_and_publish_with(
+        data_dir,
+        manager,
+        &domains,
+        &source_hash,
+        &admitted,
+        started,
+        stop,
         || {
-            if manager.source_hash() != source_hash { return Err("SRC generation changed during SmartDNS prewarm".into()); }
+            if manager.source_hash() != source_hash {
+                return Err("SRC generation changed during SmartDNS prewarm".into());
+            }
             let after = current_pool();
-            if initial_pool.same_ready_pool(&after) { Ok(()) } else { Err("ActiveDoH pool changed during SmartDNS prewarm; generated list discarded".into()) }
+            if initial_pool.same_ready_pool(&after) {
+                Ok(())
+            } else {
+                Err(
+                    "ActiveDoH pool changed during SmartDNS prewarm; generated list discarded"
+                        .into(),
+                )
+            }
         },
-        |domain, resolver, cycle_started, stop| lookup_domain_via_resolver(domain, resolver, cycle_started, stop),
+        |domain, resolver, cycle_started, stop| {
+            lookup_domain_via_resolver(domain, resolver, cycle_started, stop)
+        },
     )?;
-    save_prewarm_state(data_dir, &PrewarmState {
-        last_build_fingerprint: fingerprint,
-        last_build_at: rfc3339_utc(SystemTime::now()),
-        last_build_mode: normalize_mode(mode),
-    }).map_err(|_| "could not persist SmartDNS Prewarmer checkpoint".to_string())?;
+    save_prewarm_state(
+        data_dir,
+        &PrewarmState {
+            last_build_fingerprint: fingerprint,
+            last_build_at: rfc3339_utc(SystemTime::now()),
+            last_build_mode: normalize_mode(mode),
+        },
+    )
+    .map_err(|_| "could not persist SmartDNS Prewarmer checkpoint".to_string())?;
     Ok(BuildCycleResult {
         published: source_changed,
         domain_count: domains.len(),
@@ -2288,7 +2459,10 @@ mod tests {
                 },
             )
         };
-        let provenance = domains.iter().map(|domain| (domain.clone(), vec!["test-source".to_owned()])).collect::<BTreeMap<_, _>>();
+        let provenance = domains
+            .iter()
+            .map(|domain| (domain.clone(), vec!["test-source".to_owned()]))
+            .collect::<BTreeMap<_, _>>();
         manager.publish_src_snapshot(&data_dir, &serialize_src(&domains), &provenance).unwrap();
         manager.reload(&data_dir, true).unwrap();
         let source_hash = manager.source_hash();
