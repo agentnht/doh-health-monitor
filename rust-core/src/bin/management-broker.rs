@@ -181,8 +181,7 @@ fn process_connection(
         }
     };
 
-    let output = Command::new("/bin/bash")
-        .arg(script_path)
+    let output = Command::new(script_path)
         .arg(request.operation.script_argument())
         .output()
         .map_err(|error| format!("execute fixed plugin-management operation: {error}"))?;
@@ -336,6 +335,23 @@ fn run() -> Result<(), String> {
 }
 
 fn main() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    match args.as_slice() {
+        [argument] if argument == "--version" => {
+            println!(
+                "doh-health-monitor-management-broker {}",
+                env!("CARGO_PKG_VERSION")
+            );
+            return;
+        }
+        [argument] if argument == "--help" => {
+            println!(
+                "Usage: doh-health-monitor-management-broker --socket ABSOLUTE_PATH --plugin-management ABSOLUTE_PATH --allowed-uid UID --socket-gid GID"
+            );
+            return;
+        }
+        _ => {}
+    }
     if let Err(error) = run() {
         eprintln!("management-broker: {error}");
         std::process::exit(1);
