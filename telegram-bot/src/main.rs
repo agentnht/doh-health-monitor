@@ -2,9 +2,9 @@ use reqwest::blocking::Client;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::env;
-use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
@@ -144,22 +144,34 @@ fn load_bot_config(path: &Path) -> Result<(String, HashSet<u64>), String> {
     if !path.is_absolute() {
         return Err("DOH_TELEGRAM_BOT_CONFIG must be an absolute path".into());
     }
-    let metadata = fs::symlink_metadata(path)
+    // O_NOFOLLOW closes the symlink-swap race between path validation and open.
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|_| "Could not safely open Telegram bot config file".to_string())?;
+    let metadata = file
+        .metadata()
         .map_err(|_| "Could not inspect Telegram bot config file".to_string())?;
     if !metadata.file_type().is_file() {
-        return Err("Telegram bot config must be a regular, non-symlink file".into());
+        return Err("Telegram bot config must be a regular file".into());
     }
     let mode = metadata.permissions().mode() & 0o777;
     // Allow owner read/write and group read (e.g. root:bot-group 0640).
-    // No group write and no access for other users are permitted.
-    if mode & 0o007 != 0 || mode & 0o020 != 0 || mode & 0o004 != 0 || mode & 0o440 == 0 {
+    // Group write/execute and every permission for other users are forbidden.
+    if mode & 0o037 != 0 || mode & 0o440 == 0 {
         return Err("Telegram bot config permissions are too permissive or unreadable".into());
     }
     if metadata.len() > MAX_CONFIG_BYTES {
         return Err("Telegram bot config exceeds the size limit".into());
     }
-    let contents = fs::read_to_string(path)
+    let mut contents = String::new();
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_string(&mut contents)
         .map_err(|_| "Could not read Telegram bot config file".to_string())?;
+    if contents.len() as u64 > MAX_CONFIG_BYTES {
+        return Err("Telegram bot config exceeds the size limit".into());
+    }
     let (token, raw_ids) = parse_bot_config(&contents)?;
     let allowed_user_ids = parse_allowed_user_ids(&raw_ids)?;
     Ok((token, allowed_user_ids))
