@@ -17,6 +17,7 @@ readonly LIBEXEC_CLEANUP_SERVICE_BACKUP="$LIBEXEC_DIR/doh-health-monitor-telegra
 readonly LIBEXEC_CLEANUP_TIMER_BACKUP="$LIBEXEC_DIR/doh-health-monitor-telegram-bot-cleanup.timer"
 readonly UNIT_DIR="/etc/systemd/system"
 readonly REQUIRED_MISSING_CHECKS=6
+readonly LOCK_FILE="/run/lock/doh-health-monitor-telegram-cleanup.lock"
 
 log() { printf '[telegram-bot-cleanup] %s\n' "$*"; }
 fail() { log "ERROR: $*"; exit 1; }
@@ -29,6 +30,8 @@ fail() { log "ERROR: $*"; exit 1; }
 [[ "$(stat -c '%u:%g:%a' "$REGISTRATION_DIR")" == "0:0:700" ]] || fail "registration directory ownership or permissions are unsafe"
 command -v python3 >/dev/null 2>&1 || fail "python3 is required to read registration"
 command -v systemctl >/dev/null 2>&1 || fail "systemctl is unavailable"
+exec 9>"$LOCK_FILE"
+flock -n 9 || exit 0
 
 mapfile -t registration < <(python3 - "$REGISTRATION_FILE" <<'PY'
 import json, sys
@@ -166,6 +169,7 @@ fi
 rm -f -- "$LIBEXEC_CLEANUP" "$LIBEXEC_CLEANUP_SERVICE_BACKUP" "$LIBEXEC_CLEANUP_TIMER_BACKUP"
 rmdir "$LIBEXEC_DIR" 2>/dev/null || true
 
+rm -f -- "$LOCK_FILE"
 # Registration is the final durable record; remove it only after every cleanup step succeeded.
 rm -f -- "$REGISTRATION_FILE"
 rmdir "$REGISTRATION_DIR" 2>/dev/null || true
