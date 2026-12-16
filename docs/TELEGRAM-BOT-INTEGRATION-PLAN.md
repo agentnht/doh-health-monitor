@@ -32,7 +32,7 @@
 - [x] `plugin-management.sh` получил пункт 5 Telegram Bot: первичная активация, изменение Token/allowlist, start/stop/restart и status.
 - [x] SSH activation проверяет наличие shipped artifacts, systemd, runtime UID/GID и права конфигурации; создаёт dedicated bot user/group и management group.
 - [x] Token вводится скрыто с повторным подтверждением; allowlist валидируется; `telegram-bot.env` создаётся как `root:doh-health-monitor-bot` `0640` непосредственно в корне каталога плагина.
-- [x] Bot и broker binaries, а также доверенные helper scripts копируются в root-owned `/usr/local/libexec/doh-health-monitor`; bot service запускает bot binary от непривилегированного пользователя. Plugin-local `bot.env` read-only bind-mounted в отдельный `/run/doh-health-monitor-telegram-bot/` runtime directory.
+- [x] Bot и broker binaries, а также доверенные helper scripts копируются в root-owned `/usr/local/libexec/doh-health-monitor`; bot service запускает bot binary от непривилегированного пользователя. Plugin-local `telegram-bot.env` read-only bind-mounted в отдельный `/run/doh-health-monitor-telegram-bot/` runtime directory.
 - [x] Внешняя registration `/var/lib/doh-health-monitor/telegram-bot-registration.json` содержит только plugin path, фиксированные resource names и flags созданных учётных записей; режим `0600`, каталог `0700`, секретов нет.
 - [x] Cleanup timer/service устанавливаются только при ручной активации. Timer повторно проверяет отсутствие plugin directory: 6 последовательных проверок с интервалом 5 минут (около 30 минут); при возвращении каталога счётчик сбрасывается.
 - [x] Release script формирует компактный ZIP только с manifest, тремя binaries и необходимыми scripts; четыре systemd unit definitions встроены в plugin-management.sh, конфигурация создаётся при активации. Полный CI подтвердил состав и целостность ZIP, Python bot harness, runtime smoke и host-state preservation.
@@ -144,11 +144,11 @@ Telegram Bot API с long polling использует метод `getUpdates`. �
 
 ## 5. Предлагаемая архитектура
 
-### 5.0. Подготовленные systemd unit templates
+### 5.0. Генерация systemd units из SSH-скрипта
 
 Определение bot unit встроено в `plugin-management.sh`: оно задаёт `DOH_TELEGRAM_BOT_CONFIG` на runtime bind mount, а исходный `telegram-bot.env` берётся из корня plugin directory. Скрипт генерирует готовый unit только при ручной активации.
 
-При ручной активации unit files копируются в `/etc/systemd/system/`. Бинарники могут запускаться непосредственно из каталога плагина либо копироваться в фиксированный host-level каталог; при втором варианте cleanup обязан удалить эти копии. Окончательный вариант выбирается и проверяется на целевом VPS с учётом обновления/удаления plugin directory. Конфигурация и секреты при этом остаются plugin-local.
+При ручной активации готовые unit files создаются и устанавливаются в `/etc/systemd/system/`. Бинарники и helper scripts копируются в фиксированный host-level каталог; cleanup удаляет эти копии после подтверждённого uninstall. Конфигурация и секреты остаются plugin-local.
 
 ### 5.1. Отдельная служба Telegram-бота
 
@@ -207,7 +207,7 @@ Bot Token и allowlist хранятся в одном файле `telegram-bot.e
 
 Token вводится через скрытый SSH prompt дважды для подтверждения. Он не передаётся через argv/environment, не выводится в stdout/stderr и сохраняется атомарно в plugin-local telegram-bot.env. Allowlist принимается как положительные числовые Telegram user ID.
 
-Активация сначала проверяет комплект файлов в установленном ZIP, наличие работающего systemd и runtime UID/GID sidecar. Если обязательных bot/broker binaries или cleanup helper нет, установка останавливается до создания служб. Скрипт копирует broker и trusted helper scripts в фиксированный root-owned libexec directory, рендерит unit templates только с проверенными абсолютными путями, устанавливает units в /etc/systemd/system, создаёт внешнюю registration и затем включает broker, cleanup timer и bot. Stop не отключает cleanup timer. Все операции доступны только root через SSH.
+Активация сначала проверяет bot/broker binaries, cleanup helper, наличие встроенного генератора units, работающий systemd и runtime UID/GID sidecar. Если обязательные файлы отсутствуют, установка останавливается до создания служб. Скрипт копирует binaries и trusted helper scripts в фиксированный root-owned libexec directory, генерирует unit files из встроенных определений с проверенными путями и UID/GID, устанавливает units в /etc/systemd/system, создаёт внешнюю registration и затем включает broker, cleanup timer и bot. Stop не отключает cleanup timer. Все операции доступны только root через SSH.
 
 ### 5.4. Удаление плагина без uninstall hook панели
 
@@ -261,7 +261,7 @@ Sidecar предоставляет ограниченный локальный A
 
 **Вариант B — отдельный host-level management broker (утверждён).**
 
-Отдельная системная служба предоставляет боту ограниченный Unix socket API. Broker выполняет разрешённые операции и взаимодействует с LucX-UI через уже существующий механизм локального CLI/API и временной авторизации, аналогичный `plugin-management.sh`. Бинарник broker и unit template должны входить в ZIP плагина как файлы. Распаковка ZIP не устанавливает и не активирует broker service: установка unit и запуск службы выполняются только при явной ручной активации администратором через SSH-меню `plugin-management.sh`.
+Отдельная системная служба предоставляет боту ограниченный Unix socket API. Broker выполняет разрешённые операции и взаимодействует с LucX-UI через уже существующий механизм локального CLI/API и временной авторизации, аналогичный `plugin-management.sh`. Бинарник broker входит в ZIP; его unit definition встроен в существующий `plugin-management.sh` и создаётся только при ручной активации. Распаковка ZIP не устанавливает и не активирует broker service: установка unit и запуск службы выполняются только при явной ручной активации администратором через SSH-меню `plugin-management.sh`.
 
 Преимущества:
 - broker остаётся доступен, когда sidecar остановлен;
@@ -395,7 +395,7 @@ Management bridge утверждён: используется отдельны�
 4. [x] **Plugin-local secrets.** Config loader, SSH token prompt, file permissions and external cleanup registration implemented.
 5. [x] **Manual activation integration.** Existing `dhm` menu now installs/renders bot, broker and cleanup units only after explicit admin action.
 6. [x] **Cleanup watcher.** Repeated plugin-directory checks and fixed-resource cleanup implemented; target-host upgrade behavior still needs validation.
-7. **Package delivery.** Restore build/package CI and include bot/broker binaries, unit templates and helper in ZIP; validate runtime preservation.
+7. **Package delivery.** Build/package CI includes bot/broker binaries and required helper scripts; unit definitions remain embedded in `plugin-management.sh`; validate runtime preservation.
 8. **Плагинная поставка и регрессионные проверки.** После завершения bot-focused этапа вернуть сборку sidecar, упаковку ZIP, runtime preservation и package smoke tests.
 9. **Команды статуса и диагностики.** Реализовать `/status`, `/dns`, `/upstreams`, `/health`, `/botstatus`, `/help`.
 10. **Команды управления DNS.** Реализовать start/stop/restart только через утверждённый bridge и lifecycle-механизм.
