@@ -529,9 +529,10 @@ pub fn needs_build(
     current_fingerprint: &str,
 ) -> bool {
     periodic_due
+        || incomplete
         || state.last_build_at.is_empty()
         || (!state.last_build_at.is_empty() && state.last_build_mode != normalize_mode(mode))
-        || (incomplete && current_fingerprint != state.last_build_fingerprint)
+        || current_fingerprint != state.last_build_fingerprint
 }
 
 pub fn status(
@@ -2634,7 +2635,14 @@ mod tests {
             MODE_MULTI_SOURCE,
             false,
             true,
-            "new-fingerprint"
+            "same-fingerprint"
+        ));
+        assert!(needs_build(
+            &state,
+            MODE_MULTI_SOURCE,
+            false,
+            false,
+            "changed-resolver-fingerprint"
         ));
     }
 
