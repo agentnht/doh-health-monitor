@@ -291,7 +291,7 @@ Unit/integration:
 5. Добавить типизированный management API/CLI Rust для настроек и runtime.
 6. Добавить Telegram bot service с отдельным Bot Token и allowlist.
 7. Подключить bot к broker через Unix socket.
-8. [x] Добавить systemd unit templates и ручную установку/управление в существующее SSH-меню `plugin-management.sh`; установка units выполняется только после явного выбора администратора.
+8. [x] Встроить systemd unit definitions в `plugin-management.sh` и добавить ручную установку/управление в существующее SSH-меню `plugin-management.sh`; установка units выполняется только после явного выбора администратора.
 9. Реализовать Telegram-команды по мере готовности broker API.
 10. Проверить полный lifecycle, независимость, reboot, upgrade и uninstall на целевом VPS.
 
@@ -311,7 +311,7 @@ Unit/integration:
 
 ## 12. Реализованный broker и host activation flow (2026-12-16)
 
-В rust-core/src/bin/management-broker.rs находится отдельный бинарник doh-health-monitor-management-broker в том же Cargo package, что и sidecar. Это самостоятельный процесс; broker не является частью sidecar. Release script собирает sidecar, Telegram bot и broker binaries; ZIP содержит только manifest, binaries и необходимые scripts. Unit definitions встроены в `plugin-management.sh`, а config создаётся при SSH-активации. Python black-box tests запускают настоящий bot binary против fake Telegram API и Unix-socket broker; ZIP smoke test проверяет состав архива, отсутствие runtime Token и сохранение bot.env при overlay upgrade. Полный CI package/runtime pipeline прошёл успешно: musl binaries собраны, DNS runtime и host-state preservation прошли, ZIP structure и relative checksum проверены. Workflow публикует ZIP и checksum как artifact doh-health-monitor-v3.2.0-linux-amd64 на 30 дней. Установка на VPS не выполнялась. Управление из WebUI отдельно спроектировано в TELEGRAM-BOT-WEBUI-PLAN.md; broker peer/API и UI ещё не реализованы.
+В rust-core/src/bin/management-broker.rs находится отдельный бинарник doh-health-monitor-management-broker в том же Cargo package, что и sidecar. Это самостоятельный процесс; broker не является частью sidecar. Release script собирает sidecar, Telegram bot и broker binaries; ZIP содержит только manifest, binaries и необходимые scripts. Unit definitions встроены в `plugin-management.sh`, а config создаётся при SSH-активации. Python black-box tests запускают настоящий bot binary против fake Telegram API и Unix-socket broker; ZIP smoke test проверяет состав архива, отсутствие runtime Token и сохранение `telegram-bot.env` при overlay upgrade. Полный CI package/runtime pipeline прошёл успешно: musl binaries собраны, DNS runtime и host-state preservation прошли, ZIP structure и relative checksum проверены. Workflow публикует ZIP и checksum как artifact doh-health-monitor-v3.2.0-linux-amd64 на 30 дней. Установка на VPS не выполнялась. Управление из WebUI отдельно спроектировано в TELEGRAM-BOT-WEBUI-PLAN.md; broker peer/API и UI ещё не реализованы.
 
 ### Запуск
 
