@@ -68,6 +68,7 @@ pub struct BuilderState {
     pub last_build_mode: String,
     pub last_src_update_epoch_seconds: i64,
     pub last_src_update_mode: String,
+    pub last_src_update_error: String,
     pub domain_sources: BTreeMap<String, Vec<String>>,
     pub cache_population_version: i64,
 }
@@ -87,6 +88,7 @@ pub struct BuilderStatus {
     pub poll_interval_minutes: u64,
     pub last_build_at: String,
     pub last_src_update_at: String,
+    pub last_src_update_error: String,
     pub sources: Vec<SourceState>,
 }
 
@@ -587,6 +589,7 @@ pub fn status(
         poll_interval_minutes: normalize_poll_interval(poll_interval_minutes),
         last_build_at: load_prewarm_state(data_dir).last_build_at,
         last_src_update_at,
+        last_src_update_error: state.last_src_update_error,
         sources,
     }
 }
@@ -645,6 +648,7 @@ fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
         _ => return Err("last_src_update_epoch_seconds must be non-negative".into()),
     };
     let last_src_update_mode = take_optional_string(root.remove("last_src_update_mode"))?;
+    let last_src_update_error = take_optional_string(root.remove("last_src_update_error"))?;
     let domain_sources = match root.remove("domain_sources") {
         None | Some(Json::Null) => BTreeMap::new(),
         Some(Json::Object(values)) => values
@@ -682,6 +686,7 @@ fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
         last_build_mode,
         last_src_update_epoch_seconds,
         last_src_update_mode,
+        last_src_update_error,
         domain_sources,
         cache_population_version,
     })
@@ -774,13 +779,14 @@ pub fn save_state(data_dir: &Path, state: &BuilderState) -> Result<(), String> {
         .collect::<Vec<_>>()
         .join(",");
     let json = format!(
-        "{{\n\"source_commits\":{{{source_commits}}},\n\"source_files\":{{{}}},\n\"last_build_fingerprint\":{},\n\"last_build_at\":{},\n\"last_build_mode\":{},\n\"last_src_update_epoch_seconds\":{},\n\"last_src_update_mode\":{},\n\"domain_sources\":{{{domain_sources}}},\n\"cache_population_version\":{}\n}}\n",
+        "{{\n\"source_commits\":{{{source_commits}}},\n\"source_files\":{{{}}},\n\"last_build_fingerprint\":{},\n\"last_build_at\":{},\n\"last_build_mode\":{},\n\"last_src_update_epoch_seconds\":{},\n\"last_src_update_mode\":{},\n\"last_src_update_error\":{},\n\"domain_sources\":{{{domain_sources}}},\n\"cache_population_version\":{}\n}}\n",
         source_files.join(","),
         config::json_quote(&state.last_build_fingerprint),
         config::json_quote(&state.last_build_at),
         config::json_quote(&state.last_build_mode),
         state.last_src_update_epoch_seconds.max(0),
         config::json_quote(&state.last_src_update_mode),
+        config::json_quote(&state.last_src_update_error),
         state.cache_population_version.max(0),
     );
     if json.len() > MAX_STATE_BYTES {
@@ -1262,10 +1268,11 @@ pub fn src_updater_worker(
         .unwrap_or_default()
         .as_secs();
     let elapsed = now_epoch.saturating_sub(persisted.last_src_update_epoch_seconds.max(0) as u64);
-    let source_retry_pending = persisted
-        .source_files
-        .values()
-        .any(|source| !source.last_error.is_empty());
+    let source_retry_pending = !persisted.last_src_update_error.is_empty()
+        || persisted
+            .source_files
+            .values()
+            .any(|source| !source.last_error.is_empty());
     let initial_delay = if source_retry_pending {
         SRC_RETRY_INTERVAL
     } else if persisted.last_src_update_epoch_seconds > 0
@@ -1301,6 +1308,14 @@ pub fn src_updater_worker(
                             next_run = std::time::Instant::now() + SRC_UPDATE_INTERVAL;
                         }
                         Err(error) => {
+                            let mut failed_state = load_state(&data_dir);
+                            failed_state.last_src_update_error = error.clone();
+                            if let Err(persist_error) = save_state(&data_dir, &failed_state) {
+                                crate::logging::emit(
+                                    "WARN",
+                                    format_args!("SRC_UPDATER retry state persistence failed: {persist_error}"),
+                                );
+                            }
                             crate::logging::emit(
                                 "WARN",
                                 format_args!(
@@ -1502,6 +1517,7 @@ pub fn run_src_update_cycle(
         .as_secs()
         .min(i64::MAX as u64) as i64;
     state.last_src_update_mode = normalize_mode(mode);
+    state.last_src_update_error.clear();
     if let Err(error) = save_state(data_dir, &state) {
         crate::logging::emit(
             "WARN",
