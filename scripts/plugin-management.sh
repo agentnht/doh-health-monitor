@@ -1125,7 +1125,7 @@ telegram_bot_detect_plugin_identity() {
   data_gid="$(stat -c '%g' "$PLUGIN_DATA_DIR")" || return 1
   binary_mode="$(stat -c '%a' "$PLUGIN_BIN")" || return 1
   data_mode="$(stat -c '%a' "$PLUGIN_DATA_DIR")" || return 1
-  [[ "$TELEGRAM_PLUGIN_UID" =~ ^[1-9][0-9]*$ && "$TELEGRAM_PLUGIN_GID" =~ ^[0-9]+$ ]] || {
+  [[ "$TELEGRAM_PLUGIN_UID" =~ ^[1-9][0-9]*$ && "$TELEGRAM_PLUGIN_GID" =~ ^[1-9][0-9]*$ ]] || {
     fail "Не удалось определить непривилегированного владельца DNS binary."; return 1; }
   [[ "$data_uid" == "$TELEGRAM_PLUGIN_UID" && "$data_gid" == "$TELEGRAM_PLUGIN_GID" ]] || {
     fail "Владелец/группа plugin data не совпадают с владельцем DNS binary."; return 1; }
