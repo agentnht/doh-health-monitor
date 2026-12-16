@@ -36,13 +36,21 @@ DOH_TELEGRAM_BOT_TEST_BINARY="$ROOT/telegram-bot/target/release/doh-health-monit
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64"
 export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-musl-gcc}"
 export CFLAGS_x86_64_unknown_linux_musl="${CFLAGS_x86_64_unknown_linux_musl:--march=x86-64 -mtune=generic}"
-cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl
+cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl --bin doh-health-monitor
 cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl --bin doh-health-monitor-management-broker
 cargo build --manifest-path telegram-bot/Cargo.toml --release --target x86_64-unknown-linux-musl
 
 BIN="$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor"
 BROKER_BIN="$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor-management-broker"
 BOT_BIN="$ROOT/telegram-bot/target/x86_64-unknown-linux-musl/release/doh-health-monitor-telegram-bot"
+for binary in "$BROKER_BIN" "$BOT_BIN"; do
+    [[ -x "$binary" ]] || { echo "Expected executable is missing: $binary" >&2; exit 1; }
+    file "$binary"
+    if readelf -l "$binary" | grep -q INTERP; then
+        echo "Expected a statically linked Linux executable: $binary" >&2
+        exit 1
+    fi
+done
 "$BIN" --version | grep -Fx "doh-health-monitor $VERSION"
 "$BIN" --self-check | grep -q 'ui=index.html:.*app.js:'
 file "$BIN"
