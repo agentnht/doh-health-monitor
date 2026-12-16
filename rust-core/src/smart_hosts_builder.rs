@@ -1868,43 +1868,37 @@ where
         return None;
     }
     let records = crate::bootstrap_resolver::parse_response(&query, &response, 1).ok()?;
-    let mut website_ips = records
-        .into_iter()
-        .filter_map(|ip| match ip {
-            std::net::IpAddr::V4(ip) if crate::smart_hosts::is_public_ipv4(&ip) => Some(ip),
-            _ => None,
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    website_ips.sort();
-    website_ips.truncate(8);
-    for target_ip in website_ips {
-        if stop.load(std::sync::atomic::Ordering::Acquire)
-            || cycle_started.elapsed() >= Duration::from_secs(2 * 60 * 60)
-        {
-            return None;
-        }
-        let url = format!("https://{domain}/");
-        let https_budget = LOOKUP_TIMEOUT.saturating_sub(pair_started.elapsed());
-        if https_budget.is_zero() {
-            return None;
-        }
-        let Some((status, body, location)) = https_probe(&url, domain, target_ip, https_budget)
-        else {
-            continue;
-        };
-        let is_gemini = domain.eq_ignore_ascii_case("gemini.google.com");
-        if !is_gemini && (200..400).contains(&status) {
-            return Some((peer_ip.to_string(), pair_started.elapsed()));
-        }
-        if is_gemini
-            && !gemini_region_blocked(&body)
-            && ((200..300).contains(&status)
-                || gemini_redirect_allowed(status, location.as_deref()))
-        {
-            return Some((peer_ip.to_string(), pair_started.elapsed()));
-        }
+    let has_public_a = records.iter().any(|ip| {
+        matches!(ip, std::net::IpAddr::V4(value) if crate::smart_hosts::is_public_ipv4(value))
+    });
+    if !has_public_a
+        || !crate::smart_hosts::is_public_ipv4(&endpoint_ip)
+        || stop.load(std::sync::atomic::Ordering::Acquire)
+        || cycle_started.elapsed() >= Duration::from_secs(2 * 60 * 60)
+    {
+        return None;
+    }
+
+    // The returned SmartDNS address is peer_ip, so validate that exact IP
+    // with the requested site's SNI, certificate identity, and HTTP Host.
+    // A successful HTTPS probe to a separate website A record cannot prove
+    // that the candidate IP is safe to return to the client.
+    let url = format!("https://{domain}/");
+    let https_budget = LOOKUP_TIMEOUT.saturating_sub(pair_started.elapsed());
+    if https_budget.is_zero() {
+        return None;
+    }
+    let (status, body, location) = https_probe(&url, domain, endpoint_ip, https_budget)?;
+    let is_gemini = domain.eq_ignore_ascii_case("gemini.google.com");
+    if !is_gemini && (200..400).contains(&status) {
+        return Some((peer_ip.to_string(), pair_started.elapsed()));
+    }
+    if is_gemini
+        && !gemini_region_blocked(&body)
+        && ((200..300).contains(&status)
+            || gemini_redirect_allowed(status, location.as_deref()))
+    {
+        return Some((peer_ip.to_string(), pair_started.elapsed()));
     }
     None
 }
@@ -2515,10 +2509,9 @@ mod tests {
         let manager = SmartHostsRuntime::new(probe);
         let peer_ips = Arc::new(Mutex::new(BTreeSet::new()));
         let https_targets = Arc::new(Mutex::new(BTreeSet::new()));
-        // These transport seams emulate the Go RoundTripper test: the DNS
-        // response carries a site A record, while the DoH connection reports
-        // the endpoint's peer IPv4. HTTPS is then pinned to the site A record
-        // and uses the original domain as its TLS hostname/SNI.
+        // The DNS response carries a site A record, but HTTPS validation
+        // must pin to the exact DoH peer IPv4 that Builder will publish.
+        // The original domain remains the TLS hostname/SNI and HTTP Host.
         let peer_ips_for_lookup = Arc::clone(&peer_ips);
         let https_targets_for_lookup = Arc::clone(&https_targets);
         let lookup = move |domain: &str,
@@ -2612,12 +2605,12 @@ mod tests {
         assert_eq!(
             *https_targets.lock().unwrap(),
             BTreeSet::from([
-                ("ready.example".to_owned(), "93.184.216.34".to_owned()),
-                ("ready.example".to_owned(), "142.250.72.14".to_owned()),
-                ("cold.example".to_owned(), "93.184.216.34".to_owned()),
-                ("cold.example".to_owned(), "142.250.72.14".to_owned()),
+                ("ready.example".to_owned(), "8.8.8.8".to_owned()),
+                ("ready.example".to_owned(), "1.1.1.1".to_owned()),
+                ("cold.example".to_owned(), "8.8.8.8".to_owned()),
+                ("cold.example".to_owned(), "1.1.1.1".to_owned()),
             ]),
-            "pinned HTTPS must use each domain's A record while retaining its hostname",
+            "pinned HTTPS must validate the exact published DoH peer IP with the requested hostname",
         );
 
         let mut catalog_ips = catalog.get("ready.example").unwrap().clone();
