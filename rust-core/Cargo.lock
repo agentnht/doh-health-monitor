@@ -117,6 +117,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rustls",
+ "serde_json",
  "tokio",
 ]
 
