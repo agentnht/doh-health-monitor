@@ -1020,7 +1020,7 @@ telegram_bot_dependency_preflight() {
         curl) TELEGRAM_NEED_CURL=1 ;;
         python3) TELEGRAM_NEED_PYTHON=1 ;;
         getent|groupadd|useradd|usermod) TELEGRAM_NEED_SHADOW=1 ;;
-        install|stat|mktemp) TELEGRAM_NEED_COREUTILS=1 ;;
+        install|stat|mktemp|id) TELEGRAM_NEED_COREUTILS=1 ;;
         flock) TELEGRAM_NEED_UTIL_LINUX=1 ;;
       esac
     fi
@@ -1293,6 +1293,7 @@ PY
 
 telegram_bot_read_registration_flags() {
   [[ -s "$TELEGRAM_REGISTRATION_FILE" ]] || return 0
+  [[ ! -L "$TELEGRAM_REGISTRATION_FILE" ]] || { fail "Telegram registration не должна быть symlink."; return 1; }
   [[ "$(stat -c '%u:%a' "$TELEGRAM_REGISTRATION_FILE")" == "0:600" ]] || {
     fail "Внешняя Telegram registration имеет небезопасные права."; return 1; }
   local -a flags=()
@@ -1315,6 +1316,7 @@ PY
 }
 
 telegram_bot_write_registration() {
+  [[ ! -L "$TELEGRAM_REGISTRATION_DIR" ]] || { fail "Каталог registration не должен быть symlink."; return 1; }
   install -d -o root -g root -m 0700 "$TELEGRAM_REGISTRATION_DIR" || return 1
   telegram_bot_read_registration_flags || return 1
   local tmp
@@ -1449,6 +1451,7 @@ telegram_bot_restart_services() {
 }
 telegram_bot_configure() {
   telegram_bot_require_registration || return 1
+  telegram_bot_detect_plugin_identity || return 1
   telegram_bot_ensure_accounts || return 1
   telegram_bot_prompt_credentials || return 1
   systemctl restart "$TELEGRAM_BOT_UNIT_NAME" || {
