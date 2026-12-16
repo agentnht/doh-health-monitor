@@ -274,13 +274,12 @@ fn run() -> Result<(), String> {
 
     // Bind here so the listener remains owned by this process for its lifetime.
     if let Some(parent) = socket_path.parent() {
-        let metadata = fs::metadata(parent)
-            .map_err(|error| format!("inspect socket directory: {error}"))?;
-        if !metadata.is_dir()
-            || metadata.uid() != 0
-            || metadata.permissions().mode() & 0o022 != 0
-        {
-            return Err("socket directory must be root-owned and not writable by group or others".into());
+        let metadata =
+            fs::metadata(parent).map_err(|error| format!("inspect socket directory: {error}"))?;
+        if !metadata.is_dir() || metadata.uid() != 0 || metadata.permissions().mode() & 0o022 != 0 {
+            return Err(
+                "socket directory must be root-owned and not writable by group or others".into(),
+            );
         }
     }
     match fs::symlink_metadata(&socket_path) {
@@ -294,8 +293,8 @@ fn run() -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("inspect broker socket: {error}")),
     }
-    let listener = UnixListener::bind(&socket_path)
-        .map_err(|error| format!("bind broker socket: {error}"))?;
+    let listener =
+        UnixListener::bind(&socket_path).map_err(|error| format!("bind broker socket: {error}"))?;
     fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o660))
         .map_err(|error| format!("secure broker socket: {error}"))?;
     // SAFETY: socket path is NUL-free OS path bytes and the broker is root.
@@ -348,26 +347,27 @@ mod tests {
             assert_eq!(request.operation.script_argument(), expected);
             assert_eq!(request.request_id, "test-1");
         }
-        assert!(parse_request(
-            r#"{"version":1,"request_id":"x","command":"shell.exec","args":["id"]}"#
-        )
-        .is_err());
+        assert!(
+            parse_request(r#"{"version":1,"request_id":"x","command":"shell.exec","args":["id"]}"#)
+                .is_err()
+        );
     }
 
     #[test]
     fn protocol_rejects_extra_fields_bad_ids_and_unsupported_versions() {
-        assert!(parse_request(
-            r#"{"version":1,"request_id":"x","command":"plugin.status","extra":true}"#
-        )
-        .is_err());
-        assert!(parse_request(
-            r#"{"version":2,"request_id":"x","command":"plugin.status"}"#
-        )
-        .is_err());
-        assert!(parse_request(
-            r#"{"version":1,"request_id":"bad id","command":"plugin.status"}"#
-        )
-        .is_err());
+        assert!(
+            parse_request(
+                r#"{"version":1,"request_id":"x","command":"plugin.status","extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_request(r#"{"version":2,"request_id":"x","command":"plugin.status"}"#).is_err()
+        );
+        assert!(
+            parse_request(r#"{"version":1,"request_id":"bad id","command":"plugin.status"}"#)
+                .is_err()
+        );
     }
 
     #[test]
@@ -400,9 +400,8 @@ mod tests {
         let (mut client, server) = UnixStream::pair().unwrap();
         let allowed_uid = unsafe { libc::geteuid() };
         let script_for_thread = script.clone();
-        let worker = std::thread::spawn(move || {
-            process_connection(server, allowed_uid, &script_for_thread)
-        });
+        let worker =
+            std::thread::spawn(move || process_connection(server, allowed_uid, &script_for_thread));
         client
             .write_all(br#"{"version":1,"request_id":"r1","command":"plugin.status"}"#)
             .unwrap();
@@ -430,8 +429,7 @@ mod tests {
         client
             .write_all(br#"{"version":1,"request_id":"r2","command":"plugin.status"}"#)
             .unwrap();
-        client.write_all(b"\n")
-            .unwrap();
+        client.write_all(b"\n").unwrap();
         let mut reader = BufReader::new(client);
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
