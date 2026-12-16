@@ -232,7 +232,7 @@ Cleanup не устанавливает и не активирует служб�
 
 Dependency preflight выполняется только при явной ручной активации, после проверки наличия bot/broker artifacts и до создания/запуска служб. Работающий systemd/systemctl — обязательное условие; скрипт не пытается заменить init system или устанавливать systemd на хост.
 
-Проверяются curl (локальный Panel API), Python 3 (JSON/registration/template helpers), getent/groupadd/useradd/usermod/userdel/groupdel, coreutils utilities, flock/util-linux и системный CA bundle для HTTPS. Если что-либо отсутствует, скрипт определяет ID дистрибутива и устанавливает только недостающие пакеты из фиксированного списка:
+Проверяются curl (локальный Panel API), Python 3 (JSON/registration/template helpers), getent/groupadd/useradd/usermod/userdel/groupdel, awk/grep/sed, coreutils utilities, flock/util-linux и системный CA bundle для HTTPS. Если что-либо отсутствует, скрипт определяет ID дистрибутива и устанавливает только недостающие пакеты из фиксированного списка:
 - Debian/Ubuntu/Linux Mint/Pop: curl, python3, passwd, coreutils, util-linux, ca-certificates;
 - RHEL/Fedora/CentOS/Rocky/AlmaLinux/Oracle Linux: curl, python3, shadow-utils, coreutils, util-linux, ca-certificates;
 - Alpine: соответствующие curl, python3, shadow, coreutils, util-linux, ca-certificates (только если на хосте действительно работает systemd).
