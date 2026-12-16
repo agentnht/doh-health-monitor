@@ -26,6 +26,7 @@ SmartDNS и ActiveDoH — одна функциональная подсисте
 6. Приоритет A-запроса: local-hosts override → действительный Runtime cache → SRC membership → SmartDNS (member) / Quad DoH (non-member).
 7. Runtime cache, coalescing и результаты разных веток не должны смешиваться; сохраняются предусмотренные контрактом триггеры сброса кэша.
 8. Существующие сетевые правила Xray не удаляются, пока интеграционно не доказан полный путь DNS → TCP → TLS с корректным SNI.
+9. Pinned IP меняет только TCP peer, но не TLS identity: сертификат DoH transport должен соответствовать hostname DoH URL; сертификат HTTPS-проверки сайта должен соответствовать hostname проверяемого домена. Проверки hostname/SAN и цепочки сертификата обязательны.
 
 ## 2.1. Разделение владельцев и lifecycle
 
@@ -77,6 +78,8 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 
 **Готово, когда:** SRC updater имеет отдельный lifecycle и schedule, обновляет источники/LKG и публикует целое immutable generation без ActiveDoH, SmartDNS Prewarmer и включённого Smart Hosts; Runtime получает membership из SRC при выключенном Smart Hosts.
 
+**Реализация в текущей ветке:** SRC updater запускается отдельным worker-ом из daemon lifecycle, до запуска ActiveDoH scheduler, и использует собственное 24-часовое расписание и checkpoint. Это подтверждает разделение точек запуска в коде, но этап не считается закрытым до прохождения обязательных тестов и полного CI/package workflow.
+
 ### Этап 3. Отделить SmartDNS Prewarmer
 
 - Передавать отдельному SmartDNS Prewarmer готовое опубликованное SRC generation; он не загружает исходные списки, не владеет source checkpoints и не определяет membership. Он является частью SmartDNS/ActiveDoH, а не SRC updater.
@@ -97,7 +100,9 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 |---|---|
 | SRC snapshot | Полный каталог доменов и provenance; источник истины для membership |
 | SmartDNS list | Результаты подогрева SRC: IP-кандидаты или sentinel |
-| Runtime cache | Временные результаты DNS Runtime |
+| Smart Hosts AUTO-CACHE | Повторно проверяемые IP-кандидаты `domain → DoH endpoint IPv4`; принадлежит опциональной функции Smart Hosts |
+| ActiveDoH DNS response cache (`DnsCache`) | Отдельный кэш DNS-ответов резолвера; не является Smart Hosts cache |
+| Runtime fallback state | Временные per-domain результаты/fallback identity Runtime, если применимо |
 | Builder state | Версии источников, поколения, timestamps и ошибки |
 
 - У SRC и SmartDNS list — независимые поколения и статусы.
@@ -199,6 +204,14 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 - SRC обновляется без ActiveDoH и без успешного Prewarmer;
 - найденный кандидат, отсутствие кандидата, sentinel и повторная проверка;
 - гонка поколений: старый Prewarmer не перезаписывает результат для нового SRC.
+
+### TLS identity и pinned HTTPS
+
+- DoH transport к `https://<doh-host>/dns-query`: доверенная цепочка и SAN сертификата соответствуют hostname DoH endpoint-а; неверный hostname, недоверенный/истёкший сертификат отклоняется.
+- Smart Hosts Prewarmer: после A-ответа от DoH кандидата HTTPS соединение закреплено за IP сайта, но SNI/hostname verification соответствуют запрошенному домену; сертификат только DoH endpoint-а не принимается вместо сертификата сайта.
+- Smart Hosts AUTO-CACHE повторно выполняет те же DNS + pinned HTTPS проверки и не принимает пару при несовпадении hostname/SAN.
+- ActiveDoH candidate: TLS сертификат самого DoH endpoint-а соответствует hostname его URL; дополнительно каждый required/optional HTTPS health-check target проверяется с SNI и сертификатом target hostname.
+- Проверить корректный сертификат при pinned IP, сертификат с SAN только для другого hostname, недоверенную цепочку и истёкший сертификат. Убедиться, что pinning не отключает hostname verification и не меняет SNI.
 
 ### DNS Runtime и ветвление
 - local-hosts имеет высший приоритет;
