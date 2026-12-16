@@ -93,8 +93,7 @@ Broker не должен напрямую запускать или остана
 {
   "version": 1,
   "request_id": "opaque-client-generated-id",
-  "operation": "plugin.status",
-  "arguments": {}
+  "command": "plugin.status"
 }
 ```
 
@@ -102,43 +101,26 @@ Broker не должен напрямую запускать или остана
 
 ```json
 {
-  "version": 1,
-  "request_id": "opaque-client-generated-id",
   "ok": true,
-  "result": {},
-  "error": null
+  "request_id": "opaque-client-generated-id",
+  "result": {}
 }
 ```
 
-При ошибке `ok=false`, `result=null`, `error` содержит машинный код и безопасное сообщение. В ответе запрещены секреты, токены, абсолютные пути с чувствительными данными и необработанный stderr команд.
+Текущий broker skeleton возвращает `ok`, `request_id` и `result` при успехе; при ошибке — `ok=false` и безопасное поле `error`. Ответ не содержит токенов, секретов или необработанного stderr.
 
 Broker должен отвергать неизвестные поля, чтобы ошибочная или будущая версия клиента не могла незаметно расширить семантику запроса.
 
 ### 3.3. Первоначальный whitelist операций
 
-Read-only:
+Реализованный whitelist первого этапа:
 
-- `plugin.status` — состояние плагина в LucX-UI Plugin Manager;
-- `bot.status` — состояние службы Telegram-бота;
-- `dns.status` — состояние DNS runtime, если sidecar доступен;
-- `runtime.health` — health/status sidecar;
-- `upstreams.list` — состояние upstream, если оно доступно через поддерживаемый status contract.
-
-Lifecycle:
-
+- `plugin.status`;
 - `plugin.start`;
 - `plugin.stop`;
 - `plugin.restart`.
 
-Настройки:
-
-- `features.status`;
-- `features.smart_hosts.set` с boolean аргументом;
-- `features.smartdns.set` с boolean аргументом.
-
-Последние операции должны вызывать существующий Rust CLI через фиксированный набор аргументов, а не менять JSON самостоятельно.
-
-Это стартовый список. Полный `config.set` и произвольное редактирование конфигурации не включать до появления типизированного management API и отдельной спецификации допустимых полей.
+Пока не реализованы `bot.status`, `dns.status`, `runtime.health`, `upstreams.list` и операции изменения настроек. Их добавление требует отдельного типизированного контракта и тестов. Полный `config.set` и произвольное редактирование конфигурации запрещены.
 
 Операции `bot.start/stop/restart` через этот socket на первом этапе не предоставлять: бот не должен иметь возможность отключить сам себя командой, пришедшей через тот же канал. Управление ботом остаётся за локальным `plugin-management.sh`.
 
@@ -307,3 +289,66 @@ Unit/integration:
 6. Политика удаления: сохранять bot token и allowlist при uninstall плагина или удалять их только по отдельному явному действию.
 
 До этих проверок архитектура IPC и whitelist зафиксированы как проектное направление, но systemd ownership/permissions и конкретные пути не считаются подтверждёнными для целевого VPS.
+
+
+## 12. Текущая реализация broker skeleton (2026-12-16)
+
+Сборка и тесты GitHub Actions пройдены.
+
+В rust-core/src/bin/management-broker.rs добавлен отдельный бинарник doh-health-monitor-management-broker в том же Cargo package, что и sidecar. Это самостоятельная точка входа; broker не является частью процесса sidecar и не включается в ZIP-пакет LucX-плагина.
+
+### Запуск
+
+Обязательные аргументы:
+
+- --socket ABSOLUTE_PATH;
+- --plugin-management ABSOLUTE_PATH;
+- --allowed-uid UID;
+- --socket-gid GID.
+
+Broker требует effective UID 0. Каталог socket и каталог trusted helper должны быть root-owned и не writable для group/others. Сам helper должен быть root-owned regular file и не writable для group/others. Socket создаётся с mode 0660 и заданной группой. Путь socket должен быть абсолютным.
+
+Поддерживаются --help и --version.
+
+### Текущий JSON/IPC контракт
+
+Один клиентский запрос на одно соединение, JSON line terminated by newline, максимум 4096 байт. Таймауты чтения/записи — 5 секунд.
+
+Пример запроса:
+
+\`\`\`json
+{"version":1,"request_id":"r1","command":"plugin.status"}
+\`\`\`
+
+Объект должен содержать ровно три поля: version, request_id, command. Request ID — 1–64 ASCII символа из букв, цифр, - и _. Неизвестные поля, версии и команды отклоняются.
+
+Broker проверяет Linux SO_PEERCRED и допускает только заданный UID. TCP listener отсутствует.
+
+### Вызов lifecycle helper
+
+Разрешённые команды сопоставляются с фиксированными аргументами:
+
+| IPC command | Helper argument |
+|---|---|
+| plugin.status | --plugin-api-status |
+| plugin.start | --plugin-api-start |
+| plugin.stop | --plugin-api-stop |
+| plugin.restart | --plugin-api-restart |
+
+Trusted helper запускается напрямую через std::process::Command с одним фиксированным аргументом; shell command string и пользовательские аргументы не формируются. Broker проверяет exit code и JSON ok=true от helper, затем возвращает результат клиенту. При ошибке клиент получает безопасное сообщение, stderr helper не передаётся.
+
+### Проверки
+
+В broker добавлены unit/IPC tests для:
+
+- полного whitelist lifecycle команд;
+- отклонения неизвестных полей, версий, команд и некорректного request ID;
+- чтения peer UID через SO_PEERCRED;
+- реального socket-pair request/response с тестовым helper;
+- отказа неразрешённому UID до вызова helper.
+
+GitHub Actions прошёл cargo fmt --check, cargo check --all-targets --locked, cargo test --locked, Clippy с -D warnings, Linux x86_64 musl build, runtime preservation, release ZIP assembly и smoke-test извлечённого пакета.
+
+**Не реализовано в этом этапе:** Telegram transport, allowlist Telegram user ID, systemd units, установка broker на VPS, управление DNS-настройками, runtime/config API, сериализация конкурентных запросов между несколькими клиентами и replay cache. Сервер сейчас обрабатывает подключения последовательно. Broker binary поставляется отдельно от LucX plugin ZIP.
+
+Следующий этап — отдельная поставка host-level broker и проектирование typed settings management API. До проверки UID/GID и путей на целевом VPS systemd unit не устанавливать.
