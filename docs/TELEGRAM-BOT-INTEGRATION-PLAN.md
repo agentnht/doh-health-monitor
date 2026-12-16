@@ -399,11 +399,11 @@ Management bridge утверждён: используется отдельны�
 5. [x] **Manual activation integration.** Existing `dhm` menu now installs/renders bot, broker and cleanup units only after explicit admin action.
 6. [x] **Cleanup watcher.** Repeated plugin-directory checks and fixed-resource cleanup implemented; target-host upgrade behavior still needs validation.
 7. **Package delivery.** Restore build/package CI and include bot/broker binaries, unit templates and helper in ZIP; validate runtime preservation.
-7. **Плагинная поставка и регрессионные проверки.** После завершения bot-focused этапа вернуть сборку sidecar, упаковку ZIP, runtime preservation и package smoke tests.
-8. **Команды статуса и диагностики.** Реализовать `/status`, `/dns`, `/upstreams`, `/health`, `/botstatus`, `/help`.
-9. **Команды управления DNS.** Реализовать start/stop/restart только через утверждённый bridge и lifecycle-механизм.
-10. **Настройки и применение.** Реализовать чтение/изменение настроек, валидацию, применение и резервное копирование.
-11. **Тестирование, документация и выпуск.** Проверить права, восстановление после сбоев, обновление и удаление.
+8. **Плагинная поставка и регрессионные проверки.** После завершения bot-focused этапа вернуть сборку sidecar, упаковку ZIP, runtime preservation и package smoke tests.
+9. **Команды статуса и диагностики.** Реализовать `/status`, `/dns`, `/upstreams`, `/health`, `/botstatus`, `/help`.
+10. **Команды управления DNS.** Реализовать start/stop/restart только через утверждённый bridge и lifecycle-механизм.
+11. **Настройки и применение.** Реализовать чтение/изменение настроек, валидацию, применение и резервное копирование.
+12. **Тестирование, документация и выпуск.** Проверить права, восстановление после сбоев, обновление и удаление.
 
 ## 11. Критерии приёмки
 
