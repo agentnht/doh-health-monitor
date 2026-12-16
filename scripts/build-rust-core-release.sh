@@ -29,6 +29,10 @@ cargo clippy --manifest-path rust-core/Cargo.toml --locked -- -D warnings
 cargo fmt --manifest-path telegram-bot/Cargo.toml -- --check
 cargo test --manifest-path telegram-bot/Cargo.toml
 cargo clippy --manifest-path telegram-bot/Cargo.toml -- -D warnings
+cargo test --manifest-path telegram-bot/Cargo.toml --features integration-test
+cargo build --manifest-path telegram-bot/Cargo.toml --features integration-test --release
+DOH_TELEGRAM_BOT_TEST_BINARY="$ROOT/telegram-bot/target/release/doh-health-monitor-telegram-bot" \
+    python3 scripts/test-telegram-bot-integration.py
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64"
 export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-musl-gcc}"
 export CFLAGS_x86_64_unknown_linux_musl="${CFLAGS_x86_64_unknown_linux_musl:--march=x86-64 -mtune=generic}"
@@ -56,6 +60,7 @@ if grep -Eiq 'x86-64-v[2-9]|x86 ISA needed:.*v[2-9]' "$DIST/elf-notes.txt"; then
     exit 1
 fi
 bash scripts/test-rust-core-runtime.sh "$BIN"
+bash scripts/test-rust-core-runtime-preservation.sh "$BIN"
 
 STAGE="$(mktemp -d "$DIST/.rust-release-stage.XXXXXX")"
 cleanup() {
@@ -69,7 +74,7 @@ install -m 0755 "$BROKER_BIN" "$STAGE/bin/doh-health-monitor-management-broker"
 install -m 0755 "$BOT_BIN" "$STAGE/bin/doh-health-monitor-telegram-bot"
 install -m 0644 manifest.json "$STAGE/manifest.json"
 install -m 0644 README.md "$STAGE/README.md"
-install -m 0644 docs/TELEGRAM-BOT-INTEGRATION-PLAN.md docs/TELEGRAM-BOT-MANAGEMENT-BRIDGE.md "$STAGE/docs/"
+install -m 0644 docs/TELEGRAM-BOT-INTEGRATION-PLAN.md docs/TELEGRAM-BOT-MANAGEMENT-BRIDGE.md docs/TELEGRAM-BOT-WEBUI-PLAN.md "$STAGE/docs/"
 install -m 0755 scripts/plugin-management.sh scripts/check-dns-integration.sh scripts/telegram-bot-cleanup.sh "$STAGE/scripts/"
 install -m 0644 systemd/doh-health-monitor-telegram-bot.service \
     systemd/doh-health-monitor-management-broker.service \
@@ -96,6 +101,7 @@ for required in \
     "README.md" \
     "docs/TELEGRAM-BOT-INTEGRATION-PLAN.md" \
     "docs/TELEGRAM-BOT-MANAGEMENT-BRIDGE.md" \
+    "docs/TELEGRAM-BOT-WEBUI-PLAN.md" \
     "scripts/plugin-management.sh" \
     "scripts/check-dns-integration.sh" \
     "scripts/telegram-bot-cleanup.sh" \
