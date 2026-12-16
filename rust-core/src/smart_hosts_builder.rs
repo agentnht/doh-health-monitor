@@ -353,7 +353,10 @@ fn publish_catalog(
     let catalog = catalog_candidates(domains, verified);
     let raw_list = serialize_smartdns_list(&catalog);
     if raw_list.len() > MAX_SOURCE_FILE_BYTES {
-        return Err(format!("generated SmartDNS list size invalid: {}", raw_list.len()));
+        return Err(format!(
+            "generated SmartDNS list size invalid: {}",
+            raw_list.len()
+        ));
     }
     let list_changed = manager.publish_smartdns_list(data_dir, source_hash, &raw_list)?;
     Ok((list_changed, catalog))
@@ -523,7 +526,11 @@ pub fn save_prewarm_state(data_dir: &Path, state: &PrewarmState) -> Result<(), S
         config::json_quote(&state.last_build_at),
         config::json_quote(&state.last_build_mode),
     );
-    atomic_write(&data_dir.join(PREWARM_STATE_FILE), json.as_bytes(), 16 * 1024)
+    atomic_write(
+        &data_dir.join(PREWARM_STATE_FILE),
+        json.as_bytes(),
+        16 * 1024,
+    )
 }
 
 pub fn needs_build(
@@ -1273,9 +1280,7 @@ pub fn src_updater_worker(
     let source_retry_pending = !persisted.last_src_update_error.is_empty();
     let initial_delay = if source_retry_pending {
         SRC_RETRY_INTERVAL
-    } else if persisted.last_src_update_epoch_seconds > 0
-        && elapsed < SRC_UPDATE_INTERVAL.as_secs()
-    {
+    } else if persisted.last_src_update_epoch_seconds > 0 && elapsed < SRC_UPDATE_INTERVAL.as_secs() {
         Duration::from_secs(SRC_UPDATE_INTERVAL.as_secs() - elapsed)
     } else {
         Duration::ZERO
@@ -1319,7 +1324,9 @@ pub fn src_updater_worker(
                             if let Err(persist_error) = save_state(&data_dir, &failed_state) {
                                 crate::logging::emit(
                                     "WARN",
-                                    format_args!("SRC_UPDATER retry state persistence failed: {persist_error}"),
+                                    format_args!(
+                                        "SRC_UPDATER retry state persistence failed: {persist_error}"
+                                    ),
                                 );
                             }
                             crate::logging::emit(
@@ -1336,9 +1343,7 @@ pub fn src_updater_worker(
             Err(error) => {
                 crate::logging::emit(
                     "WARN",
-                    format_args!(
-                        "SRC_UPDATER config unavailable; retry_seconds=30 error={error}"
-                    ),
+                    format_args!("SRC_UPDATER config unavailable; retry_seconds=30 error={error}"),
                 );
                 next_run = std::time::Instant::now() + Duration::from_secs(30);
             }
@@ -1380,9 +1385,7 @@ pub fn run_src_update_cycle(
 
     let mut raw_by_id = BTreeMap::<String, Vec<u8>>::new();
     for spec in &specs {
-        if stop.load(std::sync::atomic::Ordering::Acquire)
-            || started.elapsed() >= CYCLE_TIMEOUT
-        {
+        if stop.load(std::sync::atomic::Ordering::Acquire) || started.elapsed() >= CYCLE_TIMEOUT {
             return Err("SRC update cancelled or timed out".into());
         }
         let previous = state
@@ -1417,7 +1420,12 @@ pub fn run_src_update_cycle(
                         format_args!(
                             "SRC_UPDATER source updated id={} commit={}",
                             spec.id,
-                            snapshot.state.last_commit_sha.chars().take(12).collect::<String>()
+                            snapshot
+                                .state
+                                .last_commit_sha
+                                .chars()
+                                .take(12)
+                                .collect::<String>()
                         ),
                     );
                 }
@@ -1502,9 +1510,7 @@ pub fn run_src_update_cycle(
     let domains = domain_sources.keys().cloned().collect::<Vec<_>>();
     let provenance = domain_sources
         .iter()
-        .map(|(domain, sources)| {
-            (domain.clone(), sources.iter().cloned().collect::<Vec<_>>())
-        })
+        .map(|(domain, sources)| (domain.clone(), sources.iter().cloned().collect::<Vec<_>>()))
         .collect::<BTreeMap<_, _>>();
     let raw_src = serialize_src(&domains);
     if raw_src.is_empty() || raw_src.len() > MAX_SOURCE_FILE_BYTES {
@@ -1589,9 +1595,7 @@ where
         ),
         Err(error) => crate::logging::emit(
             "WARN",
-            format_args!(
-                "SMARTDNS_PREWARM cycle deferred: {error}; existing SRC retained=true"
-            ),
+            format_args!("SMARTDNS_PREWARM cycle deferred: {error}; existing SRC retained=true"),
         ),
     }
     result
@@ -1621,7 +1625,9 @@ where
     }
     let admitted = initial_pool.admitted_resolvers();
     if admitted.is_empty() {
-        return Err("waiting for a current ActiveDoH pool with verified public IPv4 endpoints".into());
+        return Err(
+            "waiting for a current ActiveDoH pool with verified public IPv4 endpoints".into(),
+        );
     }
     let started = std::time::Instant::now();
     let before_preheat = current_pool();
@@ -2559,7 +2565,9 @@ mod tests {
             .iter()
             .map(|domain| (domain.clone(), vec!["test-source".to_owned()]))
             .collect::<BTreeMap<_, _>>();
-        manager.publish_src_snapshot(&data_dir, &serialize_src(&domains), &provenance).unwrap();
+        manager
+            .publish_src_snapshot(&data_dir, &serialize_src(&domains), &provenance)
+            .unwrap();
         manager.reload(&data_dir, true).unwrap();
         let source_hash = manager.source_hash();
         let PrewarmPublication {
