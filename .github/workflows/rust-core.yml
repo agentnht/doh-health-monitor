@@ -2,7 +2,7 @@ name: Telegram bot development
 
 on:
   push:
-    branches: [experiment/rust-isolated]
+    branches: [experiment/rust-isolated, experiment/rust-quad-doh-integration]
   pull_request:
     branches: [main]
     paths:
