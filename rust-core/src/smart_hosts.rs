@@ -203,8 +203,8 @@ impl SmartHostsRuntime {
         })
     }
 
-    /// Load source membership and typed cache only while Smart Hosts is enabled.
-    /// Persisted base addresses are deliberately not considered fresh after restart.
+    /// Always load SRC membership. Only the derived SmartDNS list and AUTO-CACHE
+    /// are activated when Smart Hosts is enabled; persisted IPs are not live proofs.
     pub fn reload(self: &Arc<Self>, data_dir: &Path, enabled: bool) -> Result<bool, String> {
         let _catalog_guard = self
             .catalog_lock
@@ -760,7 +760,12 @@ impl SmartHostsRuntime {
         if !valid_host(&host) {
             return false;
         }
-        self.state.lock().unwrap_or_else(|p| p.into_inner()).source.domains.contains(&host)
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .source
+            .domains
+            .contains(&host)
     }
 
     pub fn source_domains_snapshot(&self) -> Vec<String> {
