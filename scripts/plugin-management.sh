@@ -1011,16 +1011,22 @@ telegram_bot_dependency_preflight() {
   TELEGRAM_NEED_COREUTILS=0
   TELEGRAM_NEED_UTIL_LINUX=0
   TELEGRAM_NEED_CA=0
+  TELEGRAM_NEED_AWK=0
+  TELEGRAM_NEED_GREP=0
+  TELEGRAM_NEED_SED=0
   TELEGRAM_CA_BUNDLE_FOUND=0
   systemd_require_available || return 1
-  for command_name in curl python3 getent groupadd useradd usermod userdel groupdel install flock stat mktemp id; do
+  for command_name in curl python3 getent groupadd useradd usermod userdel groupdel install flock stat mktemp id awk grep sed tail head tr readlink dirname basename mkdir rm chmod chown mv; do
     if ! command -v "$command_name" >/dev/null 2>&1; then
       missing=1
       case "$command_name" in
         curl) TELEGRAM_NEED_CURL=1 ;;
         python3) TELEGRAM_NEED_PYTHON=1 ;;
         getent|groupadd|useradd|usermod|userdel|groupdel) TELEGRAM_NEED_SHADOW=1 ;;
-        install|stat|mktemp|id) TELEGRAM_NEED_COREUTILS=1 ;;
+        install|stat|mktemp|id|tail|head|tr|readlink|dirname|basename|mkdir|rm|chmod|chown|mv) TELEGRAM_NEED_COREUTILS=1 ;;
+        awk) TELEGRAM_NEED_AWK=1 ;;
+        grep) TELEGRAM_NEED_GREP=1 ;;
+        sed) TELEGRAM_NEED_SED=1 ;;
         flock) TELEGRAM_NEED_UTIL_LINUX=1 ;;
       esac
     fi
@@ -1050,6 +1056,9 @@ telegram_bot_dependency_preflight() {
       [[ "${TELEGRAM_NEED_COREUTILS:-0}" == 1 ]] && telegram_bot_add_package coreutils
       [[ "${TELEGRAM_NEED_UTIL_LINUX:-0}" == 1 ]] && telegram_bot_add_package util-linux
       [[ "${TELEGRAM_NEED_CA:-0}" == 1 ]] && telegram_bot_add_package ca-certificates
+      [[ "${TELEGRAM_NEED_AWK:-0}" == 1 ]] && telegram_bot_add_package mawk
+      [[ "${TELEGRAM_NEED_GREP:-0}" == 1 ]] && telegram_bot_add_package grep
+      [[ "${TELEGRAM_NEED_SED:-0}" == 1 ]] && telegram_bot_add_package sed
       ;;
     rhel|fedora|centos|rocky|almalinux|ol)
       if command -v dnf >/dev/null 2>&1; then package_manager="dnf"
@@ -1061,6 +1070,9 @@ telegram_bot_dependency_preflight() {
       [[ "${TELEGRAM_NEED_COREUTILS:-0}" == 1 ]] && telegram_bot_add_package coreutils
       [[ "${TELEGRAM_NEED_UTIL_LINUX:-0}" == 1 ]] && telegram_bot_add_package util-linux
       [[ "${TELEGRAM_NEED_CA:-0}" == 1 ]] && telegram_bot_add_package ca-certificates
+      [[ "${TELEGRAM_NEED_AWK:-0}" == 1 ]] && telegram_bot_add_package gawk
+      [[ "${TELEGRAM_NEED_GREP:-0}" == 1 ]] && telegram_bot_add_package grep
+      [[ "${TELEGRAM_NEED_SED:-0}" == 1 ]] && telegram_bot_add_package sed
       ;;
     alpine)
       package_manager="apk"
@@ -1071,7 +1083,10 @@ telegram_bot_dependency_preflight() {
       [[ "${TELEGRAM_NEED_COREUTILS:-0}" == 1 ]] && telegram_bot_add_package coreutils
       [[ "${TELEGRAM_NEED_UTIL_LINUX:-0}" == 1 ]] && telegram_bot_add_package util-linux
       [[ "${TELEGRAM_NEED_CA:-0}" == 1 ]] && telegram_bot_add_package ca-certificates
-      ;;
+      [[ "${TELEGRAM_NEED_AWK:-0}" == 1 ]] && telegram_bot_add_package gawk
+      [[ "${TELEGRAM_NEED_GREP:-0}" == 1 ]] && telegram_bot_add_package grep
+      [[ "${TELEGRAM_NEED_SED:-0}" == 1 ]] && telegram_bot_add_package sed
+      ;; 
     *) fail "Автоматическая установка зависимостей не настроена для '$distro'."; return 1 ;;
   esac
   if (( ${#TELEGRAM_PACKAGES[@]} > 0 )); then
@@ -1086,7 +1101,7 @@ telegram_bot_dependency_preflight() {
       apk) apk add --no-cache "${TELEGRAM_PACKAGES[@]}" || { fail "Не удалось установить системные зависимости."; return 1; } ;;
     esac
   fi
-  for command_name in curl python3 getent groupadd useradd usermod userdel groupdel install flock stat mktemp id; do
+  for command_name in curl python3 getent groupadd useradd usermod userdel groupdel install flock stat mktemp id awk grep sed tail head tr readlink dirname basename mkdir rm chmod chown mv; do
     command -v "$command_name" >/dev/null 2>&1 || { fail "После установки отсутствует команда $command_name."; return 1; }
   done
   for cert_bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
