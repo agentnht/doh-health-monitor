@@ -1363,6 +1363,10 @@ telegram_bot_stage_host_files() {
     "$libexec/plugin-management.sh" || return 1
   install -o root -g root -m 0755 "$PLUGIN_ROOT_DIR/scripts/telegram-bot-cleanup.sh" \
     "$libexec/telegram-bot-cleanup.sh" || return 1
+  install -o root -g root -m 0644 "$PLUGIN_ROOT_DIR/systemd/doh-health-monitor-telegram-bot-cleanup.service" \
+    "$libexec/doh-health-monitor-telegram-bot-cleanup.service" || return 1
+  install -o root -g root -m 0644 "$PLUGIN_ROOT_DIR/systemd/doh-health-monitor-telegram-bot-cleanup.timer" \
+    "$libexec/doh-health-monitor-telegram-bot-cleanup.timer" || return 1
   bot_tmp="$(mktemp)" || return 1
   broker_tmp="$(mktemp)" || { rm -f "$bot_tmp"; return 1; }
   cleanup_tmp="$(mktemp)" || { rm -f "$bot_tmp" "$broker_tmp"; return 1; }
