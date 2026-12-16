@@ -1355,6 +1355,8 @@ PY
 telegram_bot_stage_host_files() {
   local libexec="$TELEGRAM_LIBEXEC_DIR" bot_tmp broker_tmp cleanup_tmp rc
   install -d -o root -g root -m 0755 "$libexec" || return 1
+  install -o root -g root -m 0755 "$PLUGIN_ROOT_DIR/bin/doh-health-monitor-telegram-bot" \
+    "$libexec/doh-health-monitor-telegram-bot" || return 1
   install -o root -g root -m 0755 "$PLUGIN_ROOT_DIR/bin/doh-health-monitor-management-broker" \
     "$libexec/doh-health-monitor-management-broker" || return 1
   install -o root -g root -m 0755 "$PLUGIN_ROOT_DIR/scripts/plugin-management.sh" \
@@ -1366,7 +1368,7 @@ telegram_bot_stage_host_files() {
   cleanup_tmp="$(mktemp)" || { rm -f "$bot_tmp" "$broker_tmp"; return 1; }
   if ! telegram_bot_render_template "$PLUGIN_ROOT_DIR/systemd/doh-health-monitor-telegram-bot.service" "$bot_tmp" \
     "BOT_CONFIG=$PLUGIN_ROOT_DIR/config/telegram-bot/bot.env" \
-    "BOT_EXEC=$PLUGIN_ROOT_DIR/bin/doh-health-monitor-telegram-bot"; then
+    "BOT_EXEC=$libexec/doh-health-monitor-telegram-bot"; then
     rm -f "$bot_tmp" "$broker_tmp" "$cleanup_tmp"; return 1
   fi
   if ! telegram_bot_render_template "$PLUGIN_ROOT_DIR/systemd/doh-health-monitor-management-broker.service" "$broker_tmp" \
