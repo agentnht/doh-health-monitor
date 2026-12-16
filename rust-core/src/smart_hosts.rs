@@ -18,8 +18,11 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SOURCE_FILE: &str = "smart-hosts-source.txt"; // legacy combined format
-const SRC_FILE: &str = "smart-hosts-src.txt";
-const SMARTDNS_LIST_FILE: &str = "smartdns-list.txt";
+const SRC_FILE: &str = "smart-hosts-src.txt"; // compatibility input
+const SMARTDNS_LIST_FILE: &str = "smartdns-list.txt"; // compatibility input
+const SRC_GENERATIONS_DIR: &str = "smart-hosts-src-generations";
+const SRC_CURRENT_FILE: &str = "smart-hosts-src-current";
+const SMARTDNS_LIST_CURRENT_FILE: &str = "smartdns-list-current";
 const LEGACY_CACHE_FILE: &str = "smart-hosts-cache.txt";
 const RUNTIME_CACHE_FILE: &str = "smart-hosts-runtime-cache.json";
 const RUNTIME_CACHE_VERSION: i64 = 2;
@@ -202,19 +205,23 @@ impl SmartHostsRuntime {
     /// Load source membership and typed cache only while Smart Hosts is enabled.
     /// Persisted base addresses are deliberately not considered fresh after restart.
     pub fn reload(self: &Arc<Self>, data_dir: &Path, enabled: bool) -> Result<bool, String> {
+        let source = read_src_snapshot(data_dir)?;
         if !enabled {
-            self.legacy_migration_pending
-                .store(false, Ordering::Release);
+            self.legacy_migration_pending.store(false, Ordering::Release);
             let mut dir = self.data_dir.lock().unwrap_or_else(|p| p.into_inner());
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let changed = state.enabled || dir.as_deref() != Some(data_dir);
+            let same_dir = dir.as_deref() == Some(data_dir);
+            let changed = !same_dir || state.enabled || state.source.hash != source.hash;
             let previous_domains = state.source.domains.len();
             let previous_cache = state.cache.values().map(Vec::len).sum::<usize>();
             if changed {
                 state.enabled = false;
                 state.generation = state.generation.saturating_add(1);
-                state.source_generation = state.source_generation.saturating_add(1);
-                state.source = SmartHostsSource::default();
+                if state.source.hash != source.hash {
+                    state.source_generation = state.source_generation.saturating_add(1);
+                }
+                // SRC membership remains resident while Smart Hosts is disabled.
+                state.source = source;
                 state.smartdns_list = SmartDnsList::default();
                 state.cache.clear();
                 state.fallbacks.clear();
@@ -229,43 +236,17 @@ impl SmartHostsRuntime {
                 crate::logging::emit(
                     "INFO",
                     format_args!(
-                        "SMART_HOSTS runtime disabled previous_source_domains={} previous_cache_ipv4={}",
-                        previous_domains, previous_cache
+                        "SMART_HOSTS disabled; SRC membership retained previous_source_domains={} current_source_domains={} previous_cache_ipv4={}",
+                        previous_domains,
+                        self.status().source_domains,
+                        previous_cache
                     ),
                 );
             }
             return Ok(changed);
         }
 
-        let (source, smartdns_list) =
-            match read_regular_file(&data_dir.join(SRC_FILE), MAX_SOURCE_BYTES) {
-                Ok(bytes) => {
-                    let source = parse_source(&bytes)?;
-                    let list = match read_regular_file(
-                        &data_dir.join(SMARTDNS_LIST_FILE),
-                        MAX_SOURCE_BYTES,
-                    ) {
-                        Ok(bytes) => parse_smartdns_list(&bytes, &source)?,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            SmartDnsList::default()
-                        }
-                        Err(error) => return Err(format!("read SmartDNS list: {error}")),
-                    };
-                    (source, list)
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    match read_regular_file(&data_dir.join(SOURCE_FILE), MAX_SOURCE_BYTES) {
-                        Ok(bytes) => parse_legacy_source(&bytes)?,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            (SmartHostsSource::default(), SmartDnsList::default())
-                        }
-                        Err(error) => {
-                            return Err(format!("read legacy Smart Hosts source: {error}"));
-                        }
-                    }
-                }
-                Err(error) => return Err(format!("read Smart Hosts SRC: {error}")),
-            };
+        let smartdns_list = read_smartdns_list_snapshot(data_dir, &source)?;
 
         let typed_path = data_dir.join(RUNTIME_CACHE_FILE);
         let mut cache = BTreeMap::new();
@@ -320,7 +301,6 @@ impl SmartHostsRuntime {
             return Ok(false);
         }
         let source_changed = same_dir
-            && state.enabled
             && (state.source.hash != source.hash || state.smartdns_list.hash != smartdns_list.hash);
         let source_domains = source.domains.len();
         let source_candidates = smartdns_list.domains.values().map(Vec::len).sum::<usize>();
@@ -682,23 +662,57 @@ impl SmartHostsRuntime {
         state.enabled && (state.source.domains.contains(&host) || state.cache.contains_key(&host))
     }
 
-    pub fn publish_catalog(
+    pub fn publish_src_snapshot(
         self: &Arc<Self>,
         data_dir: &Path,
         src: &[u8],
+        provenance: &BTreeMap<String, Vec<String>>,
+    ) -> Result<bool, String> {
+        let source = parse_source(src)?;
+        let metadata = serialize_src_provenance(provenance);
+        publish_src_generation(data_dir, &source, src, &metadata)?;
+        let enabled = self.status().enabled;
+        self.reload(data_dir, enabled)
+    }
+
+    pub fn publish_smartdns_list(
+        self: &Arc<Self>,
+        data_dir: &Path,
+        expected_src_hash: &str,
         list: &[u8],
     ) -> Result<bool, String> {
-        if src.is_empty() || src.len() > MAX_SOURCE_BYTES {
-            return Err("Smart Hosts SRC size is invalid".into());
-        }
-        let source = parse_source(src)?;
         if list.len() > MAX_SOURCE_BYTES {
             return Err("SmartDNS list is too large".into());
         }
+        let source = read_src_snapshot(data_dir)?;
+        if source.hash != expected_src_hash {
+            return Err("SRC generation changed before SmartDNS list publication".into());
+        }
         parse_smartdns_list(list, &source)?;
-        atomic_write(&data_dir.join(SRC_FILE), src, MAX_SOURCE_BYTES)?;
+        let list_hash = sha256_hex(list);
         atomic_write(&data_dir.join(SMARTDNS_LIST_FILE), list, MAX_SOURCE_BYTES)?;
+        if read_src_snapshot(data_dir)?.hash != expected_src_hash {
+            return Err("SRC generation changed during SmartDNS list publication".into());
+        }
+        let pointer = format!("{expected_src_hash}\\n{list_hash}\\n");
+        atomic_write(&data_dir.join(SMARTDNS_LIST_CURRENT_FILE), pointer.as_bytes(), 256)?;
         self.reload(data_dir, true)
+    }
+
+    pub fn contains_src_member(&self, raw_host: &str) -> bool {
+        let host = normalize_host(raw_host);
+        if !valid_host(&host) {
+            return false;
+        }
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).source.domains.contains(&host)
+    }
+
+    pub fn source_domains_snapshot(&self) -> Vec<String> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).source.domains.iter().cloned().collect()
+    }
+
+    pub fn source_hash(&self) -> String {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).source.hash.clone()
     }
 
     pub fn domains_without_candidates(&self) -> usize {
@@ -1330,6 +1344,122 @@ fn retry_delay(failures: u32) -> Duration {
         _ => 300,
     };
     Duration::from_secs(seconds)
+}
+
+fn serialize_src_provenance(provenance: &BTreeMap<String, Vec<String>>) -> Vec<u8> {
+    let entries = provenance.iter().map(|(domain, ids)| {
+        let ids = ids.iter().map(|id| config::json_quote(id)).collect::<Vec<_>>().join(",");
+        format!("{}:[{}]", config::json_quote(domain), ids)
+    }).collect::<Vec<_>>().join(",");
+    format!("{{{entries}}}\\n").into_bytes()
+}
+
+fn valid_generation_id(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn read_src_snapshot(data_dir: &Path) -> Result<SmartHostsSource, String> {
+    match read_regular_file(&data_dir.join(SRC_CURRENT_FILE), 256) {
+        Ok(pointer) => {
+            let text = std::str::from_utf8(&pointer).map_err(|_| "SRC pointer is not UTF-8")?;
+            let fields = text.lines().collect::<Vec<_>>();
+            if fields.len() != 2 || !valid_generation_id(fields[0]) || !valid_generation_id(fields[1]) {
+                return Err("SRC generation pointer is invalid".into());
+            }
+            let generation_dir = data_dir.join(SRC_GENERATIONS_DIR).join(fields[0]);
+            let src = read_regular_file(&generation_dir.join("src.txt"), MAX_SOURCE_BYTES)
+                .map_err(|error| format!("read immutable SRC generation: {error}"))?;
+            let metadata = read_regular_file(&generation_dir.join("provenance.json"), MAX_CACHE_BYTES)
+                .map_err(|error| format!("read SRC provenance metadata: {error}"))?;
+            if sha256_hex(&metadata) != fields[1] {
+                return Err("SRC provenance metadata hash mismatch".into());
+            }
+            let source = parse_source(&src)?;
+            if source.hash != fields[0] {
+                return Err("SRC generation content hash mismatch".into());
+            }
+            Ok(source)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match read_regular_file(&data_dir.join(SRC_FILE), MAX_SOURCE_BYTES) {
+                Ok(bytes) => parse_source(&bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    match read_regular_file(&data_dir.join(SOURCE_FILE), MAX_SOURCE_BYTES) {
+                        Ok(bytes) => parse_legacy_source(&bytes).map(|(source, _)| source),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(SmartHostsSource::default()),
+                        Err(error) => Err(format!("read legacy Smart Hosts source: {error}")),
+                    }
+                }
+                Err(error) => Err(format!("read compatibility SRC: {error}")),
+            }
+        }
+        Err(error) => Err(format!("read SRC generation pointer: {error}")),
+    }
+}
+
+fn read_smartdns_list_snapshot(data_dir: &Path, source: &SmartHostsSource) -> Result<SmartDnsList, String> {
+    match read_regular_file(&data_dir.join(SMARTDNS_LIST_CURRENT_FILE), 256) {
+        Ok(pointer) => {
+            let text = std::str::from_utf8(&pointer).map_err(|_| "SmartDNS list pointer is not UTF-8")?;
+            let fields = text.lines().collect::<Vec<_>>();
+            if fields.len() != 2 || !valid_generation_id(fields[0]) || !valid_generation_id(fields[1]) || fields[0] != source.hash {
+                return Ok(SmartDnsList::default());
+            }
+            let bytes = match read_regular_file(&data_dir.join(SMARTDNS_LIST_FILE), MAX_SOURCE_BYTES) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(SmartDnsList::default()),
+                Err(error) => return Err(format!("read SmartDNS list: {error}")),
+            };
+            if sha256_hex(&bytes) != fields[1] {
+                return Ok(SmartDnsList::default());
+            }
+            parse_smartdns_list(&bytes, source)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match read_regular_file(&data_dir.join(SMARTDNS_LIST_FILE), MAX_SOURCE_BYTES) {
+                Ok(bytes) => parse_smartdns_list(&bytes, source),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(SmartDnsList::default()),
+                Err(error) => Err(format!("read SmartDNS list: {error}")),
+            }
+        }
+        Err(error) => Err(format!("read SmartDNS list pointer: {error}")),
+    }
+}
+
+fn publish_src_generation(data_dir: &Path, source: &SmartHostsSource, src: &[u8], metadata: &[u8]) -> Result<(), String> {
+    let root = data_dir.join(SRC_GENERATIONS_DIR);
+    match fs::symlink_metadata(&root) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => return Err("SRC generations path must be a real directory".into()),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&root).map_err(|error| format!("create SRC generations directory: {error}"))?,
+        Err(error) => return Err(format!("inspect SRC generations directory: {error}")),
+    }
+    let generation_dir = root.join(&source.hash);
+    if generation_dir.exists() {
+        let existing = read_regular_file(&generation_dir.join("src.txt"), MAX_SOURCE_BYTES)
+            .map_err(|error| format!("verify existing SRC generation: {error}"))?;
+        let existing_metadata = read_regular_file(&generation_dir.join("provenance.json"), MAX_CACHE_BYTES)
+            .map_err(|error| format!("verify existing SRC metadata: {error}"))?;
+        if existing != src || existing_metadata != metadata {
+            return Err("immutable SRC generation already exists with different contents".into());
+        }
+    } else {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temporary = root.join(format!(".{}.{}.{}.tmp", source.hash, std::process::id(), sequence));
+        fs::create_dir(&temporary).map_err(|error| format!("create temporary SRC generation: {error}"))?;
+        let result = (|| {
+            atomic_write(&temporary.join("src.txt"), src, MAX_SOURCE_BYTES)?;
+            atomic_write(&temporary.join("provenance.json"), metadata, MAX_CACHE_BYTES)?;
+            if let Ok(directory) = File::open(&temporary) {
+                directory.sync_all().map_err(|error| error.to_string())?;
+            }
+            fs::rename(&temporary, &generation_dir).map_err(|error| format!("publish immutable SRC generation: {error}"))?;
+            Ok::<(), String>(())
+        })();
+        if result.is_err() { let _ = fs::remove_dir_all(&temporary); return result; }
+    }
+    let pointer = format!("{}\\n{}\\n", source.hash, sha256_hex(metadata));
+    atomic_write(&data_dir.join(SRC_CURRENT_FILE), pointer.as_bytes(), 256)
 }
 
 fn parse_source(data: &[u8]) -> Result<SmartHostsSource, String> {
