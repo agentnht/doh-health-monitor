@@ -19,19 +19,22 @@
 - [x] Broker расширен фиксированными операциями `settings.status`, `settings.smart_hosts.enable|disable` и `settings.smartdns.enable|disable`.
 - [x] Настройки читаются/изменяются через существующий Rust CLI `features`, который использует общую блокировку, валидацию и резервное копирование `config.json`; broker запускает бинарник от UID/GID runtime-пользователя плагина, а не от root.
 - [x] Реализованы Telegram-команды `/settings`, `/smart_hosts_on`, `/smart_hosts_off`, `/smartdns_on`, `/smartdns_off` вместе с lifecycle-командами; разрешены только private chats и user ID из allowlist.
-- [x] Telegram bot crate прошёл fmt, check, 7 unit tests, Clippy и release build в bot-only CI.
+- [x] Telegram bot crate прошёл fmt, check, 12 unit tests, Clippy и release build в bot-only CI.
 - [x] Telegram update offset продвигается только после обработки update; при ошибке обработчика update остаётся неподтверждённым для повторной доставки.
 - [x] Ошибка доставки ответа в Telegram не приводит к повторному выполнению уже обработанной команды; добавлены тесты на подтверждение update и retry.
 - [x] Allowlist принимает только положительные числовые Telegram user ID; проверка допуска вынесена в тестируемую функцию и отклоняет групповые чаты и неразрешённых пользователей.
 - [x] Подготовлен hardened systemd unit template для отдельного Telegram bot service; он не установлен и не активирован.
-- [ ] Реализовать plugin-local хранение Bot Token и allowlist, проверенные права доступа и внешнюю минимальную cleanup registration без секретов (архитектура хранения согласована; activation flow ещё не реализован).
+- [x] Бот читает Bot Token и allowlist из plugin-local `config/telegram-bot/bot.env`; токен не передаётся через environment, argv, IPC или логи.
+- [x] Config loader отклоняет symlink/non-regular file, превышение 16 KiB, неизвестные/дублирующиеся поля и небезопасные права (разрешён пример `root:doh-health-monitor-bot` `0640`).
+- [x] Bot unit template указывает на plugin-local config и bot binary через `@PLUGIN_ROOT@`; placeholder обязан быть заменён activation script до установки unit.
+- [ ] Реализовать SSH activation, проверку owner/group/parent directory, внешнюю durable cleanup registration и cleanup timer/service.
 - [x] Ограниченный typed settings API broker для статуса Smart Hosts/SmartDNS и переключения этих двух настроек.
 - [ ] Расширение settings API на остальные редактируемые поля конфигурации и источники DoH/health-check/hosts.
 - [ ] Установка broker как host-level службы по явной команде администратора в SSH-меню.
 
 **Требование к итоговой поставке:** бинарники Telegram-бота и broker, шаблоны systemd units и необходимые скрипты должны входить в ZIP плагина. Однако распаковка ZIP панелью только размещает файлы: текущий контракт LucX-UI не запускает plugin-provided post-install scripts и не регистрирует постоянные host-level systemd units. Поэтому ZIP installation не активирует бота и не устанавливает/запускает службы. После установки администратор вручную запускает существующий `scripts/plugin-management.sh` через SSH и выбирает действие установки/активации Telegram Bot. Этот сценарий устанавливает и активирует необходимые host-level службы (bot и broker), настраивает секреты и регистрацию. Службы остаются независимыми от sidecar. Реализация пока отложена, поскольку текущая работа ограничена Telegram-ботом.
 
-**Временная граница CI:** workflow `.github/workflows/rust-core.yml` выполняет fmt/check/test/clippy/release build Telegram bot, а также отдельные форматирование/test/clippy/release build для management broker binary. Полная сборка DNS sidecar, ZIP packaging и runtime/package smoke tests остаются временно отключёнными; перед выпуском их необходимо восстановить и пройти заново. Установка на VPS не выполнялась. Последний CI run `49775835152` для commit `29d607f84ae5046f795d1339cccdaf6459f95554` завершился `success`: bot и broker fmt/check/test/Clippy/release build прошли. Полная сборка DNS sidecar и ZIP/runtime checks по-прежнему отключены до package этапа. Детали IPC broker описаны в TELEGRAM-BOT-MANAGEMENT-BRIDGE.md.
+**Временная граница CI:** workflow `.github/workflows/rust-core.yml` выполняет fmt/check/test/clippy/release build Telegram bot, а также отдельные форматирование/test/clippy/release build для management broker binary. Полная сборка DNS sidecar, ZIP packaging и runtime/package smoke tests остаются временно отключёнными; перед выпуском их необходимо восстановить и пройти заново. Установка на VPS не выполнялась. CI для текущего изменения проверяется отдельно; результат будет записан после завершения workflow. Детали IPC broker описаны в TELEGRAM-BOT-MANAGEMENT-BRIDGE.md.
 
 ## 1. Цель и границы
 
@@ -134,7 +137,7 @@ Telegram Bot API с long polling использует метод `getUpdates`. �
 
 ### 5.0. Подготовленные systemd unit templates
 
-В репозитории подготовленный bot unit template пока не считается согласованным с окончательной схемой путей. На этапе реализации его `EnvironmentFile` должен ссылаться на plugin-local `config/telegram-bot/bot.env`, а `ExecStart` — на выбранное расположение bot binary. Ни template, ни другие units не устанавливались на VPS и не активировались.
+Bot unit template использует `DOH_TELEGRAM_BOT_CONFIG=@PLUGIN_ROOT@/config/telegram-bot/bot.env` и `ExecStart=@PLUGIN_ROOT@/bin/doh-health-monitor-telegram-bot`. Это шаблон: activation script обязан заменить `@PLUGIN_ROOT@` на проверенный абсолютный plugin path до установки. Сам template не установлен и не активирован.
 
 При ручной активации unit files копируются в `/etc/systemd/system/`. Бинарники могут запускаться непосредственно из каталога плагина либо копироваться в фиксированный host-level каталог; при втором варианте cleanup обязан удалить эти копии. Окончательный вариант выбирается и проверяется на целевом VPS с учётом обновления/удаления plugin directory. Конфигурация и секреты при этом остаются plugin-local.
 
@@ -186,7 +189,7 @@ Telegram Bot API с long polling использует метод `getUpdates`. �
 
 Это целевая схема для будущего package/activation этапа, а не утверждение, что все перечисленные файлы уже существуют. `bot.env` содержит отдельный Telegram Bot Token и allowlist. Plugin-local `registration.json` фиксирует параметры установки для управления и сверки состояния; он не заменяет внешнюю минимальную durable cleanup registration, которая нужна для переживания удаления plugin directory. Внешняя запись содержит только plugin path, фиксированные resource/unit names и состояние cleanup — без секретов. Токен не дублируется во внешнем host-level конфиге.
 
-Файлы с секретами должны иметь минимальные права. Модель владельца/группы должна позволять непривилегированному bot user читать только необходимые параметры, не открывая их другим пользователям; это нужно реализовать и проверить отдельно. Токен нельзя выводить в логи, status, argv, диагностические ответы или IPC.
+Bot config loader уже открывает файл с `O_NOFOLLOW`, требует regular file, ограничивает размер 16 KiB, запрещает group-write и любые права для others, проверяет только два разрешённых ключа без дубликатов и валидирует allowlist. Целевые права при ручной активации: каталог `config/telegram-bot` — `root:doh-health-monitor-bot` `0750`; `bot.env` — `root:doh-health-monitor-bot` `0640`. Loader проверяет mode и тип файла; activation script ещё должен проверить root ownership, group membership и traversal permissions всех родительских каталогов. Токен нельзя выводить в логи, status, argv, диагностические ответы или IPC.
 
 **Внешнее исключение:** cleanup timer/service и минимальная регистрационная запись, необходимая для обнаружения удаления каталога, должны находиться вне каталога плагина. Иначе при удалении ZIP-каталога исчезнет сам механизм очистки. Внешняя запись содержит только plugin path, фиксированные имена units и состояние/счётчик подтверждения удаления — без Bot Token и других секретов. Она создаётся только при ручной активации.
 
