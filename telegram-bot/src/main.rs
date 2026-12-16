@@ -215,11 +215,12 @@ impl Config {
         }
 
         #[cfg(feature = "integration-test")]
-        let api_base_url = {
-            let candidate = env::var("DOH_TELEGRAM_TEST_API_BASE_URL")
-                .unwrap_or_else(|_| TELEGRAM_API_BASE_URL.to_string());
-            validate_test_api_base_url(&candidate)?;
-            candidate
+        let api_base_url = match env::var("DOH_TELEGRAM_TEST_API_BASE_URL") {
+            Ok(candidate) => {
+                validate_test_api_base_url(&candidate)?;
+                candidate
+            }
+            Err(_) => TELEGRAM_API_BASE_URL.to_string(),
         };
         #[cfg(not(feature = "integration-test"))]
         let api_base_url = TELEGRAM_API_BASE_URL.to_string();
