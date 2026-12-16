@@ -2316,6 +2316,48 @@ mod tests {
     }
 
     #[test]
+    fn src_generation_pointer_binds_membership_and_provenance_atomically() {
+        let dir = temporary_directory();
+        let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
+        let src = b"alpha.example\n";
+        let first = BTreeMap::from([("alpha.example".to_owned(), vec!["source-a".to_owned()])]);
+        manager.publish_src_snapshot(&dir, src, &first).unwrap();
+        let pointer_one = fs::read(dir.join(SRC_CURRENT_FILE)).unwrap();
+        let source = read_src_snapshot(&dir).unwrap();
+        assert!(source.domains.contains("alpha.example"));
+        let fields = std::str::from_utf8(&pointer_one).unwrap().lines().map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(fields.len(), 3);
+        assert_eq!(fields[1], source.hash);
+        assert!(dir.join(SRC_GENERATIONS_DIR).join(&fields[0]).join("provenance.json").is_file());
+
+        let second = BTreeMap::from([("alpha.example".to_owned(), vec!["source-b".to_owned()])]);
+        manager.publish_src_snapshot(&dir, src, &second).unwrap();
+        let pointer_two = fs::read(dir.join(SRC_CURRENT_FILE)).unwrap();
+        assert_ne!(pointer_one, pointer_two, "provenance changes create a new immutable generation");
+        assert_eq!(manager.source_hash(), source.hash);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn smartdns_list_is_ignored_when_its_src_generation_is_stale() {
+        let dir = temporary_directory();
+        let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
+        let first = BTreeMap::from([("alpha.example".to_owned(), vec!["source-a".to_owned()])]);
+        manager.publish_src_snapshot(&dir, b"alpha.example\n", &first).unwrap();
+        manager.reload(&dir, true).unwrap();
+        let first_hash = manager.source_hash();
+        manager.publish_smartdns_list(&dir, &first_hash, b"1.1.1.1 alpha.example\n").unwrap();
+        assert_eq!(manager.status().source_ipv4_candidates, 1);
+
+        let second = BTreeMap::from([("beta.example".to_owned(), vec!["source-a".to_owned()])]);
+        manager.publish_src_snapshot(&dir, b"beta.example\n", &second).unwrap();
+        assert!(manager.contains_src_member("beta.example"));
+        assert!(!manager.contains_src_member("alpha.example"));
+        assert_eq!(manager.status().source_ipv4_candidates, 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn disabled_runtime_retains_src_membership_without_enabling_smart_hosts() {
         let dir = temporary_directory();
         fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
