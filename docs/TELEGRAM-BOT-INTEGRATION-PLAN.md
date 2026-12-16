@@ -1,10 +1,24 @@
 # План внедрения Telegram-бота для DoH Health Monitor
 
-**Статус:** вариант B (отдельный host-level management broker) утверждён 2026-12-16. Неинтерактивный lifecycle CLI в `plugin-management.sh` реализован; дальнейшие этапы ещё не начаты.  
+**Статус:** вариант B утверждён 2026-12-16. Неинтерактивный lifecycle CLI и первый broker skeleton реализованы; CI пройден. Telegram bot, systemd units и VPS deployment ещё не начаты.  
 **Целевая ветка:** `experiment/rust-isolated`.  
 **Связанные компоненты:** Rust sidecar, LucX-UI Plugin Manager, `scripts/plugin-management.sh`.
 
-Документ фиксирует обсуждённую архитектуру отдельного Telegram-бота, требования к управлению настройками и работой плагина, ограничения LucX-UI и последовательность внедрения. Наличие этого плана не означает, что какие-либо изменения кода уже выполнены.
+Документ фиксирует архитектуру отдельного Telegram-бота, требования к управлению настройками и работой плагина, ограничения LucX-UI и последовательность внедрения. Отдельные подготовительные этапы уже реализованы; текущий статус указан ниже.
+
+
+## Текущий статус реализации (2026-12-16)
+
+- [x] Утверждён вариант B: отдельный host-level management broker.
+- [x] В plugin-management.sh добавлен неинтерактивный lifecycle CLI.
+- [x] Добавлен отдельный Rust binary doh-health-monitor-management-broker.
+- [x] Добавлен Unix socket JSON protocol v1, SO_PEERCRED UID allowlist и whitelist plugin.status/start/stop/restart.
+- [x] Добавлены IPC/security tests; GitHub Actions прошёл fmt, check, test, clippy, Linux musl build, runtime preservation и package smoke tests.
+- [ ] Broker deployment artifact и systemd service installation.
+- [ ] Typed settings/runtime management API.
+- [ ] Telegram bot transport, token storage и Telegram user allowlist.
+
+Broker binary собирается отдельно от sidecar и не включается в ZIP-пакет LucX-плагина. Установка на VPS не выполнялась. Детали протокола и ограничения текущего skeleton описаны в TELEGRAM-BOT-MANAGEMENT-BRIDGE.md.
 
 ## 1. Цель и границы
 
