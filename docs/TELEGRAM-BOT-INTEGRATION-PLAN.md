@@ -1,6 +1,6 @@
 # План внедрения Telegram-бота для DoH Health Monitor
 
-**Статус:** вариант B утверждён 2026-12-16. Telegram bot и broker binaries, bot-local config loader, unit templates, SSH activation/management и uninstall cleanup watcher реализованы. Release script собирает sidecar, bot и broker; компактный ZIP содержит только manifest, binaries и необходимые scripts. Определения четырёх systemd units встроены в существующий scripts/plugin-management.sh и создаются при ручной активации. Bot config создаётся там же одним файлом telegram-bot.env в корне каталога плагина; README/docs и отдельные systemd/config directories в ZIP не включаются. Python venv содержит black-box harness настоящего bot binary с fake Telegram API и Unix-socket broker, а также ZIP smoke test. CI выполняет полный musl build, DNS runtime smoke, host-state preservation, проверку ZIP и публикует ZIP с относительным SHA-256 checksum как artifact doh-health-monitor-v3.2.0-linux-amd64 на 30 дней. Установка на VPS не выполняется автоматически.
+**Статус:** вариант B утверждён 2026-12-16. Telegram bot и broker binaries, bot-local config loader, embedded systemd unit definitions, SSH activation/management и uninstall cleanup watcher реализованы. Release script собирает sidecar, bot и broker; компактный ZIP содержит только manifest, binaries и необходимые scripts. Определения четырёх systemd units встроены в существующий scripts/plugin-management.sh и создаются при ручной активации. Bot config создаётся там же одним файлом telegram-bot.env в корне каталога плагина; README/docs и отдельные systemd/config directories в ZIP не включаются. Python venv содержит black-box harness настоящего bot binary с fake Telegram API и Unix-socket broker, а также ZIP smoke test. CI выполняет полный musl build, DNS runtime smoke, host-state preservation, проверку ZIP и публикует ZIP с относительным SHA-256 checksum как artifact doh-health-monitor-v3.2.0-linux-amd64 на 30 дней. Установка на VPS не выполняется автоматически.
 **Целевая ветка:** `experiment/rust-isolated`.  
 **Связанные компоненты:** Rust sidecar, LucX-UI Plugin Manager, `scripts/plugin-management.sh`.
 
@@ -146,7 +146,7 @@ Telegram Bot API с long polling использует метод `getUpdates`. �
 
 ### 5.0. Генерация systemd units из SSH-скрипта
 
-Определение bot unit встроено в `plugin-management.sh`: оно задаёт `DOH_TELEGRAM_BOT_CONFIG` на runtime bind mount, а исходный `telegram-bot.env` берётся из корня plugin directory. Скрипт генерирует готовый unit только при ручной активации.
+Определения всех четырёх units встроены в `plugin-management.sh`: оно задаёт `DOH_TELEGRAM_BOT_CONFIG` на runtime bind mount, а исходный `telegram-bot.env` берётся из корня plugin directory. Скрипт генерирует готовый unit только при ручной активации.
 
 При ручной активации готовые unit files создаются и устанавливаются в `/etc/systemd/system/`. Бинарники и helper scripts копируются в фиксированный host-level каталог; cleanup удаляет эти копии после подтверждённого uninstall. Конфигурация и секреты остаются plugin-local.
 
