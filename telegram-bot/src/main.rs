@@ -17,6 +17,11 @@ enum BotCommand {
     PluginStart,
     PluginStop,
     PluginRestart,
+    Settings,
+    SmartHostsEnable,
+    SmartHostsDisable,
+    SmartDnsEnable,
+    SmartDnsDisable,
 }
 
 impl BotCommand {
@@ -33,6 +38,11 @@ impl BotCommand {
             "/plugin_start" => Some(Self::PluginStart),
             "/plugin_stop" => Some(Self::PluginStop),
             "/plugin_restart" => Some(Self::PluginRestart),
+            "/settings" => Some(Self::Settings),
+            "/smart_hosts_on" => Some(Self::SmartHostsEnable),
+            "/smart_hosts_off" => Some(Self::SmartHostsDisable),
+            "/smartdns_on" => Some(Self::SmartDnsEnable),
+            "/smartdns_off" => Some(Self::SmartDnsDisable),
             _ => None,
         }
     }
@@ -44,6 +54,11 @@ impl BotCommand {
             Self::PluginStart => Some("plugin.start"),
             Self::PluginStop => Some("plugin.stop"),
             Self::PluginRestart => Some("plugin.restart"),
+            Self::Settings => Some("settings.status"),
+            Self::SmartHostsEnable => Some("settings.smart_hosts.enable"),
+            Self::SmartHostsDisable => Some("settings.smart_hosts.disable"),
+            Self::SmartDnsEnable => Some("settings.smartdns.enable"),
+            Self::SmartDnsDisable => Some("settings.smartdns.disable"),
         }
     }
 }
@@ -188,12 +203,28 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
         BotCommand::PluginStart => "Команда запуска плагина выполнена.".into(),
         BotCommand::PluginStop => "Команда остановки плагина выполнена.".into(),
         BotCommand::PluginRestart => "Команда перезапуска плагина выполнена.".into(),
+        BotCommand::Settings => {
+            let smart_hosts = result.get("smart_hosts_enabled").and_then(Value::as_bool);
+            let smartdns = result.get("smartdns_enabled").and_then(Value::as_bool);
+            match (smart_hosts, smartdns) {
+                (Some(hosts), Some(dns)) => format!(
+                    "Настройки:\nSmart Hosts: {}\nSmartDNS: {}",
+                    if hosts { "включён" } else { "выключен" },
+                    if dns { "включён" } else { "выключен" }
+                ),
+                _ => "Broker вернул неполный статус настроек.".into(),
+            }
+        }
+        BotCommand::SmartHostsEnable => "Smart Hosts включён.".into(),
+        BotCommand::SmartHostsDisable => "Smart Hosts выключен.".into(),
+        BotCommand::SmartDnsEnable => "SmartDNS включён.".into(),
+        BotCommand::SmartDnsDisable => "SmartDNS выключен.".into(),
         BotCommand::Help => help_text().into(),
     }
 }
 
 fn help_text() -> &'static str {
-    "DoH Health Monitor\n/status — состояние плагина\n/plugin_start — запустить плагин\n/plugin_stop — остановить плагин\n/plugin_restart — перезапустить плагин\n/help — справка"
+    "DoH Health Monitor\n/status — состояние плагина\n/plugin_start — запустить плагин\n/plugin_stop — остановить плагин\n/plugin_restart — перезапустить плагин\n/settings — настройки Smart Hosts и SmartDNS\n/smart_hosts_on — включить Smart Hosts\n/smart_hosts_off — выключить Smart Hosts\n/smartdns_on — включить SmartDNS\n/smartdns_off — выключить SmartDNS\n/help — справка"
 }
 
 fn handle_message(
@@ -338,6 +369,11 @@ mod tests {
             BotCommand::parse("/plugin_restart"),
             Some(BotCommand::PluginRestart)
         );
+        assert_eq!(BotCommand::parse("/settings"), Some(BotCommand::Settings));
+        assert_eq!(BotCommand::parse("/smart_hosts_on"), Some(BotCommand::SmartHostsEnable));
+        assert_eq!(BotCommand::parse("/smart_hosts_off"), Some(BotCommand::SmartHostsDisable));
+        assert_eq!(BotCommand::parse("/smartdns_on"), Some(BotCommand::SmartDnsEnable));
+        assert_eq!(BotCommand::parse("/smartdns_off"), Some(BotCommand::SmartDnsDisable));
         assert_eq!(BotCommand::parse("/plugin_start extra"), None);
         assert_eq!(BotCommand::parse("plugin_start"), None);
     }
@@ -357,6 +393,11 @@ mod tests {
             BotCommand::PluginRestart.broker_command(),
             Some("plugin.restart")
         );
+        assert_eq!(BotCommand::Settings.broker_command(), Some("settings.status"));
+        assert_eq!(BotCommand::SmartHostsEnable.broker_command(), Some("settings.smart_hosts.enable"));
+        assert_eq!(BotCommand::SmartHostsDisable.broker_command(), Some("settings.smart_hosts.disable"));
+        assert_eq!(BotCommand::SmartDnsEnable.broker_command(), Some("settings.smartdns.enable"));
+        assert_eq!(BotCommand::SmartDnsDisable.broker_command(), Some("settings.smartdns.disable"));
         assert_eq!(BotCommand::Help.broker_command(), None);
     }
 
