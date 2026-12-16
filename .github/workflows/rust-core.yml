@@ -21,6 +21,7 @@ on:
       - "README.md"
       - "docs/TELEGRAM-BOT-INTEGRATION-PLAN.md"
       - "docs/TELEGRAM-BOT-MANAGEMENT-BRIDGE.md"
+      - "docs/TELEGRAM-BOT-WEBUI-PLAN.md"
       - ".github/workflows/rust-core.yml"
   workflow_dispatch:
 
