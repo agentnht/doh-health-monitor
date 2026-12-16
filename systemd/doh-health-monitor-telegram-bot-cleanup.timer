@@ -1,0 +1,12 @@
+[Unit]
+Description=Monitor DoH Health Monitor plugin directory for uninstall
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Persistent=true
+Unit=doh-health-monitor-telegram-bot-cleanup.service
+
+[Install]
+WantedBy=timers.target
