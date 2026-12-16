@@ -1217,6 +1217,10 @@ impl ActiveDohService {
         &self.config
     }
 
+    pub fn smart_hosts_runtime(&self) -> Arc<SmartHostsRuntime> {
+        Arc::clone(&self.resolver.smart_hosts)
+    }
+
     /// Build a thread-safe DNS handler. It reads a published selection snapshot
     /// and never holds the selector lock while performing network I/O.
     #[cfg(test)]
@@ -1998,7 +2002,7 @@ impl ActiveDohService {
                 thread::Builder::new()
                     .name("smart-hosts-builder".into())
                     .spawn(move || {
-                        smart_hosts_builder_worker(
+                        smartdns_prewarmer_worker(
                             builder_wake_rx,
                             builder_shutdown_for_thread,
                             resolver,
@@ -2147,7 +2151,7 @@ impl ActiveDohService {
     }
 }
 
-fn smart_hosts_builder_worker(
+fn smartdns_prewarmer_worker(
     wake: Receiver<()>,
     shutdown: Arc<AtomicBool>,
     resolver: Arc<SharedResolver>,
@@ -2167,16 +2171,16 @@ fn smart_hosts_builder_worker(
     };
     crate::logging::emit(
         "INFO",
-        format_args!("SMART_HOSTS_BUILDER started mode={mode} poll_interval={poll_minutes}m"),
+        format_args!("SMARTDNS_PREWARMER started mode={mode} poll_interval={poll_minutes}m"),
     );
-    smart_hosts_builder_loop(wake, shutdown, resolver, data_dir);
+    smartdns_prewarmer_loop(wake, shutdown, resolver, data_dir);
     crate::logging::emit(
         "INFO",
-        format_args!("SMART_HOSTS_BUILDER stopped mode={mode}"),
+        format_args!("SMARTDNS_PREWARMER stopped mode={mode}"),
     );
 }
 
-fn smart_hosts_builder_loop(
+fn smartdns_prewarmer_loop(
     wake: Receiver<()>,
     shutdown: Arc<AtomicBool>,
     resolver: Arc<SharedResolver>,
@@ -2216,16 +2220,17 @@ fn smart_hosts_builder_loop(
         }
 
         let pool = resolver_pool_snapshot(&resolver);
-        let state = crate::smart_hosts_builder::load_state(&data_dir);
+        let source_state = crate::smart_hosts_builder::load_state(&data_dir);
+        let prewarm_state = crate::smart_hosts_builder::load_prewarm_state(&data_dir);
         let specs = crate::smart_hosts_builder::default_sources(&settings.smart_hosts_source_mode);
         let current_fingerprint = crate::smart_hosts_builder::fingerprint(
             &specs,
-            &state.source_commits,
+            &source_state.source_commits,
             &pool.resolver_ips(),
         );
         let incomplete = resolver.smart_hosts.domains_without_candidates() > 0;
         let should_run = crate::smart_hosts_builder::needs_build(
-            &state,
+            &prewarm_state,
             &settings.smart_hosts_source_mode,
             periodic_due,
             incomplete,
@@ -2238,7 +2243,6 @@ fn smart_hosts_builder_loop(
         match crate::smart_hosts_builder::run_cycle(
             &data_dir,
             &settings.smart_hosts_source_mode,
-            &settings.bootstrap_resolvers,
             &resolver.smart_hosts,
             pool,
             || resolver_pool_snapshot(&resolver),
@@ -2248,7 +2252,7 @@ fn smart_hosts_builder_loop(
                 crate::logging::emit(
                     "INFO",
                     format_args!(
-                        "SMART_HOSTS_BUILDER published domains={} warmed_domains={} checked_pairs={} resolvers={} mode={}",
+                        "SMARTDNS_PREWARMER published domains={} warmed_domains={} checked_pairs={} resolvers={} mode={}",
                         result.domain_count,
                         result.candidate_domain_count,
                         result.checked_pairs,
@@ -2261,14 +2265,14 @@ fn smart_hosts_builder_loop(
                 crate::logging::emit(
                     "INFO",
                     format_args!(
-                        "SMART_HOSTS_BUILDER cycle finished without publication; sources and warmed DoH endpoints unchanged"
+                        "SMARTDNS_PREWARMER cycle finished without publication; candidates unchanged"
                     ),
                 );
             }
             Err(error) => {
                 crate::logging::emit(
                     "WARN",
-                    format_args!("SMART_HOSTS_BUILDER cycle deferred: {error}"),
+                    format_args!("SMARTDNS_PREWARMER cycle deferred: {error}"),
                 );
             }
         }
