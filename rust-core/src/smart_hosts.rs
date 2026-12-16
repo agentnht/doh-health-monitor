@@ -1340,7 +1340,10 @@ fn parse_smartdns_list(data: &[u8], source: &SmartHostsSource) -> Result<SmartDn
         };
         for raw_host in fields.iter().skip(1) {
             let host = normalize_host(raw_host);
-            if !valid_host(&host) || !source.domains.contains(&host) { return Err(format!("SmartDNS list line {} references a host outside SRC", index + 1)); }
+            if !valid_host(&host) { return Err(format!("SmartDNS list line {} has invalid hostname", index + 1)); }
+            // Stale list entries are harmless and ignored: SRC is authoritative
+            // for membership, while SmartDNS list may be replaced independently.
+            if !source.domains.contains(&host) { continue; }
             let values = domains.entry(host).or_default();
             if let Some(value) = &candidate {
                 if !values.contains(value) {
@@ -1891,6 +1894,27 @@ mod tests {
         let src = parse_source(b"alpha.example\nempty.example\n").unwrap();
         assert_eq!(src.domains.len(), 2);
         assert!(parse_source(b"1.1.1.1 alpha.example\n").is_err());
+    }
+
+    #[test]
+    fn src_membership_is_independent_from_smartdns_candidates() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SRC_FILE), "alpha.example\ncold.example\n").unwrap();
+        fs::write(dir.join(SMARTDNS_LIST_FILE), "1.1.1.1 alpha.example\n0.0.0.0 cold.example\n").unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        assert_eq!(manager.status().source_domains, 2);
+        assert_eq!(manager.status().source_ipv4_candidates, 1);
+        assert!(manager.suppresses_aaaa("cold.example"));
+        let (addresses, _, ready) = manager.resolve_a("alpha.example", true);
+        assert!(ready);
+        assert_eq!(addresses, vec!["1.1.1.1"]);
+        let (cold, _, cold_ready) = manager.resolve_a("cold.example", false);
+        assert!(cold.is_empty());
+        assert!(!cold_ready);
+        assert!(!cold.iter().any(|ip| ip == "0.0.0.0"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
