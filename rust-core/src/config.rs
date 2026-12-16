@@ -714,7 +714,6 @@ impl Config {
         let upstreams = [
             "geohide-eu",
             "dagami",
-            "comss-one",
             "bezmezhau",
             "zapret",
             "pereval",
@@ -725,7 +724,6 @@ impl Config {
             name: match id {
                 "geohide-eu" => "GeoHide EU",
                 "dagami" => "Dagami",
-                "comss-one" => "Comss.one",
                 "bezmezhau" => "Bezmezhau",
                 "zapret" => "Zapret",
                 "pereval" => "Pereval",
