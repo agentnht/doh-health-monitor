@@ -1520,10 +1520,10 @@ pub fn run_src_update_cycle(
     let source_errors = specs
         .iter()
         .filter(|spec| {
-            state
-                .source_files
-                .get(&spec.id)
-                .map_or(false, |source| !source.last_error.is_empty())
+            matches!(
+                state.source_files.get(&spec.id),
+                Some(source) if !source.last_error.is_empty()
+            )
         })
         .count();
     state.last_src_update_epoch_seconds = SystemTime::now()
