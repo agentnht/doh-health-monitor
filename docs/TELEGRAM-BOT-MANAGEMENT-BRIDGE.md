@@ -132,12 +132,12 @@ Broker должен отвергать неизвестные поля, чтоб
 
 - ZIP installation через LucX-UI только распаковывает файлы. Никакие script hooks не запускаются, Token не запрашивается, systemd units не устанавливаются.
 - Первичная установка выполняется вручную через существующий SSH menu scripts/plugin-management.sh (команда dhm), пункт 5 Telegram Bot. Отдельный пользовательский installer/menu не создаётся.
-- Activation проверяет наличие всех bot/broker binaries, unit templates и cleanup helper в plugin directory. Пока ZIP packaging временно отключён и эти binaries ещё не поставляются в архиве, activation корректно откажется до установки units.
+- Activation проверяет наличие bot/broker binaries, cleanup helper и встроенных определений units в `plugin-management.sh`.
 - Activation проверяет systemd, нужные команды/CA bundle и runtime UID/GID sidecar; при необходимости устанавливает только недостающие пакеты из фиксированного distro allowlist.
 - Отдельный Token вводится скрытым prompt дважды для подтверждения. Allowlist — положительные числовые Telegram user IDs. Token не попадает в argv, environment, stdout/stderr, broker IPC или registration.
-- Bot config хранится в plugin-local config/telegram-bot/bot.env с owner/group/mode root:doh-health-monitor-bot 0640; каталог root:doh-health-monitor-bot 0750.
+- Bot config хранится в одном plugin-local файле `telegram-bot.env` в корне каталога плагина с owner/group/mode root:doh-health-monitor-bot 0640.
 - Внешняя registration /var/lib/doh-health-monitor/telegram-bot-registration.json имеет root:root 0600, родительский каталог root:root 0700 и не содержит секретов.
-- Bot/broker binaries, root-owned копия plugin-management.sh и cleanup helper копируются в /usr/local/libexec/doh-health-monitor. Bot service запускает staged bot binary от непривилегированного bot user. Plugin-local bot.env read-only bind-mounted в отдельный /run/doh-health-monitor-telegram-bot/bot.env runtime path.
+- Bot/broker binaries, root-owned копия plugin-management.sh и cleanup helper копируются в /usr/local/libexec/doh-health-monitor. Bot service запускает staged bot binary от непривилегированного bot user. Plugin-local telegram-bot.env read-only bind-mounted в отдельный /run/doh-health-monitor-telegram-bot/bot.env runtime path.
 - Unit templates рендерятся с проверенными абсолютными путями и фиксированными UID/GID. После регистрации включаются broker, cleanup timer и bot.
 - Cleanup timer/service и registration создаются только при успешном явном activation. Если бот никогда не активировали, timer, bot/broker units и registration не существуют.
 
@@ -237,13 +237,13 @@ Broker и bot units включаются только при ручной акт
 
 ## 7. Конфигурация и секреты
 
-Bot Token и allowlist хранятся внутри plugin directory в config/telegram-bot/bot.env. При запуске systemd read-only bind-mounts этот файл в /run/doh-health-monitor-telegram-bot/bot.env; bot получает через environment только путь к runtime mount DOH_TELEGRAM_BOT_CONFIG, не сам Token. Loader открывает файл с O_NOFOLLOW, принимает regular file до 16 KiB, запрещает group-write и любые права для others, проверяет только два разрешённых ключа без дубликатов и валидирует allowlist.
+Bot Token и allowlist хранятся внутри plugin directory в корневом файле `telegram-bot.env`. При запуске systemd read-only bind-mounts этот файл в /run/doh-health-monitor-telegram-bot/bot.env; bot получает через environment только путь к runtime mount DOH_TELEGRAM_BOT_CONFIG, не сам Token. Loader открывает файл с O_NOFOLLOW, принимает regular file до 16 KiB, запрещает group-write и любые права для others, проверяет только два разрешённых ключа без дубликатов и валидирует allowlist.
 
-При ручной активации config directory создаётся root:doh-health-monitor-bot 0750, bot.env — root:doh-health-monitor-bot 0640. Bot service читает секрет через primary group, не может его изменять; остальные пользователи не имеют доступа. Activation отклоняет symlink для config и config/telegram-bot и проверяет owner/group/mode каталога и файла. Права и ownership родительского plugin directory требуют проверки на целевом VPS.
+При ручной активации файл `telegram-bot.env` создаётся как root:doh-health-monitor-bot 0640. Bot service читает секрет через primary group, не может его изменять; остальные пользователи не имеют доступа. Activation отклоняет symlink и проверяет owner/group/mode файла. Права и ownership родительского plugin directory требуют проверки на целевом VPS.
 
 Внешняя registration находится в /var/lib/doh-health-monitor/telegram-bot-registration.json; каталог root:root 0700, файл root:root 0600. Она хранит plugin root/data path, фиксированные unit/resource names, missing-check counter и flags учётных записей, созданных интеграцией. Token и allowlist туда не записываются.
 
-Unit templates используют placeholders @BOT_CONFIG@, @BOT_EXEC@, @BROKER_EXEC@, @BROKER_SCRIPT@, @PLUGIN_BIN@, @PLUGIN_DATA@ и numeric UID/GID. Activation renderer принимает только абсолютные пути с безопасным набором символов и отклоняет неразрешённые placeholders. Установка unit template без рендеринга запрещена.
+Unit definitions для bot, broker, cleanup service и cleanup timer встроены в `plugin-management.sh` и генерируются при активации с актуальными путями и проверенными UID/GID.
 
 Bot/broker binaries и trusted helper scripts копируются в /usr/local/libexec/doh-health-monitor как root-owned files. Bot binary запускается непривилегированным bot user; plugin-local bot.env монтируется read-only в его runtime directory. Cleanup удаляет bot/broker/helper copies и systemd resources после подтверждённого удаления plugin directory.
 
@@ -311,7 +311,7 @@ Unit/integration:
 
 ## 12. Реализованный broker и host activation flow (2026-12-16)
 
-В rust-core/src/bin/management-broker.rs находится отдельный бинарник doh-health-monitor-management-broker в том же Cargo package, что и sidecar. Это самостоятельный процесс; broker не является частью sidecar. Release script собирает и упаковывает sidecar, Telegram bot и broker binaries, четыре systemd templates, cleanup helper, config example и русские docs. Python black-box tests запускают настоящий bot binary против fake Telegram API и Unix-socket broker; ZIP smoke test проверяет состав архива, отсутствие runtime Token и сохранение bot.env при overlay upgrade. Полный CI package/runtime pipeline прошёл успешно: musl binaries собраны, DNS runtime и host-state preservation прошли, ZIP structure и relative checksum проверены. Workflow публикует ZIP и checksum как artifact doh-health-monitor-v3.2.0-linux-amd64 на 30 дней. Установка на VPS не выполнялась. Управление из WebUI отдельно спроектировано в TELEGRAM-BOT-WEBUI-PLAN.md; broker peer/API и UI ещё не реализованы.
+В rust-core/src/bin/management-broker.rs находится отдельный бинарник doh-health-monitor-management-broker в том же Cargo package, что и sidecar. Это самостоятельный процесс; broker не является частью sidecar. Release script собирает sidecar, Telegram bot и broker binaries; ZIP содержит только manifest, binaries и необходимые scripts. Unit definitions встроены в `plugin-management.sh`, а config создаётся при SSH-активации. Python black-box tests запускают настоящий bot binary против fake Telegram API и Unix-socket broker; ZIP smoke test проверяет состав архива, отсутствие runtime Token и сохранение bot.env при overlay upgrade. Полный CI package/runtime pipeline прошёл успешно: musl binaries собраны, DNS runtime и host-state preservation прошли, ZIP structure и relative checksum проверены. Workflow публикует ZIP и checksum как artifact doh-health-monitor-v3.2.0-linux-amd64 на 30 дней. Установка на VPS не выполнялась. Управление из WebUI отдельно спроектировано в TELEGRAM-BOT-WEBUI-PLAN.md; broker peer/API и UI ещё не реализованы.
 
 ### Запуск
 
