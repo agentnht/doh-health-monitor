@@ -679,7 +679,7 @@ impl SmartHostsRuntime {
             return false;
         }
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.enabled && (state.source.domains.contains(&host) || state.cache.contains_key(&host))
+        state.enabled && (self.contains_src_member(&host) || state.cache.contains_key(&host))
     }
 
     pub fn publish_src_snapshot(
