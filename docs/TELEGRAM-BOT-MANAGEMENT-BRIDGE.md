@@ -23,7 +23,7 @@ Telegram-бот должен работать независимо от DNS side
 
 CLI Rust executable уже имеет ограниченные операции `features status`, `features smart-hosts enable|disable` и `features smartdns enable|disable`. Они требуют `LUCX_PLUGIN_DATA` и работают с конфигурацией через существующую Rust-логику.
 
-В `scripts/plugin-management.sh` уже реализован root-only механизм временной авторизации в LucX-UI API для `start/stop/restart` и проверки состояния плагина. Сейчас он вызывается из интерактивного меню либо из systemd autostart режима. Универсального неинтерактивного CLI-контракта для lifecycle-операций пока нет.
+В `scripts/plugin-management.sh` реализован root-only механизм временной авторизации в LucX-UI API для `start/stop/restart` и проверки состояния плагина. Он дополнен неинтерактивным CLI-контрактом: `--plugin-api-status`, `--plugin-api-start`, `--plugin-api-stop`, `--plugin-api-restart`. Команды не открывают меню, не принимают дополнительных аргументов и возвращают JSON с подтверждённым состоянием; ошибки завершаются ненулевым кодом. Секреты и временный admin token не входят в stdout.
 
 ## 2. Утверждённое решение
 
@@ -189,14 +189,14 @@ Broker не должен требовать, чтобы sidecar был акти�
 
 ## 5. Lifecycle sidecar через существующий механизм
 
-Нужно выделить в `scripts/plugin-management.sh` неинтерактивные команды:
+В `scripts/plugin-management.sh` выделен неинтерактивный CLI-контракт:
 
 - `--plugin-api-status`;
 - `--plugin-api-start`;
 - `--plugin-api-stop`;
 - `--plugin-api-restart`.
 
-Имена предварительные.
+Каждая команда принимает ровно один аргумент режима, не открывает интерактивное меню и выдаёт JSON-ответ с состоянием плагина. Lifecycle-команды переиспользуют `panel_api_action`, включая временную авторизацию, проверку состояния до/после операции и очистку временных данных. Broker должен вызывать скрипт только с фиксированным аргументом, без shell и без пользовательских аргументов.
 
 Требования к реализации:
 
@@ -284,7 +284,7 @@ Unit/integration:
 
 ## 10. Порядок реализации утверждённого варианта B
 
-1. Добавить неинтерактивный CLI-контракт lifecycle в `plugin-management.sh`, сохранив текущий интерактивный интерфейс.
+1. [x] Добавить неинтерактивный CLI-контракт lifecycle в `plugin-management.sh`, сохранив текущий интерактивный интерфейс.
 2. Спроектировать Rust broker crate/bin и IPC protocol.
 3. Реализовать broker с минимальным whitelist read-only операций и lifecycle.
 4. Добавить тесты IPC, peer credentials, process invocation и ошибок.
