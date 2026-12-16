@@ -1,7 +1,8 @@
 [Unit]
 Description=DoH Health Monitor Telegram Bot
 Wants=network-online.target
-After=network-online.target
+Requires=doh-health-monitor-management-broker.service
+After=network-online.target doh-health-monitor-management-broker.service
 
 [Service]
 Type=simple
