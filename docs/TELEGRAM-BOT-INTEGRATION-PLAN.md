@@ -189,7 +189,7 @@ Bot Token и allowlist хранятся в одном файле `telegram-bot.e
 └── telegram-bot.env             # создаётся только при SSH activation
 \`\`\`
 
-Бот читает Token и allowlist из файла через DOH_TELEGRAM_BOT_CONFIG, содержащий только путь. Loader открывает файл с O_NOFOLLOW, принимает regular file до 16 KiB, запрещает group-write и любые права для others, проверяет два разрешённых ключа без дубликатов и валидирует allowlist. Целевые права `telegram-bot.env` — root:doh-health-monitor-bot 0640. SSH activation создаёт файл атомарно и отклоняет symlink. Поведение владельца и прав родительского plugin directory всё ещё требуется проверить на целевом VPS.
+Бот читает Token и allowlist из файла через DOH_TELEGRAM_BOT_CONFIG, содержащий только путь. Loader открывает файл с O_NOFOLLOW, принимает regular file до 16 KiB, запрещает group-write и любые права для others, проверяет два разрешённых ключа без дубликатов и валидирует allowlist. Целевые права `telegram-bot.env` — root:doh-health-monitor-bot 0640. SSH activation создаёт файл атомарно и отклоняет symlink. Activation требует root-owned plugin directory без group/other write, чтобы непривилегированный sidecar не мог подменить root-owned telegram-bot.env.
 
 **Внешнее исключение:** cleanup timer/service, cleanup helper и минимальная durable registration располагаются вне каталога плагина, иначе они исчезнут вместе с ним. Registration находится в /var/lib/doh-health-monitor/telegram-bot-registration.json, каталог — root:root 0700, файл — root:root 0600. В ней только plugin root/data path, фиксированные unit names, счётчик отсутствия каталога и flags системных учётных записей, созданных интеграцией. Token и allowlist не дублируются наружу.
 
