@@ -307,9 +307,6 @@
       sourceModeSelect.append(option);
     }
     sourceModeSelect.value = config.smart_hosts_source_mode || "multi-source";
-        smartHostsToggle.addEventListener("change", () => {
-      sourceModeSelect.disabled = !smartHostsToggle.checked;
-    });
     sourceModeLabel.append(sourceModeSelect);
     smartHostsSettings.append(sourceModeLabel);
     addConfigField(smartHostsSettings, "Перепроверять IP-кандидаты SmartDNS каждые (мин., 30–60)", "smart_hosts_source_poll_interval_minutes", config.smart_hosts_source_poll_interval_minutes || 60, "number");
@@ -318,7 +315,6 @@
     sourcePollInput.max = "60";
     sourcePollInput.step = "1";
     const syncSmartHostsControls = () => {
-      sourceModeSelect.disabled = !smartHostsToggle.checked;
       sourcePollInput.disabled = !smartHostsToggle.checked;
     };
     smartHostsToggle.addEventListener("change", syncSmartHostsControls);
