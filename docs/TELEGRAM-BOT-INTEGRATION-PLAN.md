@@ -1,6 +1,6 @@
 # План внедрения Telegram-бота для DoH Health Monitor
 
-**Статус:** вариант B утверждён 2026-12-16. Telegram bot и broker binaries, bot-local config loader, unit templates, SSH activation/management и uninstall cleanup watcher реализованы в исходниках. CI run 49784335346 завершился success для commit d95ae7218e529208944a714b34da2fab3faca1ed. Полная сборка DNS sidecar и ZIP packaging временно отключены, поэтому текущий ZIP ещё не содержит требуемый комплект bot/broker artifacts. Установка ZIP только размещает файлы; службы активируются вручную через пункт 5 Telegram Bot в существующем `dhm`. Установка на VPS не выполнялась.  
+**Статус:** вариант B утверждён 2026-12-16. Telegram bot и broker binaries, bot-local config loader, unit templates, SSH activation/management и uninstall cleanup watcher реализованы в исходниках. CI run 49784335346 завершился success для commit d95ae7218e529208944a714b34da2fab3faca1ed. Полная сборка DNS sidecar и ZIP packaging временно отключены, поэтому текущий ZIP ещё не содержит требуемый комплект bot/broker artifacts. Установка ZIP только размещает файлы; службы активируются вручную через пункт 5 Telegram Bot в существующем `dhm`. ZIP и SHA-256 публикуются как GitHub Actions artifact doh-health-monitor-v3.2.0-linux-amd64 (30 дней). Установка на VPS не выполнялась.  
 **Целевая ветка:** `experiment/rust-isolated`.  
 **Связанные компоненты:** Rust sidecar, LucX-UI Plugin Manager, `scripts/plugin-management.sh`.
 
