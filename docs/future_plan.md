@@ -70,18 +70,23 @@ SRC updater не запускается из ActiveDoH worker и не завис
 
 SmartDNS Prewarmer публикует только SmartDNS list и привязывает его к SRC generation. Перед публикацией он проверяет, что исходное поколение SRC всё ещё актуально; устаревший результат отбрасывается. Ошибка Prewarmer или SmartDNS list не откатывает и не блокирует SRC.
 
-### 2.4. Кэши — разные сущности, не единое хранилище
+### 2.4. Smart Hosts Runtime cache и другие состояния
 
-В проекте есть несколько независимых видов состояния, которые нельзя объединять под общим термином «Smart Hosts cache»:
+Smart Hosts — функциональная подсистема со своим типизированным Runtime cache. Кэш является частью Smart Hosts Runtime, но не определяет само членство домена и не заменяет SRC.
+
+Внутри этого контракта нужно различать:
 
 1. **SRC snapshot** — постоянный каталог членства доменов с provenance и поколением. Это источник истины для membership; он не является кэшем и не содержит доказательств доступности IP.
-2. **Smart Hosts AUTO-CACHE** — принадлежащий функции Smart Hosts кэш IP-кандидатов для пар `domain → DoH endpoint IPv4`. Он наполняется после успешной проверки, повторно проверяется фоновым циклом (текущий интервал — три часа), хранит last-known-good при неполном/неуспешном обновлении и очищается/деактивируется вместе с выключением Smart Hosts. Сохранённый IP сам по себе не является свежим доказательством: Runtime перепроверяет пригодность перед использованием.
-3. **SmartDNS list** — опубликованный Prewarmer-ом список кандидатов для конкретного поколения SRC. Это производный артефакт, не SRC membership и не Runtime cache.
-4. **ActiveDoH DNS response cache (`DnsCache`)** — отдельный кэш DNS-ответов/транзакций резолвера. Он не принадлежит Smart Hosts AUTO-CACHE и не должен смешиваться с ним по ключам, срокам жизни или правилам инвалидирования.
+2. **SmartDNS list** — опубликованный Prewarmer-ом список исходных IP-кандидатов для конкретного поколения SRC. Это производный артефакт, не SRC membership и не Runtime cache.
+3. **Smart Hosts Runtime cache** — типизированное локальное хранилище двух видов per-domain результатов:
+   - `base_verified` — IP фактического DoH endpoint-соединения для пары `domain → IPv4`, прошедший Runtime-проверку и остающийся в периоде свежести;
+   - `smartdns_fallback` — IP текущего активного SmartDNS endpoint-а, сохранённый вместе с server ID, ActiveDoH config generation и selection generation. Запись пригодна только при совпадении всей идентичности.
+4. **AUTO-CACHE** — механизм внутри Smart Hosts Runtime, который потребляет SmartDNS list/SRC, выполняет on-demand DNS + pinned HTTPS проверки базовых пар, ведёт per-IP freshness/retry/backoff/singleflight и периодический cache-only refresh (текущий интервал — три часа). Он наполняет/обновляет секцию `base_verified`; fallback entries принадлежат Runtime Fallback logic, а не AUTO-CACHE.
+5. **ActiveDoH DNS response cache (`DnsCache`)** — отдельный кэш обычных DNS wire-ответов в ActiveDoH forwarding path. Он не является Smart Hosts Runtime cache и не должен обходить Smart Hosts/SRC routing для клиентских A-запросов, попадающих в Smart Hosts path.
 
-Термин «DNS response cache» далее означает кэш готовых DNS-ответов ActiveDoH, который проверяется до SRC membership lookup. Термин «Smart Hosts AUTO-CACHE» означает только кэш IP DoH-кандидатов внутри Smart Hosts. Эти кэши имеют разные данные, ключи, проверки и lifecycle.
+В целевом порядке клиентской A-обработки «Runtime cache» означает именно Smart Hosts typed Runtime cache: сначала проверяется действительный `base_verified`, затем identity-bound `smartdns_fallback`; при cache miss Runtime переходит к SRC membership и соответствующей ветке. ActiveDoH `DnsCache` — отдельный механизм для обычного forwarding path и не должен подменять этот шаг.
 
-Для Smart Hosts AUTO-CACHE требуется сохранить предусмотренные жизненным циклом триггеры сброса и повторной проверки. Одноразовая миграция старого формата не эквивалентна требуемому сбросу. Точные триггеры и атомарность сброса должны быть сверены с прежним контрактом и тестами до изменения реализации.
+Для Smart Hosts Runtime cache требуется сохранить предусмотренные жизненным циклом триггеры сброса, повторной проверки, invalidation при изменении SRC/ActiveDoH identity и восстановление после рестарта. Одноразовая миграция старого формата не эквивалентна требуемому сбросу. Точные триггеры и атомарность сброса должны быть сверены с нормативными [Runtime Fallback Semantics](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md) и [AUTO-CACHE Runtime Spec](SMART-HOSTS-AUTO-CACHE-PLAN.md).
 
 ### 2.5. TLS identity при pinned HTTPS-проверках
 
@@ -111,7 +116,7 @@ Quad DoH — отдельный DNS upstream для доменов, отсутс
 Порядок приоритетов:
 
 1. **local-hosts.txt / local-hosts config.** Если домен задан вручную, немедленно вернуть настроенный IP. Локальная запись имеет высший приоритет.
-2. **DNS response cache (`DnsCache`).** Проверить действительную запись DNS-ответа и её актуальность. При допустимом попадании вернуть сохранённый результат.
+2. **Smart Hosts Runtime cache.** Проверить `base_verified`, затем `smartdns_fallback` с полной проверкой identity. При допустимом попадании вернуть сохранённый endpoint IP.
 3. **Членство в объединённом каталоге Builder.**
    - Домен отсутствует: перейти к Quad DoH.
    - Домен присутствует: перейти к ветке SmartDNS.
@@ -119,7 +124,7 @@ Quad DoH — отдельный DNS upstream для доменов, отсутс
    - Если подогрев дал пригодный IPv4 кандидата — вернуть этот IPv4.
    - Если значение кандидата отсутствует/равно `0.0.0.0` либо кандидат больше не пригоден — выполнить проверку через текущий активный DoH-сервер и вернуть IPv4 этого активного сервера.
    - Если активный сервер или его пригодный IPv4 недоступен — не возвращать sentinel и не подменять его реальной A-записью сайта; использовать определённую для отсутствия активного endpoint-а безопасную DNS-ошибку.
-   - Результат обработки сохранить в DNS response cache согласно его правилам TTL, stale window и инвалидирования.
+   - Результат Smart Hosts path сохранить в typed Smart Hosts Runtime cache согласно правилам base freshness, fallback identity и generation. ActiveDoH `DnsCache` не должен обходить этот маршрут.
 5. **Ветка Quad DoH для домена вне Builder.**
    - Передать исходный A-запрос отдельному Quad DoH.
    - Вернуть обычный DNS A-ответ для запрошенного домена.
@@ -130,7 +135,7 @@ Quad DoH — отдельный DNS upstream для доменов, отсутс
 | Состояние домена | Ветка | A-ответ клиенту |
 |---|---|---|
 | Есть в local-hosts | Локальный override | IP из ручной записи |
-| Есть действительная запись в DNS response cache | Cache hit | Сохранённый DNS-ответ |
+| Есть действительная запись в Smart Hosts Runtime cache | Cache hit | Сохранённый проверенный DoH endpoint IP |
 | Есть в Builder, подогрев успешен | SmartDNS | IPv4 выбранного проверенного DoH-кандидата |
 | Есть в Builder, подогрев неуспешен (`0.0.0.0`) | SmartDNS fallback | IPv4 текущего активного DoH-сервера |
 | Нет в Builder | Quad DoH | Реальная A-запись запрошенного домена |
@@ -148,7 +153,7 @@ Quad DoH — отдельный DNS upstream для доменов, отсутс
 | Каталог и IP | Builder затем вызывает discovery кандидатов и формирует данные `domain → []IPv4`; Smart Hosts manager использует `smartHostsSource.domains map[string][]string` | Членство домена в Builder не зависит от найденного IP; отсутствие кандидата представляется `0.0.0.0`/отсутствующим результатом, но домен остаётся в каталоге | Текущая публикация Source тесно связывает домен с найденными IP-кандидатами; целевая модель требует сохранить полный доменный каталог независимо от подогрева |
 | Подогрев | Builder ищет DoH-кандидатов через прогретые ActiveDoH upstream-ы; для пары выполняются DNS и HTTPS проверки; IP кандидата — фактический IPv4 DoH HTTP RemoteAddr, а не A сайта | Подогрев дополняет запись домена пригодными IP кандидатов; неуспешный домен остаётся в каталоге с sentinel `0.0.0.0` | Смысл IP-кандидата сохраняется, но полнота каталога должна быть независима от успеха проверки |
 | Runtime lookup | `smartHostsManager.resolveA` проверяет Source membership, probe freshness, verified IP и запускает on-demand операцию при необходимости | Сначала каталог определяет ветку; если домен в каталоге, отсутствие прогретого IP ведёт к активному SmartDNS endpoint fallback | Нужен явный переход от отсутствующего/непрошедшего подогрев кандидата к активному endpoint в рамках одной ветки |
-| Smart Hosts AUTO-CACHE | Есть отдельный `smart-hosts-cache.txt`, lazy population, миграция старого eager cache и периодическая перепроверка; `prepareRuntimeCache` очищает legacy cache при миграции по версии | Кэш кандидатов должен сохранять прежние правила повторной проверки и инвалидирования; отдельно не менять DNS response cache | Одноразовая migration очистка сама по себе не доказывает сохранность всех требуемых триггеров сброса; требуется сверка с прежней реализацией/тестами |
+| Smart Hosts Runtime cache / AUTO-CACHE | Есть отдельный `smart-hosts-cache.txt`, lazy population, миграция старого eager cache и периодическая перепроверка; `prepareRuntimeCache` очищает legacy cache при миграции по версии | Сохранить typed base/fallback semantics; AUTO-CACHE управляет base_verified, Runtime Fallback — smartdns_fallback | Одноразовая migration очистка сама по себе не доказывает сохранность всех требуемых триггеров сброса; требуется сверка с прежней реализацией/тестами |
 | Приоритет local-hosts | DNS handler проверяет local-hosts до Smart Hosts dynamic lookup | local-hosts остаётся первым приоритетом | В основном совпадает |
 | SmartDNS ответ | При `SmartDNSEnabled` `activeDoHDNSResponse...` вызывает `smartDNSActiveIPResponse`; SmartDNS возвращает глобальный IPv4 активного endpoint-а независимо от QNAME | Для домена из Builder возвращать IP выбранного кандидата, а при его отсутствии — IP активного endpoint-а | Глобальный fallback уже существует; выбор кандидата по домену и единая фильтрация пока не являются тем же контрактом |
 | ActiveDoH без SmartDNS | При выключенном SmartDNS обычный ActiveDoH path форвардит исходный DNS-запрос через выбранный DoH endpoint и возвращает QNAME-specific DNS-ответ | ActiveDoH не должен выступать третьей веткой маршрутизации; он обеспечивает SmartDNS ветку | Требуется архитектурно закрепить ActiveDoH как внутреннюю зависимость SmartDNS, а не альтернативный маршрут домена |
@@ -344,7 +349,8 @@ SRC обновляется по собственному суточному ра
 |---|---|
 | SRC snapshot | Полный набор доменов и provenance; источник истины для membership |
 | SmartDNS list | Результаты подогрева для доменов SRC: IP кандидатов либо `0.0.0.0` |
-| DNS response cache (`DnsCache`) | Временные DNS-ответы/транзакции с TTL и stale policy |
+| Smart Hosts Runtime cache | Типизированные `base_verified` и `smartdns_fallback` записи с freshness/identity/generation checks |
+| ActiveDoH DNS response cache (`DnsCache`) | Обычные DNS wire-ответы forwarding path с TTL/stale policy |
 | Builder state | Версии/хеши источников, поколения, время успешного обновления и ошибки |
 
 У SRC и SmartDNS list должны быть собственные поколения, временные отметки и статусы. Публикация SmartDNS list должна указывать, какое поколение SRC она обработала.
@@ -367,7 +373,7 @@ SRC обновляется по собственному суточному ра
 Для A-запроса целевой порядок:
 
 1. local-hosts override;
-2. действительная запись DNS response cache (`DnsCache`);
+2. действительный Smart Hosts Runtime cache (`base_verified`, затем `smartdns_fallback`);
 3. membership lookup в SRC;
 4. при наличии домена в SRC — SmartDNS;
 5. при отсутствии домена в SRC — Quad DoH.
@@ -430,14 +436,15 @@ SRC обновляется по собственному суточному ра
 | Текущий компонент | Направление адаптации |
 |---|---|
 | `smart_hosts_builder.go` | Разделить на SRC Builder и SmartDNS Prewarmer; сохранить импорт, нормализацию и provenance |
-| `smart_hosts.go` | Разделить membership lookup, чтение SmartDNS list и Smart Hosts AUTO-CACHE |
+| `smart_hosts.go` | Разделить membership lookup, SmartDNS list и typed Smart Hosts Runtime cache; AUTO-CACHE управляет base_verified, Runtime Fallback — fallback identity |
 | `smartdns.go` | Сохранить выбор/возврат SmartDNS endpoint IP, согласовать с веткой SRC member |
 | `active_doh_forward.go` | Переиспользовать низкоуровневую DoH-отправку; не переносить в Quad зависимость от ActiveDoH selector |
 | `active_doh_transport_pool.go` | Переиспользовать идеи pinned transport, TLS hostname verification и SNI |
 | `dns_flight.go` | Проверить разделение ключей coalescing по DNS-ветке и поколению |
-| `main.go` | Перестроить DNS dispatch вокруг local-hosts, DNS response cache и SRC membership |
+| `main.go` | Перестроить DNS dispatch вокруг local-hosts, Smart Hosts Runtime cache и SRC membership; не допускать обхода этого пути через ActiveDoH `DnsCache` |
 | `bootstrapResolver` | Не связывать bootstrap Quad DoH с ActiveDoH bootstrap |
-| DNS response cache | Сохранить TTL/stale/reset контракт и изоляцию ответов разных DNS-веток |
+| Smart Hosts Runtime cache | Сохранить typed base/fallback, freshness, identity, reset и generation contract |
+| ActiveDoH DNS response cache | Сохранить отдельный TTL/stale контракт для обычного forwarding path |
 | Status API / UI | Добавить независимые статусы SRC и SmartDNS list |
 
 Это карта направлений, а не утверждение, что перечисленные компоненты уже имеют нужные будущие контракты.
