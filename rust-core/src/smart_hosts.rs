@@ -1381,8 +1381,14 @@ fn parse_legacy_source(data: &[u8]) -> Result<(SmartHostsSource, SmartDnsList), 
             let host = normalize_host(raw_host);
             if !valid_host(&host) { return Err(format!("legacy source line {} has invalid hostname", index + 1)); }
             members.insert(host.clone());
+            if members.len() > MAX_DOMAINS { return Err("legacy source domain limit exceeded".into()); }
             let values = candidates.entry(host).or_default();
-            if let Some(value) = &candidate { if !values.contains(value) { values.push(value.clone()); } }
+            if let Some(value) = &candidate {
+                if !values.contains(value) {
+                    if values.len() >= MAX_IPS_PER_DOMAIN { return Err("legacy source candidate limit exceeded".into()); }
+                    values.push(value.clone());
+                }
+            }
         }
     }
     if members.is_empty() { return Err("legacy source contains no valid hostnames".into()); }
