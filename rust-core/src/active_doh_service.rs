@@ -1343,7 +1343,7 @@ impl ActiveDohService {
         use crate::config::json_quote;
 
         let resolver = Arc::clone(&self.resolver);
-        let builder_data_dir = self.data_dir.clone();
+        let prewarmer_data_dir = self.data_dir.clone();
         let dns_counters = self.dns_counters.clone();
         let started_at = self.started_at;
         let plugin_id =
@@ -1392,7 +1392,7 @@ impl ActiveDohService {
                 .as_deref()
                 .map(json_quote)
                 .unwrap_or_else(|| "null".into());
-            let builder_status = builder_data_dir
+            let builder_status = prewarmer_data_dir
                 .as_deref()
                 .map(|data_dir| {
                     crate::smart_hosts_builder::status(
@@ -1989,20 +1989,20 @@ impl ActiveDohService {
     pub fn run(self, wake_or_stop: Receiver<()>, shutdown: Arc<AtomicBool>) {
         let service = std::cell::RefCell::new(self);
         let reload_interval = Duration::from_secs(service.borrow().config.reload_interval_seconds);
-        let builder_resolver = Arc::clone(&service.borrow().resolver);
-        let builder_data_dir = service.borrow().data_dir.clone();
-        let builder_shutdown = Arc::new(AtomicBool::new(false));
-        let (builder_wake_tx, builder_wake_rx) = mpsc::sync_channel(1);
-        let builder_shutdown_for_thread = Arc::clone(&builder_shutdown);
-        let builder_thread = builder_data_dir
+        let prewarmer_resolver = Arc::clone(&service.borrow().resolver);
+        let prewarmer_data_dir = service.borrow().data_dir.clone();
+        let prewarmer_shutdown = Arc::new(AtomicBool::new(false));
+        let (prewarmer_wake_tx, prewarmer_wake_rx) = mpsc::sync_channel(1);
+        let prewarmer_shutdown_for_thread = Arc::clone(&prewarmer_shutdown);
+        let prewarmer_thread = prewarmer_data_dir
             .map(|data_dir| {
-                let resolver = Arc::clone(&builder_resolver);
+                let resolver = Arc::clone(&prewarmer_resolver);
                 thread::Builder::new()
-                    .name("smart-hosts-builder".into())
+                    .name("smartdns-prewarmer".into())
                     .spawn(move || {
                         smartdns_prewarmer_worker(
-                            builder_wake_rx,
-                            builder_shutdown_for_thread,
+                            prewarmer_wake_rx,
+                            prewarmer_shutdown_for_thread,
                             resolver,
                             data_dir,
                         );
@@ -2012,7 +2012,7 @@ impl ActiveDohService {
             .map_err(|error| {
                 crate::logging::emit(
                     "ERROR",
-                    format_args!("could not start Smart Hosts Builder worker: {error}"),
+                    format_args!("could not start SmartDNS Prewarmer worker: {error}"),
                 );
             })
             .ok()
@@ -2077,7 +2077,7 @@ impl ActiveDohService {
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                         if changed {
-                            let _ = builder_wake_tx.try_send(());
+                            let _ = prewarmer_wake_tx.try_send(());
                         }
                         changed
                     }
@@ -2121,7 +2121,7 @@ impl ActiveDohService {
                             format_args!("CHECK_EXECUTOR selection recovered; shared cadence restored"),
                         );
                     }
-                    let _ = builder_wake_tx.try_send(());
+                    let _ = prewarmer_wake_tx.try_send(());
                 } else if !shutdown.load(Ordering::Acquire) {
                     let failures = cycle_failures.get().saturating_add(1);
                     cycle_failures.set(failures);
@@ -2136,15 +2136,15 @@ impl ActiveDohService {
             },
         );
 
-        // A Builder probe can be in flight while the DNS daemon receives a
+        // A SmartDNS prewarm probe can be in flight while the DNS daemon receives a
         // termination signal. Stop scheduling new work and wait only for the
         // bounded in-flight HTTPS/DoH requests to return.
-        builder_shutdown.store(true, Ordering::Release);
-        drop(builder_wake_tx);
-        if let Some(handle) = builder_thread
+        prewarmer_shutdown.store(true, Ordering::Release);
+        drop(prewarmer_wake_tx);
+        if let Some(handle) = prewarmer_thread
             && handle.join().is_err()
         {
-            crate::logging::emit("ERROR", format_args!("Smart Hosts Builder worker panicked"));
+            crate::logging::emit("ERROR", format_args!("SmartDNS Prewarmer worker panicked"));
         }
     }
 }
