@@ -6,6 +6,7 @@ import json
 import pathlib
 import re
 import sys
+import tempfile
 import zipfile
 
 REQUIRED = {
@@ -70,6 +71,26 @@ def main() -> int:
         check("@BOT_UID@" in broker_unit and "@MANAGEMENT_GID@" in broker_unit, "broker identity placeholders missing")
         check("telegram-bot-cleanup.sh" in cleanup_unit, "cleanup helper path missing")
         check("OnUnitActiveSec=5min" in timer_unit, "cleanup timer interval changed unexpectedly")
+
+        check("config/telegram-bot/bot.env" not in names,
+              "runtime bot.env secret must never be embedded in the ZIP")
+        with tempfile.TemporaryDirectory(prefix="doh-plugin-upgrade-") as temp_dir:
+            install_root = pathlib.Path(temp_dir) / "plugin"
+            install_root.mkdir()
+            archive.extractall(install_root)
+            runtime_config = install_root / "config/telegram-bot/bot.env"
+            runtime_config.write_text(
+                "DOH_TELEGRAM_BOT_TOKEN=FAKE_TEST_SECRET\\n"
+                "DOH_TELEGRAM_ALLOWED_USER_IDS=12345\\n",
+                encoding="utf-8",
+            )
+            runtime_config.chmod(0o640)
+            archive.extractall(install_root)
+            check(runtime_config.read_text(encoding="utf-8").startswith(
+                "DOH_TELEGRAM_BOT_TOKEN=FAKE_TEST_SECRET\\n"
+            ), "overlay package update overwrote plugin-local bot.env")
+            check((runtime_config.stat().st_mode & 0o777) == 0o640,
+                  "overlay package update changed bot.env permissions")
 
         example = archive.read("config/telegram-bot/bot.env.example").decode()
         check("REPLACE_WITH" in example, "bot config example must contain placeholders")
