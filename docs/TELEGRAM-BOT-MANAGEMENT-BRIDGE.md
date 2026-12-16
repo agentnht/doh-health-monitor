@@ -145,7 +145,7 @@ Broker должен отвергать неизвестные поля, чтоб
 
 - отдельный системный пользователь без login shell;
 - не root;
-- доступ к Bot Token и allowlist только на чтение;
+- доступ к Bot Token и allowlist только на чтение через supplementary group; рекомендуемые права `root:doh-health-monitor-bot` `0640`, каталог конфигурации `root:doh-health-monitor-bot` `0750`;
 - доступ к management socket через отдельную группу;
 - не имеет доступа к Panel API admin token;
 - не имеет прямого доступа к `LUCX_PLUGIN_DATA`, если он не требуется для отдельной read-only функции;
@@ -256,9 +256,13 @@ Bot Token, allowlist и относящаяся к Telegram-боту конфиг
         └── registration.json
 ```
 
-bot.env содержит отдельный Bot Token и Telegram user ID allowlist. Plugin-local `registration.json` фиксирует параметры установки для управления и сверки состояния, но не является единственным источником cleanup: после активации создаётся отдельная минимальная durable registration вне каталога плагина, содержащая только plugin path, фиксированные unit/resource names и состояние проверок. Ни одна внешняя registration не содержит Bot Token или allowlist. Токен не дублируется в `/etc` или другом постоянном host-level каталоге.
+Файл `bot.env` содержит отдельный Bot Token и Telegram user ID allowlist. Бот получает через environment только путь `DOH_TELEGRAM_BOT_CONFIG`, но не сам токен. Loader открывает файл с `O_NOFOLLOW`, принимает только regular file, ограничивает размер 16 KiB, запрещает group-write и любые права для others, отклоняет неизвестные/дублирующиеся ключи и валидирует allowlist. Ошибки не раскрывают содержимое файла.
 
-Права доступа должны позволять bot service читать только необходимые параметры и запрещать доступ прочим пользователям. Конкретные owner/group/mode и, при необходимости, ACL должны быть реализованы и проверены при activation flow; нельзя просто сделать файл root:root 0600, если бот запускается от непривилегированного пользователя и ему нужен доступ к токену. Токен не передаётся через argv, IPC или логи и не должен появляться в диагностическом выводе.
+Целевые права при ручной активации: каталог `config/telegram-bot` — `root:doh-health-monitor-bot` `0750`; `bot.env` — `root:doh-health-monitor-bot` `0640`. Bot service читает секрет через supplementary group, но не может его изменять; прочие пользователи не имеют доступа. Loader проверяет mode и тип файла. Activation script ещё должен проверять root ownership, group membership и права traversal родительских каталогов.
+
+Plugin-local `registration.json` фиксирует параметры установки для сверки. Отдельная durable cleanup registration вне каталога содержит только plugin path, фиксированные unit/resource names и состояние проверок — без секретов. Токен не дублируется в `/etc`, не передаётся через argv/IPC и не попадает в логи.
+
+`config/telegram-bot/bot.env.example` содержит только placeholders. Systemd template использует `@PLUGIN_ROOT@` для config path и executable; activation script обязан заменить placeholder проверенным абсолютным plugin path. Шаблон нельзя устанавливать без рендеринга.
 
 Вне plugin directory остаются только ресурсы, необходимые для переживания удаления и последующей очистки: cleanup service/timer, минимальная registration с plugin path, фиксированными unit names и состоянием подтверждения удаления. Эта registration не содержит секретов. Runtime socket и временное состояние находятся в /run/doh-health-monitor/.
 
@@ -398,4 +402,4 @@ GitHub Actions run 49775835152 для commit 29d607f84ae5046f795d1339cccdaf6459f
 
 **Не реализовано в этом этапе:** systemd units, установка broker на VPS, полный runtime/config API, управление upstream/check/hosts, timeout выполнения helper, сериализация конкурентных запросов между несколькими клиентами и replay cache. Сервер сейчас обрабатывает подключения последовательно. Bot и broker проверяются раздельными CI steps; полная сборка DNS sidecar и ZIP/runtime checks временно отключены. Broker должен быть включён в plugin ZIP при возобновлении package/install этапа.
 
-Следующий этап — расширение read-only runtime diagnostics и других типизированных settings operations. Защищённое хранение токена, systemd units, cleanup timer и интеграция установки/управления в существующее SSH-меню остаются отдельным этапом. При возобновлении package этапа bot/broker binaries и unit templates будут включены в ZIP. Их установка и активация выполняются не панелью, а вручную через SSH-меню `plugin-management.sh`. До проверки UID/GID и путей на целевом VPS systemd units не устанавливать.
+На текущем этапе реализован plugin-local config loader бота и обновлён bot unit template. Не реализованы: SSH activation, установка bot/broker units, проверка owner/group/parent-directory, durable cleanup registration, cleanup timer/service и рендеринг `@PLUGIN_ROOT@` в установленный unit. Следующий этап — безопасная активация через существующее меню `plugin-management.sh`, без автоматических действий при ZIP extraction. До проверки UID/GID и путей на целевом VPS systemd units не устанавливать.
