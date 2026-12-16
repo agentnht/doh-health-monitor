@@ -1235,7 +1235,7 @@ pub fn src_updater_worker(
     let mut last_mode = String::new();
     let mut next_run = std::time::Instant::now();
     while !shutdown.load(std::sync::atomic::Ordering::Acquire) {
-        match crate::config::Config::load_directory(&data_dir) {
+        match crate::config::Config::load_directory_unpersisted(&data_dir) {
             Ok((config, _)) => {
                 let mode = normalize_mode(&config.smart_hosts_source_mode);
                 let due = std::time::Instant::now() >= next_run || mode != last_mode;
