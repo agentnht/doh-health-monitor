@@ -239,7 +239,7 @@ Broker и bot units включаются только при ручной акт
 
 Bot Token и allowlist хранятся внутри plugin directory в корневом файле `telegram-bot.env`. При запуске systemd read-only bind-mounts этот файл в /run/doh-health-monitor-telegram-bot/bot.env; bot получает через environment только путь к runtime mount DOH_TELEGRAM_BOT_CONFIG, не сам Token. Loader открывает файл с O_NOFOLLOW, принимает regular file до 16 KiB, запрещает group-write и любые права для others, проверяет только два разрешённых ключа без дубликатов и валидирует allowlist.
 
-При ручной активации файл `telegram-bot.env` создаётся как root:doh-health-monitor-bot 0640. Bot service читает секрет через primary group, не может его изменять; остальные пользователи не имеют доступа. Activation отклоняет symlink и проверяет owner/group/mode файла. Права и ownership родительского plugin directory требуют проверки на целевом VPS.
+При ручной активации файл `telegram-bot.env` создаётся как root:doh-health-monitor-bot 0640. Bot service читает секрет через primary group, не может его изменять; остальные пользователи не имеют доступа. Activation отклоняет symlink и проверяет owner/group/mode файла. Activation требует root-owned plugin directory без group/other write, чтобы sidecar не мог подменить root-owned secret file.
 
 Внешняя registration находится в /var/lib/doh-health-monitor/telegram-bot-registration.json; каталог root:root 0700, файл root:root 0600. Она хранит plugin root/data path, фиксированные unit/resource names, missing-check counter и flags учётных записей, созданных интеграцией. Token и allowlist туда не записываются.
 
