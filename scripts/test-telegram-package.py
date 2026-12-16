@@ -80,7 +80,7 @@ def main() -> int:
               "bot config example appears to contain a Telegram token")
         readme = archive.read("README.md").decode()
         check(re.search(r"[А-Яа-яЁё]", readme), "README is not localized in Russian")
-        check("не активирует" in readme.lower(), "README must explain that ZIP extraction does not activate services")
+        check("только распаковывает файлы" in readme.lower(), "README must explain that ZIP extraction only extracts files")
 
     print(f"Telegram plugin package validation passed: {package}")
     return 0
