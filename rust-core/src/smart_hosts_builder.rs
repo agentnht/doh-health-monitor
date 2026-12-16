@@ -576,10 +576,12 @@ pub fn status(
         })
         .collect();
     let last_src_update_at = if state.last_src_update_epoch_seconds > 0 {
-        rfc3339_utc(
-            UNIX_EPOCH
-                + Duration::from_secs(state.last_src_update_epoch_seconds as u64),
-        )
+        UNIX_EPOCH
+            .checked_add(Duration::from_secs(
+                state.last_src_update_epoch_seconds as u64,
+            ))
+            .map(rfc3339_utc)
+            .unwrap_or_default()
     } else {
         String::new()
     };
