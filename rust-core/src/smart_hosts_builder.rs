@@ -340,24 +340,17 @@ pub fn catalog_candidates(
 fn publish_catalog(
     data_dir: &Path,
     manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
+    source_hash: &str,
     domains: &[String],
     verified: &BTreeMap<String, Vec<String>>,
 ) -> Result<(bool, BTreeMap<String, Vec<String>>), String> {
     let catalog = catalog_candidates(domains, verified);
-    let raw_src = serialize_src(domains);
     let raw_list = serialize_smartdns_list(&catalog);
-    if raw_src.is_empty()
-        || raw_src.len() > MAX_SOURCE_FILE_BYTES
-        || raw_list.len() > MAX_SOURCE_FILE_BYTES
-    {
-        return Err(format!(
-            "generated SRC/SmartDNS list size invalid: src={} list={}",
-            raw_src.len(),
-            raw_list.len()
-        ));
+    if raw_list.len() > MAX_SOURCE_FILE_BYTES {
+        return Err(format!("generated SmartDNS list size invalid: {}", raw_list.len()));
     }
-    let source_changed = manager.publish_catalog(data_dir, &raw_src, &raw_list)?;
-    Ok((source_changed, catalog))
+    let list_changed = manager.publish_smartdns_list(data_dir, source_hash, &raw_list)?;
+    Ok((list_changed, catalog))
 }
 
 struct PrewarmPublication {
@@ -371,6 +364,7 @@ fn prewarm_and_publish_with<F, V>(
     data_dir: &Path,
     manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
     domains: &[String],
+    source_hash: &str,
     resolvers: &[crate::active_doh_selector::Candidate],
     started: std::time::Instant,
     stop: &std::sync::atomic::AtomicBool,
@@ -395,7 +389,7 @@ where
         return Err("Builder prewarm cancelled or timed out".into());
     }
     verify_before_publish()?;
-    let (source_changed, catalog) = publish_catalog(data_dir, manager, domains, &verified)?;
+    let (source_changed, catalog) = publish_catalog(data_dir, manager, source_hash, domains, &verified)?;
     Ok(PrewarmPublication {
         source_changed,
         catalog,
