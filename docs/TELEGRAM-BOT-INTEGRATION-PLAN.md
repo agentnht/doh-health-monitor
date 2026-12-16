@@ -1,6 +1,6 @@
 # План внедрения Telegram-бота для DoH Health Monitor
 
-**Статус:** вариант B утверждён 2026-12-16. Telegram bot и broker binaries, bot-local config loader, unit templates, SSH activation/management и uninstall cleanup watcher реализованы в исходниках. CI текущего этапа проверяется отдельно. Полная сборка DNS sidecar и ZIP packaging временно отключены, поэтому текущий ZIP ещё не содержит требуемый комплект bot/broker artifacts. Установка ZIP только размещает файлы; службы активируются вручную через пункт 5 Telegram Bot в существующем `dhm`. Установка на VPS не выполнялась.  
+**Статус:** вариант B утверждён 2026-12-16. Telegram bot и broker binaries, bot-local config loader, unit templates, SSH activation/management и uninstall cleanup watcher реализованы в исходниках. CI run 49784335346 завершился success для commit d95ae7218e529208944a714b34da2fab3faca1ed. Полная сборка DNS sidecar и ZIP packaging временно отключены, поэтому текущий ZIP ещё не содержит требуемый комплект bot/broker artifacts. Установка ZIP только размещает файлы; службы активируются вручную через пункт 5 Telegram Bot в существующем `dhm`. Установка на VPS не выполнялась.  
 **Целевая ветка:** `experiment/rust-isolated`.  
 **Связанные компоненты:** Rust sidecar, LucX-UI Plugin Manager, `scripts/plugin-management.sh`.
 
@@ -40,7 +40,7 @@
 
 **Поставка и активация:** финальный ZIP должен включать `bin/doh-health-monitor-telegram-bot`, `bin/doh-health-monitor-management-broker`, bot/broker/cleanup unit templates и `scripts/telegram-bot-cleanup.sh`. Package assembly сейчас временно отключён, поэтому активация из текущего ZIP завершится безопасным preflight-отказом при отсутствии этих файлов. Когда комплект появится в ZIP, распаковка по-прежнему только размещает файлы. Администратор вручную запускает `scripts/plugin-management.sh`/`dhm` и выбирает пункт 5. Только тогда устанавливаются host-level resources, запрашивается отдельный Token и включаются bot, broker и cleanup timer. Службы независимы от sidecar/DNS.
 
-**Временная граница CI:** workflow выполняет bot/broker Rust checks и `bash -n` для SSH management и cleanup scripts. Полная сборка DNS sidecar, ZIP packaging, runtime preservation и package smoke tests остаются временно отключёнными; перед выпуском их необходимо восстановить и пройти заново. Текущий CI run будет указан после завершения. Установка на VPS не выполнялась. Детали IPC и service activation описаны в `TELEGRAM-BOT-MANAGEMENT-BRIDGE.md`.
+**Временная граница CI:** workflow выполняет bot/broker Rust checks и `bash -n` для SSH management и cleanup scripts. Полная сборка DNS sidecar, ZIP packaging, runtime preservation и package smoke tests остаются временно отключёнными; перед выпуском их необходимо восстановить и пройти заново. CI run 49784335346 завершился success: bot/broker formatting, check, tests, Clippy, release builds и shell syntax validation прошли. Установка на VPS не выполнялась. Детали IPC и service activation описаны в `TELEGRAM-BOT-MANAGEMENT-BRIDGE.md`.
 
 ## 1. Цель и границы
 
