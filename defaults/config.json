@@ -36,10 +36,6 @@
       "name": "Dagami"
     },
     {
-      "id": "comss-one",
-      "name": "Comss.one"
-    },
-    {
       "id": "bezmezhau",
       "name": "Bezmezhau"
     },
@@ -54,7 +50,6 @@
       "upstreams": [
         "geohide-eu",
         "dagami",
-        "comss-one",
         "bezmezhau",
         "zapret"
       ]
