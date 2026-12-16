@@ -1127,8 +1127,9 @@ telegram_bot_validate_artifacts() {
 }
 
 telegram_bot_detect_plugin_identity() {
-  local data_uid data_gid binary_mode data_mode
-  [[ ! -L "$PLUGIN_BIN" && ! -L "$PLUGIN_DATA_DIR" && -f "$PLUGIN_BIN" && -d "$PLUGIN_DATA_DIR" ]] || {
+  local data_uid data_gid binary_mode data_mode plugin_root_uid plugin_root_mode
+  [[ ! -L "$PLUGIN_ROOT_DIR" && -d "$PLUGIN_ROOT_DIR" &&
+     ! -L "$PLUGIN_BIN" && ! -L "$PLUGIN_DATA_DIR" && -f "$PLUGIN_BIN" && -d "$PLUGIN_DATA_DIR" ]] || {
     fail "DNS binary и plugin data должны быть обычными файлами/каталогами, не symlink."; return 1; }
   TELEGRAM_PLUGIN_UID="$(stat -c '%u' "$PLUGIN_BIN")" || return 1
   TELEGRAM_PLUGIN_GID="$(stat -c '%g' "$PLUGIN_BIN")" || return 1
@@ -1136,6 +1137,12 @@ telegram_bot_detect_plugin_identity() {
   data_gid="$(stat -c '%g' "$PLUGIN_DATA_DIR")" || return 1
   binary_mode="$(stat -c '%a' "$PLUGIN_BIN")" || return 1
   data_mode="$(stat -c '%a' "$PLUGIN_DATA_DIR")" || return 1
+  plugin_root_uid="$(stat -c '%u' "$PLUGIN_ROOT_DIR")" || return 1
+  plugin_root_mode="$(stat -c '%a' "$PLUGIN_ROOT_DIR")" || return 1
+  [[ "$plugin_root_uid" == 0 ]] || {
+    fail "Каталог плагина должен принадлежать root, чтобы sidecar не мог подменить telegram-bot.env."; return 1; }
+  (( (8#$plugin_root_mode & 0022) == 0 )) || {
+    fail "Каталог плагина доступен на запись группе/остальным; защищённый telegram-bot.env создать нельзя."; return 1; }
   [[ "$TELEGRAM_PLUGIN_UID" =~ ^[1-9][0-9]*$ && "$TELEGRAM_PLUGIN_GID" =~ ^[1-9][0-9]*$ ]] || {
     fail "Не удалось определить непривилегированного владельца DNS binary."; return 1; }
   [[ "$data_uid" == "$TELEGRAM_PLUGIN_UID" && "$data_gid" == "$TELEGRAM_PLUGIN_GID" ]] || {
@@ -1223,7 +1230,7 @@ PY
     chmod 0640 "$temp_file" &&
     mv -f -- "$temp_file" "$config_file" || {
       rm -f -- "$temp_file"
-      fail "Не удалось безопасно установить bot.env."
+      fail "Не удалось безопасно установить telegram-bot.env."
       return 1
     }
   printf '[OK] Token и allowlist сохранены в %s с правами root:%s 0640.\n' "$config_file" "$TELEGRAM_BOT_GROUP"
@@ -1260,7 +1267,7 @@ if not parts or any(not part.isascii() or not part.isdigit() or int(part) <= 0 o
     raise SystemExit(1)
 PY
   then
-    fail "bot.env имеет неверный формат или содержит недопустимые параметры."
+    fail "telegram-bot.env имеет неверный формат или содержит недопустимые параметры."
     return 1
   fi
 }
@@ -1284,7 +1291,7 @@ Group=$TELEGRAM_BOT_GROUP
 SupplementaryGroups=$TELEGRAM_MANAGEMENT_GROUP
 RuntimeDirectory=doh-health-monitor-telegram-bot
 RuntimeDirectoryMode=0700
-BindReadOnlyPaths=$(systemd_quote "$bot_config"):/run/doh-health-monitor-telegram-bot/bot.env
+BindReadOnlyPaths=$(systemd_quote "$bot_config:/run/doh-health-monitor-telegram-bot/bot.env")
 Environment=$(systemd_quote "DOH_TELEGRAM_BOT_CONFIG=/run/doh-health-monitor-telegram-bot/bot.env")
 Environment=DOH_MANAGEMENT_SOCKET=/run/doh-health-monitor/management.sock
 ExecStart=$(systemd_quote "$libexec/doh-health-monitor-telegram-bot")
