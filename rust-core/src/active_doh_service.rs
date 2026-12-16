@@ -3165,11 +3165,13 @@ fn smart_hosts_candidate_https_ip(candidate_ip: IpAddr, answers: &[IpAddr]) -> O
     let IpAddr::V4(candidate_v4) = candidate_ip else {
         return None;
     };
-    if !crate::smart_hosts::is_public_ipv4(&candidate_v4)
-        || !answers.iter().any(
-            |answer| matches!(answer, IpAddr::V4(value) if crate::smart_hosts::is_public_ipv4(value)),
+    let has_public_a = answers.iter().any(|answer| {
+        matches!(
+            answer,
+            IpAddr::V4(value) if crate::smart_hosts::is_public_ipv4(value)
         )
-    {
+    });
+    if !crate::smart_hosts::is_public_ipv4(&candidate_v4) || !has_public_a {
         return None;
     }
     Some(candidate_ip)
