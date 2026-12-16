@@ -19,6 +19,3 @@ ProtectClock=true
 ProtectHostname=true
 RestrictAddressFamilies=AF_UNIX
 ReadWritePaths=/var/lib/doh-health-monitor /etc /usr/local/libexec/doh-health-monitor /run /run/lock
-
-[Install]
-WantedBy=multi-user.target
