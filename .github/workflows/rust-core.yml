@@ -49,7 +49,7 @@ jobs:
           rustup default stable
           rustup component add rustfmt clippy
       - name: Validate SSH management scripts
-        run: bash -n scripts/plugin-management.sh scripts/telegram-bot-cleanup.sh
+        run: bash -n scripts/plugin-management.sh scripts/telegram-bot-cleanup.sh scripts/build-rust-core-release.sh scripts/install-musl-tools.sh
       - name: Check Telegram bot formatting
         run: cargo fmt --manifest-path telegram-bot/Cargo.toml -- --check
       - name: Check Telegram bot
@@ -81,7 +81,7 @@ jobs:
       - name: Install plugin package test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y jq zip unzip file binutils openssl iproute2 ca-certificates
+          sudo apt-get install -y jq zip unzip file binutils openssl iproute2 ca-certificates curl util-linux coreutils grep sed
       - name: Install musl toolchain
         run: bash scripts/install-musl-tools.sh
       - name: Build and test complete plugin ZIP
