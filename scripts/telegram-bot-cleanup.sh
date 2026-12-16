@@ -129,12 +129,24 @@ rm -rf -- /run/doh-health-monitor /run/doh-health-monitor-telegram-bot
 
 # Keep the watcher enabled until all fallible resource/account cleanup has succeeded.
 if [[ "$created_bot_user" == "1" ]] && id doh-health-monitor-bot >/dev/null 2>&1; then
+  bot_uid="$(id -u doh-health-monitor-bot)"
+  for status_file in /proc/[0-9]*/status; do
+    [[ -r "$status_file" ]] || continue
+    process_uid="$(awk '$1 == "Uid:" { print $2; exit }' "$status_file" 2>/dev/null || true)"
+    if [[ "$process_uid" == "$bot_uid" ]]; then
+      fail "plugin-created bot UID still owns a running process; registration retained"
+    fi
+  done
   userdel doh-health-monitor-bot || fail "could not remove plugin-created bot user; registration retained"
 fi
 if [[ "$created_management_group" == "1" ]] && getent group doh-health-monitor-management >/dev/null 2>&1; then
+  group_members="$(getent group doh-health-monitor-management | awk -F: '{print $4}')"
+  [[ -z "$group_members" ]] || fail "management group is still used by other accounts; registration retained"
   groupdel doh-health-monitor-management || fail "could not remove plugin-created management group; registration retained"
 fi
 if [[ "$created_bot_group" == "1" ]] && getent group doh-health-monitor-bot >/dev/null 2>&1; then
+  group_members="$(getent group doh-health-monitor-bot | awk -F: '{print $4}')"
+  [[ -z "$group_members" ]] || fail "bot group is still used by other accounts; registration retained"
   groupdel doh-health-monitor-bot || fail "could not remove plugin-created bot group; registration retained"
 fi
 
