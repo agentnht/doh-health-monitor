@@ -2467,14 +2467,17 @@ mod tests {
             "unverified Runtime Cache is empty immediately after publication"
         );
 
-        let source = fs::read(data_dir.join("smart-hosts-source.txt")).unwrap();
-        let source = String::from_utf8(source).unwrap();
-        assert!(source.contains("0.0.0.0 cold.example\n"));
-        assert!(source.contains("8.8.8.8 ready.example\n"));
-        assert!(source.contains("1.1.1.1 ready.example\n"));
+        let src = String::from_utf8(fs::read(data_dir.join("smart-hosts-src.txt")).unwrap()).unwrap();
+        let list = String::from_utf8(fs::read(data_dir.join("smartdns-list.txt")).unwrap()).unwrap();
+        assert!(src.contains("cold.example\n"));
+        assert!(src.contains("ready.example\n"));
+        assert!(!src.contains("0.0.0.0") && !src.contains("8.8.8.8") && !src.contains("1.1.1.1"));
+        assert!(list.contains("0.0.0.0 cold.example\n"));
+        assert!(list.contains("8.8.8.8 ready.example\n"));
+        assert!(list.contains("1.1.1.1 ready.example\n"));
         assert!(
-            !source.contains("93.184.216.34") && !source.contains("142.250.72.14"),
-            "website A records leaked into the published Source"
+            !list.contains("93.184.216.34") && !list.contains("142.250.72.14"),
+            "website A records leaked into the published SmartDNS list"
         );
         fs::remove_dir_all(data_dir).unwrap();
     }
