@@ -146,7 +146,7 @@ Telegram Bot API с long polling использует метод `getUpdates`. �
 
 ### 5.0. Генерация systemd units из SSH-скрипта
 
-Определения всех четырёх units встроены в `plugin-management.sh`: оно задаёт `DOH_TELEGRAM_BOT_CONFIG` на runtime bind mount, а исходный `telegram-bot.env` берётся из корня plugin directory. Скрипт генерирует готовый unit только при ручной активации.
+Определения всех четырёх units встроены в `plugin-management.sh`: они задают `DOH_TELEGRAM_BOT_CONFIG` на runtime bind mount, а исходный `telegram-bot.env` берётся из корня plugin directory. Скрипт генерирует готовые unit files только при ручной активации.
 
 При ручной активации готовые unit files создаются и устанавливаются в `/etc/systemd/system/`. Бинарники и helper scripts копируются в фиксированный host-level каталог; cleanup удаляет эти копии после подтверждённого uninstall. Конфигурация и секреты остаются plugin-local.
 
