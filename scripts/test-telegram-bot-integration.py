@@ -55,17 +55,20 @@ class FakeTelegramHandler(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length) or b"{}")
         if self.path == f"/bot{TOKEN}/getUpdates":
-            with self.lock:
-                self.poll_offsets.append(payload.get("offset"))
-                if not self.updates_sent:
+            handler = type(self)
+            with handler.lock:
+                handler.poll_offsets.append(payload.get("offset"))
+                if not handler.updates_sent:
                     result = UPDATES
-                    self.updates_sent = True
+                    handler.updates_sent = True
                 else:
                     result = []
         elif self.path == f"/bot{TOKEN}/sendMessage":
-            with self.lock:
-                self.replies.append(payload)
-            result = {"message_id": len(self.replies)}
+            handler = type(self)
+            with handler.lock:
+                handler.replies.append(payload)
+                reply_count = len(handler.replies)
+            result = {"message_id": reply_count}
         else:
             self.send_error(404)
             return
@@ -201,6 +204,11 @@ class BotBlackBoxTests(unittest.TestCase):
 
     def test_real_bot_authorization_command_mapping_and_replies(self):
         self.assertTrue(self._wait_for(lambda: len(FakeTelegramHandler.replies) >= 10), self._process_error())
+        self.assertTrue(
+            self._wait_for(lambda: any(offset is not None and offset >= 13
+                                       for offset in FakeTelegramHandler.poll_offsets)),
+            "bot did not acknowledge the processed update batch",
+        )
         self.assertEqual(
             [request["command"] for request in self.broker_commands],
             EXPECTED_BROKER_COMMANDS,
