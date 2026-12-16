@@ -1299,94 +1299,95 @@ fn retry_delay(failures: u32) -> Duration {
 }
 
 fn parse_source(data: &[u8]) -> Result<SmartHostsSource, String> {
-    if data.is_empty() || data.len() > MAX_SOURCE_BYTES {
-        return Err(format!(
-            "Smart Hosts Source must contain 1..{MAX_SOURCE_BYTES} bytes"
-        ));
-    }
-    let text =
-        std::str::from_utf8(data).map_err(|_| "Smart Hosts Source is not UTF-8".to_owned())?;
-    let mut domains = BTreeMap::<String, BTreeSet<String>>::new();
-    for (index, raw_line) in text.lines().enumerate() {
-        if raw_line.len() > (64 << 10) {
-            return Err(format!(
-                "Smart Hosts Source line {} exceeds 64 KiB",
-                index + 1
-            ));
-        }
-        let mut line = raw_line.trim();
-        if index == 0 {
-            line = line.trim_start_matches('\u{feff}');
-        }
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some((before, _)) = line.split_once('#') {
-            line = before.trim();
-        }
+    if data.is_empty() || data.len() > MAX_SOURCE_BYTES { return Err("Smart Hosts SRC size is invalid".into()); }
+    let text = std::str::from_utf8(data).map_err(|_| "Smart Hosts SRC is not UTF-8".to_owned())?;
+    let mut domains = BTreeSet::new();
+    for (index, raw) in text.lines().enumerate() {
+        if raw.len() > (64 << 10) { return Err(format!("SRC line {} exceeds 64 KiB", index + 1)); }
+        let mut line = raw.trim();
+        if index == 0 { line = line.trim_start_matches('\u{feff}'); }
+        if line.is_empty() || line.starts_with('#') { continue; }
+        if let Some((head, _)) = line.split_once('#') { line = head.trim(); }
         let fields = line.split_whitespace().collect::<Vec<_>>();
-        if fields.len() < 2 {
-            return Err(format!(
-                "Smart Hosts Source line {} has no hostnames",
-                index + 1
-            ));
-        }
-        let parsed_ip = fields[0].parse::<IpAddr>().map_err(|_| {
-            format!(
-                "Smart Hosts Source line {} has an invalid IP address",
-                index + 1
-            )
-        })?;
-        let candidate = match parsed_ip {
-            IpAddr::V4(ip) if is_public_ipv4(&ip) => Some(ip.to_string()),
-            IpAddr::V6(ip) => ip
-                .to_ipv4_mapped()
-                .filter(is_public_ipv4)
-                .map(|value| value.to_string()),
+        if fields.len() != 1 { return Err(format!("SRC line {} must contain one hostname", index + 1)); }
+        let host = normalize_host(fields[0]);
+        if !valid_host(&host) { return Err(format!("SRC line {} has invalid hostname", index + 1)); }
+        domains.insert(host);
+        if domains.len() > MAX_DOMAINS { return Err("SRC domain limit exceeded".into()); }
+    }
+    if domains.is_empty() { return Err("SRC contains no valid hostnames".into()); }
+    let canonical = domains.iter().map(|h| format!("{h}\n")).collect::<String>();
+    Ok(SmartHostsSource { domains, hash: sha256_hex(canonical.as_bytes()) })
+}
+
+fn parse_smartdns_list(data: &[u8], source: &SmartHostsSource) -> Result<SmartDnsList, String> {
+    if data.len() > MAX_SOURCE_BYTES { return Err("SmartDNS list is too large".into()); }
+    let text = std::str::from_utf8(data).map_err(|_| "SmartDNS list is not UTF-8".to_owned())?;
+    let mut domains = BTreeMap::<String, Vec<String>>::new();
+    for (index, raw) in text.lines().enumerate() {
+        if raw.len() > (64 << 10) { return Err(format!("SmartDNS list line {} exceeds 64 KiB", index + 1)); }
+        let mut line = raw.trim();
+        if index == 0 { line = line.trim_start_matches('\u{feff}'); }
+        if line.is_empty() || line.starts_with('#') { continue; }
+        if let Some((head, _)) = line.split_once('#') { line = head.trim(); }
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        if fields.len() < 2 { return Err(format!("SmartDNS list line {} has no hostname", index + 1)); }
+        let ip = fields[0].parse::<IpAddr>().map_err(|_| format!("SmartDNS list line {} has invalid IP", index + 1))?;
+        let candidate = match ip {
+            IpAddr::V4(v4) if is_public_ipv4(&v4) => Some(v4.to_string()),
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().filter(is_public_ipv4).map(|v| v.to_string()),
             _ => None,
         };
         for raw_host in fields.iter().skip(1) {
             let host = normalize_host(raw_host);
-            if !valid_host(&host) {
-                return Err(format!(
-                    "Smart Hosts Source line {} has an invalid hostname",
-                    index + 1
-                ));
-            }
-            if !domains.contains_key(&host) && domains.len() >= MAX_DOMAINS {
-                return Err(format!("Smart Hosts Source exceeds {MAX_DOMAINS} domains"));
-            }
-            let entries = domains.entry(host).or_default();
-            if let Some(ip) = &candidate
-                && !entries.contains(ip)
-            {
-                if entries.len() >= MAX_IPS_PER_DOMAIN {
-                    return Err(format!(
-                        "Smart Hosts Source domain exceeds {MAX_IPS_PER_DOMAIN} IPv4 candidates"
-                    ));
+            if !valid_host(&host) || !source.domains.contains(&host) { return Err(format!("SmartDNS list line {} references a host outside SRC", index + 1)); }
+            let values = domains.entry(host).or_default();
+            if let Some(value) = &candidate {
+                if !values.contains(value) {
+                    if values.len() >= MAX_IPS_PER_DOMAIN { return Err("SmartDNS list candidate limit exceeded".into()); }
+                    values.push(value.clone());
                 }
-                entries.insert(ip.clone());
             }
         }
     }
-    if domains.is_empty() {
-        return Err("Smart Hosts Source contains no valid hostnames".into());
+    for host in &source.domains { domains.entry(host.clone()).or_default(); }
+    let canonical = domains.iter().map(|(h, ips)| format!("{h};{}\n", ips.join(","))).collect::<String>();
+    Ok(SmartDnsList { domains, hash: sha256_hex(canonical.as_bytes()) })
+}
+
+fn parse_legacy_source(data: &[u8]) -> Result<(SmartHostsSource, SmartDnsList), String> {
+    if data.is_empty() || data.len() > MAX_SOURCE_BYTES { return Err("legacy source size is invalid".into()); }
+    let text = std::str::from_utf8(data).map_err(|_| "legacy source is not UTF-8".to_owned())?;
+    let mut members = BTreeSet::new();
+    let mut candidates = BTreeMap::<String, Vec<String>>::new();
+    for (index, raw) in text.lines().enumerate() {
+        if raw.len() > (64 << 10) { return Err(format!("legacy source line {} exceeds 64 KiB", index + 1)); }
+        let mut line = raw.trim();
+        if index == 0 { line = line.trim_start_matches('\u{feff}'); }
+        if line.is_empty() || line.starts_with('#') { continue; }
+        if let Some((head, _)) = line.split_once('#') { line = head.trim(); }
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        if fields.len() < 2 { return Err(format!("legacy source line {} has no hostnames", index + 1)); }
+        let ip = fields[0].parse::<IpAddr>().map_err(|_| format!("legacy source line {} has invalid IP", index + 1))?;
+        let candidate = match ip {
+            IpAddr::V4(v4) if is_public_ipv4(&v4) => Some(v4.to_string()),
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().filter(is_public_ipv4).map(|v| v.to_string()),
+            _ => None,
+        };
+        for raw_host in fields.iter().skip(1) {
+            let host = normalize_host(raw_host);
+            if !valid_host(&host) { return Err(format!("legacy source line {} has invalid hostname", index + 1)); }
+            members.insert(host.clone());
+            let values = candidates.entry(host).or_default();
+            if let Some(value) = &candidate { if !values.contains(value) { values.push(value.clone()); } }
+        }
     }
-    let domains = domains
-        .into_iter()
-        .map(|(host, ips)| (host, ips.into_iter().collect::<Vec<_>>()))
-        .collect::<BTreeMap<_, _>>();
-    let mut canonical = String::new();
-    for (host, ips) in &domains {
-        canonical.push_str(host);
-        canonical.push(';');
-        canonical.push_str(&ips.join(","));
-        canonical.push('\n');
-    }
-    Ok(SmartHostsSource {
-        domains,
-        hash: sha256_hex(canonical.as_bytes()),
-    })
+    if members.is_empty() { return Err("legacy source contains no valid hostnames".into()); }
+    let src_text = members.iter().map(|h| format!("{h}\n")).collect::<String>();
+    let list_text = candidates.iter().map(|(h, ips)| if ips.is_empty() { format!("0.0.0.0 {h}\n") } else { ips.iter().map(|ip| format!("{ip} {h}\n")).collect::<String>() }).collect::<String>();
+    let source = SmartHostsSource { domains: members, hash: sha256_hex(src_text.as_bytes()) };
+    let list = parse_smartdns_list(list_text.as_bytes(), &source)?;
+    Ok((source, list))
 }
 
 fn parse_legacy_cache(data: &[u8], source: &SmartHostsSource) -> BTreeMap<String, Vec<String>> {
