@@ -667,17 +667,13 @@ impl SmartHostsRuntime {
             && (state.source.domains.contains(&host) || state.cache.contains_key(&host))
     }
 
-    /// Publish a fully validated Builder catalogue atomically, then make the
-    /// new Source generation visible to Runtime. Existing probes are invalidated
-    /// by reload(), and persisted addresses are never reused as fresh proofs.
-    pub fn publish_source(self: &Arc<Self>, data_dir: &Path, bytes: &[u8]) -> Result<bool, String> {
-        if bytes.is_empty() || bytes.len() > MAX_SOURCE_BYTES {
-            return Err(format!(
-                "Smart Hosts Source size must be 1..{MAX_SOURCE_BYTES} bytes"
-            ));
-        }
-        parse_source(bytes)?;
-        atomic_write(&data_dir.join(SOURCE_FILE), bytes, MAX_SOURCE_BYTES)?;
+    pub fn publish_catalog(self: &Arc<Self>, data_dir: &Path, src: &[u8], list: &[u8]) -> Result<bool, String> {
+        if src.is_empty() || src.len() > MAX_SOURCE_BYTES { return Err("Smart Hosts SRC size is invalid".into()); }
+        let source = parse_source(src)?;
+        if list.len() > MAX_SOURCE_BYTES { return Err("SmartDNS list is too large".into()); }
+        parse_smartdns_list(list, &source)?;
+        atomic_write(&data_dir.join(SRC_FILE), src, MAX_SOURCE_BYTES)?;
+        atomic_write(&data_dir.join(SMARTDNS_LIST_FILE), list, MAX_SOURCE_BYTES)?;
         self.reload(data_dir, true)
     }
 
