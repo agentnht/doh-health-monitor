@@ -587,7 +587,8 @@ mod tests {
 
     #[test]
     fn settings_status_parser_returns_only_typed_feature_flags() {
-        let status = "Конфигурация config.json:\n  Smart Hosts: ВКЛЮЧЕНО\n  SmartDNS:    ОТКЛЮЧЕНО\n";
+        let status =
+            "Конфигурация config.json:\n  Smart Hosts: ВКЛЮЧЕНО\n  SmartDNS:    ОТКЛЮЧЕНО\n";
         let parsed = parse_feature_status(status).unwrap();
         assert_eq!(parsed["smart_hosts_enabled"], true);
         assert_eq!(parsed["smartdns_enabled"], false);
