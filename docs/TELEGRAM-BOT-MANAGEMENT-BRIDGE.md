@@ -115,14 +115,14 @@ Broker должен отвергать неизвестные поля, чтоб
 
 ### 3.3. Первоначальный whitelist операций
 
-Реализованный whitelist первого этапа:
+Реализованный whitelist текущего этапа:
 
-- `plugin.status`;
-- `plugin.start`;
-- `plugin.stop`;
-- `plugin.restart`.
+- `plugin.status`, `plugin.start`, `plugin.stop`, `plugin.restart`;
+- `settings.status`;
+- `settings.smart_hosts.enable`, `settings.smart_hosts.disable`;
+- `settings.smartdns.enable`, `settings.smartdns.disable`.
 
-Пока не реализованы `bot.status`, `dns.status`, `runtime.health`, `upstreams.list` и операции изменения настроек. Их добавление требует отдельного типизированного контракта и тестов. Полный `config.set` и произвольное редактирование конфигурации запрещены.
+Операции настроек запускают только фиксированные подкоманды существующего Rust CLI `features`. Для чтения возвращаются два типизированных boolean-поля; для записи — фиксированное имя функции и итоговое значение. Полный `config.set`, произвольное редактирование конфигурации, пользовательские пути/аргументы и операции с другими разделами конфигурации запрещены. Следующие кандидаты (`dns.status`, `runtime.health`, `upstreams.list`, изменение upstream/check/hosts) требуют отдельного контракта и тестов.
 
 Операции `bot.start/stop/restart` через этот socket на первом этапе не предоставлять: бот не должен иметь возможность отключить сам себя командой, пришедшей через тот же канал. Управление ботом остаётся за локальным `plugin-management.sh`.
 
@@ -321,10 +321,14 @@ Unit/integration:
 
 - --socket ABSOLUTE_PATH;
 - --plugin-management ABSOLUTE_PATH;
+- --plugin-binary ABSOLUTE_PATH;
+- --plugin-data ABSOLUTE_PATH;
+- --plugin-uid UID;
+- --plugin-gid GID;
 - --allowed-uid UID;
 - --socket-gid GID.
 
-Broker требует effective UID 0. Каталог socket и каталог trusted helper должны быть root-owned и не writable для group/others. Сам helper должен быть root-owned regular file и не writable для group/others. Socket создаётся с mode 0660 и заданной группой. Путь socket должен быть абсолютным.
+Broker требует effective UID 0. Каталог socket и каталог trusted helper должны быть root-owned и не writable для group/others. Сам helper должен быть root-owned regular file и не writable для group/others. Plugin binary должен быть regular file, принадлежать указанному runtime UID и не быть writable для group/others; plugin data directory также должен принадлежать этому UID и не быть writable для group/others. Настройки выполняются дочерним процессом с очищенным окружением, от указанного plugin UID/GID и без shell; broker не исполняет plugin binary от root. Эти UID/GID и пути должны определяться при ручной активации на целевом VPS — до этой проверки units не устанавливать. Socket создаётся с mode 0660 и заданной группой. Все пути должны быть абсолютными.
 
 Поддерживаются --help и --version.
 
@@ -352,14 +356,20 @@ Broker проверяет Linux SO_PEERCRED и допускает только �
 | plugin.start | --plugin-api-start |
 | plugin.stop | --plugin-api-stop |
 | plugin.restart | --plugin-api-restart |
+| settings.status | doh-health-monitor features status |
+| settings.smart_hosts.enable | doh-health-monitor features smart-hosts enable |
+| settings.smart_hosts.disable | doh-health-monitor features smart-hosts disable |
+| settings.smartdns.enable | doh-health-monitor features smartdns enable |
+| settings.smartdns.disable | doh-health-monitor features smartdns disable |
 
-Trusted helper запускается напрямую через std::process::Command с одним фиксированным аргументом; shell command string и пользовательские аргументы не формируются. Broker проверяет exit code и JSON ok=true от helper, затем возвращает результат клиенту. При ошибке клиент получает безопасное сообщение, stderr helper не передаётся.
+Lifecycle helper запускается напрямую через std::process::Command с одним фиксированным аргументом; shell command string и пользовательские аргументы не формируются. Для settings broker запускает фиксированный Rust CLI бинарник с `LUCX_PLUGIN_DATA`, очищенным окружением и понижением UID/GID до runtime-пользователя плагина. Существующий CLI выполняет проверку конфигурации, блокировку, backup и атомарную запись; broker не реализует второй редактор config.json. Для status broker извлекает только две известные feature flags из CLI output и возвращает JSON booleans. При ошибке клиент получает безопасное сообщение, stderr plugin CLI не передаётся.
 
 ### Проверки
 
 В broker добавлены unit/IPC tests для:
 
-- полного whitelist lifecycle команд;
+- полного whitelist lifecycle и settings-команд;
+- строгого парсинга двух feature flags из CLI status output;
 - отклонения неизвестных полей, версий, команд и некорректного request ID;
 - чтения peer UID через SO_PEERCRED;
 - реального socket-pair request/response с тестовым helper;
@@ -367,6 +377,6 @@ Trusted helper запускается напрямую через std::process::
 
 GitHub Actions прошёл cargo fmt --check, cargo check --all-targets --locked, cargo test --locked, Clippy с -D warnings, Linux x86_64 musl build, runtime preservation, release ZIP assembly и smoke-test извлечённого пакета.
 
-**Не реализовано в этом этапе:** systemd units, установка broker на VPS, управление DNS-настройками, runtime/config API, timeout выполнения helper, ограничение объёма stdout helper, сериализация конкурентных запросов между несколькими клиентами и replay cache. Сервер сейчас обрабатывает подключения последовательно. Telegram bot crate реализован отдельно; текущий bot-only CI проверяет только этот crate. Plugin ZIP build/runtime checks временно отключены. Broker должен быть включён в plugin ZIP при возобновлении package/install этапа.
+**Не реализовано в этом этапе:** systemd units, установка broker на VPS, полный runtime/config API, управление upstream/check/hosts, timeout выполнения helper, сериализация конкурентных запросов между несколькими клиентами и replay cache. Сервер сейчас обрабатывает подключения последовательно. Bot и broker проверяются раздельными CI steps; полная сборка DNS sidecar и ZIP/runtime checks временно отключены. Broker должен быть включён в plugin ZIP при возобновлении package/install этапа.
 
-Следующий этап — завершение Telegram bot (защищённое хранение токена, systemd service и расширение команд). При возобновлении package этапа bot/broker binaries и unit templates будут включены в ZIP. Их установка и активация выполняются не панелью, а вручную через SSH-меню `plugin-management.sh`. До проверки UID/GID и путей на целевом VPS systemd units не устанавливать.
+Следующий этап — расширение read-only runtime diagnostics и других типизированных settings operations. Защищённое хранение токена, systemd units, cleanup timer и интеграция установки/управления в существующее SSH-меню остаются отдельным этапом. При возобновлении package этапа bot/broker binaries и unit templates будут включены в ZIP. Их установка и активация выполняются не панелью, а вручную через SSH-меню `plugin-management.sh`. До проверки UID/GID и путей на целевом VPS systemd units не устанавливать.
