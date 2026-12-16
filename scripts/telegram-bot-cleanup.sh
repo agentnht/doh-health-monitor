@@ -121,8 +121,7 @@ rm -f -- "$UNIT_DIR/$BOT_UNIT" "$UNIT_DIR/$BROKER_UNIT" \
 systemctl daemon-reload || fail "systemd daemon-reload failed; registration retained"
 systemctl reset-failed "$BOT_UNIT" "$BROKER_UNIT" "$CLEANUP_SERVICE" "$CLEANUP_TIMER" >/dev/null 2>&1 || true
 
-rm -f -- "$LIBEXEC_BROKER" "$LIBEXEC_PLUGIN_SCRIPT" "$LIBEXEC_CLEANUP"
-rmdir "$LIBEXEC_DIR" 2>/dev/null || true
+rm -f -- "$LIBEXEC_BROKER" "$LIBEXEC_PLUGIN_SCRIPT"
 rm -rf -- /run/doh-health-monitor
 
 # Keep the watcher enabled until all fallible resource/account cleanup has succeeded.
