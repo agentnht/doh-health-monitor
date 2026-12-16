@@ -88,7 +88,7 @@ jobs:
       - name: Build and test complete plugin ZIP
         run: bash scripts/build-rust-core-release.sh
       - name: Upload verified plugin ZIP
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: doh-health-monitor-v3.2.0-linux-amd64
           path: |
