@@ -78,7 +78,9 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 
 **Готово, когда:** SRC updater имеет отдельный lifecycle и schedule, обновляет источники/LKG и публикует целое immutable generation без ActiveDoH, SmartDNS Prewarmer и включённого Smart Hosts; Runtime получает membership из SRC при выключенном Smart Hosts.
 
-**Реализация в текущей ветке:** SRC updater запускается отдельным worker-ом из daemon lifecycle, до запуска ActiveDoH scheduler, и использует собственное 24-часовое расписание и checkpoint. Это подтверждает разделение точек запуска в коде, но этап не считается закрытым до прохождения обязательных тестов и полного CI/package workflow.
+**Статус:** <badge>выполнено</badge> SRC updater вынесен в отдельный worker daemon lifecycle, запускается независимо от ActiveDoH scheduler и Smart Hosts enablement, использует собственное 24-часовое расписание/checkpoint и публикует immutable SRC generation. SmartDNS Prewarmer потребляет SRC отдельно и публикует только generation-bound SmartDNS list.
+
+**Проверка:** полный GitHub Actions workflow [run 49930591674](https://github.com/agentnht/doh-health-monitor/actions/runs/49930591674) завершился успешно на commit `158906872d111a6c0fed76320813523ba64b7479`. Rust Core: 348 тестов пройдены; management broker: 6 тестов пройдены; release build, ZIP validation и upload artifact завершились успешно. Runtime DNS/HTTPS emulator harness остаётся временно исключённым из release script по интеграционному исключению из раздела 7 и должен быть восстановлен после завершения всей интеграции.
 
 ### Этап 3. Отделить SmartDNS Prewarmer
 
