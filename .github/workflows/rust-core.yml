@@ -18,6 +18,7 @@ on:
       - "scripts/install-musl-tools.sh"
       - "scripts/test-telegram-bot-integration.py"
       - "scripts/test-telegram-package.py"
+      - "scripts/test-telegram-bot-venv.sh"
       - "README.md"
       - "docs/TELEGRAM-BOT-INTEGRATION-PLAN.md"
       - "docs/TELEGRAM-BOT-MANAGEMENT-BRIDGE.md"
@@ -49,7 +50,7 @@ jobs:
           rustup default stable
           rustup component add rustfmt clippy
       - name: Validate SSH management scripts
-        run: bash -n scripts/plugin-management.sh scripts/telegram-bot-cleanup.sh scripts/build-rust-core-release.sh scripts/install-musl-tools.sh
+        run: bash -n scripts/plugin-management.sh scripts/telegram-bot-cleanup.sh scripts/build-rust-core-release.sh scripts/install-musl-tools.sh scripts/test-telegram-bot-venv.sh
       - name: Check Telegram bot formatting
         run: cargo fmt --manifest-path telegram-bot/Cargo.toml -- --check
       - name: Check Telegram bot
@@ -67,7 +68,7 @@ jobs:
       - name: Run black-box Telegram bot integration tests
         env:
           DOH_TELEGRAM_BOT_TEST_BINARY: ${{ github.workspace }}/telegram-bot/target/release/doh-health-monitor-telegram-bot
-        run: python3 scripts/test-telegram-bot-integration.py
+        run: bash scripts/test-telegram-bot-venv.sh
       - name: Build production Telegram bot
         run: cargo build --manifest-path telegram-bot/Cargo.toml --release
       - name: Check management broker formatting
@@ -81,7 +82,7 @@ jobs:
       - name: Install plugin package test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y jq zip unzip file binutils openssl iproute2 ca-certificates curl util-linux coreutils grep sed
+          sudo apt-get install -y jq zip unzip file binutils openssl iproute2 ca-certificates curl util-linux coreutils grep sed python3-venv
       - name: Install musl toolchain
         run: bash scripts/install-musl-tools.sh
       - name: Build and test complete plugin ZIP
