@@ -443,10 +443,28 @@ mod tests {
 
     #[test]
     fn bot_config_parser_rejects_duplicate_unknown_and_malformed_settings() {
-        assert!(parse_bot_config("DOH_TELEGRAM_BOT_TOKEN=one\nDOH_TELEGRAM_BOT_TOKEN=two\nDOH_TELEGRAM_ALLOWED_USER_IDS=1\n").is_err());
-        assert!(parse_bot_config("DOH_TELEGRAM_BOT_TOKEN=one\nDOH_TELEGRAM_ALLOWED_USER_IDS=1\nUNEXPECTED=value\n").is_err());
-        assert!(parse_bot_config("DOH_TELEGRAM_BOT_TOKEN=one\nDOH_TELEGRAM_ALLOWED_USER_IDS=1\nBROKEN_LINE\n").is_err());
-        assert!(parse_bot_config("DOH_TELEGRAM_BOT_TOKEN=one two\nDOH_TELEGRAM_ALLOWED_USER_IDS=1\n").is_err());
+        assert!(
+            parse_bot_config(
+                "DOH_TELEGRAM_BOT_TOKEN=one\nDOH_TELEGRAM_BOT_TOKEN=two\nDOH_TELEGRAM_ALLOWED_USER_IDS=1\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_bot_config(
+                "DOH_TELEGRAM_BOT_TOKEN=one\nDOH_TELEGRAM_ALLOWED_USER_IDS=1\nUNEXPECTED=value\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_bot_config(
+                "DOH_TELEGRAM_BOT_TOKEN=one\nDOH_TELEGRAM_ALLOWED_USER_IDS=1\nBROKEN_LINE\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_bot_config("DOH_TELEGRAM_BOT_TOKEN=one two\nDOH_TELEGRAM_ALLOWED_USER_IDS=1\n")
+                .is_err()
+        );
     }
 
     #[test]
@@ -462,8 +480,15 @@ mod tests {
             std::process::id(),
             NEXT_FILE.fetch_add(1, Ordering::Relaxed)
         ));
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
-        file.write_all(b"DOH_TELEGRAM_BOT_TOKEN=123456:secret\nDOH_TELEGRAM_ALLOWED_USER_IDS=123,456\n").unwrap();
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(
+            b"DOH_TELEGRAM_BOT_TOKEN=123456:secret\nDOH_TELEGRAM_ALLOWED_USER_IDS=123,456\n",
+        )
+        .unwrap();
         drop(file);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
 
@@ -486,8 +511,13 @@ mod tests {
             std::process::id(),
             NEXT_FILE.fetch_add(1, Ordering::Relaxed)
         ));
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
-        file.write_all(b"DOH_TELEGRAM_BOT_TOKEN=123:secret\nDOH_TELEGRAM_ALLOWED_USER_IDS=123\n").unwrap();
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"DOH_TELEGRAM_BOT_TOKEN=123:secret\nDOH_TELEGRAM_ALLOWED_USER_IDS=123\n")
+            .unwrap();
         drop(file);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 
@@ -508,10 +538,14 @@ mod tests {
             NEXT_LINK.fetch_add(1, Ordering::Relaxed)
         ));
         let link = target.with_extension("link");
-        fs::write(&target, b"DOH_TELEGRAM_BOT_TOKEN=123:secret\nDOH_TELEGRAM_ALLOWED_USER_IDS=123\n").unwrap();
+        fs::write(
+            &target,
+            b"DOH_TELEGRAM_BOT_TOKEN=123:secret\nDOH_TELEGRAM_ALLOWED_USER_IDS=123\n",
+        )
+        .unwrap();
         symlink(&target, &link).unwrap();
 
-        assert!(load_bot_config(&link).unwrap_err().contains("regular"));
+        assert!(load_bot_config(&link).unwrap_err().contains("safely open"));
         fs::remove_file(link).unwrap();
         fs::remove_file(target).unwrap();
     }
