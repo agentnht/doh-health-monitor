@@ -679,7 +679,7 @@ impl SmartHostsRuntime {
             return false;
         }
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.enabled && (self.contains_src_member(&host) || state.cache.contains_key(&host))
+        state.enabled && (state.source.domains.contains(&host) || state.cache.contains_key(&host))
     }
 
     pub fn publish_src_snapshot(
@@ -783,14 +783,6 @@ impl SmartHostsRuntime {
     pub fn src_snapshot(&self) -> Arc<SmartHostsSource> {
         let snapshot = self.src_snapshot.read().unwrap_or_else(|p| p.into_inner());
         Arc::clone(&*snapshot)
-    }
-
-    pub fn contains_src_member(&self, raw_host: &str) -> bool {
-        let host = normalize_host(raw_host);
-        if !valid_host(&host) {
-            return false;
-        }
-        self.src_snapshot().domains.contains(&host)
     }
 
     pub fn source_domains_snapshot(&self) -> Vec<String> {
@@ -2541,7 +2533,7 @@ mod tests {
 
         let restored = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
         restored.reload(&dir, true).unwrap();
-        assert!(restored.contains_src_member("alpha.example"));
+        assert!(restored.src_snapshot().domains.contains("alpha.example"));
         assert_eq!(restored.status().source_ipv4_candidates, 1);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -2584,8 +2576,8 @@ mod tests {
         assert!(previous_snapshot.domains.contains("alpha.example"));
         assert!(!previous_snapshot.domains.contains("beta.example"));
         assert!(manager.src_snapshot().domains.contains("beta.example"));
-        assert!(manager.contains_src_member("beta.example"));
-        assert!(!manager.contains_src_member("alpha.example"));
+        assert!(manager.src_snapshot().domains.contains("beta.example"));
+        assert!(!manager.src_snapshot().domains.contains("alpha.example"));
         assert_eq!(manager.status().source_ipv4_candidates, 0);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -2599,14 +2591,14 @@ mod tests {
         manager.reload(&dir, false).unwrap();
         assert!(!manager.status().enabled);
         assert_eq!(manager.status().source_domains, 1);
-        assert!(manager.contains_src_member("alpha.example"));
-        assert!(!manager.contains_src_member("unknown.example"));
+        assert!(manager.src_snapshot().domains.contains("alpha.example"));
+        assert!(!manager.src_snapshot().domains.contains("unknown.example"));
         assert!(manager.resolve_a("alpha.example", false).0.is_empty());
         manager.reload(&dir, true).unwrap();
         assert_eq!(manager.status().source_domains, 1);
         manager.reload(&dir, false).unwrap();
         assert_eq!(manager.status().source_domains, 1);
-        assert!(manager.contains_src_member("alpha.example"));
+        assert!(manager.src_snapshot().domains.contains("alpha.example"));
         fs::remove_dir_all(dir).unwrap();
     }
 
