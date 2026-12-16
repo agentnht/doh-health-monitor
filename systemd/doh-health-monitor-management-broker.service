@@ -1,0 +1,39 @@
+[Unit]
+Description=DoH Health Monitor Management Broker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=doh-health-monitor-management
+RuntimeDirectory=doh-health-monitor
+RuntimeDirectoryMode=0750
+Environment=LUCX_PLUGIN_DATA=@PLUGIN_DATA@
+ExecStart=@BROKER_EXEC@ --socket /run/doh-health-monitor/management.sock --plugin-management @BROKER_SCRIPT@ --plugin-binary @PLUGIN_BIN@ --plugin-data @PLUGIN_DATA@ --plugin-uid @PLUGIN_UID@ --plugin-gid @PLUGIN_GID@ --allowed-uid @BOT_UID@ --socket-gid @MANAGEMENT_GID@
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+UMask=0007
+LimitCORE=0
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RemoveIPC=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_CHOWN CAP_SETGID CAP_SETUID
+AmbientCapabilities=
+ReadWritePaths=@PLUGIN_DATA@ /run/doh-health-monitor /run/lock
+
+[Install]
+WantedBy=multi-user.target
