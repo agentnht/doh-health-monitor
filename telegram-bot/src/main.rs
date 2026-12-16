@@ -48,6 +48,42 @@ impl BotCommand {
     }
 }
 
+fn parse_allowed_user_ids(raw_ids: &str) -> Result<HashSet<u64>, String> {
+    let allowed_user_ids = raw_ids
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            let user_id = value.parse::<u64>().map_err(|_| {
+                "allowed Telegram user IDs must be comma-separated integers".to_string()
+            })?;
+            if user_id == 0 {
+                return Err("allowed Telegram user IDs must be positive integers".into());
+            }
+            Ok(user_id)
+        })
+        .collect::<Result<HashSet<_>, String>>()?;
+
+    if allowed_user_ids.is_empty() {
+        return Err("at least one allowed Telegram user ID is required".into());
+    }
+    Ok(allowed_user_ids)
+}
+
+fn authorized_private_chat_id(
+    message: &Value,
+    allowed_user_ids: &HashSet<u64>,
+) -> Option<i64> {
+    if message.pointer("/chat/type").and_then(Value::as_str) != Some("private") {
+        return None;
+    }
+    let user_id = message.pointer("/from/id").and_then(Value::as_u64)?;
+    if !allowed_user_ids.contains(&user_id) {
+        return None;
+    }
+    message.pointer("/chat/id").and_then(Value::as_i64)
+}
+
 struct Config {
     token: String,
     allowed_user_ids: HashSet<u64>,
@@ -64,19 +100,7 @@ impl Config {
 
         let raw_ids = env::var("DOH_TELEGRAM_ALLOWED_USER_IDS")
             .map_err(|_| "DOH_TELEGRAM_ALLOWED_USER_IDS is required".to_string())?;
-        let allowed_user_ids = raw_ids
-            .split(',')
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| {
-                value.parse::<u64>().map_err(|_| {
-                    "allowed Telegram user IDs must be comma-separated integers".to_string()
-                })
-            })
-            .collect::<Result<HashSet<_>, _>>()?;
-        if allowed_user_ids.is_empty() {
-            return Err("at least one allowed Telegram user ID is required".into());
-        }
+        let allowed_user_ids = parse_allowed_user_ids(&raw_ids)?;
 
         let broker_socket = env::var("DOH_MANAGEMENT_SOCKET")
             .unwrap_or_else(|_| "/run/doh-health-monitor/management.sock".to_string());
@@ -181,20 +205,9 @@ fn handle_message(
     update_id: u64,
     message: &Value,
 ) -> Result<(), String> {
-    if message.pointer("/chat/type").and_then(Value::as_str) != Some("private") {
+    let Some(chat_id) = authorized_private_chat_id(message, &config.allowed_user_ids) else {
         return Ok(());
-    }
-    let user_id = message
-        .pointer("/from/id")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "Telegram message has no sender ID".to_string())?;
-    if !config.allowed_user_ids.contains(&user_id) {
-        return Ok(());
-    }
-    let chat_id = message
-        .pointer("/chat/id")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| "Telegram message has no chat ID".to_string())?;
+    };
     let Some(text) = message.get("text").and_then(Value::as_str) else {
         return Ok(());
     };
@@ -392,14 +405,31 @@ mod tests {
     }
 
     #[test]
-    fn allowlist_parses_numeric_user_ids() {
-        let ids = "123, 456"
-            .split(',')
-            .map(str::trim)
-            .map(|value| value.parse::<u64>().unwrap())
-            .collect::<HashSet<_>>();
+    fn allowlist_parses_positive_numeric_user_ids_and_deduplicates() {
+        let ids = parse_allowed_user_ids("123, 456,123").unwrap();
+        assert_eq!(ids.len(), 2);
         assert!(ids.contains(&123));
         assert!(ids.contains(&456));
         assert!(!ids.contains(&789));
+    }
+
+    #[test]
+    fn allowlist_rejects_empty_zero_and_non_numeric_values() {
+        assert!(parse_allowed_user_ids("").is_err());
+        assert!(parse_allowed_user_ids(" , ").is_err());
+        assert!(parse_allowed_user_ids("0").is_err());
+        assert!(parse_allowed_user_ids("123,not-a-number").is_err());
+    }
+
+    #[test]
+    fn only_allowlisted_private_chats_are_authorized() {
+        let allowlist = HashSet::from([123_u64]);
+        let private = json!({"chat":{"type":"private","id":123},"from":{"id":123}});
+        let group = json!({"chat":{"type":"group","id":-10},"from":{"id":123}});
+        let unknown_user = json!({"chat":{"type":"private","id":456},"from":{"id":456}});
+
+        assert_eq!(authorized_private_chat_id(&private, &allowlist), Some(123));
+        assert_eq!(authorized_private_chat_id(&group, &allowlist), None);
+        assert_eq!(authorized_private_chat_id(&unknown_user, &allowlist), None);
     }
 }
