@@ -13,6 +13,8 @@ readonly LIBEXEC_BOT="$LIBEXEC_DIR/doh-health-monitor-telegram-bot"
 readonly LIBEXEC_BROKER="$LIBEXEC_DIR/doh-health-monitor-management-broker"
 readonly LIBEXEC_PLUGIN_SCRIPT="$LIBEXEC_DIR/plugin-management.sh"
 readonly LIBEXEC_CLEANUP="$LIBEXEC_DIR/telegram-bot-cleanup.sh"
+readonly LIBEXEC_CLEANUP_SERVICE_BACKUP="$LIBEXEC_DIR/doh-health-monitor-telegram-bot-cleanup.service"
+readonly LIBEXEC_CLEANUP_TIMER_BACKUP="$LIBEXEC_DIR/doh-health-monitor-telegram-bot-cleanup.timer"
 readonly UNIT_DIR="/etc/systemd/system"
 readonly REQUIRED_MISSING_CHECKS=6
 
@@ -136,10 +138,17 @@ if [[ "$created_bot_group" == "1" ]] && getent group doh-health-monitor-bot >/de
   groupdel doh-health-monitor-bot || fail "could not remove plugin-created bot group; registration retained"
 fi
 
+[[ -f "$LIBEXEC_CLEANUP_SERVICE_BACKUP" && -f "$LIBEXEC_CLEANUP_TIMER_BACKUP" ]] || fail "cleanup unit backups are missing; registration retained"
 systemctl disable --now "$CLEANUP_TIMER" >/dev/null 2>&1 || fail "could not disable cleanup timer; registration retained for retry"
 rm -f -- "$UNIT_DIR/$CLEANUP_SERVICE" "$UNIT_DIR/$CLEANUP_TIMER"
-systemctl daemon-reload || fail "final systemd daemon-reload failed; registration retained"
-rm -f -- "$LIBEXEC_CLEANUP"
+if ! systemctl daemon-reload; then
+  install -o root -g root -m 0644 "$LIBEXEC_CLEANUP_SERVICE_BACKUP" "$UNIT_DIR/$CLEANUP_SERVICE" || fail "could not restore cleanup service unit"
+  install -o root -g root -m 0644 "$LIBEXEC_CLEANUP_TIMER_BACKUP" "$UNIT_DIR/$CLEANUP_TIMER" || fail "could not restore cleanup timer unit"
+  systemctl daemon-reload || fail "cleanup units restored but systemd daemon-reload still fails; registration retained"
+  systemctl enable --now "$CLEANUP_TIMER" || fail "cleanup units restored but timer could not be re-enabled; registration retained"
+  fail "final systemd daemon-reload failed; cleanup watcher restored for retry"
+fi
+rm -f -- "$LIBEXEC_CLEANUP" "$LIBEXEC_CLEANUP_SERVICE_BACKUP" "$LIBEXEC_CLEANUP_TIMER_BACKUP"
 rmdir "$LIBEXEC_DIR" 2>/dev/null || true
 
 # Registration is the final durable record; remove it only after every cleanup step succeeded.
