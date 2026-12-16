@@ -27,7 +27,7 @@ bash scripts/install-musl-tools.sh
 bash scripts/build-rust-core-release.sh
 ~~~
 
-Скрипт собирает sidecar, Telegram bot и management broker под x86_64-unknown-linux-musl, выполняет Rust-тесты и runtime smoke tests, формирует ZIP и проверяет его состав. Результат появляется в dist/.
+Скрипт собирает sidecar, Telegram bot и management broker под x86_64-unknown-linux-musl, выполняет Rust-тесты и runtime smoke tests, формирует ZIP и проверяет его состав. Результат появляется в dist/. CI также публикует проверенный ZIP и SHA-256 как artifact на 30 дней: [GitHub Actions](https://github.com/agentnht/doh-health-monitor/actions/workflows/rust-core.yml).
 
 ### Изолированные функциональные тесты Telegram Bot
 
