@@ -1411,11 +1411,12 @@ impl ActiveDohService {
                 json_quote(&source.last_error),
             )).collect::<Vec<_>>().join(",");
             let builder_json = format!(
-                "{{\"enabled\":{},\"mode\":{},\"poll_interval_minutes\":{},\"last_src_update_at\":{},\"last_build_at\":{},\"sources\":[{}]}}",
+                "{{\"enabled\":{},\"mode\":{},\"poll_interval_minutes\":{},\"last_src_update_at\":{},\"last_src_update_error\":{},\"last_build_at\":{},\"sources\":[{}]}}",
                 builder_status.enabled,
                 json_quote(&builder_status.mode),
                 builder_status.poll_interval_minutes,
                 json_quote(&builder_status.last_src_update_at),
+                json_quote(&builder_status.last_src_update_error),
                 json_quote(&builder_status.last_build_at),
                 builder_sources,
             );
