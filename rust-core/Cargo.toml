@@ -8,6 +8,10 @@ publish = false
 name = "doh-health-monitor"
 path = "src/main.rs"
 
+[[bin]]
+name = "doh-health-monitor-management-broker"
+path = "src/bin/management-broker.rs"
+
 [profile.release]
 lto = true
 codegen-units = 1
@@ -16,6 +20,7 @@ opt-level = 3
 
 [dependencies]
 libc = "0.2.191"
+serde_json = "1"
 # Keep TLS certificate validation on the host OS trust store, matching Go x509.SystemCertPool.
 # HTTP/2 is negotiated through TLS ALPN when supported; HTTP/1.1 remains available.
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "http2", "rustls-tls-native-roots"] }
