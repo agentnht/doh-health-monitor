@@ -24,6 +24,7 @@ REQUIRED = {
     "config/telegram-bot/bot.env.example",
     "docs/TELEGRAM-BOT-INTEGRATION-PLAN.md",
     "docs/TELEGRAM-BOT-MANAGEMENT-BRIDGE.md",
+    "docs/TELEGRAM-BOT-WEBUI-PLAN.md",
 }
 
 
