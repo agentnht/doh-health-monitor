@@ -696,7 +696,8 @@ impl SmartHostsRuntime {
         }
         let pointer = format!("{expected_src_hash}\n{list_hash}\n");
         atomic_write(&data_dir.join(SMARTDNS_LIST_CURRENT_FILE), pointer.as_bytes(), 256)?;
-        self.reload(data_dir, true)
+        let enabled = self.status().enabled;
+        self.reload(data_dir, enabled)
     }
 
     pub fn contains_src_member(&self, raw_host: &str) -> bool {
@@ -1418,7 +1419,13 @@ fn read_smartdns_list_snapshot(data_dir: &Path, source: &SmartHostsSource) -> Re
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             match read_regular_file(&data_dir.join(SMARTDNS_LIST_FILE), MAX_SOURCE_BYTES) {
                 Ok(bytes) => parse_smartdns_list(&bytes, source),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(SmartDnsList::default()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    match read_regular_file(&data_dir.join(SOURCE_FILE), MAX_SOURCE_BYTES) {
+                        Ok(legacy) => parse_legacy_source(&legacy).map(|(_, list)| list),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(SmartDnsList::default()),
+                        Err(error) => Err(format!("read legacy Smart Hosts source: {error}")),
+                    }
+                }
                 Err(error) => Err(format!("read SmartDNS list: {error}")),
             }
         }
@@ -2302,16 +2309,22 @@ mod tests {
     }
 
     #[test]
-    fn disabled_runtime_does_not_load_source_until_enabled() {
+    fn disabled_runtime_retains_src_membership_without_enabling_smart_hosts() {
         let dir = temporary_directory();
         fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
         let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
         let manager = SmartHostsRuntime::new(probe);
-        assert!(manager.reload(&dir, false).is_err() || !manager.status().enabled);
+        manager.reload(&dir, false).unwrap();
+        assert!(!manager.status().enabled);
+        assert_eq!(manager.status().source_domains, 1);
+        assert!(manager.contains_src_member("alpha.example"));
+        assert!(!manager.contains_src_member("unknown.example"));
+        assert!(manager.resolve_a("alpha.example", false).0.is_empty());
         manager.reload(&dir, true).unwrap();
         assert_eq!(manager.status().source_domains, 1);
         manager.reload(&dir, false).unwrap();
-        assert_eq!(manager.status().source_domains, 0);
+        assert_eq!(manager.status().source_domains, 1);
+        assert!(manager.contains_src_member("alpha.example"));
         fs::remove_dir_all(dir).unwrap();
     }
 
