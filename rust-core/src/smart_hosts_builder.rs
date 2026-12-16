@@ -355,7 +355,7 @@ fn publish_catalog(
 }
 
 struct PrewarmPublication {
-    source_changed: bool,
+    list_changed: bool,
     catalog: BTreeMap<String, Vec<String>>,
     checked_pairs: usize,
 }
@@ -393,7 +393,7 @@ where
     let (source_changed, catalog) =
         publish_catalog(data_dir, manager, source_hash, domains, &verified)?;
     Ok(PrewarmPublication {
-        source_changed,
+        list_changed,
         catalog,
         checked_pairs,
     })
@@ -1558,7 +1558,7 @@ where
     }
 
     let PrewarmPublication {
-        source_changed,
+        list_changed,
         catalog,
         checked_pairs,
     } = prewarm_and_publish_with(
@@ -1597,7 +1597,7 @@ where
     )
     .map_err(|_| "could not persist SmartDNS Prewarmer checkpoint".to_string())?;
     Ok(BuildCycleResult {
-        published: source_changed,
+        published: list_changed,
         domain_count: domains.len(),
         candidate_domain_count: catalog.values().filter(|ips| !ips.is_empty()).count(),
         checked_pairs,
@@ -2469,7 +2469,7 @@ mod tests {
         manager.reload(&data_dir, true).unwrap();
         let source_hash = manager.source_hash();
         let PrewarmPublication {
-            source_changed: published,
+            list_changed: published,
             catalog,
             checked_pairs,
         } = prewarm_and_publish_with(
