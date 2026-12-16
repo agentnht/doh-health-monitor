@@ -130,7 +130,7 @@ Telegram Bot API с long polling использует метод `getUpdates`. �
 
 ### 5.0. Подготовленный systemd unit template
 
-В `systemd/doh-health-monitor-telegram-bot.service` добавлен шаблон службы бота. Он запускает бинарник из host-level каталога `/usr/local/libexec/doh-health-monitor/`, читает конфигурацию из `/etc/doh-health-monitor/telegram-bot.env`, работает от отдельного непривилегированного пользователя и получает доступ к broker socket через выделенную группу. В unit включены ограничения systemd sandbox.
+В `systemd/doh-health-monitor-telegram-bot.service` добавлен шаблон службы бота. Он запускает бинарник из host-level каталога `/usr/local/libexec/doh-health-monitor/`, читает конфигурацию из `/etc/doh-health-monitor/telegram-bot.env`, работает от отдельного непривилегированного пользователя и получает доступ к broker socket через выделенную группу. В unit включены ограничения systemd sandbox, отключены core dumps (`LimitCORE=0`). Пример переменных окружения без секретов находится в `systemd/telegram-bot.env.example`; при активации он копируется в `/etc/doh-health-monitor/telegram-bot.env`, где файл должен принадлежать `root:root` и иметь права `0600`.
 
 Это только template в репозитории: он не устанавливался на VPS, не копировался в `/etc/systemd/system/` и не включался. Установка и активация остаются отдельным явным SSH-действием через существующий `plugin-management.sh`. Путь к бинарнику, пользователь/группы и environment file должны быть созданы будущим activation flow.
 
