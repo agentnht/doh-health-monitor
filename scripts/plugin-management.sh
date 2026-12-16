@@ -986,7 +986,7 @@ show_menu() {
 }
 
 panel_api_cli() {
-  local operation="${1:-}" state="" expected=""
+  local operation="${1:-}" state="" expected="" action=""
 
   case "$operation" in
     --plugin-api-status)
