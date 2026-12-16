@@ -9,6 +9,18 @@
 - Do not deploy to a VPS, merge branches, or perform production actions without explicit user approval.
 - Do not report a task or CI run as successful until the relevant checks have actually completed successfully.
 
+## Architecture invariants for the Quad DoH integration
+
+The following target boundaries are mandatory when implementing or reviewing this integration. Read the detailed contracts in `docs/future_plan.md` and `docs/quad-doh-integration-plan.md` as well.
+
+- **SmartDNS + ActiveDoH are one functional subsystem.** ActiveDoH is an internal mechanism for discovering, checking, selecting, and maintaining the active SmartDNS upstream; it is not a separate user-selectable DNS mode or a third client-routing branch.
+- **SRC updater is independent.** It owns source refresh, per-source validation and last-known-good state, aggregation, and immutable SRC generation publication. Its lifecycle and schedule must not depend on SmartDNS, ActiveDoH availability/pool changes, Smart Hosts enablement, or SmartDNS Prewarmer success.
+- **Smart Hosts / SmartDNS Prewarmer is a consumer of SRC.** It receives a published SRC generation and produces only the derived SmartDNS list. It must not download or own source snapshots, change SRC membership, or roll back SRC. A stale prewarm result must not publish over a newer SRC generation.
+- **DNS Runtime reads SRC membership independently of Smart Hosts enablement.** Disabling Smart Hosts may disable its derived list/prewarming, but must not stop SRC updates or make SRC membership unavailable to Runtime.
+- **SRC publication is generation-consistent and atomic.** Runtime must never observe a partial SRC or mismatched data/metadata generation. A failed SRC publication retains the previous generation. SmartDNS list publication/failure is independent and cannot roll back SRC.
+- **Quad DoH is independent** of the ActiveDoH selector, bootstrap, state, and cache. Runtime A routing is local-hosts override → valid Runtime cache → SRC membership → SmartDNS for members / Quad DoH for non-members. Preserve AAAA behavior unless a separately approved change says otherwise.
+- `0.0.0.0` is an internal missing-candidate sentinel only and must never be returned to a DNS client. Do not remove Xray per-domain routing rules until the complete DNS → TCP/TLS → SNI path is proven by integration tests.
+
 ## CI policy: change-aware by default, full validation always available
 
 The intended CI architecture is a **dynamic, module-aware workflow**:
