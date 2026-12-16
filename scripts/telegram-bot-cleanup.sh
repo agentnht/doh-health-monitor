@@ -116,8 +116,7 @@ if systemctl is-active --quiet "$BOT_UNIT" || systemctl is-active --quiet "$BROK
   fail "Telegram service is still active; registration retained for retry"
 fi
 
-rm -f -- "$UNIT_DIR/$BOT_UNIT" "$UNIT_DIR/$BROKER_UNIT" \
-  "$UNIT_DIR/$CLEANUP_SERVICE" "$UNIT_DIR/$CLEANUP_TIMER"
+rm -f -- "$UNIT_DIR/$BOT_UNIT" "$UNIT_DIR/$BROKER_UNIT"
 systemctl daemon-reload || fail "systemd daemon-reload failed; registration retained"
 systemctl reset-failed "$BOT_UNIT" "$BROKER_UNIT" "$CLEANUP_SERVICE" "$CLEANUP_TIMER" >/dev/null 2>&1 || true
 
