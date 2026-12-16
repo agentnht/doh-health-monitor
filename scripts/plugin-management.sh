@@ -1005,6 +1005,13 @@ telegram_bot_add_package() {
 telegram_bot_dependency_preflight() {
   local distro="" package_manager="" missing=0 command_name cert_bundle=""
   local -a TELEGRAM_PACKAGES=()
+  TELEGRAM_NEED_CURL=0
+  TELEGRAM_NEED_PYTHON=0
+  TELEGRAM_NEED_SHADOW=0
+  TELEGRAM_NEED_COREUTILS=0
+  TELEGRAM_NEED_UTIL_LINUX=0
+  TELEGRAM_NEED_CA=0
+  TELEGRAM_CA_BUNDLE_FOUND=0
   systemd_require_available || return 1
   for command_name in curl python3 getent groupadd useradd usermod install flock stat mktemp; do
     if ! command -v "$command_name" >/dev/null 2>&1; then
@@ -1485,6 +1492,7 @@ show_menu() {
   printf '%s\n' '  2) Web UI через SSH-туннель (SmartDNS / Smart Hosts / настройки)'
   printf '%s\n' '  3) Smart Hosts / SmartDNS: включение, отключение и статус'
   printf '%s\n' '  4) Управление через LucX-UI API и автозапуск'
+  printf '%s\n' '  5) Telegram Bot — установка, настройки и управление'
   printf '%s\n' '  0) Выход'
   printf '%s\n' '  Примечание: Xray DNS policy и Geosite rules настраиваются вручную; подробности см. в README, разделы 2 и 6.'
   printf 'Выберите действие: '
@@ -1562,6 +1570,7 @@ main() {
       2) run_web_ui || printf '[WARN] Не удалось запустить Web UI.\n' >&2 ;;
       3) manage_smart_features || printf '[WARN] Управление Smart Hosts / SmartDNS завершилось с ошибкой.\n' >&2 ;;
       4) manage_panel_api_autostart || printf '[WARN] Управление LucX-UI API завершилось с ошибкой.\n' >&2 ;;
+      5) manage_telegram_bot || printf '[WARN] Управление Telegram Bot завершилось с ошибкой.\n' >&2 ;;
       0) printf 'Выход.\n'; break ;;
       *) printf 'Неизвестный пункт меню.\n' ;;
     esac
