@@ -1424,13 +1424,13 @@ fn parse_smartdns_list(data: &[u8], source: &SmartHostsSource) -> Result<SmartDn
                 continue;
             }
             let values = domains.entry(host).or_default();
-            if let Some(value) = &candidate {
-                if !values.contains(value) {
-                    if values.len() >= MAX_IPS_PER_DOMAIN {
-                        return Err("SmartDNS list candidate limit exceeded".into());
-                    }
-                    values.push(value.clone());
+            if let Some(value) = &candidate
+                && !values.contains(value)
+            {
+                if values.len() >= MAX_IPS_PER_DOMAIN {
+                    return Err("SmartDNS list candidate limit exceeded".into());
                 }
+                values.push(value.clone());
             }
         }
     }
@@ -1496,13 +1496,13 @@ fn parse_legacy_source(data: &[u8]) -> Result<(SmartHostsSource, SmartDnsList), 
                 return Err("legacy source domain limit exceeded".into());
             }
             let values = candidates.entry(host).or_default();
-            if let Some(value) = &candidate {
-                if !values.contains(value) {
-                    if values.len() >= MAX_IPS_PER_DOMAIN {
-                        return Err("legacy source candidate limit exceeded".into());
-                    }
-                    values.push(value.clone());
+            if let Some(value) = &candidate
+                && !values.contains(value)
+            {
+                if values.len() >= MAX_IPS_PER_DOMAIN {
+                    return Err("legacy source candidate limit exceeded".into());
                 }
+                values.push(value.clone());
             }
         }
     }
