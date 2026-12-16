@@ -45,3 +45,11 @@ jobs:
         run: cargo clippy --manifest-path telegram-bot/Cargo.toml --all-targets -- -D warnings
       - name: Build Telegram bot
         run: cargo build --manifest-path telegram-bot/Cargo.toml --release
+      - name: Check management broker formatting
+        run: rustfmt --edition 2024 --check rust-core/src/bin/management-broker.rs
+      - name: Test management broker
+        run: cargo test --manifest-path rust-core/Cargo.toml --bin doh-health-monitor-management-broker
+      - name: Run management broker Clippy
+        run: cargo clippy --manifest-path rust-core/Cargo.toml --bin doh-health-monitor-management-broker -- -D warnings
+      - name: Build management broker
+        run: cargo build --manifest-path rust-core/Cargo.toml --bin doh-health-monitor-management-broker --release
