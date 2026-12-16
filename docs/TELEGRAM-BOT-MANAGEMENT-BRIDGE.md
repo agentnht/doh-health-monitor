@@ -375,7 +375,7 @@ Lifecycle helper запускается напрямую через std::process
 - реального socket-pair request/response с тестовым helper;
 - отказа неразрешённому UID до вызова helper.
 
-GitHub Actions run 49774941271 для commit aec50a4cac9c9ec40ce2974b9cd1dab7289fe7e1 завершился success: Telegram bot fmt/check/test/Clippy/release build и management broker fmt/test/Clippy/release build прошли. Полная сборка DNS sidecar, Linux musl sidecar build, ZIP packaging, runtime preservation и package smoke tests остаются временно отключёнными до отдельного package этапа.
+GitHub Actions run 49775835152 для commit 29d607f84ae5046f795d1339cccdaf6459f95554 завершился success: Telegram bot fmt/check/test/Clippy/release build и management broker fmt/test/Clippy/release build прошли. В тесте broker отдельно проверяется CLI output с разным количеством пробелов после `SmartDNS:`, чтобы не зависеть от выравнивания текста. Полная сборка DNS sidecar, Linux musl sidecar build, ZIP packaging, runtime preservation и package smoke tests остаются временно отключёнными до отдельного package этапа.
 
 **Не реализовано в этом этапе:** systemd units, установка broker на VPS, полный runtime/config API, управление upstream/check/hosts, timeout выполнения helper, сериализация конкурентных запросов между несколькими клиентами и replay cache. Сервер сейчас обрабатывает подключения последовательно. Bot и broker проверяются раздельными CI steps; полная сборка DNS sidecar и ZIP/runtime checks временно отключены. Broker должен быть включён в plugin ZIP при возобновлении package/install этапа.
 
