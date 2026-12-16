@@ -263,18 +263,24 @@ fn run() -> Result<(), String> {
     if !script_path.is_absolute() || !socket_path.is_absolute() {
         return Err("socket and plugin-management paths must be absolute".into());
     }
-    let script_metadata = fs::metadata(&script_path)
+    let script_metadata = fs::symlink_metadata(&script_path)
         .map_err(|error| format!("inspect plugin-management script: {error}"))?;
-    if !script_metadata.is_file() {
-        return Err("plugin-management path is not a regular file".into());
+    if !script_metadata.is_file()
+        || script_metadata.uid() != 0
+        || script_metadata.permissions().mode() & 0o022 != 0
+    {
+        return Err("plugin-management script must be a root-owned regular file not writable by group or others".into());
     }
 
     // Bind here so the listener remains owned by this process for its lifetime.
     if let Some(parent) = socket_path.parent() {
         let metadata = fs::metadata(parent)
             .map_err(|error| format!("inspect socket directory: {error}"))?;
-        if !metadata.is_dir() {
-            return Err("socket parent is not a directory".into());
+        if !metadata.is_dir()
+            || metadata.uid() != 0
+            || metadata.permissions().mode() & 0o022 != 0
+        {
+            return Err("socket directory must be root-owned and not writable by group or others".into());
         }
     }
     match fs::symlink_metadata(&socket_path) {
@@ -372,15 +378,59 @@ mod tests {
     }
 
     #[test]
-    fn socket_request_round_trip_uses_bounded_newline_framing() {
+    fn socket_request_round_trip_invokes_only_the_fixed_script_argument() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::Shutdown;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let script = std::env::temp_dir().join(format!(
+            "management-broker-test-{}-{nonce}.sh",
+            std::process::id()
+        ));
+        fs::write(&script, "#!/bin/sh\nprintf '%s\\n' '{\\"ok\\":true,\\"state\\":\\"running\\"}'\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+
         let (mut client, server) = UnixStream::pair().unwrap();
+        let allowed_uid = unsafe { libc::geteuid() };
+        let script_for_thread = script.clone();
+        let worker = std::thread::spawn(move || {
+            process_connection(server, allowed_uid, &script_for_thread)
+        });
         client
-            .write_all(b"{\"version\":1,\"request_id\":\"r1\",\"command\":\"plugin.status\"}\n")
+            .write_all(b"{\\"version\\":1,\\"request_id\\":\\"r1\\",\\"command\\":\\"plugin.status\\"}\\n")
             .unwrap();
-        let mut reader = BufReader::new(server);
+        client.shutdown(Shutdown::Write).unwrap();
+
+        let mut reader = BufReader::new(client);
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
-        assert!(line.ends_with('\n'));
-        assert!(parse_request(line.trim()).is_ok());
+        let response: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["request_id"], "r1");
+        assert_eq!(response["result"]["state"], "running");
+        worker.join().unwrap().unwrap();
+        fs::remove_file(script).unwrap();
+    }
+
+    #[test]
+    fn socket_peer_with_unapproved_uid_is_rejected_before_command_execution() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let denied_uid = unsafe { libc::geteuid() }.wrapping_add(1);
+        let worker = std::thread::spawn(move || {
+            process_connection(server, denied_uid, Path::new("/nonexistent/script"))
+        });
+        client
+            .write_all(b"{\\"version\\":1,\\"request_id\\":\\"r2\\",\\"command\\":\\"plugin.status\\"}\\n")
+            .unwrap();
+        let mut reader = BufReader::new(client);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let response: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"], "peer is not authorized");
+        assert!(worker.join().unwrap().is_err());
     }
 }
