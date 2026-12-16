@@ -84,7 +84,7 @@ Smart Hosts — функциональная подсистема со свои�
 4. **AUTO-CACHE** — механизм внутри Smart Hosts Runtime, который потребляет SmartDNS list/SRC, выполняет on-demand DNS + pinned HTTPS проверки базовых пар, ведёт per-IP freshness/retry/backoff/singleflight и периодический cache-only refresh (текущий интервал — три часа). Он наполняет/обновляет секцию `base_verified`; fallback entries принадлежат Runtime Fallback logic, а не AUTO-CACHE.
 5. **ActiveDoH DNS response cache (`DnsCache`)** — отдельный кэш обычных DNS wire-ответов в ActiveDoH forwarding path. Он не является Smart Hosts Runtime cache и не должен обходить Smart Hosts/SRC routing для клиентских A-запросов, попадающих в Smart Hosts path.
 
-В целевом порядке клиентской A-обработки «Runtime cache» означает именно Smart Hosts typed Runtime cache: сначала проверяется действительный `base_verified`, затем identity-bound `smartdns_fallback`; при cache miss Runtime переходит к SRC membership и соответствующей ветке. ActiveDoH `DnsCache` — отдельный механизм для обычного forwarding path и не должен подменять этот шаг.
+В целевом порядке клиентской A-обработки «Runtime cache» — это branch-aware слой, а не один неразличимый кэш. Запись должна содержать/подтверждать тип ветки и актуальное поколение. `base_verified` и `smartdns_fallback` из Smart Hosts Runtime cache допустимы только для домена, который входит в текущее SRC generation; fallback дополнительно обязан совпадать с полной ActiveDoH identity. Для non-member допустим только отдельный cache result Quad DoH, сохраняющий реальную A-семантику. Ни Smart Hosts fallback, ни ActiveDoH `DnsCache` не могут дать cache hit, который обходит текущее SRC membership и направляет non-member в SmartDNS.
 
 Для Smart Hosts Runtime cache требуется сохранить предусмотренные жизненным циклом триггеры сброса, повторной проверки, invalidation при изменении SRC/ActiveDoH identity и восстановление после рестарта. Одноразовая миграция старого формата не эквивалентна требуемому сбросу. Точные триггеры и атомарность сброса должны быть сверены с нормативными [Runtime Fallback Semantics](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md) и [AUTO-CACHE Runtime Spec](SMART-HOSTS-AUTO-CACHE-PLAN.md).
 
@@ -116,7 +116,7 @@ Quad DoH — отдельный DNS upstream для доменов, отсутс
 Порядок приоритетов:
 
 1. **local-hosts.txt / local-hosts config.** Если домен задан вручную, немедленно вернуть настроенный IP. Локальная запись имеет высший приоритет.
-2. **Smart Hosts Runtime cache.** Проверить `base_verified`, затем `smartdns_fallback` с полной проверкой identity. При допустимом попадании вернуть сохранённый endpoint IP.
+2. **Branch-aware Runtime cache.** Проверить тип ветки и актуальное SRC generation. Для SRC member проверить Smart Hosts `base_verified`, затем identity-bound `smartdns_fallback`; для non-member разрешён только отдельный Quad DoH cache с обычной A-записью. Cache hit не может менять ветку маршрутизации.
 3. **Членство в объединённом каталоге Builder.**
    - Домен отсутствует: перейти к Quad DoH.
    - Домен присутствует: перейти к ветке SmartDNS.
@@ -124,7 +124,7 @@ Quad DoH — отдельный DNS upstream для доменов, отсутс
    - Если подогрев дал пригодный IPv4 кандидата — вернуть этот IPv4.
    - Если значение кандидата отсутствует/равно `0.0.0.0` либо кандидат больше не пригоден — выполнить проверку через текущий активный DoH-сервер и вернуть IPv4 этого активного сервера.
    - Если активный сервер или его пригодный IPv4 недоступен — не возвращать sentinel и не подменять его реальной A-записью сайта; использовать определённую для отсутствия активного endpoint-а безопасную DNS-ошибку.
-   - Результат Smart Hosts path сохранить в typed Smart Hosts Runtime cache согласно правилам base freshness, fallback identity и generation. ActiveDoH `DnsCache` не должен обходить этот маршрут.
+   - Результат Smart Hosts path сохранить в typed Smart Hosts Runtime cache согласно правилам base freshness, fallback identity и generation; результат Quad DoH — только в отдельное branch-scoped хранилище/namespace. ActiveDoH `DnsCache` не должен обходить SRC routing.
 5. **Ветка Quad DoH для домена вне Builder.**
    - Передать исходный A-запрос отдельному Quad DoH.
    - Вернуть обычный DNS A-ответ для запрошенного домена.
