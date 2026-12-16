@@ -20,7 +20,7 @@
 
 ## Сборка и проверки
 
-Сборка релизного ZIP рассчитана на Linux x86_64. Требуются Rust stable, musl toolchain, jq, zip, unzip, readelf, file, sha256sum, Python 3 и утилиты runtime-тестов.
+Сборка релизного ZIP рассчитана на Linux x86_64. Требуются Rust stable, musl toolchain, jq, zip, unzip, readelf, file, sha256sum, Python 3 с модулем venv и утилиты runtime-тестов.
 
 ~~~bash
 bash scripts/install-musl-tools.sh
