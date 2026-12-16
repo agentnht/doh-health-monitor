@@ -179,12 +179,12 @@ Broker и bot units включаются только при ручной акт
 
 ### 4.4. Проверка системных зависимостей при ручной активации
 
-Работающий systemd/systemctl — обязательное условие; скрипт не устанавливает или не заменяет init system. Проверяются curl (локальный Panel API), Python 3 (JSON/registration/template helpers), getent/groupadd/useradd/usermod/userdel/groupdel, coreutils utilities, flock/util-linux и CA bundle для HTTPS.
+Работающий systemd/systemctl — обязательное условие; скрипт не устанавливает или не заменяет init system. Проверяются curl (локальный Panel API), Python 3 (JSON/registration/template helpers), getent/groupadd/useradd/usermod/userdel/groupdel, awk/grep/sed, coreutils utilities, flock/util-linux и CA bundle для HTTPS.
 
 При отсутствии компонентов activation выбирает package manager по /etc/os-release и устанавливает только недостающие пакеты из фиксированного списка:
-- Debian/Ubuntu/Linux Mint/Pop: curl, python3, passwd, coreutils, util-linux, ca-certificates;
-- RHEL/Fedora/CentOS/Rocky/AlmaLinux/Oracle Linux: curl, python3, shadow-utils, coreutils, util-linux, ca-certificates;
-- Alpine: curl, python3, shadow, coreutils, util-linux, ca-certificates, если systemd уже работает.
+- Debian/Ubuntu/Linux Mint/Pop: curl, python3, passwd, coreutils, util-linux, mawk, grep, sed, ca-certificates;
+- RHEL/Fedora/CentOS/Rocky/AlmaLinux/Oracle Linux: curl, python3, shadow-utils, coreutils, util-linux, gawk, grep, sed, ca-certificates;
+- Alpine: curl, python3, shadow, coreutils, util-linux, gawk, grep, sed, ca-certificates, если systemd уже работает.
 
 После установки команды и CA bundle проверяются повторно. При неподдерживаемой ОС/package manager или ошибке установки activation прекращается. Общие системные пакеты не удаляются при uninstall. ZIP extraction не запускает этот preflight.
 
