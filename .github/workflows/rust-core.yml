@@ -87,3 +87,12 @@ jobs:
         run: bash scripts/install-musl-tools.sh
       - name: Build and test complete plugin ZIP
         run: bash scripts/build-rust-core-release.sh
+      - name: Upload verified plugin ZIP
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: doh-health-monitor-v3.2.0-linux-amd64
+          path: |
+            dist/doh-health-monitor-v3.2.0.zip
+            dist/doh-health-monitor-v3.2.0.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
