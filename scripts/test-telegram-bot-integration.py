@@ -105,6 +105,11 @@ class BotBlackBoxTests(unittest.TestCase):
         self.broker_stop = threading.Event()
         self.broker_thread = threading.Thread(target=self._serve_broker, daemon=True)
         self.broker_thread.start()
+        deadline = time.monotonic() + 3
+        while not self.socket_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if not self.socket_path.exists():
+            raise RuntimeError("fake management broker did not create its Unix socket")
 
         self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeTelegramHandler)
         self.http_thread = threading.Thread(target=self.http.serve_forever, daemon=True)
