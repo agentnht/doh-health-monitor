@@ -1,6 +1,6 @@
 # План внедрения Telegram-бота для DoH Health Monitor
 
-**Статус:** архитектурный план; вариант B (отдельный host-level management broker) утверждён 2026-12-16. Реализация ещё не начата.  
+**Статус:** вариант B (отдельный host-level management broker) утверждён 2026-12-16. Неинтерактивный lifecycle CLI в `plugin-management.sh` реализован; дальнейшие этапы ещё не начаты.  
 **Целевая ветка:** `experiment/rust-isolated`.  
 **Связанные компоненты:** Rust sidecar, LucX-UI Plugin Manager, `scripts/plugin-management.sh`.
 
