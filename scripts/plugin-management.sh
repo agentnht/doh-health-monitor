@@ -985,13 +985,60 @@ show_menu() {
   printf 'Выберите действие: '
 }
 
+panel_api_cli() {
+  local operation="${1:-}" state="" expected=""
+
+  case "$operation" in
+    --plugin-api-status)
+      panel_api_begin || return 1
+      if ! state="$(panel_api_read_plugin_state)"; then
+        panel_api_finish
+        fail "Не удалось получить состояние плагина через LucX-UI API."
+        return 1
+      fi
+      panel_api_finish
+      printf '{"ok":true,"plugin":"%s","state":"%s"}\\n' "$PLUGIN_ID" "$state"
+      ;;
+    --plugin-api-start|--plugin-api-stop|--plugin-api-restart)
+      case "$operation" in
+        --plugin-api-start) expected="running"; action="start" ;;
+        --plugin-api-stop) expected="stopped"; action="stop" ;;
+        --plugin-api-restart) expected="running"; action="restart" ;;
+      esac
+      if ! panel_api_action "$action" >/dev/null 2>&1; then
+        fail "Операция Plugin Manager завершилась ошибкой: $action."
+        return 1
+      fi
+      printf '{"ok":true,"plugin":"%s","state":"%s","action":"%s"}\\n' "$PLUGIN_ID" "$expected" "$action"
+      ;;
+    *)
+      fail "Неизвестная команда lifecycle CLI."
+      return 2
+      ;;
+  esac
+}
+
 main() {
   require_root
   resolve_plugin_paths || exit 1
-  if [[ "${1:-}" == "--panel-api-start-on-boot" ]]; then
-    panel_api_start_on_boot || exit 1
-    exit 0
-  fi
+  case "${1:-}" in
+    --panel-api-start-on-boot)
+      [[ "$#" -eq 1 ]] || { fail "Команда не принимает аргументы."; exit 2; }
+      panel_api_start_on_boot || exit 1
+      exit 0
+      ;;
+    --plugin-api-status|--plugin-api-start|--plugin-api-stop|--plugin-api-restart)
+      [[ "$#" -eq 1 ]] || { fail "Команда не принимает аргументы."; exit 2; }
+      panel_api_cli "$1" || exit $?
+      exit 0
+      ;;
+    "")
+      ;;
+    *)
+      fail "Неизвестный аргумент."
+      exit 2
+      ;;
+  esac
   ensure_dhm_symlink
   trap 'stop_web_ui; exit 130' INT
   trap 'stop_web_ui; exit 129' HUP
