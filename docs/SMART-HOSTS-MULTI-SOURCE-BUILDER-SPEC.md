@@ -46,7 +46,7 @@ Builder и AUTO-CACHE — самостоятельные компоненты с
 | Область | Владелец | Контракт |
 |---|---|---|
 | Импорт внешних файлов, source checkpoints, нормализация, deduplication и provenance | Builder | Эта спецификация |
-| Первичное разрешение доменов через допущенные UpstreamRuntime, фиксация RemoteAddr, pinned HTTPS-проверка сайта, ранжирование кандидатов | Builder | Эта спецификация |
+| Первичное разрешение доменов через допущенные UpstreamRuntime, фиксация RemoteAddr, pinned HTTPS-проверка непосредственно candidate IP, ранжирование кандидатов | Builder | Эта спецификация |
 | Полный Source catalog, sentinel 0.0.0.0 и атомарная публикация | Builder | Эта спецификация |
 | On-demand Runtime-проверка опубликованных пар, per-IP freshness, retry/backoff, singleflight и 750 ms wait budget | AUTO-CACHE | [AUTO-CACHE Runtime spec](SMART-HOSTS-AUTO-CACHE-PLAN.md) |
 | Отдельный трёхчасовой cache-only refresh ранее заполненных Runtime Cache пар | AUTO-CACHE | [AUTO-CACHE Runtime spec](SMART-HOSTS-AUTO-CACHE-PLAN.md) |
