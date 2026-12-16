@@ -420,7 +420,7 @@ impl SmartHostsRuntime {
             for (host, addresses) in &state.cache {
                 for ip in addresses {
                     if state
-                        .source
+                        .smartdns_list
                         .domains
                         .get(host)
                         .is_some_and(|source| source.iter().any(|value| value == ip))
@@ -579,7 +579,7 @@ impl SmartHostsRuntime {
                 }
                 if next_states.get(&pair).is_some_and(|item| item.verified)
                     && state
-                        .source
+                        .smartdns_list
                         .domains
                         .get(host)
                         .is_some_and(|source| source.iter().any(|value| value == ip))
@@ -614,6 +614,7 @@ impl SmartHostsRuntime {
         if write_runtime_cache(
             directory,
             &state.source,
+            &state.smartdns_list,
             &next_cache,
             &next_states,
             &next_fallbacks,
@@ -663,7 +664,7 @@ impl SmartHostsRuntime {
         }
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.enabled
-            && (state.source.domains.contains_key(&host) || state.cache.contains_key(&host))
+            && (state.source.domains.contains(&host) || state.cache.contains_key(&host))
     }
 
     /// Publish a fully validated Builder catalogue atomically, then make the
@@ -685,13 +686,8 @@ impl SmartHostsRuntime {
         if !state.enabled {
             return 0;
         }
-        state
-            .source
-            .domains
-            .iter()
-            .filter(|(host, candidates)| {
-                candidates.is_empty() || state.cache.get(*host).is_none_or(Vec::is_empty)
-            })
+        state.source.domains.iter()
+            .filter(|host| state.smartdns_list.domains.get(*host).is_none_or(Vec::is_empty) || state.cache.get(*host).is_none_or(Vec::is_empty))
             .count()
     }
 
@@ -701,7 +697,7 @@ impl SmartHostsRuntime {
             enabled: state.enabled,
             source_sha256: state.source.hash.clone(),
             source_domains: state.source.domains.len(),
-            source_ipv4_candidates: state.source.domains.values().map(Vec::len).sum(),
+            source_ipv4_candidates: state.smartdns_list.domains.values().map(Vec::len).sum(),
             cache_domains: state.cache.values().filter(|ips| !ips.is_empty()).count(),
             cache_ipv4: state.cache.values().map(Vec::len).sum(),
             probe_successes: state.probe_successes,
@@ -1064,7 +1060,7 @@ impl SmartHostsRuntime {
                 .get(host)
                 .is_some_and(|current| Arc::ptr_eq(current, operation))
             && state
-                .source
+                .smartdns_list
                 .domains
                 .get(host)
                 .is_some_and(|values| values.iter().any(|value| value == ip));
@@ -1142,6 +1138,7 @@ impl SmartHostsRuntime {
             let persist_result = write_runtime_cache(
                 directory,
                 &state.source,
+                &state.smartdns_list,
                 &state.cache,
                 &state.probe_states,
                 &state.fallbacks,
