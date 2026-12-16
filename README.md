@@ -23,7 +23,7 @@ bash scripts/install-musl-tools.sh
 bash scripts/build-rust-core-release.sh
 ```
 
-CI runs formatting, all-target checks, unit tests, Clippy, static musl build, runtime preservation smoke tests and package validation.
+Current CI is temporarily limited to Telegram bot/broker formatting, checks, tests, Clippy, release builds and SSH shell syntax validation. DNS sidecar build, ZIP packaging, runtime preservation and package smoke tests are paused until the Telegram package-delivery stage is resumed.
 
 ## SSH administration
 
