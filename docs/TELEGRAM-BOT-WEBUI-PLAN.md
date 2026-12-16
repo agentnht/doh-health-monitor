@@ -62,7 +62,7 @@ Cleanup watcher остаётся активным при обычной деак
 
 Обязательные требования:
 
-- Token передаётся только в HTTPS/loopback WebUI session POST и далее по защищённому локальному IPC broker; не через query string, URL, argv, environment или browser storage.
+- Token передаётся только в same-origin WebUI session POST через loopback/SSH tunnel (либо HTTPS, если он предусмотрен фактической схемой доступа) и далее по защищённому локальному IPC broker; не через query string, URL, argv, environment или browser storage.
 - В браузере не сохранять Token в localStorage, sessionStorage, IndexedDB, cookies или автозаполняемом поле. После submit немедленно очищать password input.
 - Не включать Token в GET/status/config responses, HTML bootstrap payload, ошибки, логи, audit output, telemetry или диагностические дампы.
 - Не отражать Token в ответе API даже при ошибке валидации.
