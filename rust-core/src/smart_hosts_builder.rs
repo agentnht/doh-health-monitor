@@ -1,9 +1,10 @@
-//! Smart Hosts Builder source catalogue and GitHub refresh engine.
+//! Independent SRC updater and SmartDNS Prewarmer.
 //!
-//! This module is deliberately separate from Smart Hosts Runtime. It fetches,
-//! validates and checkpoints upstream catalogue inputs; publication into the
-//! Runtime Source is performed only after endpoint-specific DoH and pinned
-//! HTTPS checks complete.
+//! The SRC updater refreshes and validates upstream catalogues, preserves
+//! per-source last-known-good snapshots, and atomically publishes immutable
+//! membership generations without consulting ActiveDoH or Smart Hosts state.
+//! The SmartDNS Prewarmer is a separate consumer: it reads a published SRC
+//! generation and publishes only the derived candidate list.
 
 use crate::bootstrap_resolver::BootstrapResolver;
 use crate::config::{self, Json};
