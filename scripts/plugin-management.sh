@@ -1115,10 +1115,6 @@ telegram_bot_validate_artifacts() {
   local -a required=(
     "$PLUGIN_ROOT_DIR/bin/doh-health-monitor-telegram-bot"
     "$PLUGIN_ROOT_DIR/bin/doh-health-monitor-management-broker"
-    "$PLUGIN_ROOT_DIR/systemd/doh-health-monitor-telegram-bot.service"
-    "$PLUGIN_ROOT_DIR/systemd/doh-health-monitor-management-broker.service"
-    "$PLUGIN_ROOT_DIR/systemd/doh-health-monitor-telegram-bot-cleanup.service"
-    "$PLUGIN_ROOT_DIR/systemd/doh-health-monitor-telegram-bot-cleanup.timer"
     "$PLUGIN_ROOT_DIR/scripts/telegram-bot-cleanup.sh"
     "$PLUGIN_ROOT_DIR/scripts/plugin-management.sh"
   )
@@ -1186,11 +1182,9 @@ telegram_bot_ensure_accounts() {
 }
 
 telegram_bot_prompt_credentials() {
-  local token="" token_confirm="" allowlist="" config_dir="$PLUGIN_ROOT_DIR/config/telegram-bot" temp_file=""
-  [[ ! -L "$PLUGIN_ROOT_DIR/config" && ! -L "$config_dir" ]] || {
-    fail "Каталог plugin-local Telegram config не должен быть символической ссылкой."; return 1; }
-  install -d -o root -g "$TELEGRAM_BOT_GROUP" -m 0750 "$config_dir" || {
-    fail "Не удалось создать защищённый каталог Telegram config."; return 1; }
+  local token="" token_confirm="" allowlist="" config_file="$PLUGIN_ROOT_DIR/telegram-bot.env" temp_file=""
+  [[ ! -L "$PLUGIN_ROOT_DIR" && ! -L "$config_file" ]] || {
+    fail "Telegram bot config не должен находиться по символической ссылке."; return 1; }
   printf 'Введите отдельный Telegram Bot Token (ввод скрыт): ' >/dev/tty
   IFS= read -r -s token </dev/tty || return 1
   printf '\nПовторите Token для проверки (ввод скрыт): ' >/dev/tty
@@ -1217,7 +1211,7 @@ PY
     fail "Allowlist должен содержать только положительные числовые Telegram user ID."
     return 1
   fi
-  temp_file="$(mktemp "$config_dir/.bot.env.XXXXXX")" || { unset token token_confirm; return 1; }
+  temp_file="$(mktemp "$PLUGIN_ROOT_DIR/.telegram-bot.env.XXXXXX")" || { unset token token_confirm; return 1; }
   if ! printf 'DOH_TELEGRAM_BOT_TOKEN=%s\nDOH_TELEGRAM_ALLOWED_USER_IDS=%s\n' "$token" "$allowlist" >"$temp_file"; then
     rm -f -- "$temp_file"
     unset token token_confirm
@@ -1227,23 +1221,20 @@ PY
   unset token token_confirm
   chown root:"$TELEGRAM_BOT_GROUP" "$temp_file" &&
     chmod 0640 "$temp_file" &&
-    mv -f -- "$temp_file" "$config_dir/bot.env" || {
+    mv -f -- "$temp_file" "$config_file" || {
       rm -f -- "$temp_file"
       fail "Не удалось безопасно установить bot.env."
       return 1
     }
-  chmod 0750 "$config_dir"
-  printf '[OK] Token и allowlist сохранены в plugin-local config с правами root:%s 0640.\n' "$TELEGRAM_BOT_GROUP"
+  printf '[OK] Token и allowlist сохранены в %s с правами root:%s 0640.\n' "$config_file" "$TELEGRAM_BOT_GROUP"
 }
 
 telegram_bot_validate_config() {
-  local config_dir="$PLUGIN_ROOT_DIR/config/telegram-bot" config_file="$PLUGIN_ROOT_DIR/config/telegram-bot/bot.env"
-  [[ ! -L "$PLUGIN_ROOT_DIR/config" && ! -L "$config_dir" && ! -L "$config_file" && -f "$config_file" ]] || {
-    fail "Не найден обычный config/telegram-bot/bot.env; используйте пункт настройки."; return 1; }
-  [[ "$(stat -c '%u:%g:%a' "$config_dir")" == "0:$TELEGRAM_BOT_GID:750" ]] || {
-    fail "Каталог Telegram config должен иметь owner/group/mode root:$TELEGRAM_BOT_GROUP 0750."; return 1; }
+  local config_file="$PLUGIN_ROOT_DIR/telegram-bot.env"
+  [[ ! -L "$PLUGIN_ROOT_DIR" && ! -L "$config_file" && -f "$config_file" ]] || {
+    fail "Не найден обычный файл telegram-bot.env в корне плагина; используйте пункт настройки."; return 1; }
   [[ "$(stat -c '%u:%g:%a' "$config_file")" == "0:$TELEGRAM_BOT_GID:640" ]] || {
-    fail "bot.env должен иметь owner/group/mode root:$TELEGRAM_BOT_GROUP 0640."; return 1; }
+    fail "telegram-bot.env должен иметь owner/group/mode root:$TELEGRAM_BOT_GROUP 0640."; return 1; }
   if ! python3 - "$config_file" <<'PY'
 import re, stat, sys
 path = sys.argv[1]
@@ -1274,38 +1265,140 @@ PY
   fi
 }
 
-telegram_bot_render_template() {
-  local template="$1" output="$2"
-  shift 2
-  python3 - "$template" "$output" "$@" <<'PY'
-import os, re, sys, tempfile
-source, target = sys.argv[1:3]
-text = open(source, "r", encoding="utf-8").read()
-for item in sys.argv[3:]:
-    key, value = item.split("=", 1)
-    if key.endswith("_UID") or key.endswith("_GID"):
-        if not value.isascii() or not value.isdigit():
-            raise SystemExit("invalid numeric systemd template value")
-        rendered = value
-    else:
-        if not value.startswith("/") or not re.fullmatch(r"[A-Za-z0-9_./-]+", value):
-            raise SystemExit("plugin paths contain unsupported characters for systemd unit rendering")
-        rendered = '"' + value + '"'
-    text = text.replace("@" + key + "@", rendered)
-if any(token in text for token in ("@BOT_", "@PLUGIN_", "@BROKER_", "@MANAGEMENT_")):
-    raise SystemExit("systemd template contains an unresolved placeholder")
-fd, temp = tempfile.mkstemp(prefix=".dhm-unit.")
-try:
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        stream.write(text)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.chmod(temp, 0o600)
-    os.replace(temp, target)
-finally:
-    if os.path.exists(temp):
-        os.unlink(temp)
-PY
+telegram_bot_write_unit_files() {
+  local libexec="$TELEGRAM_LIBEXEC_DIR"
+  local bot_unit="$1" broker_unit="$2" cleanup_unit="$3" cleanup_timer="$4"
+  local bot_config="$PLUGIN_ROOT_DIR/telegram-bot.env"
+
+  cat >"$bot_unit" <<EOF
+[Unit]
+Description=DoH Health Monitor Telegram Bot
+Wants=network-online.target
+Wants=$TELEGRAM_BROKER_UNIT_NAME
+After=network-online.target $TELEGRAM_BROKER_UNIT_NAME
+
+[Service]
+Type=simple
+User=$TELEGRAM_BOT_USER
+Group=$TELEGRAM_BOT_GROUP
+SupplementaryGroups=$TELEGRAM_MANAGEMENT_GROUP
+RuntimeDirectory=doh-health-monitor-telegram-bot
+RuntimeDirectoryMode=0700
+BindReadOnlyPaths=$(systemd_quote "$bot_config"):/run/doh-health-monitor-telegram-bot/bot.env
+Environment=$(systemd_quote "DOH_TELEGRAM_BOT_CONFIG=/run/doh-health-monitor-telegram-bot/bot.env")
+Environment=DOH_MANAGEMENT_SOCKET=/run/doh-health-monitor/management.sock
+ExecStart=$(systemd_quote "$libexec/doh-health-monitor-telegram-bot")
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+LimitCORE=0
+UMask=0077
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RemoveIPC=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  cat >"$broker_unit" <<EOF
+[Unit]
+Description=DoH Health Monitor Management Broker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=$TELEGRAM_MANAGEMENT_GROUP
+RuntimeDirectory=doh-health-monitor
+RuntimeDirectoryMode=0750
+Environment=$(systemd_quote "LUCX_PLUGIN_DATA=$PLUGIN_DATA_DIR")
+ExecStart=$(systemd_quote "$libexec/doh-health-monitor-management-broker") --socket /run/doh-health-monitor/management.sock --plugin-management $(systemd_quote "$libexec/plugin-management.sh") --plugin-binary $(systemd_quote "$PLUGIN_BIN") --plugin-data $(systemd_quote "$PLUGIN_DATA_DIR") --plugin-uid $TELEGRAM_PLUGIN_UID --plugin-gid $TELEGRAM_PLUGIN_GID --allowed-uid $TELEGRAM_BOT_UID --socket-gid $TELEGRAM_MANAGEMENT_GID
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+UMask=0007
+LimitCORE=0
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RemoveIPC=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN CAP_SETGID CAP_SETUID
+AmbientCapabilities=
+ReadWritePaths=$(systemd_quote "$PLUGIN_DATA_DIR") /run/doh-health-monitor /run/lock
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  cat >"$cleanup_unit" <<EOF
+[Unit]
+Description=Remove DoH Health Monitor Telegram services after plugin uninstall
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=$libexec/telegram-bot-cleanup.sh
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/var/lib/doh-health-monitor /etc /usr/local/libexec/doh-health-monitor /run /run/lock
+EOF
+
+  cat >"$cleanup_timer" <<EOF
+[Unit]
+Description=Monitor DoH Health Monitor plugin directory for uninstall
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=$TELEGRAM_CLEANUP_SERVICE_NAME
+
+[Install]
+WantedBy=timers.target
+EOF
+
+  chmod 0644 "$bot_unit" "$broker_unit" "$cleanup_unit" "$cleanup_timer"
 }
 
 telegram_bot_read_registration_flags() {
@@ -1368,7 +1461,7 @@ PY
 }
 
 telegram_bot_stage_host_files() {
-  local libexec="$TELEGRAM_LIBEXEC_DIR" bot_tmp broker_tmp cleanup_tmp rc
+  local libexec="$TELEGRAM_LIBEXEC_DIR" bot_tmp broker_tmp cleanup_tmp timer_tmp rc
   install -d -o root -g root -m 0755 "$libexec" || return 1
   install -o root -g root -m 0755 "$PLUGIN_ROOT_DIR/bin/doh-health-monitor-telegram-bot" \
     "$libexec/doh-health-monitor-telegram-bot" || return 1
@@ -1378,36 +1471,24 @@ telegram_bot_stage_host_files() {
     "$libexec/plugin-management.sh" || return 1
   install -o root -g root -m 0755 "$PLUGIN_ROOT_DIR/scripts/telegram-bot-cleanup.sh" \
     "$libexec/telegram-bot-cleanup.sh" || return 1
-  install -o root -g root -m 0644 "$PLUGIN_ROOT_DIR/systemd/doh-health-monitor-telegram-bot-cleanup.service" \
-    "$libexec/doh-health-monitor-telegram-bot-cleanup.service" || return 1
-  install -o root -g root -m 0644 "$PLUGIN_ROOT_DIR/systemd/doh-health-monitor-telegram-bot-cleanup.timer" \
-    "$libexec/doh-health-monitor-telegram-bot-cleanup.timer" || return 1
+
   bot_tmp="$(mktemp)" || return 1
   broker_tmp="$(mktemp)" || { rm -f "$bot_tmp"; return 1; }
   cleanup_tmp="$(mktemp)" || { rm -f "$bot_tmp" "$broker_tmp"; return 1; }
-  if ! telegram_bot_render_template "$PLUGIN_ROOT_DIR/systemd/doh-health-monitor-telegram-bot.service" "$bot_tmp" \
-    "BOT_CONFIG=$PLUGIN_ROOT_DIR/config/telegram-bot/bot.env" \
-    "BOT_EXEC=$libexec/doh-health-monitor-telegram-bot"; then
-    rm -f "$bot_tmp" "$broker_tmp" "$cleanup_tmp"; return 1
+  timer_tmp="$(mktemp)" || { rm -f "$bot_tmp" "$broker_tmp" "$cleanup_tmp"; return 1; }
+  if ! telegram_bot_write_unit_files "$bot_tmp" "$broker_tmp" "$cleanup_tmp" "$timer_tmp"; then
+    rm -f "$bot_tmp" "$broker_tmp" "$cleanup_tmp" "$timer_tmp"
+    return 1
   fi
-  if ! telegram_bot_render_template "$PLUGIN_ROOT_DIR/systemd/doh-health-monitor-management-broker.service" "$broker_tmp" \
-    "BROKER_EXEC=$libexec/doh-health-monitor-management-broker" \
-    "BROKER_SCRIPT=$libexec/plugin-management.sh" \
-    "PLUGIN_BIN=$PLUGIN_BIN" "PLUGIN_DATA=$PLUGIN_DATA_DIR" \
-    "PLUGIN_UID=$TELEGRAM_PLUGIN_UID" "PLUGIN_GID=$TELEGRAM_PLUGIN_GID" \
-    "BOT_UID=$TELEGRAM_BOT_UID" "MANAGEMENT_GID=$TELEGRAM_MANAGEMENT_GID"; then
-    rm -f "$bot_tmp" "$broker_tmp" "$cleanup_tmp"; return 1
-  fi
-  if ! telegram_bot_render_template "$PLUGIN_ROOT_DIR/systemd/doh-health-monitor-telegram-bot-cleanup.service" "$cleanup_tmp"; then
-    rm -f "$bot_tmp" "$broker_tmp" "$cleanup_tmp"; return 1
-  fi
+
   install -o root -g root -m 0644 "$bot_tmp" "$SYSTEMD_UNIT_DIR/$TELEGRAM_BOT_UNIT_NAME" &&
     install -o root -g root -m 0644 "$broker_tmp" "$SYSTEMD_UNIT_DIR/$TELEGRAM_BROKER_UNIT_NAME" &&
     install -o root -g root -m 0644 "$cleanup_tmp" "$SYSTEMD_UNIT_DIR/$TELEGRAM_CLEANUP_SERVICE_NAME" &&
-    install -o root -g root -m 0644 "$PLUGIN_ROOT_DIR/systemd/doh-health-monitor-telegram-bot-cleanup.timer" \
-      "$SYSTEMD_UNIT_DIR/$TELEGRAM_CLEANUP_TIMER_NAME"
+    install -o root -g root -m 0644 "$timer_tmp" "$SYSTEMD_UNIT_DIR/$TELEGRAM_CLEANUP_TIMER_NAME" &&
+    install -o root -g root -m 0644 "$cleanup_tmp" "$libexec/doh-health-monitor-telegram-bot-cleanup.service" &&
+    install -o root -g root -m 0644 "$timer_tmp" "$libexec/doh-health-monitor-telegram-bot-cleanup.timer"
   rc=$?
-  rm -f "$bot_tmp" "$broker_tmp" "$cleanup_tmp"
+  rm -f "$bot_tmp" "$broker_tmp" "$cleanup_tmp" "$timer_tmp"
   (( rc == 0 )) || { fail "Не удалось установить systemd units Telegram Bot."; return 1; }
 }
 
@@ -1416,10 +1497,9 @@ telegram_bot_activate() {
   telegram_bot_dependency_preflight || return 1
   telegram_bot_detect_plugin_identity || return 1
   telegram_bot_ensure_accounts || return 1
-  if [[ ! -e "$PLUGIN_ROOT_DIR/config/telegram-bot/bot.env" ]]; then
+  if [[ ! -e "$PLUGIN_ROOT_DIR/telegram-bot.env" ]]; then
     telegram_bot_prompt_credentials || return 1
   else
-    install -d -o root -g "$TELEGRAM_BOT_GROUP" -m 0750 "$PLUGIN_ROOT_DIR/config/telegram-bot" || return 1
     telegram_bot_validate_config || return 1
   fi
   telegram_bot_stage_host_files || return 1
@@ -1451,7 +1531,7 @@ telegram_bot_show_status() {
     printf '  %-58s %s\n' "$unit" "$state"
   done
   if [[ -s "$TELEGRAM_REGISTRATION_FILE" ]]; then
-    printf '  Config: %s/config/telegram-bot/bot.env\n' "$PLUGIN_ROOT_DIR"
+    printf '  Config: %s/telegram-bot.env\n' "$PLUGIN_ROOT_DIR"
     printf '  Cleanup registration: %s\n' "$TELEGRAM_REGISTRATION_FILE"
   fi
 }
