@@ -1013,13 +1013,13 @@ telegram_bot_dependency_preflight() {
   TELEGRAM_NEED_CA=0
   TELEGRAM_CA_BUNDLE_FOUND=0
   systemd_require_available || return 1
-  for command_name in curl python3 getent groupadd useradd usermod install flock stat mktemp id; do
+  for command_name in curl python3 getent groupadd useradd usermod userdel groupdel install flock stat mktemp id; do
     if ! command -v "$command_name" >/dev/null 2>&1; then
       missing=1
       case "$command_name" in
         curl) TELEGRAM_NEED_CURL=1 ;;
         python3) TELEGRAM_NEED_PYTHON=1 ;;
-        getent|groupadd|useradd|usermod) TELEGRAM_NEED_SHADOW=1 ;;
+        getent|groupadd|useradd|usermod|userdel|groupdel) TELEGRAM_NEED_SHADOW=1 ;;
         install|stat|mktemp|id) TELEGRAM_NEED_COREUTILS=1 ;;
         flock) TELEGRAM_NEED_UTIL_LINUX=1 ;;
       esac
@@ -1086,7 +1086,7 @@ telegram_bot_dependency_preflight() {
       apk) apk add --no-cache "${TELEGRAM_PACKAGES[@]}" || { fail "Не удалось установить системные зависимости."; return 1; } ;;
     esac
   fi
-  for command_name in curl python3 getent groupadd useradd usermod install flock stat mktemp id; do
+  for command_name in curl python3 getent groupadd useradd usermod userdel groupdel install flock stat mktemp id; do
     command -v "$command_name" >/dev/null 2>&1 || { fail "После установки отсутствует команда $command_name."; return 1; }
   done
   for cert_bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
@@ -1446,6 +1446,7 @@ telegram_bot_stop_services() {
 telegram_bot_restart_services() {
   telegram_bot_require_registration || return 1
   systemctl restart "$TELEGRAM_BROKER_UNIT_NAME" &&
+    systemctl restart "$TELEGRAM_CLEANUP_TIMER_NAME" &&
     systemctl restart "$TELEGRAM_BOT_UNIT_NAME" || return 1
   printf '[OK] Bot и broker перезапущены.\n'
 }
