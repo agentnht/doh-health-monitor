@@ -256,7 +256,7 @@ fn parse_args() -> Result<(PathBuf, PathBuf, u32, u32), String> {
 }
 
 fn run() -> Result<(), String> {
-    if unsafe { libc::geteuid() } != 0 {
+    if libc::geteuid() != 0 {
         return Err("management broker must run as root".into());
     }
     let (socket_path, script_path, allowed_uid, socket_gid) = parse_args()?;
@@ -374,7 +374,7 @@ mod tests {
     fn unix_peer_credentials_report_the_current_process_uid() {
         let (client, server) = UnixStream::pair().unwrap();
         let _client = client;
-        assert_eq!(peer_uid(&server).unwrap(), unsafe { libc::geteuid() });
+        assert_eq!(peer_uid(&server).unwrap(), libc::geteuid());
     }
 
     #[test]
@@ -398,7 +398,7 @@ mod tests {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
 
         let (mut client, server) = UnixStream::pair().unwrap();
-        let allowed_uid = unsafe { libc::geteuid() };
+        let allowed_uid = libc::geteuid();
         let script_for_thread = script.clone();
         let worker =
             std::thread::spawn(move || process_connection(server, allowed_uid, &script_for_thread));
@@ -412,7 +412,7 @@ mod tests {
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         let response: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
-        assert_eq!(response["ok"], true);
+        assert!(response["ok"].as_bool().unwrap());
         assert_eq!(response["request_id"], "r1");
         assert_eq!(response["result"]["state"], "running");
         worker.join().unwrap().unwrap();
@@ -422,7 +422,7 @@ mod tests {
     #[test]
     fn socket_peer_with_unapproved_uid_is_rejected_before_command_execution() {
         let (mut client, server) = UnixStream::pair().unwrap();
-        let denied_uid = unsafe { libc::geteuid() }.wrapping_add(1);
+        let denied_uid = libc::geteuid().wrapping_add(1);
         let worker = std::thread::spawn(move || {
             process_connection(server, denied_uid, Path::new("/nonexistent/script"))
         });
@@ -434,7 +434,7 @@ mod tests {
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         let response: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
-        assert_eq!(response["ok"], false);
+        assert!(!response["ok"].as_bool().unwrap());
         assert_eq!(response["error"], "peer is not authorized");
         assert!(worker.join().unwrap().is_err());
     }
