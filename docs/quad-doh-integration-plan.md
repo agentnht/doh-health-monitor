@@ -23,8 +23,8 @@ SmartDNS и ActiveDoH — одна функциональная подсисте
 3. `0.0.0.0` никогда не возвращается DNS-клиенту. Если кандидат отсутствует, SmartDNS использует IP текущего активного endpoint-а; если endpoint недоступен — возвращает безопасную DNS-ошибку.
 4. Quad DoH получает исходный DNS wire query и возвращает обычный DNS-ответ запрошенного домена.
 5. Quad DoH полностью независим от ActiveDoH selector, его bootstrap, состояния, поколений и кэша.
-6. Приоритет A-запроса: local-hosts override → действительный Runtime cache → SRC membership → SmartDNS (member) / Quad DoH (non-member).
-7. Runtime cache, coalescing и результаты разных веток не должны смешиваться; сохраняются предусмотренные контрактом триггеры сброса кэша.
+6. Приоритет A-запроса: local-hosts override → действительный DNS response cache (`DnsCache`) → SRC membership → SmartDNS (member) / Quad DoH (non-member).
+7. DNS response cache и coalescing не должны смешивать ответы разных веток; отдельно Smart Hosts AUTO-CACHE хранит только IP-кандидаты и повторно их проверяет. Сохраняются независимые TTL/reset/invalidation контракты обоих кэшей.
 8. Существующие сетевые правила Xray не удаляются, пока интеграционно не доказан полный путь DNS → TCP → TLS с корректным SNI.
 9. Pinned IP меняет только TCP peer, но не TLS identity: сертификат DoH transport должен соответствовать hostname DoH URL; сертификат HTTPS-проверки сайта должен соответствовать hostname проверяемого домена. Проверки hostname/SAN и цепочки сертификата обязательны.
 
@@ -45,7 +45,7 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 ### Этап 0. Аудит текущей реализации и контрактов
 
 - Проверить актуальную ветку и точки входа DNS Runtime.
-- Сверить действующие контракты local-hosts, Runtime cache, AAAA, DNS singleflight/coalescing, отмены устаревших операций и lifecycle.
+- Сверить действующие контракты local-hosts, DNS response cache (`DnsCache`), Smart Hosts AUTO-CACHE кандидатов, AAAA, DNS singleflight/coalescing, отмены устаревших операций и lifecycle.
 - Составить карту файлов и зависимостей для SRC, SmartDNS list, Prewarmer, ActiveDoH transport и DNS dispatch.
 - Не менять поведение и не начинать с Xray или Quad DoH dispatch.
 
@@ -59,7 +59,7 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 - Старый объединённый `smart-hosts-source.txt` остаётся входом совместимости: при отсутствии нового SRC Runtime разбирает старый формат в две новые модели, не удаляя исходный файл.
 - Кандидаты, отсутствующие в SRC, не участвуют в Runtime; устаревшие записи SmartDNS list игнорируются, а не расширяют membership.
 - Членство домена не зависит от наличия найденного IP. Для доменов без кандидатов SRC остаётся полноценным.
-- Этап 1 считается выполненным в текущей ветке: SRC и SmartDNS list уже представлены разными моделями и файлами (`smart-hosts-src.txt` и `smartdns-list.txt`), с отдельными canonical hashes и проверками Runtime cache validation. Этот этап зафиксировал разделение данных, но сам по себе ещё не обеспечил независимость lifecycle SRC updater от ActiveDoH/Smart Hosts.
+- Этап 1 считается выполненным в текущей ветке: SRC и SmartDNS list уже представлены разными моделями и файлами (`smart-hosts-src.txt` и `smartdns-list.txt`), с отдельными canonical hashes и проверками Smart Hosts AUTO-CACHE validation. Этот этап зафиксировал разделение данных, но сам по себе ещё не обеспечил независимость lifecycle SRC updater от ActiveDoH/Smart Hosts.
 
 **Статус:** выполнено; дальнейшая работа по независимому lifecycle относится к этапу 2. Не считать текущую связанную реализацию Builder доказательством независимости updater-а.
 
@@ -118,7 +118,7 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 Для A-запроса реализовать порядок:
 
 1. local-hosts override;
-2. действительная запись Runtime cache;
+2. действительная запись DNS response cache (`DnsCache`);
 3. membership lookup в SRC;
 4. домен в SRC → SmartDNS;
 5. домена нет в SRC → Quad DoH.
@@ -256,7 +256,7 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 - Runtime выбирает ветку строго по SRC membership;
 - SmartDNS возвращает только IP endpoint-а, Quad DoH — реальную A-запись сайта;
 - Quad DoH независим от ActiveDoH и проходит проверки TLS/HTTP/DNS;
-- local-hosts, Runtime cache и AAAA сохраняют прежний контракт;
+- local-hosts, DNS response cache, Smart Hosts AUTO-CACHE и AAAA сохраняют каждый свой прежний контракт;
 - тесты и сборки целевых платформ проходят;
 - проверен итоговый diff и ZIP-артефакт;
 - Xray правила не удалены без доказанного интеграционного пути DNS → TCP → TLS с SNI.
