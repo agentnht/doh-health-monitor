@@ -70,10 +70,7 @@ fn parse_allowed_user_ids(raw_ids: &str) -> Result<HashSet<u64>, String> {
     Ok(allowed_user_ids)
 }
 
-fn authorized_private_chat_id(
-    message: &Value,
-    allowed_user_ids: &HashSet<u64>,
-) -> Option<i64> {
+fn authorized_private_chat_id(message: &Value, allowed_user_ids: &HashSet<u64>) -> Option<i64> {
     if message.pointer("/chat/type").and_then(Value::as_str) != Some("private") {
         return None;
     }
