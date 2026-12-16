@@ -100,7 +100,7 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 |---|---|
 | SRC snapshot | Полный каталог доменов и provenance; источник истины для membership |
 | SmartDNS list | Результаты подогрева SRC: IP-кандидаты или sentinel |
-| Smart Hosts AUTO-CACHE | Повторно проверяемые IP-кандидаты `domain → DoH endpoint IPv4`; принадлежит опциональной функции Smart Hosts |
+| Smart Hosts Runtime cache | Типизированные `base_verified` кандидаты и identity-bound `smartdns_fallback`; AUTO-CACHE проверяет/обновляет базовые пары |
 | ActiveDoH DNS response cache (`DnsCache`) | Отдельный кэш DNS-ответов резолвера; не является Smart Hosts cache |
 | Runtime fallback state | Временные per-domain результаты/fallback identity Runtime, если применимо |
 | Builder state | Версии источников, поколения, timestamps и ошибки |
