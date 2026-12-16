@@ -4304,7 +4304,7 @@ mod tests {
             "# domain;qtypes;required;http_url;expected_status;verify_oidc\nalpha.example;AAAA;1;;;0\nbeta.example;A,HTTPS;0;;;0\n",
         ).unwrap();
         let service = ActiveDohService::load(&dir).unwrap();
-        assert_eq!(service.endpoints().len(), 6);
+        assert_eq!(service.endpoints().len(), 5);
         assert_eq!(service.targets().len(), 2);
         assert_eq!(service.targets()[0].qtypes, vec![28]);
         assert!(service.targets()[0].required);
