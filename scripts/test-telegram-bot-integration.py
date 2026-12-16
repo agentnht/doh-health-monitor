@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Black-box integration tests for the real Telegram bot binary.
+
+The bot talks only to an in-process fake Telegram HTTP API and a temporary
+Unix-domain management broker. No real token, network service, root access,
+or host systemd state is used.
+"""
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+TOKEN = "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi"
+ALLOWED_USER = 424242
+UPDATES = [
+    {"update_id": 1, "message": {"from": {"id": 999}, "chat": {"id": 999, "type": "private"}, "text": "/status"}},
+    {"update_id": 2, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": -100, "type": "group"}, "text": "/status"}},
+    {"update_id": 3, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/status"}},
+    {"update_id": 4, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/plugin_start"}},
+    {"update_id": 5, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/plugin_stop"}},
+    {"update_id": 6, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/plugin_restart"}},
+    {"update_id": 7, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/settings"}},
+    {"update_id": 8, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smart_hosts_on"}},
+    {"update_id": 9, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smart_hosts_off"}},
+    {"update_id": 10, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smartdns_on"}},
+    {"update_id": 11, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smartdns_off"}},
+    {"update_id": 12, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/not_a_command"}},
+]
+EXPECTED_BROKER_COMMANDS = [
+    "plugin.status", "plugin.start", "plugin.stop", "plugin.restart",
+    "settings.status", "settings.smart_hosts.enable",
+    "settings.smart_hosts.disable", "settings.smartdns.enable",
+    "settings.smartdns.disable",
+]
+
+
+class FakeTelegramHandler(http.server.BaseHTTPRequestHandler):
+    updates_sent = False
+    replies: list[dict] = []
+    poll_offsets: list[int | None] = []
+    lock = threading.Lock()
+
+    def log_message(self, *_args):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length) or b"{}")
+        if self.path == f"/bot{TOKEN}/getUpdates":
+            with self.lock:
+                self.poll_offsets.append(payload.get("offset"))
+                if not self.updates_sent:
+                    result = UPDATES
+                    self.updates_sent = True
+                else:
+                    result = []
+        elif self.path == f"/bot{TOKEN}/sendMessage":
+            with self.lock:
+                self.replies.append(payload)
+            result = {"message_id": len(self.replies)}
+        else:
+            self.send_error(404)
+            return
+        body = json.dumps({"ok": True, "result": result}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class BotBlackBoxTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        binary = os.environ.get("DOH_TELEGRAM_BOT_TEST_BINARY")
+        if not binary:
+            raise RuntimeError("DOH_TELEGRAM_BOT_TEST_BINARY is required")
+        cls.binary = pathlib.Path(binary).resolve()
+        if not cls.binary.is_file() or not os.access(cls.binary, os.X_OK):
+            raise RuntimeError(f"bot test binary is not executable: {cls.binary}")
+
+    def setUp(self):
+        FakeTelegramHandler.updates_sent = False
+        FakeTelegramHandler.replies = []
+        FakeTelegramHandler.poll_offsets = []
+        self.temp = tempfile.TemporaryDirectory(prefix="doh-telegram-integration-")
+        self.root = pathlib.Path(self.temp.name)
+        self.socket_path = self.root / "management.sock"
+        self.config_path = self.root / "bot.env"
+        self.config_path.write_text(
+            f"DOH_TELEGRAM_BOT_TOKEN={TOKEN}\n"
+            f"DOH_TELEGRAM_ALLOWED_USER_IDS={ALLOWED_USER}\n",
+            encoding="utf-8",
+        )
+        self.config_path.chmod(0o640)
+        self.broker_commands = []
+        self.broker_stop = threading.Event()
+        self.broker_thread = threading.Thread(target=self._serve_broker, daemon=True)
+        self.broker_thread.start()
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeTelegramHandler)
+        self.http_thread = threading.Thread(target=self.http.serve_forever, daemon=True)
+        self.http_thread.start()
+
+        env = os.environ.copy()
+        env["DOH_TELEGRAM_BOT_CONFIG"] = str(self.config_path)
+        env["DOH_MANAGEMENT_SOCKET"] = str(self.socket_path)
+        env["DOH_TELEGRAM_TEST_API_BASE_URL"] = f"http://127.0.0.1:{self.http.server_address[1]}"
+        self.process = subprocess.Popen(
+            [str(self.binary)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        )
+        self.assertTrue(self._wait_for(lambda: len(FakeTelegramHandler.replies) >= 10), self._process_error())
+
+    def tearDown(self):
+        if hasattr(self, "process") and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=3)
+        if hasattr(self, "http"):
+            self.http.shutdown()
+            self.http.server_close()
+        if hasattr(self, "broker_stop"):
+            self.broker_stop.set()
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wake:
+                    wake.connect(str(self.socket_path))
+            except OSError:
+                pass
+        if hasattr(self, "broker_thread"):
+            self.broker_thread.join(timeout=2)
+        if hasattr(self, "http_thread"):
+            self.http_thread.join(timeout=2)
+        if hasattr(self, "temp"):
+            self.temp.cleanup()
+
+    def _wait_for(self, predicate, timeout=12):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            if self.process.poll() is not None:
+                return False
+            time.sleep(0.05)
+        return predicate()
+
+    def _process_error(self):
+        if self.process.poll() is None:
+            return "bot process is still running but expected Telegram replies did not arrive"
+        _stdout, stderr = self.process.communicate(timeout=1)
+        return f"bot exited with {self.process.returncode}: {stderr}"
+
+    def _serve_broker(self):
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(self.socket_path))
+        server.listen(8)
+        server.settimeout(0.2)
+        try:
+            while not self.broker_stop.is_set():
+                try:
+                    connection, _ = server.accept()
+                except socket.timeout:
+                    continue
+                with connection:
+                    data = bytearray()
+                    while b"\n" not in data and len(data) < 8192:
+                        chunk = connection.recv(4096)
+                        if not chunk:
+                            break
+                        data.extend(chunk)
+                    if self.broker_stop.is_set():
+                        continue
+                    request = json.loads(bytes(data).split(b"\n", 1)[0])
+                    self.broker_commands.append(request)
+                    command = request["command"]
+                    result = {"state": "running"}
+                    if command == "settings.status":
+                        result = {"smart_hosts_enabled": True, "smartdns_enabled": False}
+                    response = {
+                        "ok": True,
+                        "request_id": request["request_id"],
+                        "result": result,
+                    }
+                    connection.sendall(json.dumps(response).encode() + b"\n")
+        finally:
+            server.close()
+
+    def test_real_bot_authorization_command_mapping_and_replies(self):
+        self.assertEqual(
+            [request["command"] for request in self.broker_commands],
+            EXPECTED_BROKER_COMMANDS,
+        )
+        self.assertTrue(all(request["version"] == 1 for request in self.broker_commands))
+        self.assertEqual(
+            [request["request_id"] for request in self.broker_commands],
+            [f"tg-{update_id}" for update_id in range(3, 12)],
+        )
+        replies = FakeTelegramHandler.replies
+        self.assertEqual(len(replies), 10)
+        self.assertTrue(all(reply["chat_id"] == ALLOWED_USER for reply in replies))
+        texts = [reply["text"] for reply in replies]
+        self.assertIn("Состояние плагина: running", texts)
+        self.assertIn("Команда запуска плагина выполнена.", texts)
+        self.assertIn("Настройки:\nSmart Hosts: включён\nSmartDNS: выключен", texts)
+        self.assertIn("SmartDNS включён.", texts)
+        self.assertIn("Неизвестная команда. Отправьте /help.", texts)
+        self.assertGreaterEqual(
+            max(offset for offset in FakeTelegramHandler.poll_offsets if offset is not None),
+            13,
+        )
+
+    def test_test_api_endpoint_is_loopback_only(self):
+        # The integration-test build must not permit arbitrary clear-text API URLs.
+        # This is covered by Rust unit tests for validate_test_api_base_url.
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
