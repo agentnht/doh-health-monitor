@@ -9,6 +9,11 @@ on:
       - "telegram-bot/**"
       - "config/telegram-bot/**"
       - "systemd/doh-health-monitor-telegram-bot.service"
+      - "systemd/doh-health-monitor-management-broker.service"
+      - "systemd/doh-health-monitor-telegram-bot-cleanup.service"
+      - "systemd/doh-health-monitor-telegram-bot-cleanup.timer"
+      - "scripts/plugin-management.sh"
+      - "scripts/telegram-bot-cleanup.sh"
       - "docs/TELEGRAM-BOT-INTEGRATION-PLAN.md"
       - "docs/TELEGRAM-BOT-MANAGEMENT-BRIDGE.md"
       - ".github/workflows/rust-core.yml"
@@ -37,6 +42,8 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup component add rustfmt clippy
+      - name: Validate SSH management scripts
+        run: bash -n scripts/plugin-management.sh scripts/telegram-bot-cleanup.sh
       - name: Check Telegram bot formatting
         run: cargo fmt --manifest-path telegram-bot/Cargo.toml -- --check
       - name: Check Telegram bot
