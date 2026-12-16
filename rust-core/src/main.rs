@@ -546,11 +546,7 @@ fn run_daemon() -> Result<(), String> {
     let src_updater_thread = thread::Builder::new()
         .name("src-updater".into())
         .spawn(move || {
-            crate::smart_hosts_builder::src_updater_worker(
-                src_data_dir,
-                src_manager,
-                src_shutdown,
-            );
+            crate::smart_hosts_builder::src_updater_worker(src_data_dir, src_manager, src_shutdown);
         })
         .map_err(|error| format!("start independent SRC updater: {error}"))?;
 
