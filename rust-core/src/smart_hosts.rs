@@ -1,9 +1,8 @@
-//! Smart Hosts Runtime and typed AUTO-CACHE state.
+//! SRC membership and Smart Hosts Runtime/AUTO-CACHE state.
 //!
-//! Source membership, per-domain/per-endpoint IPv4 verification, generation
-//! leases and the independent SmartDNS fallback cache are kept separate.
-//! Builder source publication is a later migration layer; this module consumes
-//! the same on-disk source/cache contract as the Go runtime.
+//! SRC membership is retained independently of the Smart Hosts enable switch.
+//! Smart Hosts owns only derived SmartDNS candidate validation, generation
+//! leases, and its runtime cache; SRC generations are published independently.
 
 use crate::config::{self, Json};
 use crate::dns_cache::{extract_edns_opt, question_info};
