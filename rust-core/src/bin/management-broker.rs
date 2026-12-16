@@ -160,12 +160,15 @@ fn write_response(stream: &mut UnixStream, value: &serde_json::Value) -> Result<
 
 fn parse_feature_status(stdout: &str) -> Result<serde_json::Value, String> {
     fn enabled(stdout: &str, label: &str) -> Result<bool, String> {
-        let prefix = format!("  {label}: ");
-        let line = stdout
+        let value = stdout
             .lines()
-            .find(|line| line.starts_with(&prefix))
+            .find_map(|line| {
+                let remainder = line.trim_start().strip_prefix(label)?;
+                let remainder = remainder.trim_start().strip_prefix(':')?;
+                Some(remainder.trim())
+            })
             .ok_or_else(|| format!("plugin did not report {label} state"))?;
-        match line.trim_start_matches(&prefix).trim() {
+        match value {
             "ВКЛЮЧЕНО" => Ok(true),
             "ОТКЛЮЧЕНО" => Ok(false),
             _ => Err(format!("plugin returned an unknown {label} state")),
@@ -584,7 +587,7 @@ mod tests {
 
     #[test]
     fn settings_status_parser_returns_only_typed_feature_flags() {
-        let status = "Конфигурация config.json:\n  Smart Hosts: ВКЛЮЧЕНО\n  SmartDNS: ОТКЛЮЧЕНО\n";
+        let status = "Конфигурация config.json:\n  Smart Hosts: ВКЛЮЧЕНО\n  SmartDNS:    ОТКЛЮЧЕНО\n";
         let parsed = parse_feature_status(status).unwrap();
         assert_eq!(parsed["smart_hosts_enabled"], true);
         assert_eq!(parsed["smartdns_enabled"], false);
