@@ -2497,8 +2497,12 @@ mod tests {
         manager.publish_smartdns_list(&dir, &first_hash, b"1.1.1.1 alpha.example\n").unwrap();
         assert_eq!(manager.status().source_ipv4_candidates, 1);
 
+        let previous_snapshot = manager.src_snapshot();
         let second = BTreeMap::from([("beta.example".to_owned(), vec!["source-a".to_owned()])]);
         manager.publish_src_snapshot(&dir, b"beta.example\n", &second).unwrap();
+        assert!(previous_snapshot.domains.contains("alpha.example"));
+        assert!(!previous_snapshot.domains.contains("beta.example"));
+        assert!(manager.src_snapshot().domains.contains("beta.example"));
         assert!(manager.contains_src_member("beta.example"));
         assert!(!manager.contains_src_member("alpha.example"));
         assert_eq!(manager.status().source_ipv4_candidates, 0);
