@@ -1604,7 +1604,16 @@ fn publish_src_generation(
         }
     }
     let pointer = format!("{}\n{}\n{}\n", generation_id, source.hash, metadata_hash);
-    atomic_write(&data_dir.join(SRC_CURRENT_FILE), pointer.as_bytes(), 256)
+    atomic_write(&data_dir.join(SRC_CURRENT_FILE), pointer.as_bytes(), 256)?;
+    // Keep the stage-1 filename current for rollback/older readers. The
+    // generation pointer remains authoritative for this implementation.
+    if let Err(error) = atomic_write(&data_dir.join(SRC_FILE), src, MAX_SOURCE_BYTES) {
+        crate::logging::emit(
+            "WARN",
+            format_args!("SRC compatibility mirror update failed; immutable generation remains active: {error}"),
+        );
+    }
+    Ok(())
 }
 
 fn parse_source(data: &[u8]) -> Result<SmartHostsSource, String> {
