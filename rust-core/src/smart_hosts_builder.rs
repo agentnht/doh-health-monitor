@@ -343,8 +343,15 @@ fn publish_catalog(
     let catalog = catalog_candidates(domains, verified);
     let raw_src = serialize_src(domains);
     let raw_list = serialize_smartdns_list(&catalog);
-    if raw_src.is_empty() || raw_src.len() > MAX_SOURCE_FILE_BYTES || raw_list.len() > MAX_SOURCE_FILE_BYTES {
-        return Err(format!("generated SRC/SmartDNS list size invalid: src={} list={}", raw_src.len(), raw_list.len()));
+    if raw_src.is_empty()
+        || raw_src.len() > MAX_SOURCE_FILE_BYTES
+        || raw_list.len() > MAX_SOURCE_FILE_BYTES
+    {
+        return Err(format!(
+            "generated SRC/SmartDNS list size invalid: src={} list={}",
+            raw_src.len(),
+            raw_list.len()
+        ));
     }
     let source_changed = manager.publish_catalog(data_dir, &raw_src, &raw_list)?;
     Ok((source_changed, catalog))
@@ -394,15 +401,26 @@ where
 }
 
 pub fn serialize_src(domains: &[String]) -> Vec<u8> {
-    domains.iter().map(|domain| normalize_domain(domain)).collect::<BTreeSet<_>>()
-        .into_iter().map(|domain| format!("{domain}\n")).collect::<String>().into_bytes()
+    domains
+        .iter()
+        .map(|domain| normalize_domain(domain))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|domain| format!("{domain}\n"))
+        .collect::<String>()
+        .into_bytes()
 }
 
 pub fn serialize_smartdns_list(catalog: &BTreeMap<String, Vec<String>>) -> Vec<u8> {
     let mut output = String::new();
     for (domain, addresses) in catalog {
-        if addresses.is_empty() { output.push_str(&format!("0.0.0.0 {domain}\n")); }
-        else { for ip in addresses { output.push_str(&format!("{ip} {domain}\n")); } }
+        if addresses.is_empty() {
+            output.push_str(&format!("0.0.0.0 {domain}\n"));
+        } else {
+            for ip in addresses {
+                output.push_str(&format!("{ip} {domain}\n"));
+            }
+        }
     }
     output.into_bytes()
 }
@@ -1998,7 +2016,11 @@ mod tests {
             ("empty.example".into(), Vec::new()),
         ]);
         assert_eq!(
-            String::from_utf8(serialize_src(&["alpha.example".into(), "empty.example".into()])).unwrap(),
+            String::from_utf8(serialize_src(&[
+                "alpha.example".into(),
+                "empty.example".into()
+            ]))
+            .unwrap(),
             "alpha.example\nempty.example\n",
         );
         assert_eq!(
