@@ -390,9 +390,11 @@ mod tests {
             "management-broker-test-{}-{nonce}.sh",
             std::process::id()
         ));
-        fs::write(&script, r#"#!/bin/sh
-printf '%s\\n' '{"ok":true,"state":"running"}'
-"#).unwrap();
+        fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s\\n' '{\"ok\":true,\"state\":\"running\"}'\n",
+        )
+        .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
 
         let (mut client, server) = UnixStream::pair().unwrap();
@@ -402,8 +404,9 @@ printf '%s\\n' '{"ok":true,"state":"running"}'
             process_connection(server, allowed_uid, &script_for_thread)
         });
         client
-            .write_all(br#"{"version":1,"request_id":"r1","command":"plugin.status"}"#.iter().chain([&b'\\n']).copied().collect::<Vec<_>>().as_slice())
+            .write_all(br#"{"version":1,"request_id":"r1","command":"plugin.status"}"#)
             .unwrap();
+        client.write_all(b"\n").unwrap();
         client.shutdown(Shutdown::Write).unwrap();
 
         let mut reader = BufReader::new(client);
@@ -425,7 +428,9 @@ printf '%s\\n' '{"ok":true,"state":"running"}'
             process_connection(server, denied_uid, Path::new("/nonexistent/script"))
         });
         client
-            .write_all(br#"{"version":1,"request_id":"r2","command":"plugin.status"}"#.iter().chain([&b'\\n']).copied().collect::<Vec<_>>().as_slice())
+            .write_all(br#"{"version":1,"request_id":"r2","command":"plugin.status"}"#)
+            .unwrap();
+        client.write_all(b"\n")
             .unwrap();
         let mut reader = BufReader::new(client);
         let mut line = String::new();
