@@ -1515,6 +1515,15 @@ pub fn run_src_update_cycle(
         return Err("SRC update cancelled before publication".into());
     }
     let published = manager.publish_src_snapshot(data_dir, &raw_src, &provenance)?;
+    let source_errors = specs
+        .iter()
+        .filter(|spec| {
+            state
+                .source_files
+                .get(&spec.id)
+                .map_or(false, |source| !source.last_error.is_empty())
+        })
+        .count();
     state.last_src_update_epoch_seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -1536,15 +1545,6 @@ pub fn run_src_update_cycle(
             ),
         );
     }
-    let source_errors = specs
-        .iter()
-        .filter(|spec| {
-            state
-                .source_files
-                .get(&spec.id)
-                .map_or(false, |source| !source.last_error.is_empty())
-        })
-        .count();
     Ok(SrcUpdateResult {
         published,
         domain_count: domains.len(),
