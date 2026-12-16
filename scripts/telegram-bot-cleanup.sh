@@ -123,6 +123,32 @@ if systemctl is-active --quiet "$BOT_UNIT" || systemctl is-active --quiet "$BROK
   fail "Telegram service is still active; registration retained for retry"
 fi
 
+if [[ -d "$plugin_root" ]]; then
+  log "Plugin directory reappeared during cleanup; cancelling uninstall cleanup and restoring services."
+  python3 - "$REGISTRATION_FILE" <<'PY'
+import json, os, sys, tempfile
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as stream:
+    data = json.load(stream)
+data["missing_checks"] = 0
+fd, temp = tempfile.mkstemp(prefix=".registration.", dir=os.path.dirname(path))
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(data, stream, sort_keys=True)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.chmod(temp, 0o600)
+    os.chown(temp, 0, 0)
+    os.replace(temp, path)
+finally:
+    if os.path.exists(temp):
+        os.unlink(temp)
+PY
+  systemctl enable --now "$BROKER_UNIT" "$BOT_UNIT" || fail "plugin directory returned but services could not be restored; registration retained"
+  exit 0
+fi
+
 rm -f -- "$UNIT_DIR/$BOT_UNIT" "$UNIT_DIR/$BROKER_UNIT"
 systemctl daemon-reload || fail "systemd daemon-reload failed; registration retained"
 systemctl reset-failed "$BOT_UNIT" "$BROKER_UNIT" "$CLEANUP_SERVICE" "$CLEANUP_TIMER" >/dev/null 2>&1 || true
