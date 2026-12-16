@@ -2,8 +2,11 @@ use reqwest::blocking::Client;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::env;
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::time::Duration;
 
 const TELEGRAM_LONG_POLL_SECONDS: u64 = 25;
@@ -96,6 +99,72 @@ fn authorized_private_chat_id(message: &Value, allowed_user_ids: &HashSet<u64>) 
     message.pointer("/chat/id").and_then(Value::as_i64)
 }
 
+const MAX_CONFIG_BYTES: u64 = 16 * 1024;
+
+fn parse_bot_config(contents: &str) -> Result<(String, String), String> {
+    let mut token: Option<String> = None;
+    let mut raw_ids: Option<String> = None;
+
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| "Telegram bot config contains an invalid line".to_string())?;
+        let key = key.trim();
+        let value = value.trim();
+        if value.is_empty() || value.chars().any(char::is_control) {
+            return Err("Telegram bot config contains an empty or invalid value".into());
+        }
+        match key {
+            "DOH_TELEGRAM_BOT_TOKEN" => {
+                if token.is_some() || value.chars().any(char::is_whitespace) {
+                    return Err("Telegram bot config contains a duplicate or invalid token".into());
+                }
+                token = Some(value.to_string());
+            }
+            "DOH_TELEGRAM_ALLOWED_USER_IDS" => {
+                if raw_ids.replace(value.to_string()).is_some() {
+                    return Err("Telegram bot config contains a duplicate allowlist".into());
+                }
+            }
+            _ => return Err("Telegram bot config contains an unknown setting".into()),
+        }
+    }
+
+    let token = token.ok_or_else(|| "Telegram bot token is missing from config".to_string())?;
+    let raw_ids =
+        raw_ids.ok_or_else(|| "Telegram bot allowlist is missing from config".to_string())?;
+    Ok((token, raw_ids))
+}
+
+fn load_bot_config(path: &Path) -> Result<(String, HashSet<u64>), String> {
+    if !path.is_absolute() {
+        return Err("DOH_TELEGRAM_BOT_CONFIG must be an absolute path".into());
+    }
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|_| "Could not inspect Telegram bot config file".to_string())?;
+    if !metadata.file_type().is_file() {
+        return Err("Telegram bot config must be a regular, non-symlink file".into());
+    }
+    let mode = metadata.permissions().mode() & 0o777;
+    // Allow owner read/write and group read (e.g. root:bot-group 0640).
+    // No group write and no access for other users are permitted.
+    if mode & 0o007 != 0 || mode & 0o020 != 0 || mode & 0o004 != 0 || mode & 0o440 == 0 {
+        return Err("Telegram bot config permissions are too permissive or unreadable".into());
+    }
+    if metadata.len() > MAX_CONFIG_BYTES {
+        return Err("Telegram bot config exceeds the size limit".into());
+    }
+    let contents = fs::read_to_string(path)
+        .map_err(|_| "Could not read Telegram bot config file".to_string())?;
+    let (token, raw_ids) = parse_bot_config(&contents)?;
+    let allowed_user_ids = parse_allowed_user_ids(&raw_ids)?;
+    Ok((token, allowed_user_ids))
+}
+
 struct Config {
     token: String,
     allowed_user_ids: HashSet<u64>,
@@ -104,15 +173,9 @@ struct Config {
 
 impl Config {
     fn from_env() -> Result<Self, String> {
-        let token = env::var("DOH_TELEGRAM_BOT_TOKEN")
-            .map_err(|_| "DOH_TELEGRAM_BOT_TOKEN is required".to_string())?;
-        if token.trim().is_empty() {
-            return Err("DOH_TELEGRAM_BOT_TOKEN must not be empty".into());
-        }
-
-        let raw_ids = env::var("DOH_TELEGRAM_ALLOWED_USER_IDS")
-            .map_err(|_| "DOH_TELEGRAM_ALLOWED_USER_IDS is required".to_string())?;
-        let allowed_user_ids = parse_allowed_user_ids(&raw_ids)?;
+        let config_path = env::var("DOH_TELEGRAM_BOT_CONFIG")
+            .map_err(|_| "DOH_TELEGRAM_BOT_CONFIG is required".to_string())?;
+        let (token, allowed_user_ids) = load_bot_config(Path::new(&config_path))?;
 
         let broker_socket = env::var("DOH_MANAGEMENT_SOCKET")
             .unwrap_or_else(|_| "/run/doh-health-monitor/management.sock".to_string());
@@ -355,6 +418,67 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_config_parser_accepts_only_expected_settings() {
+        let (token, ids) = parse_bot_config(
+            "# plugin-local secret config\nDOH_TELEGRAM_BOT_TOKEN=123456:secret\nDOH_TELEGRAM_ALLOWED_USER_IDS=123,456\n",
+        )
+        .unwrap();
+        assert_eq!(token, "123456:secret");
+        assert_eq!(parse_allowed_user_ids(&ids).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn bot_config_parser_rejects_duplicate_unknown_and_malformed_settings() {
+        assert!(parse_bot_config("DOH_TELEGRAM_BOT_TOKEN=one\nDOH_TELEGRAM_BOT_TOKEN=two\nDOH_TELEGRAM_ALLOWED_USER_IDS=1\n").is_err());
+        assert!(parse_bot_config("DOH_TELEGRAM_BOT_TOKEN=one\nDOH_TELEGRAM_ALLOWED_USER_IDS=1\nUNEXPECTED=value\n").is_err());
+        assert!(parse_bot_config("DOH_TELEGRAM_BOT_TOKEN=one\nDOH_TELEGRAM_ALLOWED_USER_IDS=1\nBROKEN_LINE\n").is_err());
+        assert!(parse_bot_config("DOH_TELEGRAM_BOT_TOKEN=one two\nDOH_TELEGRAM_ALLOWED_USER_IDS=1\n").is_err());
+    }
+
+    #[test]
+    fn config_file_loader_rejects_world_accessible_permissions() {
+        use std::fs::{self, OpenOptions};
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "doh-bot-config-{}-{}",
+            std::process::id(),
+            NEXT_FILE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+        file.write_all(b"DOH_TELEGRAM_BOT_TOKEN=123:secret\nDOH_TELEGRAM_ALLOWED_USER_IDS=123\n").unwrap();
+        drop(file);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(load_bot_config(&path).unwrap_err().contains("permissions"));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn config_file_loader_rejects_symlinks() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_LINK: AtomicU64 = AtomicU64::new(0);
+        let target = std::env::temp_dir().join(format!(
+            "doh-bot-config-target-{}-{}",
+            std::process::id(),
+            NEXT_LINK.fetch_add(1, Ordering::Relaxed)
+        ));
+        let link = target.with_extension("link");
+        fs::write(&target, b"DOH_TELEGRAM_BOT_TOKEN=123:secret\nDOH_TELEGRAM_ALLOWED_USER_IDS=123\n").unwrap();
+        symlink(&target, &link).unwrap();
+
+        assert!(load_bot_config(&link).unwrap_err().contains("regular"));
+        fs::remove_file(link).unwrap();
+        fs::remove_file(target).unwrap();
+    }
 
     #[test]
     fn only_explicit_commands_without_arguments_are_accepted() {
