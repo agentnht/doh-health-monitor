@@ -1364,7 +1364,7 @@ fn read_src_snapshot(data_dir: &Path) -> Result<SmartHostsSource, String> {
         Ok(pointer) => {
             let text = std::str::from_utf8(&pointer).map_err(|_| "SRC pointer is not UTF-8")?;
             let fields = text.lines().collect::<Vec<_>>();
-            if fields.len() != 2 || !valid_generation_id(fields[0]) || !valid_generation_id(fields[1]) {
+            if fields.len() != 3 || !valid_generation_id(fields[0]) || !valid_generation_id(fields[1]) || !valid_generation_id(fields[2]) {
                 return Err("SRC generation pointer is invalid".into());
             }
             let generation_dir = data_dir.join(SRC_GENERATIONS_DIR).join(fields[0]);
@@ -1372,11 +1372,11 @@ fn read_src_snapshot(data_dir: &Path) -> Result<SmartHostsSource, String> {
                 .map_err(|error| format!("read immutable SRC generation: {error}"))?;
             let metadata = read_regular_file(&generation_dir.join("provenance.json"), MAX_CACHE_BYTES)
                 .map_err(|error| format!("read SRC provenance metadata: {error}"))?;
-            if sha256_hex(&metadata) != fields[1] {
+            if sha256_hex(&metadata) != fields[2] {
                 return Err("SRC provenance metadata hash mismatch".into());
             }
             let source = parse_source(&src)?;
-            if source.hash != fields[0] {
+            if source.hash != fields[1] {
                 return Err("SRC generation content hash mismatch".into());
             }
             Ok(source)
@@ -1441,8 +1441,15 @@ fn publish_src_generation(data_dir: &Path, source: &SmartHostsSource, src: &[u8]
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&root).map_err(|error| format!("create SRC generations directory: {error}"))?,
         Err(error) => return Err(format!("inspect SRC generations directory: {error}")),
     }
-    let generation_dir = root.join(&source.hash);
+    let metadata_hash = sha256_hex(metadata);
+    let generation_id = sha256_hex(format!("{}\n{}", source.hash, metadata_hash).as_bytes());
+    let generation_dir = root.join(&generation_id);
     if generation_dir.exists() {
+        let directory_meta = fs::symlink_metadata(&generation_dir)
+            .map_err(|error| format!("inspect existing SRC generation: {error}"))?;
+        if directory_meta.file_type().is_symlink() || !directory_meta.is_dir() {
+            return Err("existing SRC generation must be a real directory".into());
+        }
         let existing = read_regular_file(&generation_dir.join("src.txt"), MAX_SOURCE_BYTES)
             .map_err(|error| format!("verify existing SRC generation: {error}"))?;
         let existing_metadata = read_regular_file(&generation_dir.join("provenance.json"), MAX_CACHE_BYTES)
@@ -1465,7 +1472,7 @@ fn publish_src_generation(data_dir: &Path, source: &SmartHostsSource, src: &[u8]
         })();
         if result.is_err() { let _ = fs::remove_dir_all(&temporary); return result; }
     }
-    let pointer = format!("{}\n{}\n", source.hash, sha256_hex(metadata));
+    let pointer = format!("{}\n{}\n{}\n", generation_id, source.hash, metadata_hash);
     atomic_write(&data_dir.join(SRC_CURRENT_FILE), pointer.as_bytes(), 256)
 }
 
