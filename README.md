@@ -25,6 +25,10 @@ bash scripts/build-rust-core-release.sh
 
 CI runs formatting, all-target checks, unit tests, Clippy, static musl build, runtime preservation smoke tests and package validation.
 
+## SSH administration
+
+The installed plugin keeps the existing `scripts/plugin-management.sh` SSH entry point (command `dhm`). Telegram Bot management is exposed as item 5 in that same menu. ZIP installation only places files; it does not request a Bot Token, install systemd units or start services. Initial bot/broker activation is an explicit root-only SSH action after the package includes the bot/broker binaries and unit/helper files.
+
 ## Branch policy
 
 - `experiment/rust-isolated` is the Rust development line.
