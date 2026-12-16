@@ -89,7 +89,14 @@ jobs:
             exit 1
           fi
           test -x "$broker"
-          "$broker" --version | grep -Eq '^doh-health-monitor-management-broker [0-9]+\\.[0-9]+\\.[0-9]+
+          "$broker" --version | grep -Eq '^doh-health-monitor-management-broker [0-9]+\\.[0-9]+\\.[0-9]+$'
+          file "$broker"
+          if readelf -l "$broker" | grep -q INTERP; then
+            echo 'Expected a statically linked management broker'
+            exit 1
+          fi
+          mkdir -p dist
+          sha256sum "$broker" > dist/doh-health-monitor-management-broker.sha256
       - name: Smoke-test the real daemon and Plugin Manager entrypoint
         run: bash scripts/test-rust-core-runtime-preservation.sh rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor
       # Prove the canonical script creates dist/ on a clean checkout.
