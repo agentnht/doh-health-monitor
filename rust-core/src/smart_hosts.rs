@@ -764,7 +764,8 @@ impl SmartHostsRuntime {
     }
 
     pub fn src_snapshot(&self) -> Arc<SmartHostsSource> {
-        Arc::clone(&self.src_snapshot.read().unwrap_or_else(|p| p.into_inner()))
+        let snapshot = self.src_snapshot.read().unwrap_or_else(|p| p.into_inner());
+        Arc::clone(&*snapshot)
     }
 
     pub fn contains_src_member(&self, raw_host: &str) -> bool {
