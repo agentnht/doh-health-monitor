@@ -1410,9 +1410,9 @@ telegram_bot_activate() {
   telegram_bot_stage_host_files || return 1
   telegram_bot_write_registration || { fail "Не удалось сохранить внешнюю registration."; return 1; }
   systemctl daemon-reload || return 1
-  systemctl enable --now "$TELEGRAM_BROKER_UNIT_NAME" || { fail "Не удалось включить broker; registration сохранена."; return 1; }
-  systemctl enable --now "$TELEGRAM_CLEANUP_TIMER_NAME" || { fail "Не удалось включить cleanup timer; registration сохранена."; return 1; }
-  systemctl enable --now "$TELEGRAM_BOT_UNIT_NAME" || { fail "Не удалось включить bot; registration и cleanup timer сохранены."; return 1; }
+  systemctl enable --now "$TELEGRAM_CLEANUP_TIMER_NAME" || { fail "Не удалось включить cleanup timer; registration сохранена, bot/broker не запускались."; return 1; }
+  systemctl enable --now "$TELEGRAM_BROKER_UNIT_NAME" || { fail "Не удалось включить broker; cleanup timer и registration сохранены."; return 1; }
+  systemctl enable --now "$TELEGRAM_BOT_UNIT_NAME" || { fail "Не удалось включить bot; cleanup timer и registration сохранены."; return 1; }
   systemctl is-active --quiet "$TELEGRAM_BROKER_UNIT_NAME" &&
     systemctl is-active --quiet "$TELEGRAM_BOT_UNIT_NAME" &&
     systemctl is-active --quiet "$TELEGRAM_CLEANUP_TIMER_NAME" || {
