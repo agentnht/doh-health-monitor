@@ -31,7 +31,6 @@ pub const MAX_DOMAINS: usize = 20_000;
 pub const MAX_RESOLVERS: usize = 8;
 pub const MAX_CANDIDATES_PER_DOMAIN: usize = 16;
 pub const MAX_LOOKUP_WORKERS: usize = 24;
-pub const CACHE_POPULATION_VERSION: i64 = 1;
 pub const VERIFICATION_VERSION: &str = "dns-https-access-v2-domain-catalog";
 pub const STATE_FILE: &str = "smart-hosts-builder-state.json";
 pub const SOURCES_DIR: &str = "smart-hosts-builder-sources";
@@ -2773,7 +2772,7 @@ mod tests {
             last_src_update_mode: MODE_MULTI_SOURCE.into(),
             last_src_update_error: String::new(),
             domain_sources: BTreeMap::from([("alpha.example".into(), vec!["source-a".into()])]),
-            cache_population_version: CACHE_POPULATION_VERSION,
+            cache_population_version: 1,
         };
         let dir = std::env::temp_dir().join(format!("builder-state-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
