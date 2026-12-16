@@ -127,6 +127,6 @@ DOH_TELEGRAM_BOT_TEST_BINARY="$ROOT/telegram-bot/target/release/doh-health-monit
 unzip -p "$PACKAGE" manifest.json \
     | jq -e --arg id "$ID" --arg version "$VERSION" \
         '.id == $id and .version == $version and .entrypoint == ("bin/" + $id) and .architectures == ["amd64"]' >/dev/null
-sha256sum "$PACKAGE" > "$PACKAGE.sha256"
+(cd "$DIST" && sha256sum "$(basename "$PACKAGE")" > "$(basename "$PACKAGE").sha256")
 echo "Built Rust Linux x86_64 sidecar package: $PACKAGE"
 cat "$PACKAGE.sha256"
