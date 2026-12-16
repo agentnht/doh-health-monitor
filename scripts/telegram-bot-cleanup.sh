@@ -151,7 +151,10 @@ if [[ "$created_bot_group" == "1" ]] && getent group doh-health-monitor-bot >/de
 fi
 
 [[ -f "$LIBEXEC_CLEANUP_SERVICE_BACKUP" && -f "$LIBEXEC_CLEANUP_TIMER_BACKUP" ]] || fail "cleanup unit backups are missing; registration retained"
-systemctl disable --now "$CLEANUP_TIMER" >/dev/null 2>&1 || fail "could not disable cleanup timer; registration retained for retry"
+if ! systemctl disable --now "$CLEANUP_TIMER" >/dev/null 2>&1; then
+  systemctl enable --now "$CLEANUP_TIMER" >/dev/null 2>&1 || true
+  fail "could not disable cleanup timer; watcher restoration attempted and registration retained"
+fi
 rm -f -- "$UNIT_DIR/$CLEANUP_SERVICE" "$UNIT_DIR/$CLEANUP_TIMER"
 if ! systemctl daemon-reload; then
   install -o root -g root -m 0644 "$LIBEXEC_CLEANUP_SERVICE_BACKUP" "$UNIT_DIR/$CLEANUP_SERVICE" || fail "could not restore cleanup service unit"
