@@ -2467,8 +2467,10 @@ mod tests {
             "unverified Runtime Cache is empty immediately after publication"
         );
 
-        let src = String::from_utf8(fs::read(data_dir.join("smart-hosts-src.txt")).unwrap()).unwrap();
-        let list = String::from_utf8(fs::read(data_dir.join("smartdns-list.txt")).unwrap()).unwrap();
+        let src =
+            String::from_utf8(fs::read(data_dir.join("smart-hosts-src.txt")).unwrap()).unwrap();
+        let list =
+            String::from_utf8(fs::read(data_dir.join("smartdns-list.txt")).unwrap()).unwrap();
         assert!(src.contains("cold.example\n"));
         assert!(src.contains("ready.example\n"));
         assert!(!src.contains("0.0.0.0") && !src.contains("8.8.8.8") && !src.contains("1.1.1.1"));
