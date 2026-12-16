@@ -92,8 +92,8 @@ install -m 0644 config/telegram-bot/bot.env.example "$STAGE/config/telegram-bot/
 
 PACKAGE="$DIST/$ID-v$VERSION.zip"
 rm -f "$PACKAGE" "$PACKAGE.sha256"
-[[ "$(find "$STAGE/bin" -maxdepth 1 -type f | wc -l)" -eq 1 ]] || {
-    echo "Expected exactly one sidecar executable in bin/" >&2
+[[ "$(find "$STAGE/bin" -maxdepth 1 -type f | wc -l)" -eq 3 ]] || {
+    echo "Expected exactly three executables (sidecar, bot and broker) in bin/" >&2
     exit 1
 }
 (
