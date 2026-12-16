@@ -1386,7 +1386,16 @@ fn read_src_snapshot(data_dir: &Path) -> Result<SmartHostsSource, String> {
             {
                 return Err("SRC generation pointer is invalid".into());
             }
+            let generation_id = sha256_hex(format!("{}\n{}", fields[1], fields[2]).as_bytes());
+            if generation_id != fields[0] {
+                return Err("SRC generation identity mismatch".into());
+            }
             let generation_dir = data_dir.join(SRC_GENERATIONS_DIR).join(fields[0]);
+            let directory_meta = fs::symlink_metadata(&generation_dir)
+                .map_err(|error| format!("inspect SRC generation directory: {error}"))?;
+            if directory_meta.file_type().is_symlink() || !directory_meta.is_dir() {
+                return Err("SRC generation path must be a real directory".into());
+            }
             let src = read_regular_file(&generation_dir.join("src.txt"), MAX_SOURCE_BYTES)
                 .map_err(|error| format!("read immutable SRC generation: {error}"))?;
             let metadata =
