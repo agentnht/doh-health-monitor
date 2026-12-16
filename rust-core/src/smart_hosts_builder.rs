@@ -2721,6 +2721,8 @@ mod tests {
             last_build_fingerprint: "fingerprint".into(),
             last_build_at: "2026-12-10T00:01:00Z".into(),
             last_build_mode: MODE_MULTI_SOURCE.into(),
+            last_src_update_epoch_seconds: 1_797_000_000,
+            last_src_update_mode: MODE_MULTI_SOURCE.into(),
             domain_sources: BTreeMap::from([("alpha.example".into(), vec!["source-a".into()])]),
             cache_population_version: CACHE_POPULATION_VERSION,
         };
