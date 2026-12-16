@@ -31,7 +31,7 @@ MemoryDenyWriteExecute=true
 RemoveIPC=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
-CapabilityBoundingSet=CAP_CHOWN CAP_SETGID CAP_SETUID
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN CAP_SETGID CAP_SETUID
 AmbientCapabilities=
 ReadWritePaths=@PLUGIN_DATA@ /run/doh-health-monitor /run/lock
 
