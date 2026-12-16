@@ -295,7 +295,7 @@ Unit/integration:
 
 Сборка и тесты GitHub Actions пройдены.
 
-В rust-core/src/bin/management-broker.rs добавлен отдельный бинарник doh-health-monitor-management-broker в том же Cargo package, что и sidecar. Это самостоятельная точка входа; broker не является частью процесса sidecar и не включается в ZIP-пакет LucX-плагина.
+В rust-core/src/bin/management-broker.rs добавлен отдельный бинарник doh-health-monitor-management-broker в том же Cargo package, что и sidecar. Это самостоятельная точка входа; broker не является частью процесса sidecar. **Требование к поставке изменено:** broker binary должен входить в ZIP-пакет LucX-плагина, а установка/обновление плагина должна устанавливать/обновлять отдельную host-level broker service. Реализация package/install hooks отложена на время bot-only этапа.
 
 ### Запуск
 
@@ -349,6 +349,6 @@ Trusted helper запускается напрямую через std::process::
 
 GitHub Actions прошёл cargo fmt --check, cargo check --all-targets --locked, cargo test --locked, Clippy с -D warnings, Linux x86_64 musl build, runtime preservation, release ZIP assembly и smoke-test извлечённого пакета.
 
-**Не реализовано в этом этапе:** Telegram transport, allowlist Telegram user ID, systemd units, установка broker на VPS, управление DNS-настройками, runtime/config API, timeout выполнения helper, ограничение объёма stdout helper, сериализация конкурентных запросов между несколькими клиентами и replay cache. Сервер сейчас обрабатывает подключения последовательно. Broker binary поставляется отдельно от LucX plugin ZIP.
+**Не реализовано в этом этапе:** systemd units, установка broker на VPS, управление DNS-настройками, runtime/config API, timeout выполнения helper, ограничение объёма stdout helper, сериализация конкурентных запросов между несколькими клиентами и replay cache. Сервер сейчас обрабатывает подключения последовательно. Telegram bot crate реализован отдельно; текущий bot-only CI проверяет только этот crate. Plugin ZIP build/runtime checks временно отключены. Broker должен быть включён в plugin ZIP при возобновлении package/install этапа.
 
-Следующий этап — отдельная поставка host-level broker и проектирование typed settings management API. До проверки UID/GID и путей на целевом VPS systemd unit не устанавливать.
+Следующий этап — завершение Telegram bot (защищённое хранение токена, systemd service и расширение команд). Затем broker будет включён в ZIP плагина и устанавливаться вместе с ним как отдельная host-level service. До проверки UID/GID и путей на целевом VPS systemd unit не устанавливать.
