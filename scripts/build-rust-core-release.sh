@@ -31,8 +31,7 @@ cargo test --manifest-path telegram-bot/Cargo.toml
 cargo clippy --manifest-path telegram-bot/Cargo.toml -- -D warnings
 cargo test --manifest-path telegram-bot/Cargo.toml --features integration-test
 cargo build --manifest-path telegram-bot/Cargo.toml --features integration-test --release
-DOH_TELEGRAM_BOT_TEST_BINARY="$ROOT/telegram-bot/target/release/doh-health-monitor-telegram-bot" \
-    python3 scripts/test-telegram-bot-integration.py
+
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64"
 export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-musl-gcc}"
 export CFLAGS_x86_64_unknown_linux_musl="${CFLAGS_x86_64_unknown_linux_musl:--march=x86-64 -mtune=generic}"
@@ -123,7 +122,8 @@ for required in \
         exit 1
     }
 done
-python3 scripts/test-telegram-package.py "$PACKAGE"
+DOH_TELEGRAM_BOT_TEST_BINARY="$ROOT/telegram-bot/target/release/doh-health-monitor-telegram-bot" \
+    bash scripts/test-telegram-bot-venv.sh "$PACKAGE"
 unzip -p "$PACKAGE" manifest.json \
     | jq -e --arg id "$ID" --arg version "$VERSION" \
         '.id == $id and .version == $version and .entrypoint == ("bin/" + $id) and .architectures == ["amd64"]' >/dev/null
