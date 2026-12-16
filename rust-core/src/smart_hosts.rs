@@ -2511,6 +2511,31 @@ mod tests {
     }
 
     #[test]
+    fn immutable_src_and_bound_smartdns_list_restore_after_runtime_restart() {
+        let dir = temporary_directory();
+        let first = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
+        let provenance = BTreeMap::from([(
+            "alpha.example".to_owned(),
+            vec!["source-a".to_owned()],
+        )]);
+        first
+            .publish_src_snapshot(&dir, b"alpha.example\n", &provenance)
+            .unwrap();
+        first.reload(&dir, true).unwrap();
+        let source_hash = first.source_hash();
+        first
+            .publish_smartdns_list(&dir, &source_hash, b"1.1.1.1 alpha.example\n")
+            .unwrap();
+        drop(first);
+
+        let restored = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
+        restored.reload(&dir, true).unwrap();
+        assert!(restored.contains_src_member("alpha.example"));
+        assert_eq!(restored.status().source_ipv4_candidates, 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn generation_based_src_rejects_unbound_legacy_smartdns_list() {
         let dir = temporary_directory();
         let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
