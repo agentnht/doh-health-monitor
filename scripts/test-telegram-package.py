@@ -72,8 +72,12 @@ def main() -> int:
 
         example = archive.read("config/telegram-bot/bot.env.example").decode()
         check("REPLACE_WITH" in example, "bot config example must contain placeholders")
-        check(not re.search(r"DOH_TELEGRAM_BOT_TOKEN=[^\s#]*(?<!REPLACE_WITH_TOKEN)", example),
-              "bot config example appears to contain a real token")
+        token_line = next((line for line in example.splitlines()
+                           if line.startswith("DOH_TELEGRAM_BOT_TOKEN=")), "")
+        token_value = token_line.split("=", 1)[1] if "=" in token_line else ""
+        check(token_value.startswith("REPLACE_WITH_"), "bot config example must not contain a real token")
+        check(not re.fullmatch(r"[0-9]{5,}:[A-Za-z0-9_-]{10,}", token_value),
+              "bot config example appears to contain a Telegram token")
         readme = archive.read("README.md").decode()
         check(re.search(r"[А-Яа-яЁё]", readme), "README is not localized in Russian")
         check("не активирует" in readme.lower(), "README must explain that ZIP extraction does not activate services")
