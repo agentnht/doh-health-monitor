@@ -1280,8 +1280,7 @@ pub fn src_updater_worker(
     let source_retry_pending = !persisted.last_src_update_error.is_empty();
     let initial_delay = if source_retry_pending {
         SRC_RETRY_INTERVAL
-    } else if persisted.last_src_update_epoch_seconds > 0
-        && elapsed < SRC_UPDATE_INTERVAL.as_secs()
+    } else if persisted.last_src_update_epoch_seconds > 0 && elapsed < SRC_UPDATE_INTERVAL.as_secs()
     {
         Duration::from_secs(SRC_UPDATE_INTERVAL.as_secs() - elapsed)
     } else {
