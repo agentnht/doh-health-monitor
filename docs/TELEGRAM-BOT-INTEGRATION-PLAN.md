@@ -21,6 +21,9 @@
 - [x] Реализованы Telegram-команды `/settings`, `/smart_hosts_on`, `/smart_hosts_off`, `/smartdns_on`, `/smartdns_off` вместе с lifecycle-командами; разрешены только private chats и user ID из allowlist.
 - [x] Telegram bot crate прошёл fmt, check, 12 unit tests, Clippy и release build в bot-only CI.
 - [x] Telegram update offset продвигается только после обработки update; при ошибке обработчика update остаётся неподтверждённым для повторной доставки.
+- [x] Добавлен Python black-box harness: настоящий bot binary общается с локальным fake Telegram Bot API и временным Unix-socket broker; проверяются private-chat/allowlist, команды, IPC, ответы и update offset.
+- [x] Python harness и ZIP smoke test запускаются в отдельном временном Python venv без сторонних пакетов и без доступа к production Telegram/systemd.
+- [x] Добавлен отдельный план WebUI управления: активация/деактивация, token rotation, allowlist, session/CSRF и разделение peer credentials broker; реализация WebUI остаётся отдельным этапом.
 - [x] Ошибка доставки ответа в Telegram не приводит к повторному выполнению уже обработанной команды; добавлены тесты на подтверждение update и retry.
 - [x] Allowlist принимает только положительные числовые Telegram user ID; проверка допуска вынесена в тестируемую функцию и отклоняет групповые чаты и неразрешённых пользователей.
 - [x] Подготовлены hardened systemd templates для bot, broker, cleanup service и cleanup timer.
