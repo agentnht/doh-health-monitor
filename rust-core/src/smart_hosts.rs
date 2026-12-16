@@ -178,6 +178,7 @@ struct RuntimeState {
 
 pub struct SmartHostsRuntime {
     data_dir: Mutex<Option<PathBuf>>,
+    catalog_lock: Mutex<()>,
     state: Mutex<RuntimeState>,
     probe: Arc<PairProbe>,
     active_probes: AtomicUsize,
@@ -191,6 +192,7 @@ impl SmartHostsRuntime {
     pub fn new(probe: Arc<PairProbe>) -> Arc<Self> {
         Arc::new(Self {
             data_dir: Mutex::new(None),
+            catalog_lock: Mutex::new(()),
             state: Mutex::new(RuntimeState::default()),
             probe,
             active_probes: AtomicUsize::new(0),
@@ -204,6 +206,10 @@ impl SmartHostsRuntime {
     /// Load source membership and typed cache only while Smart Hosts is enabled.
     /// Persisted base addresses are deliberately not considered fresh after restart.
     pub fn reload(self: &Arc<Self>, data_dir: &Path, enabled: bool) -> Result<bool, String> {
+        let _catalog_guard = self
+            .catalog_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let source = read_src_snapshot(data_dir)?;
         if !enabled {
             self.legacy_migration_pending.store(false, Ordering::Release);
@@ -669,7 +675,13 @@ impl SmartHostsRuntime {
     ) -> Result<bool, String> {
         let source = parse_source(src)?;
         let metadata = serialize_src_provenance(provenance);
-        publish_src_generation(data_dir, &source, src, &metadata)?;
+        {
+            let _catalog_guard = self
+                .catalog_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            publish_src_generation(data_dir, &source, src, &metadata)?;
+        }
         let enabled = self.status().enabled;
         self.reload(data_dir, enabled)
     }
@@ -683,19 +695,26 @@ impl SmartHostsRuntime {
         if list.len() > MAX_SOURCE_BYTES {
             return Err("SmartDNS list is too large".into());
         }
-        let source = read_src_snapshot(data_dir)?;
-        if source.hash != expected_src_hash {
-            return Err("SRC generation changed before SmartDNS list publication".into());
+        let enabled;
+        {
+            let _catalog_guard = self
+                .catalog_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let source = read_src_snapshot(data_dir)?;
+            if source.hash != expected_src_hash {
+                return Err("SRC generation changed before SmartDNS list publication".into());
+            }
+            parse_smartdns_list(list, &source)?;
+            let list_hash = sha256_hex(list);
+            atomic_write(&data_dir.join(SMARTDNS_LIST_FILE), list, MAX_SOURCE_BYTES)?;
+            if read_src_snapshot(data_dir)?.hash != expected_src_hash {
+                return Err("SRC generation changed during SmartDNS list publication".into());
+            }
+            let pointer = format!("{expected_src_hash}\n{list_hash}\n");
+            atomic_write(&data_dir.join(SMARTDNS_LIST_CURRENT_FILE), pointer.as_bytes(), 256)?;
+            enabled = self.status().enabled;
         }
-        parse_smartdns_list(list, &source)?;
-        let list_hash = sha256_hex(list);
-        atomic_write(&data_dir.join(SMARTDNS_LIST_FILE), list, MAX_SOURCE_BYTES)?;
-        if read_src_snapshot(data_dir)?.hash != expected_src_hash {
-            return Err("SRC generation changed during SmartDNS list publication".into());
-        }
-        let pointer = format!("{expected_src_hash}\n{list_hash}\n");
-        atomic_write(&data_dir.join(SMARTDNS_LIST_CURRENT_FILE), pointer.as_bytes(), 256)?;
-        let enabled = self.status().enabled;
         self.reload(data_dir, enabled)
     }
 
