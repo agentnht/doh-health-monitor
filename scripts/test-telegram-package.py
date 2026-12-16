@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import pathlib
-import re
 import sys
 import tempfile
 import zipfile
@@ -83,14 +82,14 @@ def main() -> int:
             install_root.mkdir()
             runtime_config = install_root / "telegram-bot.env"
             runtime_config.write_text(
-                "DOH_TELEGRAM_BOT_TOKEN=FAKE_TEST_SECRET\\n"
-                "DOH_TELEGRAM_ALLOWED_USER_IDS=12345\\n",
+                "DOH_TELEGRAM_BOT_TOKEN=FAKE_TEST_SECRET\n"
+                "DOH_TELEGRAM_ALLOWED_USER_IDS=12345\n",
                 encoding="utf-8",
             )
             runtime_config.chmod(0o640)
             archive.extractall(install_root)
             check(runtime_config.read_text(encoding="utf-8").startswith(
-                "DOH_TELEGRAM_BOT_TOKEN=FAKE_TEST_SECRET\\n"
+                "DOH_TELEGRAM_BOT_TOKEN=FAKE_TEST_SECRET\n"
             ), "overlay package update overwrote plugin-local telegram-bot.env")
             check((runtime_config.stat().st_mode & 0o777) == 0o640,
                   "overlay package update changed telegram-bot.env permissions")
