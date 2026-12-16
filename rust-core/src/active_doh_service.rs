@@ -3161,6 +3161,20 @@ fn smart_hosts_dns_response(
     dns_server::servfail_response(query)
 }
 
+fn smart_hosts_candidate_https_ip(candidate_ip: IpAddr, answers: &[IpAddr]) -> Option<IpAddr> {
+    let IpAddr::V4(candidate_v4) = candidate_ip else {
+        return None;
+    };
+    if !crate::smart_hosts::is_public_ipv4(&candidate_v4)
+        || !answers.iter().any(
+            |answer| matches!(answer, IpAddr::V4(value) if crate::smart_hosts::is_public_ipv4(value)),
+        )
+    {
+        return None;
+    }
+    Some(candidate_ip)
+}
+
 fn probe_smart_hosts_pair(
     resolver: &SharedResolver,
     endpoint_ip: &str,
@@ -3229,12 +3243,9 @@ fn probe_smart_hosts_pair(
         let Ok(answers) = crate::bootstrap_resolver::parse_response(&query, &response, 1) else {
             continue;
         };
-        let has_public_a = answers.iter().any(|answer| {
-            matches!(answer, IpAddr::V4(value) if crate::smart_hosts::is_public_ipv4(value))
-        });
-        if !has_public_a || !matches!(ip, IpAddr::V4(value) if crate::smart_hosts::is_public_ipv4(&value)) {
+        let Some(https_peer_ip) = smart_hosts_candidate_https_ip(ip, &answers) else {
             continue;
-        }
+        };
         let remaining = timeout.saturating_sub(started.elapsed());
         if remaining.is_zero() {
             return false;
@@ -3245,7 +3256,7 @@ fn probe_smart_hosts_pair(
         let Ok(response) = doh_client::send_pinned_https_get_detailed(
             &url,
             domain,
-            ip,
+            https_peer_ip,
             remaining,
             doh_client::MAX_HTTPS_RESPONSE,
         ) else {
@@ -6013,6 +6024,28 @@ mod tests {
                 0,
                 0
             ]
+        );
+    }
+
+    #[test]
+    fn auto_cache_pins_https_to_source_candidate_not_website_a_record() {
+        let candidate: IpAddr = "8.8.8.8".parse().unwrap();
+        let website_a: IpAddr = "93.184.216.34".parse().unwrap();
+        let answers = vec![website_a];
+
+        let pinned = smart_hosts_candidate_https_ip(candidate, &answers);
+        assert_eq!(pinned, Some(candidate));
+        assert_ne!(pinned, Some(website_a));
+
+        assert_eq!(
+            smart_hosts_candidate_https_ip("192.168.1.10".parse().unwrap(), &answers),
+            None,
+            "non-public Source candidates must not become verified",
+        );
+        assert_eq!(
+            smart_hosts_candidate_https_ip(candidate, &[]),
+            None,
+            "a candidate without a valid public website A answer must not be verified",
         );
     }
 
