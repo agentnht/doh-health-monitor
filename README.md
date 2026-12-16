@@ -97,6 +97,7 @@ DOH_TELEGRAM_BOT_TEST_BINARY=telegram-bot/target/release/doh-health-monitor-tele
 
 - Bot Token и allowlist хранятся в файле telegram-bot.env в корне каталога плагина.
 - Целевые права файла: root:doh-health-monitor-bot 0640.
+- Активация требует root-owned каталог плагина без group/other write, чтобы sidecar не мог заменить файл с токеном.
 - Внешняя registration для cleanup не содержит Token или allowlist.
 - Bot работает от отдельного непривилегированного системного пользователя.
 - Broker — отдельная host-level служба с фиксированным JSON-протоколом, проверкой peer UID и whitelist операций.
