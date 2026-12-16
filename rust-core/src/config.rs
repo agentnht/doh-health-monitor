@@ -711,29 +711,23 @@ impl Config {
         Ok(c)
     }
     pub fn default_config() -> Self {
-        let upstreams = [
-            "geohide-eu",
-            "dagami",
-            "bezmezhau",
-            "zapret",
-            "pereval",
-        ]
-        .into_iter()
-        .map(|id| Upstream {
-            id: id.into(),
-            name: match id {
-                "geohide-eu" => "GeoHide EU",
-                "dagami" => "Dagami",
-                "bezmezhau" => "Bezmezhau",
-                "zapret" => "Zapret",
-                "pereval" => "Pereval",
-                _ => id,
-            }
-            .into(),
-            kind: String::new(),
-            bootstrap_ips: Vec::new(),
-        })
-        .collect::<Vec<_>>();
+        let upstreams = ["geohide-eu", "dagami", "bezmezhau", "zapret", "pereval"]
+            .into_iter()
+            .map(|id| Upstream {
+                id: id.into(),
+                name: match id {
+                    "geohide-eu" => "GeoHide EU",
+                    "dagami" => "Dagami",
+                    "bezmezhau" => "Bezmezhau",
+                    "zapret" => "Zapret",
+                    "pereval" => "Pereval",
+                    _ => id,
+                }
+                .into(),
+                kind: String::new(),
+                bootstrap_ips: Vec::new(),
+            })
+            .collect::<Vec<_>>();
         let checks = parse_health(include_str!("../../defaults/tst-domen.txt"))
             .expect("embedded health checks are valid");
         Self{local_hosts:BTreeMap::new(),smartdns_enabled:false,smart_hosts_enabled:false,smart_hosts_source_url:"https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts".into(),smart_hosts_source_mode:"multi-source".into(),smart_hosts_source_poll_interval_minutes:60,ipv6_enabled:false,dns_listen_udp:"127.0.0.1:5355".parse().unwrap(),dns_listen_tcp:"127.0.0.1:5355".parse().unwrap(),http_listen:"127.0.0.1:18765".parse().unwrap(),reload_interval_seconds:5,dns_query_timeout_seconds:15,doh_timeout_seconds:10,dns_max_concurrent:256,health:HealthConfig{interval_seconds:1500,timeout_seconds:5,failure_threshold:1,success_threshold:1},cache:CacheConfig{enabled:true,min_ttl_seconds:5,max_ttl_seconds:300,negative_ttl_seconds:15,stale_ttl_seconds:1800,max_entries:8192,max_bytes:8<<20},upstreams:upstreams.clone(),bootstrap_resolvers:vec!["1.1.1.1".parse().unwrap(),"8.8.8.8".parse().unwrap()],groups:vec![Group{id:"google".into(),upstreams:upstreams.iter().map(|u|u.id.clone()).collect(),checks}],gemini_api:GeminiApi{enabled:false,required_for_group:false,group_id:"google".into(),model:"gemini-3.8-flash".into(),interval_seconds:1800,key_file:"gemini_api_key".into(),prompt:"Reply with exactly OK.".into(),max_output_tokens:8}}
