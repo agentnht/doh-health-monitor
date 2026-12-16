@@ -1781,7 +1781,8 @@ fn write_runtime_cache(
                 states
                     .get(&key)
                     .is_some_and(|pair| pair.verified && pair.last_checked.is_some())
-                    && source
+                    && source.domains.contains(host)
+                    && list
                         .domains
                         .get(host)
                         .is_some_and(|values| values.iter().any(|value| value == *ip))
