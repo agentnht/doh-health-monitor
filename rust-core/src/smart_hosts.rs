@@ -2511,6 +2511,27 @@ mod tests {
     }
 
     #[test]
+    fn generation_based_src_rejects_unbound_legacy_smartdns_list() {
+        let dir = temporary_directory();
+        let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
+        let provenance = BTreeMap::from([(
+            "alpha.example".to_owned(),
+            vec!["source-a".to_owned()],
+        )]);
+        manager
+            .publish_src_snapshot(&dir, b"alpha.example\n", &provenance)
+            .unwrap();
+        fs::write(
+            dir.join(SMARTDNS_LIST_FILE),
+            b"1.1.1.1 alpha.example\n",
+        )
+        .unwrap();
+        manager.reload(&dir, true).unwrap();
+        assert_eq!(manager.status().source_ipv4_candidates, 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn smartdns_list_is_ignored_when_its_src_generation_is_stale() {
         let dir = temporary_directory();
         let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
