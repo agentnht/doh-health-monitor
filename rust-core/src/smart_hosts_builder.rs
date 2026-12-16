@@ -86,6 +86,7 @@ pub struct BuilderStatus {
     pub mode: String,
     pub poll_interval_minutes: u64,
     pub last_build_at: String,
+    pub last_src_update_at: String,
     pub sources: Vec<SourceState>,
 }
 
@@ -572,11 +573,20 @@ pub fn status(
             source
         })
         .collect();
+    let last_src_update_at = if state.last_src_update_epoch_seconds > 0 {
+        rfc3339_utc(
+            UNIX_EPOCH
+                + Duration::from_secs(state.last_src_update_epoch_seconds as u64),
+        )
+    } else {
+        String::new()
+    };
     BuilderStatus {
         enabled,
         mode,
         poll_interval_minutes: normalize_poll_interval(poll_interval_minutes),
         last_build_at: load_prewarm_state(data_dir).last_build_at,
+        last_src_update_at,
         sources,
     }
 }
@@ -1252,7 +1262,13 @@ pub fn src_updater_worker(
         .unwrap_or_default()
         .as_secs();
     let elapsed = now_epoch.saturating_sub(persisted.last_src_update_epoch_seconds.max(0) as u64);
-    let initial_delay = if persisted.last_src_update_epoch_seconds > 0
+    let source_retry_pending = persisted
+        .source_files
+        .values()
+        .any(|source| !source.last_error.is_empty());
+    let initial_delay = if source_retry_pending {
+        SRC_RETRY_INTERVAL
+    } else if persisted.last_src_update_epoch_seconds > 0
         && elapsed < SRC_UPDATE_INTERVAL.as_secs()
     {
         Duration::from_secs(SRC_UPDATE_INTERVAL.as_secs() - elapsed)
