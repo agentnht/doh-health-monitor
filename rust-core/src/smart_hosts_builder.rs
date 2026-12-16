@@ -1868,9 +1868,9 @@ where
         return None;
     }
     let records = crate::bootstrap_resolver::parse_response(&query, &response, 1).ok()?;
-    let has_public_a = records.iter().any(|ip| {
-        matches!(ip, std::net::IpAddr::V4(value) if crate::smart_hosts::is_public_ipv4(value))
-    });
+    let has_public_a = records.iter().any(
+        |ip| matches!(ip, std::net::IpAddr::V4(value) if crate::smart_hosts::is_public_ipv4(value)),
+    );
     if !has_public_a
         || !crate::smart_hosts::is_public_ipv4(&endpoint_ip)
         || stop.load(std::sync::atomic::Ordering::Acquire)
@@ -1895,8 +1895,7 @@ where
     }
     if is_gemini
         && !gemini_region_blocked(&body)
-        && ((200..300).contains(&status)
-            || gemini_redirect_allowed(status, location.as_deref()))
+        && ((200..300).contains(&status) || gemini_redirect_allowed(status, location.as_deref()))
     {
         return Some((peer_ip.to_string(), pair_started.elapsed()));
     }
@@ -2506,7 +2505,10 @@ mod tests {
             },
         );
 
-        assert!(result.is_none(), "failed candidate TLS must reject publication");
+        assert!(
+            result.is_none(),
+            "failed candidate TLS must reject publication"
+        );
         assert_eq!(
             *https_peer.lock().unwrap(),
             Some("8.8.8.8".parse().unwrap()),
