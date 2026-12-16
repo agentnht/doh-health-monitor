@@ -4,7 +4,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -192,10 +192,25 @@ fn run_feature_operation(
         .arg(feature)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .groups(&[])
-        .gid(config.plugin_gid)
-        .uid(config.plugin_uid);
+        .stderr(std::process::Stdio::null());
+    let plugin_uid = config.plugin_uid;
+    let plugin_gid = config.plugin_gid;
+    // SAFETY: this pre-exec hook performs only the credential drop required before
+    // executing the fixed plugin CLI. It clears inherited supplementary groups first.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setgroups(0, std::ptr::null()) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::setgid(plugin_gid) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::setuid(plugin_uid) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     if !action.is_empty() {
         command.arg(action);
     }
