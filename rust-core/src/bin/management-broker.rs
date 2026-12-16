@@ -271,6 +271,17 @@ fn run() -> Result<(), String> {
     {
         return Err("plugin-management script must be a root-owned regular file not writable by group or others".into());
     }
+    let script_parent = script_path
+        .parent()
+        .ok_or("plugin-management script must have a parent directory")?;
+    let parent_metadata = fs::symlink_metadata(script_parent)
+        .map_err(|error| format!("inspect plugin-management directory: {error}"))?;
+    if !parent_metadata.is_dir()
+        || parent_metadata.uid() != 0
+        || parent_metadata.permissions().mode() & 0o022 != 0
+    {
+        return Err("plugin-management directory must be root-owned and not writable by group or others".into());
+    }
 
     // Bind here so the listener remains owned by this process for its lifetime.
     if let Some(parent) = socket_path.parent() {
