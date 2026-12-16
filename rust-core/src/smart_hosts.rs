@@ -237,13 +237,24 @@ impl SmartHostsRuntime {
             return Ok(changed);
         }
 
-        let source_path = data_dir.join(SOURCE_FILE);
-        let source = match read_regular_file(&source_path, MAX_SOURCE_BYTES) {
-            Ok(bytes) => parse_source(&bytes)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                SmartHostsSource::default()
+        let (source, smartdns_list) = match read_regular_file(&data_dir.join(SRC_FILE), MAX_SOURCE_BYTES) {
+            Ok(bytes) => {
+                let source = parse_source(&bytes)?;
+                let list = match read_regular_file(&data_dir.join(SMARTDNS_LIST_FILE), MAX_SOURCE_BYTES) {
+                    Ok(bytes) => parse_smartdns_list(&bytes, &source)?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => SmartDnsList::default(),
+                    Err(error) => return Err(format!("read SmartDNS list: {error}")),
+                };
+                (source, list)
             }
-            Err(error) => return Err(format!("read Smart Hosts source: {error}")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match read_regular_file(&data_dir.join(SOURCE_FILE), MAX_SOURCE_BYTES) {
+                    Ok(bytes) => parse_legacy_source(&bytes)?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (SmartHostsSource::default(), SmartDnsList::default()),
+                    Err(error) => return Err(format!("read legacy Smart Hosts source: {error}")),
+                }
+            }
+            Err(error) => return Err(format!("read Smart Hosts SRC: {error}")),
         };
 
         let typed_path = data_dir.join(RUNTIME_CACHE_FILE);
@@ -254,7 +265,7 @@ impl SmartHostsRuntime {
         match read_regular_file(&typed_path, MAX_CACHE_BYTES) {
             Ok(bytes) => {
                 typed_present = true;
-                match parse_typed_cache(&bytes, &source) {
+                match parse_typed_cache(&bytes, &source, &smartdns_list) {
                     Ok((base, fallback)) => {
                         cache = base;
                         fallbacks = fallback;
@@ -271,7 +282,7 @@ impl SmartHostsRuntime {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let legacy = data_dir.join(LEGACY_CACHE_FILE);
                 if let Ok(bytes) = read_regular_file(&legacy, MAX_CACHE_BYTES) {
-                    cache = parse_legacy_cache(&bytes, &source);
+                    cache = parse_legacy_cache(&bytes, &source, &smartdns_list);
                     cache_load_outcome = "legacy_loaded";
                 }
             }
@@ -291,12 +302,12 @@ impl SmartHostsRuntime {
             self.legacy_migration_pending
                 .store(false, Ordering::Release);
         }
-        if same_dir && state.enabled && state.source.hash == source.hash {
+        if same_dir && state.enabled && state.source.hash == source.hash && state.smartdns_list.hash == smartdns_list.hash {
             return Ok(false);
         }
-        let source_changed = same_dir && state.enabled && state.source.hash != source.hash;
+        let source_changed = same_dir && state.enabled && (state.source.hash != source.hash || state.smartdns_list.hash != smartdns_list.hash);
         let source_domains = source.domains.len();
-        let source_candidates = source.domains.values().map(Vec::len).sum::<usize>();
+        let source_candidates = smartdns_list.domains.values().map(Vec::len).sum::<usize>();
         let source_fingerprint = source.hash.chars().take(12).collect::<String>();
         let cache_domains = cache.values().filter(|ips| !ips.is_empty()).count();
         let cache_ipv4 = cache.values().map(Vec::len).sum::<usize>();
@@ -305,6 +316,7 @@ impl SmartHostsRuntime {
         state.generation = state.generation.saturating_add(1);
         state.source_generation = state.source_generation.saturating_add(1);
         state.source = source;
+        state.smartdns_list = smartdns_list;
         state.cache = cache;
         state.fallbacks = fallbacks;
         // A persisted IP is only a candidate, not a live verification proof.
