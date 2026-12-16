@@ -1390,7 +1390,7 @@ fn parse_legacy_source(data: &[u8]) -> Result<(SmartHostsSource, SmartDnsList), 
     Ok((source, list))
 }
 
-fn parse_legacy_cache(data: &[u8], source: &SmartHostsSource) -> BTreeMap<String, Vec<String>> {
+fn parse_legacy_cache(data: &[u8], source: &SmartHostsSource, list: &SmartDnsList) -> BTreeMap<String, Vec<String>> {
     let mut cache = BTreeMap::<String, BTreeSet<String>>::new();
     let Ok(text) = std::str::from_utf8(data) else {
         return BTreeMap::new();
@@ -1404,9 +1404,8 @@ fn parse_legacy_cache(data: &[u8], source: &SmartHostsSource) -> BTreeMap<String
             continue;
         };
         let host = normalize_host(raw_host);
-        let Some(source_ips) = source.domains.get(&host) else {
-            continue;
-        };
+        if !source.domains.contains(&host) { continue; }
+        let Some(source_ips) = list.domains.get(&host) else { continue; };
         for raw_ip in raw_ips.split(',') {
             let Ok(ip) = raw_ip.trim().parse::<Ipv4Addr>() else {
                 continue;
@@ -1428,7 +1427,7 @@ type ParsedRuntimeCache = (
     BTreeMap<String, SmartDnsFallbackEntry>,
 );
 
-fn parse_typed_cache(data: &[u8], source: &SmartHostsSource) -> Result<ParsedRuntimeCache, String> {
+fn parse_typed_cache(data: &[u8], source: &SmartHostsSource, list: &SmartDnsList) -> Result<ParsedRuntimeCache, String> {
     if data.is_empty() || data.len() > MAX_CACHE_BYTES {
         return Err("typed cache size is invalid".into());
     }
@@ -1470,10 +1469,8 @@ fn parse_typed_cache(data: &[u8], source: &SmartHostsSource) -> Result<ParsedRun
         }
         let ip = ip.to_string();
         if source_hash == source.hash
-            && source
-                .domains
-                .get(&host)
-                .is_some_and(|values| values.iter().any(|candidate| candidate == &ip))
+            && source.domains.contains(&host)
+            && list.domains.get(&host).is_some_and(|values| values.iter().any(|candidate| candidate == &ip))
         {
             if !seen_base.insert((host.clone(), ip.clone())) {
                 return Err("typed cache has duplicate base_verified entries".into());
@@ -1559,6 +1556,7 @@ fn valid_timestamp(value: &str) -> bool {
 fn write_runtime_cache(
     data_dir: &Path,
     source: &SmartHostsSource,
+    list: &SmartDnsList,
     cache: &BTreeMap<String, Vec<String>>,
     states: &BTreeMap<PairKey, PairState>,
     fallbacks: &BTreeMap<String, SmartDnsFallbackEntry>,
@@ -1576,10 +1574,8 @@ fn write_runtime_cache(
             {
                 continue;
             }
-            if !source
-                .domains
-                .get(host)
-                .is_some_and(|values| values.iter().any(|value| value == ip))
+            if !source.domains.contains(host)
+                || !list.domains.get(host).is_some_and(|values| values.iter().any(|value| value == ip))
             {
                 continue;
             }
@@ -1884,16 +1880,17 @@ mod tests {
 
     #[test]
     fn source_parser_keeps_domain_membership_but_filters_non_public_candidates() {
-        let source = parse_source(
-            b"1.1.1.1 alpha.example\n0.0.0.0 empty.example\n192.0.2.1 alpha.example\n",
-        )
-        .unwrap();
-        assert_eq!(source.domains["alpha.example"], vec!["1.1.1.1"]);
-        assert!(source.domains.contains_key("empty.example"));
-        assert!(source.domains["empty.example"].is_empty());
+        let (source, list) = parse_legacy_source(b"1.1.1.1 alpha.example\n0.0.0.0 empty.example\n192.0.2.1 alpha.example\n").unwrap();
+        assert!(source.domains.contains("alpha.example"));
+        assert!(source.domains.contains("empty.example"));
+        assert_eq!(list.domains["alpha.example"], vec!["1.1.1.1"]);
+        assert!(list.domains["empty.example"].is_empty());
         assert_eq!(source.hash.len(), 64);
-        let mapped = parse_source(b"::ffff:8.8.8.8 mapped.example\n").unwrap();
-        assert_eq!(mapped.domains["mapped.example"], vec!["8.8.8.8"]);
+        let mapped = parse_legacy_source(b"::ffff:8.8.8.8 mapped.example\n").unwrap();
+        assert_eq!(mapped.1.domains["mapped.example"], vec!["8.8.8.8"]);
+        let src = parse_source(b"alpha.example\nempty.example\n").unwrap();
+        assert_eq!(src.domains.len(), 2);
+        assert!(parse_source(b"1.1.1.1 alpha.example\n").is_err());
     }
 
     #[test]
@@ -1905,7 +1902,7 @@ mod tests {
 
     #[test]
     fn typed_cache_round_trip_keeps_fallback_identity_separate_from_source_hash() {
-        let source = parse_source(b"1.1.1.1 alpha.example\n").unwrap();
+        let (source, list) = parse_legacy_source(b"1.1.1.1 alpha.example\n").unwrap();
         let fallback = SmartDnsFallbackEntry {
             host: "old.example".into(),
             ipv4: "8.8.8.8".into(),
@@ -1933,9 +1930,9 @@ mod tests {
         let mut fallbacks = BTreeMap::new();
         fallbacks.insert("old.example".into(), fallback);
         let dir = temporary_directory();
-        write_runtime_cache(&dir, &source, &cache, &states, &fallbacks).unwrap();
+        write_runtime_cache(&dir, &source, &list, &cache, &states, &fallbacks).unwrap();
         let bytes = read_regular_file(&dir.join(RUNTIME_CACHE_FILE), MAX_CACHE_BYTES).unwrap();
-        let (base, restored) = parse_typed_cache(&bytes, &source).unwrap();
+        let (base, restored) = parse_typed_cache(&bytes, &source, &list).unwrap();
         assert_eq!(base["alpha.example"], vec!["1.1.1.1"]);
         assert_eq!(restored["old.example"].server_id, "resolver-a");
         fs::remove_dir_all(dir).unwrap();
@@ -1962,7 +1959,7 @@ mod tests {
         let bytes = read_regular_file(&cache_path, MAX_CACHE_BYTES).unwrap();
         let text = std::str::from_utf8(&bytes).unwrap();
         assert!(text.contains("\"version\": 2"));
-        let (base, _) = parse_typed_cache(&bytes, &manager.state.lock().unwrap().source).unwrap();
+        let (base, _) = { let state = manager.state.lock().unwrap(); parse_typed_cache(&bytes, &state.source, &state.smartdns_list).unwrap() };
         assert_eq!(base["alpha.example"], vec!["1.1.1.1"]);
         fs::remove_dir_all(dir).unwrap();
     }
