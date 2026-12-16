@@ -9,6 +9,7 @@ readonly BROKER_UNIT="doh-health-monitor-management-broker.service"
 readonly CLEANUP_SERVICE="doh-health-monitor-telegram-bot-cleanup.service"
 readonly CLEANUP_TIMER="doh-health-monitor-telegram-bot-cleanup.timer"
 readonly LIBEXEC_DIR="/usr/local/libexec/doh-health-monitor"
+readonly LIBEXEC_BOT="$LIBEXEC_DIR/doh-health-monitor-telegram-bot"
 readonly LIBEXEC_BROKER="$LIBEXEC_DIR/doh-health-monitor-management-broker"
 readonly LIBEXEC_PLUGIN_SCRIPT="$LIBEXEC_DIR/plugin-management.sh"
 readonly LIBEXEC_CLEANUP="$LIBEXEC_DIR/telegram-bot-cleanup.sh"
@@ -121,8 +122,8 @@ rm -f -- "$UNIT_DIR/$BOT_UNIT" "$UNIT_DIR/$BROKER_UNIT"
 systemctl daemon-reload || fail "systemd daemon-reload failed; registration retained"
 systemctl reset-failed "$BOT_UNIT" "$BROKER_UNIT" "$CLEANUP_SERVICE" "$CLEANUP_TIMER" >/dev/null 2>&1 || true
 
-rm -f -- "$LIBEXEC_BROKER" "$LIBEXEC_PLUGIN_SCRIPT"
-rm -rf -- /run/doh-health-monitor
+rm -f -- "$LIBEXEC_BOT" "$LIBEXEC_BROKER" "$LIBEXEC_PLUGIN_SCRIPT"
+rm -rf -- /run/doh-health-monitor /run/doh-health-monitor-telegram-bot
 
 # Keep the watcher enabled until all fallible resource/account cleanup has succeeded.
 if [[ "$created_bot_user" == "1" ]] && id doh-health-monitor-bot >/dev/null 2>&1; then
