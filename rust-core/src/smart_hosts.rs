@@ -1918,6 +1918,18 @@ mod tests {
     }
 
     #[test]
+    fn src_and_smartdns_list_have_independent_canonical_hashes() {
+        let first = parse_source(b"Alpha.Example.\nalpha.example\n").unwrap();
+        let second = parse_source(b"alpha.example\n").unwrap();
+        assert_eq!(first, second);
+        let first_list = parse_smartdns_list(b"1.1.1.1 alpha.example\n", &first).unwrap();
+        let second_list = parse_smartdns_list(b"8.8.8.8 alpha.example\n", &second).unwrap();
+        assert_eq!(first.hash, second.hash);
+        assert_ne!(first_list.hash, second_list.hash);
+        assert!(parse_smartdns_list(b"0.0.0.0 alpha.example\n", &first).unwrap().domains["alpha.example"].is_empty());
+    }
+
+    #[test]
     fn source_parser_rejects_lines_beyond_the_go_scanner_limit() {
         let mut source = vec![b'a'; (64 << 10) + 1];
         source.push(b'\n');
