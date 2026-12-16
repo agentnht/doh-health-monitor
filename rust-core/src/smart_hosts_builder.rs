@@ -34,6 +34,9 @@ pub const CACHE_POPULATION_VERSION: i64 = 1;
 pub const VERIFICATION_VERSION: &str = "dns-https-access-v2-domain-catalog";
 pub const STATE_FILE: &str = "smart-hosts-builder-state.json";
 pub const SOURCES_DIR: &str = "smart-hosts-builder-sources";
+pub const PREWARM_STATE_FILE: &str = "smartdns-prewarmer-state.json";
+pub const SRC_UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+pub const SRC_RETRY_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceSpec {
@@ -478,8 +481,41 @@ pub fn source_snapshot_path(data_dir: &Path, source_id: &str) -> Result<PathBuf,
     Ok(data_dir.join(SOURCES_DIR).join(format!("{source_id}.txt")))
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrewarmState {
+    pub last_build_fingerprint: String,
+    pub last_build_at: String,
+    pub last_build_mode: String,
+}
+
+pub fn load_prewarm_state(data_dir: &Path) -> PrewarmState {
+    let path = data_dir.join(PREWARM_STATE_FILE);
+    let Ok(bytes) = read_regular_file(&path, 16 * 1024) else {
+        let legacy = load_state(data_dir);
+        return PrewarmState { last_build_fingerprint: legacy.last_build_fingerprint, last_build_at: legacy.last_build_at, last_build_mode: legacy.last_build_mode };
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else { return PrewarmState::default(); };
+    let Ok(Json::Object(mut root)) = config::parse_json_value(text) else { return PrewarmState::default(); };
+    let take = |root: &mut BTreeMap<String, Json>, key: &str| match root.remove(key) { Some(Json::String(value)) => value, _ => String::new() };
+    PrewarmState {
+        last_build_fingerprint: take(&mut root, "last_build_fingerprint"),
+        last_build_at: take(&mut root, "last_build_at"),
+        last_build_mode: take(&mut root, "last_build_mode"),
+    }
+}
+
+pub fn save_prewarm_state(data_dir: &Path, state: &PrewarmState) -> Result<(), String> {
+    let json = format!(
+        "{{\n\"last_build_fingerprint\":{},\n\"last_build_at\":{},\n\"last_build_mode\":{}\n}}\n",
+        config::json_quote(&state.last_build_fingerprint),
+        config::json_quote(&state.last_build_at),
+        config::json_quote(&state.last_build_mode),
+    );
+    atomic_write(&data_dir.join(PREWARM_STATE_FILE), json.as_bytes(), 16 * 1024)
+}
+
 pub fn needs_build(
-    state: &BuilderState,
+    state: &PrewarmState,
     mode: &str,
     periodic_due: bool,
     incomplete: bool,
@@ -530,7 +566,7 @@ pub fn status(
         enabled,
         mode,
         poll_interval_minutes: normalize_poll_interval(poll_interval_minutes),
-        last_build_at: state.last_build_at,
+        last_build_at: load_prewarm_state(data_dir).last_build_at,
         sources,
     }
 }
@@ -1178,67 +1214,110 @@ pub struct BuildCycleResult {
     pub resolver_count: usize,
 }
 
-pub fn run_cycle<F>(
+pub fn run_src_update_cycle(
     data_dir: &Path,
     mode: &str,
     bootstrap_resolvers: &[std::net::SocketAddr],
+    manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<SrcUpdateResult, String> {
+    if stop.load(std::sync::atomic::Ordering::Acquire) { return Err("SRC update cancelled".into()); }
+    let specs = default_sources(mode);
+    let started = std::time::Instant::now();
+    const CYCLE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+    let (mut state, checkpoint_format) = load_state_detailed(data_dir);
+    if matches!(checkpoint_format, "invalid" | "unreadable") {
+        crate::logging::emit("WARN", format_args!("SRC updater checkpoint unavailable reason={checkpoint_format}; defaults_used=true"));
+    }
+    fs::create_dir_all(data_dir.join(SOURCES_DIR)).map_err(|error| format!("create SRC source directory: {error}"))?;
+    let mut raw_by_id = BTreeMap::<String, Vec<u8>>::new();
+    for spec in &specs {
+        if stop.load(std::sync::atomic::Ordering::Acquire) || started.elapsed() >= CYCLE_TIMEOUT {
+            return Err("SRC update cancelled or timed out".into());
+        }
+        let previous = state.source_files.get(&spec.id).cloned().unwrap_or_else(|| SourceState {
+            source_id: spec.id.clone(), repository: spec.repository.clone(), file_path: spec.path.clone(),
+            last_commit_sha: state.source_commits.get(&spec.id).cloned().unwrap_or_default(), ..SourceState::default()
+        });
+        match refresh_source(data_dir, spec, &previous, bootstrap_resolvers, HTTP_TIMEOUT, stop) {
+            Ok(snapshot) => {
+                if !snapshot.state.last_commit_sha.is_empty() && snapshot.state.last_commit_sha != previous.last_commit_sha {
+                    crate::logging::emit("INFO", format_args!("SRC_UPDATER source updated id={} commit={}", spec.id, snapshot.state.last_commit_sha.chars().take(12).collect::<String>()));
+                }
+                state.source_commits.insert(spec.id.clone(), snapshot.state.last_commit_sha.clone());
+                state.source_files.insert(spec.id.clone(), snapshot.state.clone());
+                raw_by_id.insert(spec.id.clone(), snapshot.content);
+            }
+            Err(error) => {
+                crate::logging::emit("WARN", format_args!("SRC_UPDATER source refresh failed id={} error={error}", spec.id));
+                let mut failed = previous;
+                failed.source_id = spec.id.clone(); failed.repository = spec.repository.clone(); failed.file_path = spec.path.clone();
+                failed.last_checked_at = rfc3339_utc(SystemTime::now()); failed.last_error = error;
+                state.source_files.insert(spec.id.clone(), failed.clone());
+                if let Ok(cached) = read_regular_file(&source_snapshot_path(data_dir, &spec.id)?, MAX_SOURCE_FILE_BYTES) {
+                    if snapshot_matches(&cached, &failed.content_hash, &spec.format) {
+                        raw_by_id.insert(spec.id.clone(), cached);
+                    } else if let Some(source) = state.source_files.get_mut(&spec.id) {
+                        source.last_error = "source snapshot integrity check failed".into();
+                    }
+                }
+            }
+        }
+    }
+    let mut domain_sources = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut parsed_sources = BTreeSet::new();
+    for spec in &specs {
+        let Some(raw) = raw_by_id.get(&spec.id) else { continue; };
+        match parse_imported_domains(raw, &spec.format) {
+            Ok(domains) => {
+                parsed_sources.insert(spec.id.clone());
+                for domain in domains { domain_sources.entry(domain).or_default().insert(spec.id.clone()); }
+            }
+            Err(_) => if let Some(source) = state.source_files.get_mut(&spec.id) {
+                source.last_error = "source format validation failed".into();
+            },
+        }
+    }
+    restore_unavailable_domains(&mut domain_sources, &state.domain_sources, &specs, &parsed_sources);
+    if stop.load(std::sync::atomic::Ordering::Acquire) { return Err("SRC update cancelled".into()); }
+    if raw_by_id.is_empty() { return Err("no source snapshots are currently available; previous SRC retained".into()); }
+    if domain_sources.is_empty() || domain_sources.len() > MAX_DOMAINS {
+        return Err(format!("SRC aggregate invalid: domains={}", domain_sources.len()));
+    }
+    let domains = domain_sources.keys().cloned().collect::<Vec<_>>();
+    let provenance = domain_sources.iter().map(|(domain, sources)| {
+        (domain.clone(), sources.iter().cloned().collect::<Vec<_>>())
+    }).collect::<BTreeMap<_, _>>();
+    let raw_src = serialize_src(&domains);
+    if raw_src.is_empty() || raw_src.len() > MAX_SOURCE_FILE_BYTES { return Err("generated SRC snapshot size invalid".into()); }
+    state.domain_sources = provenance.clone();
+    save_state(data_dir, &state).map_err(|error| format!("persist SRC updater checkpoint: {error}"))?;
+    if stop.load(std::sync::atomic::Ordering::Acquire) { return Err("SRC update cancelled before publication".into()); }
+    let published = manager.publish_src_snapshot(data_dir, &raw_src, &provenance)?;
+    Ok(SrcUpdateResult { published, domain_count: domains.len(), source_count: parsed_sources.len() })
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SrcUpdateResult {
+    pub published: bool,
+    pub domain_count: usize,
+    pub source_count: usize,
+}
+
+pub fn run_cycle<F>(
+    data_dir: &Path,
+    mode: &str,
     manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
     initial_pool: ResolverPool,
     current_pool: F,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<BuildCycleResult, String>
-where
-    F: Fn() -> ResolverPool,
+where F: Fn() -> ResolverPool,
 {
-    let result = run_cycle_inner(
-        data_dir,
-        mode,
-        bootstrap_resolvers,
-        manager,
-        initial_pool,
-        current_pool,
-        stop,
-    );
+    let result = run_cycle_inner(data_dir, mode, manager, initial_pool, current_pool, stop);
     match &result {
-        Ok(cycle) => crate::logging::emit(
-            "INFO",
-            format_args!(
-                "SMART_HOSTS_BUILDER cycle complete published={} domains={} candidate_domains={} checked_pairs={} resolvers={}",
-                cycle.published,
-                cycle.domain_count,
-                cycle.candidate_domain_count,
-                cycle.checked_pairs,
-                cycle.resolver_count
-            ),
-        ),
-        Err(error) => {
-            if error.contains("checkpoint") {
-                crate::logging::emit(
-                    "ERROR",
-                    format_args!(
-                        "SMART_HOSTS_BUILDER checkpoint persist failed after source publication; runtime_source_may_have_changed=true"
-                    ),
-                );
-            } else {
-                let reason = if error.contains("cancelled") || error.contains("shutdown") {
-                    "cancelled"
-                } else if error.contains("timed out") || error.contains("timeout") {
-                    "timeout"
-                } else if error.contains("ActiveDoH") {
-                    "active_doh_unavailable_or_changed"
-                } else if error.contains("disabled") {
-                    "runtime_disabled"
-                } else {
-                    "cycle_rejected_or_failed"
-                };
-                crate::logging::emit(
-                    "WARN",
-                    format_args!(
-                        "SMART_HOSTS_BUILDER cycle not published reason={reason}; previous_runtime_source_retained=true"
-                    ),
-                );
-            }
-        }
+        Ok(cycle) => crate::logging::emit("INFO", format_args!("SMARTDNS_PREWARM cycle complete published={} domains={} candidate_domains={} checked_pairs={} resolvers={}", cycle.published, cycle.domain_count, cycle.candidate_domain_count, cycle.checked_pairs, cycle.resolver_count)),
+        Err(error) => crate::logging::emit("WARN", format_args!("SMARTDNS_PREWARM cycle deferred: {error}; existing SRC retained=true")),
     }
     result
 }
@@ -1246,296 +1325,46 @@ where
 fn run_cycle_inner<F>(
     data_dir: &Path,
     mode: &str,
-    bootstrap_resolvers: &[std::net::SocketAddr],
     manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
     initial_pool: ResolverPool,
     current_pool: F,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<BuildCycleResult, String>
-where
-    F: Fn() -> ResolverPool,
+where F: Fn() -> ResolverPool,
 {
-    if stop.load(std::sync::atomic::Ordering::Acquire) {
-        return Err("Builder cycle cancelled".into());
-    }
-    if !manager.status().enabled {
-        return Err("Smart Hosts Runtime is disabled".into());
-    }
-    let specs = default_sources(mode);
+    if stop.load(std::sync::atomic::Ordering::Acquire) { return Err("SmartDNS Prewarmer cancelled".into()); }
+    if !manager.status().enabled { return Err("Smart Hosts is disabled".into()); }
+    let domains = manager.source_domains_snapshot();
+    let source_hash = manager.source_hash();
+    if domains.is_empty() || source_hash.is_empty() { return Err("no published SRC generation is available".into()); }
     let admitted = initial_pool.admitted_resolvers();
-    let resolver_ips = initial_pool.resolver_ips();
-    if admitted.is_empty() || resolver_ips.is_empty() {
-        return Err(
-            "waiting for a current ActiveDoH pool with verified public IPv4 endpoints".into(),
-        );
-    }
+    if admitted.is_empty() { return Err("waiting for a current ActiveDoH pool with verified public IPv4 endpoints".into()); }
     let started = std::time::Instant::now();
-    const CYCLE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
-    let (mut state, checkpoint_format) = load_state_detailed(data_dir);
-    match checkpoint_format {
-        "legacy_compatible" => crate::logging::emit(
-            "INFO",
-            format_args!(
-                "SMART_HOSTS_BUILDER checkpoint loaded format=legacy_go_compatible extended_fields_missing=true"
-            ),
-        ),
-        "invalid" | "unreadable" => crate::logging::emit(
-            "WARN",
-            format_args!(
-                "SMART_HOSTS_BUILDER checkpoint unavailable reason={checkpoint_format}; defaults_used=true"
-            ),
-        ),
-        _ => {}
-    }
-    let source_directory = data_dir.join(SOURCES_DIR);
-    fs::create_dir_all(&source_directory)
-        .map_err(|error| format!("create Builder source directory: {error}"))?;
-
-    let mut raw_by_id = BTreeMap::<String, Vec<u8>>::new();
-    for spec in &specs {
-        if stop.load(std::sync::atomic::Ordering::Acquire) || started.elapsed() >= CYCLE_TIMEOUT {
-            return Err("Builder source refresh cancelled or timed out".into());
-        }
-        let previous = state
-            .source_files
-            .get(&spec.id)
-            .cloned()
-            .unwrap_or_else(|| SourceState {
-                source_id: spec.id.clone(),
-                repository: spec.repository.clone(),
-                file_path: spec.path.clone(),
-                last_commit_sha: state
-                    .source_commits
-                    .get(&spec.id)
-                    .cloned()
-                    .unwrap_or_default(),
-                ..SourceState::default()
-            });
-        match refresh_source(
-            data_dir,
-            spec,
-            &previous,
-            bootstrap_resolvers,
-            HTTP_TIMEOUT,
-            stop,
-        ) {
-            Ok(snapshot) => {
-                let previous_sha = previous.last_commit_sha.as_str();
-                let current_sha = snapshot.state.last_commit_sha.as_str();
-                if !current_sha.is_empty() && current_sha != previous_sha {
-                    let short_sha = current_sha.chars().take(12).collect::<String>();
-                    crate::logging::emit(
-                        "INFO",
-                        format_args!(
-                            "SMART_HOSTS_BUILDER source updated id={} commit={}",
-                            spec.id, short_sha
-                        ),
-                    );
-                }
-                state
-                    .source_commits
-                    .insert(spec.id.clone(), snapshot.state.last_commit_sha.clone());
-                state
-                    .source_files
-                    .insert(spec.id.clone(), snapshot.state.clone());
-                raw_by_id.insert(spec.id.clone(), snapshot.content);
-            }
-            Err(error) => {
-                crate::logging::emit(
-                    "WARN",
-                    format_args!(
-                        "SMART_HOSTS_BUILDER source skipped id={} error={error}",
-                        spec.id
-                    ),
-                );
-                let mut failed = previous;
-                failed.source_id = spec.id.clone();
-                failed.repository = spec.repository.clone();
-                failed.file_path = spec.path.clone();
-                failed.last_checked_at = rfc3339_utc(SystemTime::now());
-                failed.last_error = error.clone();
-                state.source_files.insert(spec.id.clone(), failed.clone());
-
-                let cached_path = source_snapshot_path(data_dir, &spec.id)?;
-                if let Ok(cached) = read_regular_file(&cached_path, MAX_SOURCE_FILE_BYTES) {
-                    if snapshot_matches(&cached, &failed.content_hash, &spec.format) {
-                        crate::logging::emit(
-                            "INFO",
-                            format_args!(
-                                "SMART_HOSTS_BUILDER retained last-known snapshot for unavailable source id={}",
-                                spec.id
-                            ),
-                        );
-                        raw_by_id.insert(spec.id.clone(), cached);
-                    } else {
-                        if let Some(source) = state.source_files.get_mut(&spec.id) {
-                            source.last_error = "source snapshot integrity check failed".into();
-                        }
-                    }
-                }
-            }
-        }
-        if stop.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("Builder source refresh cancelled".into());
-        }
-    }
-
-    let mut domain_sources = BTreeMap::<String, BTreeSet<String>>::new();
-    let mut parsed_sources = BTreeSet::new();
-    for spec in &specs {
-        let Some(raw) = raw_by_id.get(&spec.id) else {
-            continue;
-        };
-        match parse_imported_domains(raw, &spec.format) {
-            Ok(domains) => {
-                parsed_sources.insert(spec.id.clone());
-                for domain in domains {
-                    domain_sources
-                        .entry(domain)
-                        .or_default()
-                        .insert(spec.id.clone());
-                }
-            }
-            Err(_) => {
-                crate::logging::emit(
-                    "WARN",
-                    format_args!(
-                        "SMART_HOSTS_BUILDER source format validation failed id={}",
-                        spec.id
-                    ),
-                );
-                if let Some(source) = state.source_files.get_mut(&spec.id) {
-                    source.last_error = "source format validation failed".into();
-                }
-            }
-        }
-    }
-    let _restored = restore_unavailable_domains(
-        &mut domain_sources,
-        &state.domain_sources,
-        &specs,
-        &parsed_sources,
-    );
-    if stop.load(std::sync::atomic::Ordering::Acquire) {
-        return Err("Builder source refresh cancelled".into());
-    }
-    save_state(data_dir, &state)?;
-    if raw_by_id.is_empty() {
-        return Err(
-            "no source files are currently available; previous Runtime Source retained".into(),
-        );
-    }
-    if domain_sources.is_empty() {
-        return Err(
-            "source catalogue contains no valid domains; previous Runtime Source retained".into(),
-        );
-    }
-    if domain_sources.len() > MAX_DOMAINS {
-        return Err(format!(
-            "Builder domain limit exceeded: {}",
-            domain_sources.len()
-        ));
-    }
-
-    let domains = domain_sources.keys().cloned().collect::<Vec<_>>();
-    let provenance = domain_sources
-        .iter()
-        .map(|(domain, sources)| (domain.clone(), sources.iter().cloned().collect::<Vec<_>>()))
-        .collect::<BTreeMap<_, _>>();
-
     let before_preheat = current_pool();
-    if !initial_pool.same_ready_pool(&before_preheat) {
-        return Err("ActiveDoH pool changed before domain prewarm".into());
+    if !initial_pool.same_ready_pool(&before_preheat) { return Err("ActiveDoH pool changed before SmartDNS prewarm".into()); }
+    if manager.source_hash() != source_hash { return Err("SRC generation changed before SmartDNS prewarm".into()); }
+    let state = load_state(data_dir);
+    let fingerprint = fingerprint(&default_sources(mode), &state.source_commits, &initial_pool.resolver_ips());
+    let prewarm_state = load_prewarm_state(data_dir);
+    let incomplete = manager.domains_without_candidates() > 0;
+    if !needs_build(&prewarm_state, mode, false, incomplete, &fingerprint) {
+        let status = manager.status();
+        return Ok(BuildCycleResult { published: false, domain_count: domains.len(), candidate_domain_count: status.source_ipv4_candidates, checked_pairs: 0, resolver_count: admitted.len() });
     }
-    let fingerprint = fingerprint(&specs, &state.source_commits, &resolver_ips);
-    let runtime_status = manager.status();
-    if fingerprint == state.last_build_fingerprint && runtime_status.source_domains == domains.len()
-    {
-        if checkpoint_format == "legacy_compatible" {
-            match save_state(data_dir, &state) {
-                Ok(()) => crate::logging::emit(
-                    "INFO",
-                    format_args!(
-                        "SMART_HOSTS_BUILDER checkpoint migration completed from=legacy_go_compatible to=rust_extended_checkpoint"
-                    ),
-                ),
-                Err(_) => crate::logging::emit(
-                    "WARN",
-                    format_args!(
-                        "SMART_HOSTS_BUILDER checkpoint migration failed from=legacy_go_compatible to=rust_extended_checkpoint"
-                    ),
-                ),
-            }
-        }
-        return Ok(BuildCycleResult {
-            published: false,
-            domain_count: domains.len(),
-            candidate_domain_count: runtime_status
-                .source_domains
-                .saturating_sub(manager.domains_without_candidates()),
-            checked_pairs: 0,
-            resolver_count: admitted.len(),
-        });
-    }
-
-    let PrewarmPublication {
-        source_changed,
-        catalog,
-        checked_pairs,
-    } = prewarm_and_publish_with(
-        data_dir,
-        manager,
-        &domains,
-        &admitted,
-        started,
-        stop,
+    let PrewarmPublication { source_changed, catalog, checked_pairs } = prewarm_and_publish_with(
+        data_dir, manager, &domains, &source_hash, &admitted, started, stop,
         || {
-            let after_preheat = current_pool();
-            if initial_pool.same_ready_pool(&after_preheat) {
-                Ok(())
-            } else {
-                Err(
-                    "ActiveDoH pool changed during domain prewarm; generated Source discarded"
-                        .into(),
-                )
-            }
+            if manager.source_hash() != source_hash { return Err("SRC generation changed during SmartDNS prewarm".into()); }
+            let after = current_pool();
+            if initial_pool.same_ready_pool(&after) { Ok(()) } else { Err("ActiveDoH pool changed during SmartDNS prewarm; generated list discarded".into()) }
         },
-        |domain, resolver, cycle_started, stop| {
-            lookup_domain_via_resolver(domain, resolver, cycle_started, stop)
-        },
+        |domain, resolver, cycle_started, stop| lookup_domain_via_resolver(domain, resolver, cycle_started, stop),
     )?;
-
-    // The catalogue can be byte-identical while the resolver fingerprint has
-    // changed. Persist the successful build checkpoint even when Runtime did
-    // not need to advance its Source generation.
-    state.last_build_fingerprint = fingerprint.clone();
-    state.last_build_at = rfc3339_utc(SystemTime::now());
-    state.last_build_mode = normalize_mode(mode);
-    state.cache_population_version = CACHE_POPULATION_VERSION;
-    state.domain_sources = provenance;
-    save_state(data_dir, &state)
-        .map_err(|_| "could not persist Smart Hosts Builder checkpoint".to_string())?;
-    if checkpoint_format == "legacy_compatible" {
-        crate::logging::emit(
-            "INFO",
-            format_args!(
-                "SMART_HOSTS_BUILDER checkpoint migration completed from=legacy_go_compatible to=rust_extended_checkpoint"
-            ),
-        );
-    }
-    crate::logging::emit(
-        if source_changed { "INFO" } else { "DEBUG" },
-        format_args!(
-            "SMART_HOSTS_BUILDER publication outcome changed={} domains={} candidate_domains={} checked_pairs={} resolvers={} fingerprint={}",
-            source_changed,
-            domains.len(),
-            catalog.values().filter(|ips| !ips.is_empty()).count(),
-            checked_pairs,
-            admitted.len(),
-            fingerprint.chars().take(12).collect::<String>()
-        ),
-    );
-
+    save_prewarm_state(data_dir, &PrewarmState {
+        last_build_fingerprint: fingerprint,
+        last_build_at: rfc3339_utc(SystemTime::now()),
+        last_build_mode: normalize_mode(mode),
+    }).map_err(|_| "could not persist SmartDNS Prewarmer checkpoint".to_string())?;
     Ok(BuildCycleResult {
         published: source_changed,
         domain_count: domains.len(),
