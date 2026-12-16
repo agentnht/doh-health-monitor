@@ -1301,11 +1301,19 @@ pub fn src_updater_worker(
                             crate::logging::emit(
                                 "INFO",
                                 format_args!(
-                                    "SRC_UPDATER cycle complete published={} domains={} sources={}",
-                                    result.published, result.domain_count, result.source_count
+                                    "SRC_UPDATER cycle complete published={} domains={} sources={} source_errors={}",
+                                    result.published,
+                                    result.domain_count,
+                                    result.source_count,
+                                    result.source_errors
                                 ),
                             );
-                            next_run = std::time::Instant::now() + SRC_UPDATE_INTERVAL;
+                            let delay = if result.source_errors > 0 {
+                                SRC_RETRY_INTERVAL
+                            } else {
+                                SRC_UPDATE_INTERVAL
+                            };
+                            next_run = std::time::Instant::now() + delay;
                         }
                         Err(error) => {
                             let mut failed_state = load_state(&data_dir);
@@ -1526,10 +1534,20 @@ pub fn run_src_update_cycle(
             ),
         );
     }
+    let source_errors = specs
+        .iter()
+        .filter(|spec| {
+            state
+                .source_files
+                .get(&spec.id)
+                .is_some_and(|source| !source.last_error.is_empty())
+        })
+        .count();
     Ok(SrcUpdateResult {
         published,
         domain_count: domains.len(),
         source_count: parsed_sources.len(),
+        source_errors,
     })
 }
 
@@ -1538,6 +1556,7 @@ pub struct SrcUpdateResult {
     pub published: bool,
     pub domain_count: usize,
     pub source_count: usize,
+    pub source_errors: usize,
 }
 
 pub fn run_cycle<F>(
