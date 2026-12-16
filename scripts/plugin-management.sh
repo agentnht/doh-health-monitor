@@ -1117,6 +1117,8 @@ telegram_bot_validate_artifacts() {
 
 telegram_bot_detect_plugin_identity() {
   local data_uid data_gid binary_mode data_mode
+  [[ ! -L "$PLUGIN_BIN" && ! -L "$PLUGIN_DATA_DIR" && -f "$PLUGIN_BIN" && -d "$PLUGIN_DATA_DIR" ]] || {
+    fail "DNS binary и plugin data должны быть обычными файлами/каталогами, не symlink."; return 1; }
   TELEGRAM_PLUGIN_UID="$(stat -c '%u' "$PLUGIN_BIN")" || return 1
   TELEGRAM_PLUGIN_GID="$(stat -c '%g' "$PLUGIN_BIN")" || return 1
   data_uid="$(stat -c '%u' "$PLUGIN_DATA_DIR")" || return 1
@@ -1221,7 +1223,7 @@ PY
 
 telegram_bot_validate_config() {
   local config_dir="$PLUGIN_ROOT_DIR/config/telegram-bot" config_file="$PLUGIN_ROOT_DIR/config/telegram-bot/bot.env"
-  [[ ! -L "$config_dir" && ! -L "$config_file" && -f "$config_file" ]] || {
+  [[ ! -L "$PLUGIN_ROOT_DIR/config" && ! -L "$config_dir" && ! -L "$config_file" && -f "$config_file" ]] || {
     fail "Не найден обычный config/telegram-bot/bot.env; используйте пункт настройки."; return 1; }
   [[ "$(stat -c '%u:%g:%a' "$config_dir")" == "0:$TELEGRAM_BOT_GID:750" ]] || {
     fail "Каталог Telegram config должен иметь owner/group/mode root:$TELEGRAM_BOT_GROUP 0750."; return 1; }
