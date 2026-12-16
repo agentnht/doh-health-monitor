@@ -280,7 +280,10 @@ fn run() -> Result<(), String> {
         || parent_metadata.uid() != 0
         || parent_metadata.permissions().mode() & 0o022 != 0
     {
-        return Err("plugin-management directory must be root-owned and not writable by group or others".into());
+        return Err(
+            "plugin-management directory must be root-owned and not writable by group or others"
+                .into(),
+        );
     }
 
     // Bind here so the listener remains owned by this process for its lifetime.
