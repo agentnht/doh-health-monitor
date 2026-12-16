@@ -292,7 +292,7 @@
     const smartHostsToggle = smartHostsSettings.querySelector('input[data-path="smart_hosts_enabled"]');
     const sourceModeLabel = document.createElement("label");
     sourceModeLabel.className = "field";
-    sourceModeLabel.textContent = "Режим каталога доменов";
+    sourceModeLabel.textContent = "Режим источников SRC";
     const sourceModeSelect = document.createElement("select");
     sourceModeSelect.dataset.path = "smart_hosts_source_mode";
     sourceModeSelect.dataset.kind = "text";
