@@ -110,7 +110,6 @@ struct ResolverSettings {
     group_upstreams: Vec<String>,
     smart_hosts_source_mode: String,
     smart_hosts_source_poll_interval_minutes: u64,
-    bootstrap_resolvers: Vec<SocketAddr>,
 }
 
 impl ResolverSettings {
@@ -152,7 +151,6 @@ impl ResolverSettings {
                 crate::smart_hosts_builder::normalize_poll_interval(
                     config.smart_hosts_source_poll_interval_minutes,
                 ),
-            bootstrap_resolvers: config.bootstrap_sockets(),
         }
     }
 }
@@ -1399,7 +1397,7 @@ impl ActiveDohService {
                 .map(|data_dir| {
                     crate::smart_hosts_builder::status(
                         data_dir,
-                        settings.smart_hosts_enabled,
+                        true,
                         &settings.smart_hosts_source_mode,
                         settings.smart_hosts_source_poll_interval_minutes,
                     )
