@@ -1268,11 +1268,7 @@ pub fn src_updater_worker(
         .unwrap_or_default()
         .as_secs();
     let elapsed = now_epoch.saturating_sub(persisted.last_src_update_epoch_seconds.max(0) as u64);
-    let source_retry_pending = !persisted.last_src_update_error.is_empty()
-        || persisted
-            .source_files
-            .values()
-            .any(|source| !source.last_error.is_empty());
+    let source_retry_pending = !persisted.last_src_update_error.is_empty();
     let initial_delay = if source_retry_pending {
         SRC_RETRY_INTERVAL
     } else if persisted.last_src_update_epoch_seconds > 0
@@ -1525,7 +1521,13 @@ pub fn run_src_update_cycle(
         .as_secs()
         .min(i64::MAX as u64) as i64;
     state.last_src_update_mode = normalize_mode(mode);
-    state.last_src_update_error.clear();
+    state.last_src_update_error = if source_errors > 0 {
+        format!(
+            "{source_errors} source(s) failed validation or refresh; last-known-good data was used where available"
+        )
+    } else {
+        String::new()
+    };
     if let Err(error) = save_state(data_dir, &state) {
         crate::logging::emit(
             "WARN",
