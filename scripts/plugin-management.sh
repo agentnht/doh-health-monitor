@@ -997,7 +997,7 @@ panel_api_cli() {
         return 1
       fi
       panel_api_finish
-      printf '{"ok":true,"plugin":"%s","state":"%s"}\\n' "$PLUGIN_ID" "$state"
+      printf '{"ok":true,"plugin":"%s","state":"%s"}\n' "$PLUGIN_ID" "$state"
       ;;
     --plugin-api-start|--plugin-api-stop|--plugin-api-restart)
       case "$operation" in
@@ -1009,7 +1009,7 @@ panel_api_cli() {
         fail "Операция Plugin Manager завершилась ошибкой: $action."
         return 1
       fi
-      printf '{"ok":true,"plugin":"%s","state":"%s","action":"%s"}\\n' "$PLUGIN_ID" "$expected" "$action"
+      printf '{"ok":true,"plugin":"%s","state":"%s","action":"%s"}\n' "$PLUGIN_ID" "$expected" "$action"
       ;;
     *)
       fail "Неизвестная команда lifecycle CLI."
