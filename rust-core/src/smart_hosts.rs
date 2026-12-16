@@ -222,7 +222,8 @@ impl SmartHostsRuntime {
     ) -> Result<bool, String> {
         let source = read_src_snapshot(data_dir)?;
         if !enabled {
-            self.legacy_migration_pending.store(false, Ordering::Release);
+            self.legacy_migration_pending
+                .store(false, Ordering::Release);
             let mut dir = self.data_dir.lock().unwrap_or_else(|p| p.into_inner());
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let same_dir = dir.as_deref() == Some(data_dir);
@@ -689,13 +690,13 @@ impl SmartHostsRuntime {
     ) -> Result<bool, String> {
         let source = parse_source(src)?;
         if provenance.len() != source.domains.len()
-            || provenance
-                .iter()
-                .any(|(domain, source_ids)| {
-                    !source.domains.contains(domain)
-                        || source_ids.is_empty()
-                        || source_ids.iter().any(|source_id| source_id.trim().is_empty())
-                })
+            || provenance.iter().any(|(domain, source_ids)| {
+                !source.domains.contains(domain)
+                    || source_ids.is_empty()
+                    || source_ids
+                        .iter()
+                        .any(|source_id| source_id.trim().is_empty())
+            })
         {
             return Err("SRC provenance does not match the published membership catalog".into());
         }
@@ -730,7 +731,8 @@ impl SmartHostsRuntime {
         drop(state);
         drop(dir);
         if source_changed {
-            self.legacy_migration_pending.store(false, Ordering::Release);
+            self.legacy_migration_pending
+                .store(false, Ordering::Release);
             if enabled {
                 self.schedule_persist();
             }
@@ -769,7 +771,11 @@ impl SmartHostsRuntime {
             return Err("SRC generation changed during SmartDNS list publication".into());
         }
         let pointer = format!("{expected_src_hash}\n{list_hash}\n");
-        atomic_write(&data_dir.join(SMARTDNS_LIST_CURRENT_FILE), pointer.as_bytes(), 256)?;
+        atomic_write(
+            &data_dir.join(SMARTDNS_LIST_CURRENT_FILE),
+            pointer.as_bytes(),
+            256,
+        )?;
         let enabled = self.status().enabled;
         self.reload_with_catalog_lock(data_dir, enabled)
     }
@@ -1449,8 +1455,7 @@ fn valid_generation_id(value: &str) -> bool {
 fn read_src_snapshot(data_dir: &Path) -> Result<SmartHostsSource, String> {
     match read_regular_file(&data_dir.join(SRC_CURRENT_FILE), 256) {
         Ok(pointer) => {
-            let text =
-                std::str::from_utf8(&pointer).map_err(|_| "SRC pointer is not UTF-8")?;
+            let text = std::str::from_utf8(&pointer).map_err(|_| "SRC pointer is not UTF-8")?;
             let fields = text.lines().collect::<Vec<_>>();
             if fields.len() != 3
                 || !valid_generation_id(fields[0])
@@ -1508,8 +1513,8 @@ fn read_smartdns_list_snapshot(
 ) -> Result<SmartDnsList, String> {
     match read_regular_file(&data_dir.join(SMARTDNS_LIST_CURRENT_FILE), 256) {
         Ok(pointer) => {
-            let text = std::str::from_utf8(&pointer)
-                .map_err(|_| "SmartDNS list pointer is not UTF-8")?;
+            let text =
+                std::str::from_utf8(&pointer).map_err(|_| "SmartDNS list pointer is not UTF-8")?;
             let fields = text.lines().collect::<Vec<_>>();
             if fields.len() != 2
                 || !valid_generation_id(fields[0])
@@ -1546,7 +1551,9 @@ fn read_smartdns_list_snapshot(
                                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                                     Ok(SmartDnsList::default())
                                 }
-                                Err(error) => Err(format!("read legacy Smart Hosts source: {error}")),
+                                Err(error) => {
+                                    Err(format!("read legacy Smart Hosts source: {error}"))
+                                }
                             }
                         }
                         Err(error) => Err(format!("read SmartDNS list: {error}")),
@@ -1634,7 +1641,9 @@ fn publish_src_generation(
     if let Err(error) = atomic_write(&data_dir.join(SRC_FILE), src, MAX_SOURCE_BYTES) {
         crate::logging::emit(
             "WARN",
-            format_args!("SRC compatibility mirror update failed; immutable generation remains active: {error}"),
+            format_args!(
+                "SRC compatibility mirror update failed; immutable generation remains active: {error}"
+            ),
         );
     }
     Ok(())
@@ -2496,14 +2505,18 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(fields.len(), 3);
         assert_eq!(fields[1], source.hash);
-        assert!(dir.join(SRC_GENERATIONS_DIR).join(&fields[0]).join("provenance.json").is_file());
+        assert!(
+            dir.join(SRC_GENERATIONS_DIR)
+                .join(&fields[0])
+                .join("provenance.json")
+                .is_file()
+        );
 
         let second = BTreeMap::from([("alpha.example".to_owned(), vec!["source-b".to_owned()])]);
         manager.publish_src_snapshot(&dir, src, &second).unwrap();
         let pointer_two = fs::read(dir.join(SRC_CURRENT_FILE)).unwrap();
         assert_ne!(
-            pointer_one,
-            pointer_two,
+            pointer_one, pointer_two,
             "provenance changes create a new immutable generation"
         );
         assert_eq!(manager.source_hash(), source.hash);
@@ -2514,10 +2527,8 @@ mod tests {
     fn immutable_src_and_bound_smartdns_list_restore_after_runtime_restart() {
         let dir = temporary_directory();
         let first = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
-        let provenance = BTreeMap::from([(
-            "alpha.example".to_owned(),
-            vec!["source-a".to_owned()],
-        )]);
+        let provenance =
+            BTreeMap::from([("alpha.example".to_owned(), vec!["source-a".to_owned()])]);
         first
             .publish_src_snapshot(&dir, b"alpha.example\n", &provenance)
             .unwrap();
@@ -2539,18 +2550,12 @@ mod tests {
     fn generation_based_src_rejects_unbound_legacy_smartdns_list() {
         let dir = temporary_directory();
         let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
-        let provenance = BTreeMap::from([(
-            "alpha.example".to_owned(),
-            vec!["source-a".to_owned()],
-        )]);
+        let provenance =
+            BTreeMap::from([("alpha.example".to_owned(), vec!["source-a".to_owned()])]);
         manager
             .publish_src_snapshot(&dir, b"alpha.example\n", &provenance)
             .unwrap();
-        fs::write(
-            dir.join(SMARTDNS_LIST_FILE),
-            b"1.1.1.1 alpha.example\n",
-        )
-        .unwrap();
+        fs::write(dir.join(SMARTDNS_LIST_FILE), b"1.1.1.1 alpha.example\n").unwrap();
         manager.reload(&dir, true).unwrap();
         assert_eq!(manager.status().source_ipv4_candidates, 0);
         fs::remove_dir_all(dir).unwrap();
@@ -2561,15 +2566,21 @@ mod tests {
         let dir = temporary_directory();
         let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
         let first = BTreeMap::from([("alpha.example".to_owned(), vec!["source-a".to_owned()])]);
-        manager.publish_src_snapshot(&dir, b"alpha.example\n", &first).unwrap();
+        manager
+            .publish_src_snapshot(&dir, b"alpha.example\n", &first)
+            .unwrap();
         manager.reload(&dir, true).unwrap();
         let first_hash = manager.source_hash();
-        manager.publish_smartdns_list(&dir, &first_hash, b"1.1.1.1 alpha.example\n").unwrap();
+        manager
+            .publish_smartdns_list(&dir, &first_hash, b"1.1.1.1 alpha.example\n")
+            .unwrap();
         assert_eq!(manager.status().source_ipv4_candidates, 1);
 
         let previous_snapshot = manager.src_snapshot();
         let second = BTreeMap::from([("beta.example".to_owned(), vec!["source-a".to_owned()])]);
-        manager.publish_src_snapshot(&dir, b"beta.example\n", &second).unwrap();
+        manager
+            .publish_src_snapshot(&dir, b"beta.example\n", &second)
+            .unwrap();
         assert!(previous_snapshot.domains.contains("alpha.example"));
         assert!(!previous_snapshot.domains.contains("beta.example"));
         assert!(manager.src_snapshot().domains.contains("beta.example"));
