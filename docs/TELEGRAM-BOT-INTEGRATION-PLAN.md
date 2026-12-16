@@ -24,7 +24,7 @@
 - [x] Ошибка доставки ответа в Telegram не приводит к повторному выполнению уже обработанной команды; добавлены тесты на подтверждение update и retry.
 - [x] Allowlist принимает только положительные числовые Telegram user ID; проверка допуска вынесена в тестируемую функцию и отклоняет групповые чаты и неразрешённых пользователей.
 - [x] Подготовлен hardened systemd unit template для отдельного Telegram bot service; он не установлен и не активирован.
-- [ ] Хранение Bot Token и allowlist в защищённом host-level конфиге и настройка прав доступа.
+- [ ] Хранение Bot Token и allowlist в защищённом plugin-local конфиге, настройка прав доступа и внешней минимальной cleanup registration без секретов.
 - [x] Ограниченный typed settings API broker для статуса Smart Hosts/SmartDNS и переключения этих двух настроек.
 - [ ] Расширение settings API на остальные редактируемые поля конфигурации и источники DoH/health-check/hosts.
 - [ ] Установка broker как host-level службы по явной команде администратора в SSH-меню.
@@ -204,7 +204,7 @@ Runtime socket и временные файлы располагаются в /r
 - `bot-autostart-on` — включение автозапуска;
 - `bot-autostart-off` — отключение автозапуска;
 - `bot-logs` — просмотр логов;
-- `bot-uninstall` — удаление unit с явно определённой политикой сохранения данных.
+- `bot-uninstall` — явное удаление служб и всех созданных host-level ресурсов; plugin-local Bot Token и allowlist удаляются вместе с конфигурацией. Общие системные пакеты не удаляются.
 
 Это команды локального скрипта управления службой бота. Их не следует путать с Telegram-командами, которые выполняются пользователем внутри чата.
 
@@ -394,7 +394,7 @@ Management bridge утверждён: используется отдельны�
 1. [x] **Архитектурный контракт.** Отдельный Bot Token, независимая служба и вариант B утверждены.
 2. [x] **Broker skeleton.** Реализованы Unix socket, peer UID check и фиксированный lifecycle whitelist.
 3. [x] **Начальный Telegram Bot core.** Создан отдельный crate с long polling, allowlist, private-chat фильтром и командами plugin lifecycle.
-4. **Хранение конфигурации и авторизация.** Перенести token/allowlist из переменных окружения в защищённую host-level конфигурацию и добавить systemd service бота.
+4. **Хранение конфигурации и авторизация.** Подготовить plugin-local bot.env с отдельным Bot Token и allowlist, безопасные права доступа и внешнюю минимальную cleanup registration без секретов; согласовать unit с этой схемой.
 5. **Bot command coverage.** Добавить status/diagnostics и typed settings commands по мере готовности broker API.
 6. **Management broker installation.** Включить broker binary и unit template в ZIP; установить/обновлять host-level systemd service только при ручной активации через SSH-меню `plugin-management.sh`.
 7. **Плагинная поставка и регрессионные проверки.** После завершения bot-focused этапа вернуть сборку sidecar, упаковку ZIP, runtime preservation и package smoke tests.
