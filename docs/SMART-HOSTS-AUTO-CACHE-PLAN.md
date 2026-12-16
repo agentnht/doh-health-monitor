@@ -50,7 +50,7 @@ Builder после каждой успешной публикации Source с�
 | **UpstreamRuntime, допущенный к Builder/Runtime probe** | Экземпляр, который разрешено использовать по правилам допуска и актуальности, определённым Builder Spec; набор может включать несколько UpstreamRuntime и не означает несколько глобально активных серверов |
 | **Bootstrap IP** | Адрес, полученный при разрешении hostname DoH endpoint-а; не является автоматически адресом Source |
 | **Фактический IPv4 соединения / RemoteAddr** | IPv4 удалённой стороны именно того HTTP-соединения DoH-клиента, которым выполнен DNS-запрос. Это адрес, который Builder сохраняет в Source и AUTO-CACHE перепроверяет |
-| **A-запись целевого сайта** | Адрес сайта из DNS A-ответа. Используется только как pinned destination для HTTPS-проверки сайта с исходными Host и TLS SNI; не записывается в Source/Runtime Cache и не выдаётся как Smart Hosts ответ |
+| **A-запись целевого сайта** | Адрес сайта из DNS A-ответа. Подтверждает наличие пригодного A-ответа при проверке домена, но не используется для доказательства пригодности Source candidate и не записывается в Source/Runtime Cache |
 | **ActiveDoH** | Политика глобального выбора одного Upstream. Runtime-проверка AUTO-CACHE не переключает этот выбор |
 | **SmartDNS active IPv4** | IPv4 выбранного глобального SmartDNS endpoint-а. Это не Source candidate и не результат AUTO-CACHE |
 
@@ -161,11 +161,12 @@ AUTO-CACHE владеет расписанием и состоянием пов�
 1. Домен успешно разрешается через актуальный набор UpstreamRuntime, допущенных к Builder/Runtime probe по правилам Builder Spec.
 2. Для каждого использованного DoH HTTP-соединения фактический peer IPv4 получается через httptrace.GotConn → Conn.RemoteAddr().
 3. Фактический IPv4 соединения совпадает с сохранённым Source candidate. Совпадение bootstrap IP, hostname DoH endpoint-а или SmartDNS active IPv4 само по себе не достаточно.
-4. DNS-ответ прошёл проверку корректности, имеет NOERROR, не усечён и содержит A-записи целевого домена.
-5. HTTPS-проверка целевого сайта выполняется только по публичному A-адресу из этого DNS-ответа, с pinned destination; TLS SNI, hostname verification/SAN и HTTP Host должны соответствовать именно запрошенному домену сайта, а не hostname DoH endpoint-а. Обычная проверка цепочки и срока действия сертификата обязательна.
-6. Хотя бы один допустимый A-адрес сайта успешно прошёл HTTPS-проверку с общей политикой HTTP статусов и специальными правилами, например Gemini.
+4. DNS-ответ прошёл проверку корректности, имеет NOERROR, не усечён и содержит хотя бы одну публичную A-запись целевого домена.
+5. HTTPS-проверка выполняется непосредственно на сохранённом Source candidate IPv4 — том же IP, который будет возвращён DNS-клиенту. TCP соединение закрепляется за этим IP, URL/HTTP Host и TLS SNI остаются исходным hostname запрошенного домена.
+6. TLS handshake и обычная проверка цепочки, срока действия и hostname/SAN должны успешно пройти именно на candidate IP. Сертификат DoH endpoint-а, проверенный при DoH transport, не заменяет проверку сертификата исходного домена на candidate IP.
+7. HTTP-ответ должен соответствовать общей политике допустимых статусов и специальным правилам, например Gemini.
 
-A-адрес сайта используется только как адрес назначения HTTPS-проверки. В Runtime Cache сохраняется исходный Source candidate — IPv4 фактического DoH-соединения.
+A-запись сайта подтверждает корректность DNS-ответа, но не используется как адрес HTTPS probe. В Runtime Cache сохраняется только исходный Source candidate — IPv4 фактического DoH-соединения; кандидат принимается лишь после TLS/HTTP проверки непосредственно на нём.
 
 Runtime probe не добавляет новый IP в Source. Если проверенный endpoint IPv4 больше не соответствует реальному DoH-соединению, этот кандидат становится неуспешным для cache и может быть повторно проверен после backoff. Обнаружение и публикация новых endpoint-кандидатов принадлежат Builder.
 
@@ -243,7 +244,7 @@ Cache-only refresh не входит в доменную singleflight map кли
 Обязательные свойства:
 
 - До сетевого соединения отбрасывать непубличные IPv4, включая private, loopback, link-local, multicast, unspecified, shared address space, documentation и reserved ranges.
-- Проверять пару только с закреплением HTTPS-соединения за адресом A-записи сайта; не допускать DNS rebinding/повторного разрешения между выбором destination и соединением.
+- Проверять пару HTTPS-соединением, закреплённым непосредственно за Source candidate IPv4; TLS SNI, сертификат и HTTP Host должны соответствовать запрошенному домену.
 - Не использовать tst-domen.txt или проверки других доменов вместо исходного домена из Source.
 - Ограничивать общий параллелизм одним semaphore, общим для on-demand и periodic cache-only checks.
 - Не публиковать ответ или cache result после отключения Smart Hosts либо смены Runtime/source generation.
@@ -284,7 +285,7 @@ Cache-only refresh не входит в доменную singleflight map кли
 - Cache parser принимает только валидные публичные IPv4, существующие в Source у того же домена; sentinel 0.0.0.0 не становится cache address.
 - Builder publication atomically resets Runtime Cache, source generation and in-flight work; late results from previous source cannot be published.
 - Успешная Runtime-проверка сохраняет только фактический IPv4 DoH-соединения, совпавший с Source candidate; A-адрес сайта не попадает в cache/ответ.
-- Проверка пары использует актуальный допущенный UpstreamRuntime, фиксирует RemoteAddr и проверяет сайт по pinned HTTPS с оригинальным Host/SNI и проверкой сертификата.
+- Проверка пары использует актуальный допущенный UpstreamRuntime, фиксирует RemoteAddr и затем проверяет непосредственно этот candidate IP по pinned HTTPS с оригинальным Host/SNI и обычной проверкой сертификата.
 - Повторный A-запрос использует только свежий Runtime Cache и не запускает лишнюю сетевую проверку.
 - Истёкший cache IP перепроверяется до выдачи; при неуспехе не выдаётся и удаляется из активного cache.
 - Неуспешные кандидаты получают независимые last_checked/failure count/next_probe_at; восстановившийся IP снова может попасть в cache после наступления backoff.
