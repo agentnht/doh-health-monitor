@@ -187,8 +187,9 @@ fn run_feature_operation(operation: Operation, config: &BrokerConfig) -> Result<
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .uid(config.plugin_uid)
-        .gid(config.plugin_gid);
+        .groups(&[])
+        .gid(config.plugin_gid)
+        .uid(config.plugin_uid);
     if !action.is_empty() {
         command.arg(action);
     }
@@ -393,6 +394,9 @@ fn run() -> Result<(), String> {
         );
     }
 
+    if plugin_uid == 0 {
+        return Err("plugin settings commands must run under an unprivileged plugin runtime UID".into());
+    }
     let binary_metadata = fs::symlink_metadata(&plugin_binary)
         .map_err(|error| format!("inspect plugin binary: {error}"))?;
     if !binary_metadata.is_file()
