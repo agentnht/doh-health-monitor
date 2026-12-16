@@ -311,7 +311,7 @@ Unit/integration:
 
 ## 12. Реализованный broker и host activation flow (2026-12-16)
 
-В rust-core/src/bin/management-broker.rs находится отдельный бинарник doh-health-monitor-management-broker в том же Cargo package, что и sidecar. Это самостоятельный процесс; broker не является частью sidecar. В текущем этапе добавлены broker systemd template, bot/cleanup unit templates, ручная установка и управление через пункт 5 существующего dhm menu, dependency preflight и cleanup watcher. Бинарники и templates уже есть в исходниках, но ZIP packaging временно отключён: текущий ZIP ещё не содержит bot/broker artifacts и activation безопасно остановится на preflight. Установка на VPS не выполнялась.
+В rust-core/src/bin/management-broker.rs находится отдельный бинарник doh-health-monitor-management-broker в том же Cargo package, что и sidecar. Это самостоятельный процесс; broker не является частью sidecar. В текущем этапе добавлены broker systemd template, bot/cleanup unit templates, ручная установка и управление через пункт 5 существующего dhm menu, dependency preflight и cleanup watcher. Бинарники и templates уже есть в исходниках, но ZIP packaging временно отключён: текущий ZIP ещё не содержит bot/broker artifacts и activation безопасно остановится на preflight. Установка на VPS не выполнялась. CI run 49784335346 для commit d95ae7218e529208944a714b34da2fab3faca1ed завершился success: все bot/broker Rust checks/builds и bash -n прошли.
 
 ### Запуск
 
