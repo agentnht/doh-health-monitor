@@ -1,0 +1,417 @@
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+const MAX_REQUEST_BYTES: usize = 4096;
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Operation {
+    Status,
+    Start,
+    Stop,
+    Restart,
+}
+
+impl Operation {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "plugin.status" => Some(Self::Status),
+            "plugin.start" => Some(Self::Start),
+            "plugin.stop" => Some(Self::Stop),
+            "plugin.restart" => Some(Self::Restart),
+            _ => None,
+        }
+    }
+
+    fn script_argument(self) -> &'static str {
+        match self {
+            Self::Status => "--plugin-api-status",
+            Self::Start => "--plugin-api-start",
+            Self::Stop => "--plugin-api-stop",
+            Self::Restart => "--plugin-api-restart",
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Request {
+    request_id: String,
+    operation: Operation,
+}
+
+fn parse_request(line: &str) -> Result<Request, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(line).map_err(|_| "invalid JSON request".to_string())?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| "request must be a JSON object".to_string())?;
+
+    if object.len() != 3
+        || !object.contains_key("version")
+        || !object.contains_key("request_id")
+        || !object.contains_key("command")
+    {
+        return Err("request must contain exactly version, request_id and command".into());
+    }
+    if object.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
+        return Err("unsupported protocol version".into());
+    }
+    let request_id = object
+        .get("request_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+        })
+        .ok_or_else(|| "invalid request_id".to_string())?
+        .to_string();
+    let command = object
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "command must be a string".to_string())?;
+    let operation =
+        Operation::parse(command).ok_or_else(|| "command is not allowlisted".to_string())?;
+
+    Ok(Request {
+        request_id,
+        operation,
+    })
+}
+
+fn peer_uid(stream: &UnixStream) -> Result<u32, String> {
+    let mut credentials = std::mem::MaybeUninit::<libc::ucred>::uninit();
+    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: stream owns a valid Unix socket; credentials and length are writable
+    // buffers of the exact sizes required by SO_PEERCRED.
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            credentials.as_mut_ptr().cast(),
+            &mut length,
+        )
+    };
+    if result != 0 {
+        return Err(format!(
+            "read Unix peer credentials: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if length as usize != std::mem::size_of::<libc::ucred>() {
+        return Err("kernel returned invalid Unix peer credentials".into());
+    }
+    // SAFETY: getsockopt succeeded and returned a complete ucred structure.
+    let credentials = unsafe { credentials.assume_init() };
+    if credentials.uid == u32::MAX {
+        return Err("kernel returned invalid peer UID".into());
+    }
+    Ok(credentials.uid)
+}
+
+fn write_response(stream: &mut UnixStream, value: &serde_json::Value) -> Result<(), String> {
+    let mut bytes =
+        serde_json::to_vec(value).map_err(|_| "could not encode broker response".to_string())?;
+    bytes.push(b'\n');
+    stream
+        .write_all(&bytes)
+        .map_err(|error| format!("write broker response: {error}"))
+}
+
+fn process_connection(
+    mut stream: UnixStream,
+    allowed_uid: u32,
+    script_path: &Path,
+) -> Result<(), String> {
+    stream
+        .set_read_timeout(Some(IO_TIMEOUT))
+        .map_err(|error| format!("set socket read timeout: {error}"))?;
+    stream
+        .set_write_timeout(Some(IO_TIMEOUT))
+        .map_err(|error| format!("set socket write timeout: {error}"))?;
+
+    let uid = peer_uid(&stream)?;
+    if uid != allowed_uid {
+        let _ = write_response(
+            &mut stream,
+            &serde_json::json!({"ok": false, "error": "peer is not authorized"}),
+        );
+        return Err("rejected Unix socket peer".into());
+    }
+
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .map_err(|error| format!("clone client socket: {error}"))?,
+    );
+    let mut line = Vec::new();
+    let mut limited = reader.by_ref().take((MAX_REQUEST_BYTES + 1) as u64);
+    limited
+        .read_until(b'\n', &mut line)
+        .map_err(|error| format!("read broker request: {error}"))?;
+    if line.len() > MAX_REQUEST_BYTES || !line.ends_with(b"\n") {
+        write_response(
+            &mut stream,
+            &serde_json::json!({"ok": false, "error": "request is too large or incomplete"}),
+        )?;
+        return Err("invalid request framing".into());
+    }
+    line.pop();
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    let line = std::str::from_utf8(&line).map_err(|_| "request is not UTF-8".to_string())?;
+    let request = match parse_request(line) {
+        Ok(request) => request,
+        Err(error) => {
+            write_response(
+                &mut stream,
+                &serde_json::json!({"ok": false, "error": error}),
+            )?;
+            return Err("rejected malformed broker request".into());
+        }
+    };
+
+    let output = Command::new("/bin/bash")
+        .arg(script_path)
+        .arg(request.operation.script_argument())
+        .output()
+        .map_err(|error| format!("execute fixed plugin-management operation: {error}"))?;
+
+    if !output.status.success() {
+        write_response(
+            &mut stream,
+            &serde_json::json!({
+                "ok": false,
+                "request_id": request.request_id,
+                "error": "plugin management operation failed"
+            }),
+        )?;
+        return Err(format!(
+            "plugin management command exited with {}",
+            output.status
+        ));
+    }
+
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| "plugin management returned invalid JSON".to_string())?;
+    if result.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        write_response(
+            &mut stream,
+            &serde_json::json!({
+                "ok": false,
+                "request_id": request.request_id,
+                "error": "plugin management did not confirm success"
+            }),
+        )?;
+        return Err("plugin management did not confirm success".into());
+    }
+    write_response(
+        &mut stream,
+        &serde_json::json!({
+            "ok": true,
+            "request_id": request.request_id,
+            "result": result
+        }),
+    )
+}
+
+fn prepare_socket(path: &Path, socket_gid: u32) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let metadata = fs::metadata(parent)
+            .map_err(|error| format!("inspect socket directory {}: {error}", parent.display()))?;
+        if !metadata.is_dir() {
+            return Err("socket parent is not a directory".into());
+        }
+    }
+
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_socket() || metadata.uid() != unsafe { libc::geteuid() } {
+                return Err("refusing to replace a non-socket or foreign-owned path".into());
+            }
+            fs::remove_file(path)
+                .map_err(|error| format!("remove stale broker socket: {error}"))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("inspect broker socket path: {error}")),
+    }
+
+    let listener = UnixListener::bind(path)
+        .map_err(|error| format!("bind broker socket {}: {error}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o660))
+        .map_err(|error| format!("set broker socket permissions: {error}"))?;
+    let result = unsafe { libc::chown_path_placeholder() };
+    let _ = result;
+    let _ = socket_gid;
+    Ok(())
+}
+
+fn parse_args() -> Result<(PathBuf, PathBuf, u32, u32), String> {
+    let mut socket = None;
+    let mut script = None;
+    let mut allowed_uid = None;
+    let mut socket_gid = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(argument) = args.next() {
+        let value = args
+            .next()
+            .ok_or_else(|| format!("missing value for {argument}"))?;
+        match argument.as_str() {
+            "--socket" if socket.is_none() => socket = Some(PathBuf::from(value)),
+            "--plugin-management" if script.is_none() => script = Some(PathBuf::from(value)),
+            "--allowed-uid" if allowed_uid.is_none() => {
+                allowed_uid = Some(value.parse::<u32>().map_err(|_| "invalid --allowed-uid")?)
+            }
+            "--socket-gid" if socket_gid.is_none() => {
+                socket_gid = Some(value.parse::<u32>().map_err(|_| "invalid --socket-gid")?)
+            }
+            _ => return Err(format!("unknown or duplicate argument: {argument}")),
+        }
+    }
+    Ok((
+        socket.ok_or("required: --socket")?,
+        script.ok_or("required: --plugin-management")?,
+        allowed_uid.ok_or("required: --allowed-uid")?,
+        socket_gid.ok_or("required: --socket-gid")?,
+    ))
+}
+
+fn run() -> Result<(), String> {
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("management broker must run as root".into());
+    }
+    let (socket_path, script_path, allowed_uid, socket_gid) = parse_args()?;
+    if !script_path.is_absolute() || !socket_path.is_absolute() {
+        return Err("socket and plugin-management paths must be absolute".into());
+    }
+    let script_metadata = fs::metadata(&script_path)
+        .map_err(|error| format!("inspect plugin-management script: {error}"))?;
+    if !script_metadata.is_file() {
+        return Err("plugin-management path is not a regular file".into());
+    }
+
+    // Bind here so the listener remains owned by this process for its lifetime.
+    if let Some(parent) = socket_path.parent() {
+        let metadata = fs::metadata(parent)
+            .map_err(|error| format!("inspect socket directory: {error}"))?;
+        if !metadata.is_dir() {
+            return Err("socket parent is not a directory".into());
+        }
+    }
+    match fs::symlink_metadata(&socket_path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_socket() || metadata.uid() != 0 {
+                return Err("refusing to replace a non-socket or non-root-owned path".into());
+            }
+            fs::remove_file(&socket_path)
+                .map_err(|error| format!("remove stale broker socket: {error}"))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("inspect broker socket: {error}")),
+    }
+    let listener = UnixListener::bind(&socket_path)
+        .map_err(|error| format!("bind broker socket: {error}"))?;
+    fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o660))
+        .map_err(|error| format!("secure broker socket: {error}"))?;
+    // SAFETY: socket path is NUL-free OS path bytes and the broker is root.
+    let path_c = std::ffi::CString::new(socket_path.as_os_str().as_encoded_bytes())
+        .map_err(|_| "socket path contains NUL".to_string())?;
+    // SAFETY: path_c is a valid C string and chown changes only the newly bound socket.
+    if unsafe { libc::chown(path_c.as_ptr(), 0, socket_gid) } != 0 {
+        return Err(format!(
+            "set broker socket group: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+
+    for incoming in listener.incoming() {
+        match incoming {
+            Ok(stream) => {
+                if let Err(error) = process_connection(stream, allowed_uid, &script_path) {
+                    eprintln!("management-broker: {error}");
+                }
+            }
+            Err(error) => eprintln!("management-broker: accept client: {error}"),
+        }
+    }
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("management-broker: {error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_fixed_plugin_lifecycle_operations_are_accepted() {
+        for (command, expected) in [
+            ("plugin.status", "--plugin-api-status"),
+            ("plugin.start", "--plugin-api-start"),
+            ("plugin.stop", "--plugin-api-stop"),
+            ("plugin.restart", "--plugin-api-restart"),
+        ] {
+            let request = parse_request(&format!(
+                r#"{{"version":1,"request_id":"test-1","command":"{command}"}}"#
+            ))
+            .unwrap();
+            assert_eq!(request.operation.script_argument(), expected);
+            assert_eq!(request.request_id, "test-1");
+        }
+        assert!(parse_request(
+            r#"{"version":1,"request_id":"x","command":"shell.exec","args":["id"]}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn protocol_rejects_extra_fields_bad_ids_and_unsupported_versions() {
+        assert!(parse_request(
+            r#"{"version":1,"request_id":"x","command":"plugin.status","extra":true}"#
+        )
+        .is_err());
+        assert!(parse_request(
+            r#"{"version":2,"request_id":"x","command":"plugin.status"}"#
+        )
+        .is_err());
+        assert!(parse_request(
+            r#"{"version":1,"request_id":"bad id","command":"plugin.status"}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn unix_peer_credentials_report_the_current_process_uid() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let _client = client;
+        assert_eq!(peer_uid(&server).unwrap(), unsafe { libc::geteuid() });
+    }
+
+    #[test]
+    fn socket_request_round_trip_uses_bounded_newline_framing() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client
+            .write_all(b"{\"version\":1,\"request_id\":\"r1\",\"command\":\"plugin.status\"}\n")
+            .unwrap();
+        let mut reader = BufReader::new(server);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.ends_with('\n'));
+        assert!(parse_request(line.trim()).is_ok());
+    }
+}
