@@ -122,7 +122,6 @@ class BotBlackBoxTests(unittest.TestCase):
         self.process = subprocess.Popen(
             [str(self.binary)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
         )
-        self.assertTrue(self._wait_for(lambda: len(FakeTelegramHandler.replies) >= 10), self._process_error())
 
     def tearDown(self):
         if hasattr(self, "process") and self.process.poll() is None:
@@ -201,6 +200,7 @@ class BotBlackBoxTests(unittest.TestCase):
             server.close()
 
     def test_real_bot_authorization_command_mapping_and_replies(self):
+        self.assertTrue(self._wait_for(lambda: len(FakeTelegramHandler.replies) >= 10), self._process_error())
         self.assertEqual(
             [request["command"] for request in self.broker_commands],
             EXPECTED_BROKER_COMMANDS,
@@ -224,10 +224,4 @@ class BotBlackBoxTests(unittest.TestCase):
             13,
         )
 
-    def test_test_api_endpoint_is_loopback_only(self):
-        # The integration-test build must not permit arbitrary clear-text API URLs.
-        # This is covered by Rust unit tests for validate_test_api_base_url.
 
-
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
