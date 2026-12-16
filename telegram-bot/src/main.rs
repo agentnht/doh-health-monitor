@@ -69,9 +69,9 @@ impl Config {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(|value| {
-                value
-                    .parse::<u64>()
-                    .map_err(|_| "allowed Telegram user IDs must be comma-separated integers".to_string())
+                value.parse::<u64>().map_err(|_| {
+                    "allowed Telegram user IDs must be comma-separated integers".to_string()
+                })
             })
             .collect::<Result<HashSet<_>, _>>()?;
         if allowed_user_ids.is_empty() {
@@ -92,7 +92,12 @@ impl Config {
     }
 }
 
-fn telegram_call(client: &Client, token: &str, method: &str, body: &Value) -> Result<Value, String> {
+fn telegram_call(
+    client: &Client,
+    token: &str,
+    method: &str,
+    body: &Value,
+) -> Result<Value, String> {
     let url = format!("https://api.telegram.org/bot{token}/{method}");
     let response = client
         .post(url)
@@ -197,7 +202,11 @@ fn handle_message(
         Some(BotCommand::Help) => help_text().to_string(),
         Some(command) => {
             let broker_command = command.broker_command().expect("non-help command");
-            match broker_call(&config.broker_socket, broker_command, &format!("tg-{update_id}")) {
+            match broker_call(
+                &config.broker_socket,
+                broker_command,
+                &format!("tg-{update_id}"),
+            ) {
                 Ok(response) => format_broker_result(command, &response),
                 Err(error) => format!("Ошибка: {error}"),
             }
@@ -219,7 +228,10 @@ fn run() -> Result<(), String> {
         .timeout(TELEGRAM_TIMEOUT)
         .build()
         .map_err(|_| "Could not initialize HTTP client".to_string())?;
-    eprintln!("telegram-bot: starting; authorized user count={}", config.allowed_user_ids.len());
+    eprintln!(
+        "telegram-bot: starting; authorized user count={}",
+        config.allowed_user_ids.len()
+    );
 
     let mut offset: Option<u64> = None;
     loop {
@@ -273,20 +285,41 @@ mod tests {
         assert_eq!(BotCommand::parse("/start"), Some(BotCommand::Help));
         assert_eq!(BotCommand::parse("/help"), Some(BotCommand::Help));
         assert_eq!(BotCommand::parse("/status"), Some(BotCommand::PluginStatus));
-        assert_eq!(BotCommand::parse("/status@my_bot"), Some(BotCommand::PluginStatus));
-        assert_eq!(BotCommand::parse("/plugin_start"), Some(BotCommand::PluginStart));
-        assert_eq!(BotCommand::parse("/plugin_stop"), Some(BotCommand::PluginStop));
-        assert_eq!(BotCommand::parse("/plugin_restart"), Some(BotCommand::PluginRestart));
+        assert_eq!(
+            BotCommand::parse("/status@my_bot"),
+            Some(BotCommand::PluginStatus)
+        );
+        assert_eq!(
+            BotCommand::parse("/plugin_start"),
+            Some(BotCommand::PluginStart)
+        );
+        assert_eq!(
+            BotCommand::parse("/plugin_stop"),
+            Some(BotCommand::PluginStop)
+        );
+        assert_eq!(
+            BotCommand::parse("/plugin_restart"),
+            Some(BotCommand::PluginRestart)
+        );
         assert_eq!(BotCommand::parse("/plugin_start extra"), None);
         assert_eq!(BotCommand::parse("plugin_start"), None);
     }
 
     #[test]
     fn broker_commands_are_a_fixed_allowlist() {
-        assert_eq!(BotCommand::PluginStatus.broker_command(), Some("plugin.status"));
-        assert_eq!(BotCommand::PluginStart.broker_command(), Some("plugin.start"));
+        assert_eq!(
+            BotCommand::PluginStatus.broker_command(),
+            Some("plugin.status")
+        );
+        assert_eq!(
+            BotCommand::PluginStart.broker_command(),
+            Some("plugin.start")
+        );
         assert_eq!(BotCommand::PluginStop.broker_command(), Some("plugin.stop"));
-        assert_eq!(BotCommand::PluginRestart.broker_command(), Some("plugin.restart"));
+        assert_eq!(
+            BotCommand::PluginRestart.broker_command(),
+            Some("plugin.restart")
+        );
         assert_eq!(BotCommand::Help.broker_command(), None);
     }
 
