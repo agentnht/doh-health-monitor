@@ -21,6 +21,7 @@ fail() { log "ERROR: $*"; exit 1; }
 [[ "$EUID" -eq 0 ]] || fail "must run as root"
 [[ -s "$REGISTRATION_FILE" ]] || exit 0
 [[ ! -L "$REGISTRATION_FILE" ]] || fail "registration must not be a symlink"
+[[ ! -L "$REGISTRATION_DIR" ]] || fail "registration directory must not be a symlink"
 [[ "$(stat -c '%u:%g:%a' "$REGISTRATION_FILE")" == "0:0:600" ]] || fail "registration ownership or permissions are unsafe"
 [[ "$(stat -c '%u:%g:%a' "$REGISTRATION_DIR")" == "0:0:700" ]] || fail "registration directory ownership or permissions are unsafe"
 command -v python3 >/dev/null 2>&1 || fail "python3 is required to read registration"
