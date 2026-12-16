@@ -213,12 +213,42 @@ fn handle_message(
         }
         None => "Неизвестная команда. Отправьте /help.".into(),
     };
-    telegram_call(
+    if telegram_call(
         client,
         &config.token,
         "sendMessage",
         &json!({"chat_id": chat_id, "text": reply}),
-    )?;
+    )
+    .is_err()
+    {
+        // The command may already have changed plugin state. Do not replay it
+        // merely because Telegram could not deliver the acknowledgement.
+        eprintln!("telegram-bot: reply delivery failed");
+    }
+    Ok(())
+}
+
+fn process_updates<F>(
+    updates: &[Value],
+    offset: &mut Option<u64>,
+    mut handle: F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, &Value) -> Result<(), String>,
+{
+    for update in updates {
+        let Some(update_id) = update.get("update_id").and_then(Value::as_u64) else {
+            eprintln!("telegram-bot: ignoring update without a valid update_id");
+            continue;
+        };
+
+        if let Some(message) = update.get("message") {
+            // Advance the Telegram offset only after this update was handled.
+            // If handling fails, the next getUpdates call retries this update.
+            handle(update_id, message)?;
+        }
+        offset.replace(update_id.saturating_add(1));
+    }
     Ok(())
 }
 
@@ -255,16 +285,13 @@ fn run() -> Result<(), String> {
             std::thread::sleep(Duration::from_secs(3));
             continue;
         };
-        for update in updates {
-            let Some(update_id) = update.get("update_id").and_then(Value::as_u64) else {
-                continue;
-            };
-            offset = Some(update_id.saturating_add(1));
-            if let Some(message) = update.get("message")
-                && handle_message(&client, &config, update_id, message).is_err()
-            {
-                eprintln!("telegram-bot: failed to process an update");
-            }
+        if process_updates(updates, &mut offset, |update_id, message| {
+            handle_message(&client, &config, update_id, message)
+        })
+        .is_err()
+        {
+            eprintln!("telegram-bot: update processing failed; retrying without acknowledging it");
+            std::thread::sleep(Duration::from_secs(3));
         }
     }
 }
@@ -321,6 +348,47 @@ mod tests {
             Some("plugin.restart")
         );
         assert_eq!(BotCommand::Help.broker_command(), None);
+    }
+
+    #[test]
+    fn failed_update_is_not_acknowledged_and_is_retried() {
+        let updates = vec![
+            json!({"update_id": 41, "message": {"text": "/status"}}),
+            json!({"update_id": 42, "message": {"text": "/plugin_restart"}}),
+        ];
+        let mut offset = Some(41);
+        let mut handled = Vec::new();
+
+        let result = process_updates(&updates, &mut offset, |update_id, _| {
+            handled.push(update_id);
+            if update_id == 42 {
+                return Err("temporary processing failure".into());
+            }
+            Ok(())
+        });
+
+        assert!(result.is_err());
+        assert_eq!(handled, vec![41, 42]);
+        assert_eq!(offset, Some(42));
+    }
+
+    #[test]
+    fn successfully_handled_updates_advance_offset_in_order() {
+        let updates = vec![
+            json!({"update_id": 7, "message": {"text": "/help"}}),
+            json!({"update_id": 8, "edited_message": {"text": "/status"}}),
+        ];
+        let mut offset = None;
+        let mut handled = Vec::new();
+
+        process_updates(&updates, &mut offset, |update_id, _| {
+            handled.push(update_id);
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(handled, vec![7]);
+        assert_eq!(offset, Some(9));
     }
 
     #[test]
