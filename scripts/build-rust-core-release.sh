@@ -26,12 +26,19 @@ rustup target add x86_64-unknown-linux-musl
 cargo fmt --manifest-path rust-core/Cargo.toml -- --check
 cargo test --manifest-path rust-core/Cargo.toml --locked
 cargo clippy --manifest-path rust-core/Cargo.toml --locked -- -D warnings
+cargo fmt --manifest-path telegram-bot/Cargo.toml -- --check
+cargo test --manifest-path telegram-bot/Cargo.toml
+cargo clippy --manifest-path telegram-bot/Cargo.toml -- -D warnings
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64"
 export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-musl-gcc}"
 export CFLAGS_x86_64_unknown_linux_musl="${CFLAGS_x86_64_unknown_linux_musl:--march=x86-64 -mtune=generic}"
 cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl
+cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl --bin doh-health-monitor-management-broker
+cargo build --manifest-path telegram-bot/Cargo.toml --release --target x86_64-unknown-linux-musl
 
 BIN="$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor"
+BROKER_BIN="$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor-management-broker"
+BOT_BIN="$ROOT/telegram-bot/target/x86_64-unknown-linux-musl/release/doh-health-monitor-telegram-bot"
 "$BIN" --version | grep -Fx "doh-health-monitor $VERSION"
 "$BIN" --self-check | grep -q 'ui=index.html:.*app.js:'
 file "$BIN"
@@ -56,10 +63,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$STAGE/bin" "$STAGE/scripts"
+mkdir -p "$STAGE/bin" "$STAGE/scripts" "$STAGE/systemd" "$STAGE/config/telegram-bot" "$STAGE/docs"
 install -m 0755 "$BIN" "$STAGE/bin/$ID"
+install -m 0755 "$BROKER_BIN" "$STAGE/bin/doh-health-monitor-management-broker"
+install -m 0755 "$BOT_BIN" "$STAGE/bin/doh-health-monitor-telegram-bot"
 install -m 0644 manifest.json "$STAGE/manifest.json"
-install -m 0755 scripts/plugin-management.sh scripts/check-dns-integration.sh "$STAGE/scripts/"
+install -m 0644 README.md "$STAGE/README.md"
+install -m 0644 docs/TELEGRAM-BOT-INTEGRATION-PLAN.md docs/TELEGRAM-BOT-MANAGEMENT-BRIDGE.md "$STAGE/docs/"
+install -m 0755 scripts/plugin-management.sh scripts/check-dns-integration.sh scripts/telegram-bot-cleanup.sh "$STAGE/scripts/"
+install -m 0644 systemd/doh-health-monitor-telegram-bot.service \
+    systemd/doh-health-monitor-management-broker.service \
+    systemd/doh-health-monitor-telegram-bot-cleanup.service \
+    systemd/doh-health-monitor-telegram-bot-cleanup.timer "$STAGE/systemd/"
+install -m 0644 config/telegram-bot/bot.env.example "$STAGE/config/telegram-bot/"
 
 PACKAGE="$DIST/$ID-v$VERSION.zip"
 rm -f "$PACKAGE" "$PACKAGE.sha256"
@@ -72,10 +88,28 @@ rm -f "$PACKAGE" "$PACKAGE.sha256"
     zip -qr "$PACKAGE" .
 )
 unzip -t "$PACKAGE"
-unzip -Z1 "$PACKAGE" | grep -Fx "bin/$ID"
-unzip -Z1 "$PACKAGE" | grep -Fx "manifest.json"
-unzip -Z1 "$PACKAGE" | grep -Fx "scripts/plugin-management.sh"
-unzip -Z1 "$PACKAGE" | grep -Fx "scripts/check-dns-integration.sh"
+for required in \
+    "bin/$ID" \
+    "bin/doh-health-monitor-management-broker" \
+    "bin/doh-health-monitor-telegram-bot" \
+    "manifest.json" \
+    "README.md" \
+    "docs/TELEGRAM-BOT-INTEGRATION-PLAN.md" \
+    "docs/TELEGRAM-BOT-MANAGEMENT-BRIDGE.md" \
+    "scripts/plugin-management.sh" \
+    "scripts/check-dns-integration.sh" \
+    "scripts/telegram-bot-cleanup.sh" \
+    "systemd/doh-health-monitor-telegram-bot.service" \
+    "systemd/doh-health-monitor-management-broker.service" \
+    "systemd/doh-health-monitor-telegram-bot-cleanup.service" \
+    "systemd/doh-health-monitor-telegram-bot-cleanup.timer" \
+    "config/telegram-bot/bot.env.example"; do
+    unzip -Z1 "$PACKAGE" | grep -Fx "$required" >/dev/null || {
+        echo "Package is missing required file: $required" >&2
+        exit 1
+    }
+done
+python3 scripts/test-telegram-package.py "$PACKAGE"
 unzip -p "$PACKAGE" manifest.json \
     | jq -e --arg id "$ID" --arg version "$VERSION" \
         '.id == $id and .version == $version and .entrypoint == ("bin/" + $id) and .architectures == ["amd64"]' >/dev/null
