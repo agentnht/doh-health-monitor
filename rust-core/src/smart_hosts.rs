@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -179,6 +179,7 @@ struct RuntimeState {
 pub struct SmartHostsRuntime {
     data_dir: Mutex<Option<PathBuf>>,
     catalog_lock: Mutex<()>,
+    src_snapshot: RwLock<Arc<SmartHostsSource>>,
     state: Mutex<RuntimeState>,
     probe: Arc<PairProbe>,
     active_probes: AtomicUsize,
@@ -193,6 +194,7 @@ impl SmartHostsRuntime {
         Arc::new(Self {
             data_dir: Mutex::new(None),
             catalog_lock: Mutex::new(()),
+            src_snapshot: RwLock::new(Arc::new(SmartHostsSource::default())),
             state: Mutex::new(RuntimeState::default()),
             probe,
             active_probes: AtomicUsize::new(0),
@@ -235,6 +237,8 @@ impl SmartHostsRuntime {
                 }
                 // SRC membership remains resident while Smart Hosts is disabled.
                 state.source = source;
+                *self.src_snapshot.write().unwrap_or_else(|p| p.into_inner()) =
+                    Arc::new(state.source.clone());
                 state.smartdns_list = SmartDnsList::default();
                 state.cache.clear();
                 state.fallbacks.clear();
@@ -325,6 +329,8 @@ impl SmartHostsRuntime {
         state.generation = state.generation.saturating_add(1);
         state.source_generation = state.source_generation.saturating_add(1);
         state.source = source;
+        *self.src_snapshot.write().unwrap_or_else(|p| p.into_inner()) =
+            Arc::new(state.source.clone());
         state.smartdns_list = smartdns_list;
         state.cache = cache;
         state.fallbacks = fallbacks;
@@ -699,6 +705,8 @@ impl SmartHostsRuntime {
             state.generation = state.generation.saturating_add(1);
             state.source_generation = state.source_generation.saturating_add(1);
             state.source = source;
+            *self.src_snapshot.write().unwrap_or_else(|p| p.into_inner()) =
+                Arc::new(state.source.clone());
             state.smartdns_list = SmartDnsList::default();
             state.cache.clear();
             state.fallbacks.clear();
@@ -755,32 +763,24 @@ impl SmartHostsRuntime {
         self.reload_with_catalog_lock(data_dir, enabled)
     }
 
+    pub fn src_snapshot(&self) -> Arc<SmartHostsSource> {
+        Arc::clone(&self.src_snapshot.read().unwrap_or_else(|p| p.into_inner()))
+    }
+
     pub fn contains_src_member(&self, raw_host: &str) -> bool {
         let host = normalize_host(raw_host);
         if !valid_host(&host) {
             return false;
         }
-        self.state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .source
-            .domains
-            .contains(&host)
+        self.src_snapshot().domains.contains(&host)
     }
 
     pub fn source_domains_snapshot(&self) -> Vec<String> {
-        self.state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .source
-            .domains
-            .iter()
-            .cloned()
-            .collect()
+        self.src_snapshot().domains.iter().cloned().collect()
     }
 
     pub fn source_hash(&self) -> String {
-        self.state.lock().unwrap_or_else(|p| p.into_inner()).source.hash.clone()
+        self.src_snapshot().hash.clone()
     }
 
     pub fn domains_without_candidates(&self) -> usize {
