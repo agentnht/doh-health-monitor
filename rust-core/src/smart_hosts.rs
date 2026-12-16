@@ -694,7 +694,7 @@ impl SmartHostsRuntime {
         if read_src_snapshot(data_dir)?.hash != expected_src_hash {
             return Err("SRC generation changed during SmartDNS list publication".into());
         }
-        let pointer = format!("{expected_src_hash}\\n{list_hash}\\n");
+        let pointer = format!("{expected_src_hash}\n{list_hash}\n");
         atomic_write(&data_dir.join(SMARTDNS_LIST_CURRENT_FILE), pointer.as_bytes(), 256)?;
         self.reload(data_dir, true)
     }
@@ -1351,7 +1351,7 @@ fn serialize_src_provenance(provenance: &BTreeMap<String, Vec<String>>) -> Vec<u
         let ids = ids.iter().map(|id| config::json_quote(id)).collect::<Vec<_>>().join(",");
         format!("{}:[{}]", config::json_quote(domain), ids)
     }).collect::<Vec<_>>().join(",");
-    format!("{{{entries}}}\\n").into_bytes()
+    format!("{{{entries}}}\n").into_bytes()
 }
 
 fn valid_generation_id(value: &str) -> bool {
@@ -1458,7 +1458,7 @@ fn publish_src_generation(data_dir: &Path, source: &SmartHostsSource, src: &[u8]
         })();
         if result.is_err() { let _ = fs::remove_dir_all(&temporary); return result; }
     }
-    let pointer = format!("{}\\n{}\\n", source.hash, sha256_hex(metadata));
+    let pointer = format!("{}\n{}\n", source.hash, sha256_hex(metadata));
     atomic_write(&data_dir.join(SRC_CURRENT_FILE), pointer.as_bytes(), 256)
 }
 
