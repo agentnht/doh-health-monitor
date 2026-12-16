@@ -17,14 +17,16 @@
 - [x] Создан отдельный crate `telegram-bot/` с long polling, private-chat фильтром и allowlist Telegram user ID.
 - [x] Реализован клиент broker по Unix socket для фиксированных команд plugin.status/start/stop/restart.
 - [x] Реализованы команды `/start`, `/help`, `/status`, `/plugin_start`, `/plugin_stop`, `/plugin_restart`; разрешены только private chats и user ID из allowlist.
-- [x] Telegram bot crate прошёл fmt, check, 3 unit tests, Clippy и release build в bot-only CI.
+- [x] Telegram bot crate прошёл fmt, check, 5 unit tests, Clippy и release build в bot-only CI.
+- [x] Telegram update offset продвигается только после обработки update; при ошибке обработчика update остаётся неподтверждённым для повторной доставки.
+- [x] Ошибка доставки ответа в Telegram не приводит к повторному выполнению уже обработанной команды; добавлены тесты на подтверждение update и retry.
 - [ ] Хранение Bot Token в защищённом host-level конфиге и systemd service для бота.
 - [ ] Typed settings/runtime management API и команды изменения настроек.
 - [ ] Установка broker как host-level службы по явной команде администратора в SSH-меню.
 
 **Требование к итоговой поставке:** бинарники Telegram-бота и broker, шаблоны systemd units и необходимые скрипты должны входить в ZIP плагина. Однако распаковка ZIP панелью только размещает файлы: текущий контракт LucX-UI не запускает plugin-provided post-install scripts и не регистрирует постоянные host-level systemd units. Поэтому ZIP installation не активирует бота и не устанавливает/запускает службы. После установки администратор вручную запускает существующий `scripts/plugin-management.sh` через SSH и выбирает действие установки/активации Telegram Bot. Этот сценарий устанавливает и активирует необходимые host-level службы (bot и broker), настраивает секреты и регистрацию. Службы остаются независимыми от sidecar. Реализация пока отложена, поскольку текущая работа ограничена Telegram-ботом.
 
-**Временная граница CI:** workflow `.github/workflows/rust-core.yml` сейчас выполняет только fmt/check/test/clippy/release build Telegram bot crate. На commit `1ca69d4` все эти проверки завершились успешно. Сборка Rust sidecar, сборка ZIP плагина и runtime/package smoke tests временно отключены, поскольку код DNS-плагина в рамках этой задачи не меняется. Это временная мера разработки, а не отказ от проверок: перед выпуском плагина их необходимо восстановить и пройти заново. Установка на VPS не выполнялась. Детали IPC broker описаны в TELEGRAM-BOT-MANAGEMENT-BRIDGE.md.
+**Временная граница CI:** workflow `.github/workflows/rust-core.yml` сейчас выполняет только fmt/check/test/clippy/release build Telegram bot crate. На commit `5221a13` все эти проверки завершились успешно (GitHub Actions run `49769668812`). Сборка Rust sidecar, сборка ZIP плагина и runtime/package smoke tests временно отключены, поскольку код DNS-плагина в рамках этой задачи не меняется. Это временная мера разработки, а не отказ от проверок: перед выпуском плагина их необходимо восстановить и пройти заново. Установка на VPS не выполнялась. Детали IPC broker описаны в TELEGRAM-BOT-MANAGEMENT-BRIDGE.md.
 
 ## 1. Цель и границы
 
