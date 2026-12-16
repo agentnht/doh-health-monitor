@@ -1208,6 +1208,70 @@ pub struct BuildCycleResult {
     pub resolver_count: usize,
 }
 
+pub fn src_updater_worker(
+    data_dir: PathBuf,
+    manager: std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
+    shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    crate::logging::emit(
+        "INFO",
+        format_args!("SRC_UPDATER started schedule_hours=24 smart_hosts_independent=true active_doh_independent=true"),
+    );
+    let mut last_mode = String::new();
+    let mut next_run = std::time::Instant::now();
+    while !shutdown.load(std::sync::atomic::Ordering::Acquire) {
+        let config = crate::config::Config::load_directory(&data_dir);
+        match config {
+            Ok((config, _)) => {
+                let mode = normalize_mode(&config.smart_hosts_source_mode);
+                let due = std::time::Instant::now() >= next_run || mode != last_mode;
+                if due {
+                    last_mode = mode.clone();
+                    match run_src_update_cycle(
+                        &data_dir,
+                        &mode,
+                        &config.bootstrap_sockets(),
+                        &manager,
+                        &shutdown,
+                    ) {
+                        Ok(result) => {
+                            crate::logging::emit(
+                                "INFO",
+                                format_args!(
+                                    "SRC_UPDATER cycle complete published={} domains={} sources={}",
+                                    result.published, result.domain_count, result.source_count
+                                ),
+                            );
+                            next_run = std::time::Instant::now() + SRC_UPDATE_INTERVAL;
+                        }
+                        Err(error) => {
+                            crate::logging::emit(
+                                "WARN",
+                                format_args!("SRC_UPDATER cycle failed; last-known-good retained=true retry_minutes=15 error={error}"),
+                            );
+                            next_run = std::time::Instant::now() + SRC_RETRY_INTERVAL;
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                crate::logging::emit(
+                    "WARN",
+                    format_args!("SRC_UPDATER config unavailable; retry_seconds=30 error={error}"),
+                );
+                next_run = std::time::Instant::now() + Duration::from_secs(30);
+            }
+        }
+        let wait_until = next_run.min(std::time::Instant::now() + Duration::from_secs(30));
+        while std::time::Instant::now() < wait_until
+            && !shutdown.load(std::sync::atomic::Ordering::Acquire)
+        {
+            thread::sleep(Duration::from_millis(250));
+        }
+    }
+    crate::logging::emit("INFO", format_args!("SRC_UPDATER stopped"));
+}
+
 pub fn run_src_update_cycle(
     data_dir: &Path,
     mode: &str,
