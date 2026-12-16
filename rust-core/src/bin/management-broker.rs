@@ -497,9 +497,9 @@ mod tests {
     #[test]
     fn only_fixed_plugin_lifecycle_operations_are_accepted() {
         for (command, expected) in [
-            ("plugin.status", "--plugin-api-status"),
-            ("plugin.start", "--plugin-api-start"),
-            ("plugin.stop", "--plugin-api-stop"),
+            ("plugin.status", Some("--plugin-api-status")),
+            ("plugin.start", Some("--plugin-api-start")),
+            ("plugin.stop", Some("--plugin-api-stop")),
             ("plugin.restart", Some("--plugin-api-restart")),
             ("settings.status", None),
             ("settings.smart_hosts.enable", None),
