@@ -260,10 +260,10 @@ fn run() -> Result<(), String> {
                 continue;
             };
             offset = Some(update_id.saturating_add(1));
-            if let Some(message) = update.get("message") {
-                if handle_message(&client, &config, update_id, message).is_err() {
-                    eprintln!("telegram-bot: failed to process an update");
-                }
+            if let Some(message) = update.get("message")
+                && handle_message(&client, &config, update_id, message).is_err()
+            {
+                eprintln!("telegram-bot: failed to process an update");
             }
         }
     }
