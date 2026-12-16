@@ -237,25 +237,35 @@ impl SmartHostsRuntime {
             return Ok(changed);
         }
 
-        let (source, smartdns_list) = match read_regular_file(&data_dir.join(SRC_FILE), MAX_SOURCE_BYTES) {
-            Ok(bytes) => {
-                let source = parse_source(&bytes)?;
-                let list = match read_regular_file(&data_dir.join(SMARTDNS_LIST_FILE), MAX_SOURCE_BYTES) {
-                    Ok(bytes) => parse_smartdns_list(&bytes, &source)?,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => SmartDnsList::default(),
-                    Err(error) => return Err(format!("read SmartDNS list: {error}")),
-                };
-                (source, list)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                match read_regular_file(&data_dir.join(SOURCE_FILE), MAX_SOURCE_BYTES) {
-                    Ok(bytes) => parse_legacy_source(&bytes)?,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (SmartHostsSource::default(), SmartDnsList::default()),
-                    Err(error) => return Err(format!("read legacy Smart Hosts source: {error}")),
+        let (source, smartdns_list) =
+            match read_regular_file(&data_dir.join(SRC_FILE), MAX_SOURCE_BYTES) {
+                Ok(bytes) => {
+                    let source = parse_source(&bytes)?;
+                    let list = match read_regular_file(
+                        &data_dir.join(SMARTDNS_LIST_FILE),
+                        MAX_SOURCE_BYTES,
+                    ) {
+                        Ok(bytes) => parse_smartdns_list(&bytes, &source)?,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            SmartDnsList::default()
+                        }
+                        Err(error) => return Err(format!("read SmartDNS list: {error}")),
+                    };
+                    (source, list)
                 }
-            }
-            Err(error) => return Err(format!("read Smart Hosts SRC: {error}")),
-        };
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    match read_regular_file(&data_dir.join(SOURCE_FILE), MAX_SOURCE_BYTES) {
+                        Ok(bytes) => parse_legacy_source(&bytes)?,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            (SmartHostsSource::default(), SmartDnsList::default())
+                        }
+                        Err(error) => {
+                            return Err(format!("read legacy Smart Hosts source: {error}"));
+                        }
+                    }
+                }
+                Err(error) => return Err(format!("read Smart Hosts SRC: {error}")),
+            };
 
         let typed_path = data_dir.join(RUNTIME_CACHE_FILE);
         let mut cache = BTreeMap::new();
@@ -302,10 +312,16 @@ impl SmartHostsRuntime {
             self.legacy_migration_pending
                 .store(false, Ordering::Release);
         }
-        if same_dir && state.enabled && state.source.hash == source.hash && state.smartdns_list.hash == smartdns_list.hash {
+        if same_dir
+            && state.enabled
+            && state.source.hash == source.hash
+            && state.smartdns_list.hash == smartdns_list.hash
+        {
             return Ok(false);
         }
-        let source_changed = same_dir && state.enabled && (state.source.hash != source.hash || state.smartdns_list.hash != smartdns_list.hash);
+        let source_changed = same_dir
+            && state.enabled
+            && (state.source.hash != source.hash || state.smartdns_list.hash != smartdns_list.hash);
         let source_domains = source.domains.len();
         let source_candidates = smartdns_list.domains.values().map(Vec::len).sum::<usize>();
         let source_fingerprint = source.hash.chars().take(12).collect::<String>();
@@ -663,14 +679,22 @@ impl SmartHostsRuntime {
             return false;
         }
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.enabled
-            && (state.source.domains.contains(&host) || state.cache.contains_key(&host))
+        state.enabled && (state.source.domains.contains(&host) || state.cache.contains_key(&host))
     }
 
-    pub fn publish_catalog(self: &Arc<Self>, data_dir: &Path, src: &[u8], list: &[u8]) -> Result<bool, String> {
-        if src.is_empty() || src.len() > MAX_SOURCE_BYTES { return Err("Smart Hosts SRC size is invalid".into()); }
+    pub fn publish_catalog(
+        self: &Arc<Self>,
+        data_dir: &Path,
+        src: &[u8],
+        list: &[u8],
+    ) -> Result<bool, String> {
+        if src.is_empty() || src.len() > MAX_SOURCE_BYTES {
+            return Err("Smart Hosts SRC size is invalid".into());
+        }
         let source = parse_source(src)?;
-        if list.len() > MAX_SOURCE_BYTES { return Err("SmartDNS list is too large".into()); }
+        if list.len() > MAX_SOURCE_BYTES {
+            return Err("SmartDNS list is too large".into());
+        }
         parse_smartdns_list(list, &source)?;
         atomic_write(&data_dir.join(SRC_FILE), src, MAX_SOURCE_BYTES)?;
         atomic_write(&data_dir.join(SMARTDNS_LIST_FILE), list, MAX_SOURCE_BYTES)?;
@@ -682,8 +706,18 @@ impl SmartHostsRuntime {
         if !state.enabled {
             return 0;
         }
-        state.source.domains.iter()
-            .filter(|host| state.smartdns_list.domains.get(*host).is_none_or(Vec::is_empty) || state.cache.get(*host).is_none_or(Vec::is_empty))
+        state
+            .source
+            .domains
+            .iter()
+            .filter(|host| {
+                state
+                    .smartdns_list
+                    .domains
+                    .get(*host)
+                    .is_none_or(Vec::is_empty)
+                    || state.cache.get(*host).is_none_or(Vec::is_empty)
+            })
             .count()
     }
 
@@ -1299,107 +1333,208 @@ fn retry_delay(failures: u32) -> Duration {
 }
 
 fn parse_source(data: &[u8]) -> Result<SmartHostsSource, String> {
-    if data.is_empty() || data.len() > MAX_SOURCE_BYTES { return Err("Smart Hosts SRC size is invalid".into()); }
+    if data.is_empty() || data.len() > MAX_SOURCE_BYTES {
+        return Err("Smart Hosts SRC size is invalid".into());
+    }
     let text = std::str::from_utf8(data).map_err(|_| "Smart Hosts SRC is not UTF-8".to_owned())?;
     let mut domains = BTreeSet::new();
     for (index, raw) in text.lines().enumerate() {
-        if raw.len() > (64 << 10) { return Err(format!("SRC line {} exceeds 64 KiB", index + 1)); }
+        if raw.len() > (64 << 10) {
+            return Err(format!("SRC line {} exceeds 64 KiB", index + 1));
+        }
         let mut line = raw.trim();
-        if index == 0 { line = line.trim_start_matches('\u{feff}'); }
-        if line.is_empty() || line.starts_with('#') { continue; }
-        if let Some((head, _)) = line.split_once('#') { line = head.trim(); }
+        if index == 0 {
+            line = line.trim_start_matches('\u{feff}');
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((head, _)) = line.split_once('#') {
+            line = head.trim();
+        }
         let fields = line.split_whitespace().collect::<Vec<_>>();
-        if fields.len() != 1 { return Err(format!("SRC line {} must contain one hostname", index + 1)); }
+        if fields.len() != 1 {
+            return Err(format!("SRC line {} must contain one hostname", index + 1));
+        }
         let host = normalize_host(fields[0]);
-        if !valid_host(&host) { return Err(format!("SRC line {} has invalid hostname", index + 1)); }
+        if !valid_host(&host) {
+            return Err(format!("SRC line {} has invalid hostname", index + 1));
+        }
         domains.insert(host);
-        if domains.len() > MAX_DOMAINS { return Err("SRC domain limit exceeded".into()); }
+        if domains.len() > MAX_DOMAINS {
+            return Err("SRC domain limit exceeded".into());
+        }
     }
-    if domains.is_empty() { return Err("SRC contains no valid hostnames".into()); }
+    if domains.is_empty() {
+        return Err("SRC contains no valid hostnames".into());
+    }
     let canonical = domains.iter().map(|h| format!("{h}\n")).collect::<String>();
-    Ok(SmartHostsSource { domains, hash: sha256_hex(canonical.as_bytes()) })
+    Ok(SmartHostsSource {
+        domains,
+        hash: sha256_hex(canonical.as_bytes()),
+    })
 }
 
 fn parse_smartdns_list(data: &[u8], source: &SmartHostsSource) -> Result<SmartDnsList, String> {
-    if data.len() > MAX_SOURCE_BYTES { return Err("SmartDNS list is too large".into()); }
+    if data.len() > MAX_SOURCE_BYTES {
+        return Err("SmartDNS list is too large".into());
+    }
     let text = std::str::from_utf8(data).map_err(|_| "SmartDNS list is not UTF-8".to_owned())?;
     let mut domains = BTreeMap::<String, Vec<String>>::new();
     for (index, raw) in text.lines().enumerate() {
-        if raw.len() > (64 << 10) { return Err(format!("SmartDNS list line {} exceeds 64 KiB", index + 1)); }
+        if raw.len() > (64 << 10) {
+            return Err(format!("SmartDNS list line {} exceeds 64 KiB", index + 1));
+        }
         let mut line = raw.trim();
-        if index == 0 { line = line.trim_start_matches('\u{feff}'); }
-        if line.is_empty() || line.starts_with('#') { continue; }
-        if let Some((head, _)) = line.split_once('#') { line = head.trim(); }
+        if index == 0 {
+            line = line.trim_start_matches('\u{feff}');
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((head, _)) = line.split_once('#') {
+            line = head.trim();
+        }
         let fields = line.split_whitespace().collect::<Vec<_>>();
-        if fields.len() < 2 { return Err(format!("SmartDNS list line {} has no hostname", index + 1)); }
-        let ip = fields[0].parse::<IpAddr>().map_err(|_| format!("SmartDNS list line {} has invalid IP", index + 1))?;
+        if fields.len() < 2 {
+            return Err(format!("SmartDNS list line {} has no hostname", index + 1));
+        }
+        let ip = fields[0]
+            .parse::<IpAddr>()
+            .map_err(|_| format!("SmartDNS list line {} has invalid IP", index + 1))?;
         let candidate = match ip {
             IpAddr::V4(v4) if is_public_ipv4(&v4) => Some(v4.to_string()),
-            IpAddr::V6(v6) => v6.to_ipv4_mapped().filter(is_public_ipv4).map(|v| v.to_string()),
+            IpAddr::V6(v6) => v6
+                .to_ipv4_mapped()
+                .filter(is_public_ipv4)
+                .map(|v| v.to_string()),
             _ => None,
         };
         for raw_host in fields.iter().skip(1) {
             let host = normalize_host(raw_host);
-            if !valid_host(&host) { return Err(format!("SmartDNS list line {} has invalid hostname", index + 1)); }
+            if !valid_host(&host) {
+                return Err(format!(
+                    "SmartDNS list line {} has invalid hostname",
+                    index + 1
+                ));
+            }
             // Stale list entries are harmless and ignored: SRC is authoritative
             // for membership, while SmartDNS list may be replaced independently.
-            if !source.domains.contains(&host) { continue; }
+            if !source.domains.contains(&host) {
+                continue;
+            }
             let values = domains.entry(host).or_default();
             if let Some(value) = &candidate {
                 if !values.contains(value) {
-                    if values.len() >= MAX_IPS_PER_DOMAIN { return Err("SmartDNS list candidate limit exceeded".into()); }
+                    if values.len() >= MAX_IPS_PER_DOMAIN {
+                        return Err("SmartDNS list candidate limit exceeded".into());
+                    }
                     values.push(value.clone());
                 }
             }
         }
     }
-    for host in &source.domains { domains.entry(host.clone()).or_default(); }
-    let canonical = domains.iter().map(|(h, ips)| format!("{h};{}\n", ips.join(","))).collect::<String>();
-    Ok(SmartDnsList { domains, hash: sha256_hex(canonical.as_bytes()) })
+    for host in &source.domains {
+        domains.entry(host.clone()).or_default();
+    }
+    let canonical = domains
+        .iter()
+        .map(|(h, ips)| format!("{h};{}\n", ips.join(",")))
+        .collect::<String>();
+    Ok(SmartDnsList {
+        domains,
+        hash: sha256_hex(canonical.as_bytes()),
+    })
 }
 
 fn parse_legacy_source(data: &[u8]) -> Result<(SmartHostsSource, SmartDnsList), String> {
-    if data.is_empty() || data.len() > MAX_SOURCE_BYTES { return Err("legacy source size is invalid".into()); }
+    if data.is_empty() || data.len() > MAX_SOURCE_BYTES {
+        return Err("legacy source size is invalid".into());
+    }
     let text = std::str::from_utf8(data).map_err(|_| "legacy source is not UTF-8".to_owned())?;
     let mut members = BTreeSet::new();
     let mut candidates = BTreeMap::<String, Vec<String>>::new();
     for (index, raw) in text.lines().enumerate() {
-        if raw.len() > (64 << 10) { return Err(format!("legacy source line {} exceeds 64 KiB", index + 1)); }
+        if raw.len() > (64 << 10) {
+            return Err(format!("legacy source line {} exceeds 64 KiB", index + 1));
+        }
         let mut line = raw.trim();
-        if index == 0 { line = line.trim_start_matches('\u{feff}'); }
-        if line.is_empty() || line.starts_with('#') { continue; }
-        if let Some((head, _)) = line.split_once('#') { line = head.trim(); }
+        if index == 0 {
+            line = line.trim_start_matches('\u{feff}');
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((head, _)) = line.split_once('#') {
+            line = head.trim();
+        }
         let fields = line.split_whitespace().collect::<Vec<_>>();
-        if fields.len() < 2 { return Err(format!("legacy source line {} has no hostnames", index + 1)); }
-        let ip = fields[0].parse::<IpAddr>().map_err(|_| format!("legacy source line {} has invalid IP", index + 1))?;
+        if fields.len() < 2 {
+            return Err(format!("legacy source line {} has no hostnames", index + 1));
+        }
+        let ip = fields[0]
+            .parse::<IpAddr>()
+            .map_err(|_| format!("legacy source line {} has invalid IP", index + 1))?;
         let candidate = match ip {
             IpAddr::V4(v4) if is_public_ipv4(&v4) => Some(v4.to_string()),
-            IpAddr::V6(v6) => v6.to_ipv4_mapped().filter(is_public_ipv4).map(|v| v.to_string()),
+            IpAddr::V6(v6) => v6
+                .to_ipv4_mapped()
+                .filter(is_public_ipv4)
+                .map(|v| v.to_string()),
             _ => None,
         };
         for raw_host in fields.iter().skip(1) {
             let host = normalize_host(raw_host);
-            if !valid_host(&host) { return Err(format!("legacy source line {} has invalid hostname", index + 1)); }
+            if !valid_host(&host) {
+                return Err(format!(
+                    "legacy source line {} has invalid hostname",
+                    index + 1
+                ));
+            }
             members.insert(host.clone());
-            if members.len() > MAX_DOMAINS { return Err("legacy source domain limit exceeded".into()); }
+            if members.len() > MAX_DOMAINS {
+                return Err("legacy source domain limit exceeded".into());
+            }
             let values = candidates.entry(host).or_default();
             if let Some(value) = &candidate {
                 if !values.contains(value) {
-                    if values.len() >= MAX_IPS_PER_DOMAIN { return Err("legacy source candidate limit exceeded".into()); }
+                    if values.len() >= MAX_IPS_PER_DOMAIN {
+                        return Err("legacy source candidate limit exceeded".into());
+                    }
                     values.push(value.clone());
                 }
             }
         }
     }
-    if members.is_empty() { return Err("legacy source contains no valid hostnames".into()); }
+    if members.is_empty() {
+        return Err("legacy source contains no valid hostnames".into());
+    }
     let src_text = members.iter().map(|h| format!("{h}\n")).collect::<String>();
-    let list_text = candidates.iter().map(|(h, ips)| if ips.is_empty() { format!("0.0.0.0 {h}\n") } else { ips.iter().map(|ip| format!("{ip} {h}\n")).collect::<String>() }).collect::<String>();
-    let source = SmartHostsSource { domains: members, hash: sha256_hex(src_text.as_bytes()) };
+    let list_text = candidates
+        .iter()
+        .map(|(h, ips)| {
+            if ips.is_empty() {
+                format!("0.0.0.0 {h}\n")
+            } else {
+                ips.iter()
+                    .map(|ip| format!("{ip} {h}\n"))
+                    .collect::<String>()
+            }
+        })
+        .collect::<String>();
+    let source = SmartHostsSource {
+        domains: members,
+        hash: sha256_hex(src_text.as_bytes()),
+    };
     let list = parse_smartdns_list(list_text.as_bytes(), &source)?;
     Ok((source, list))
 }
 
-fn parse_legacy_cache(data: &[u8], source: &SmartHostsSource, list: &SmartDnsList) -> BTreeMap<String, Vec<String>> {
+fn parse_legacy_cache(
+    data: &[u8],
+    source: &SmartHostsSource,
+    list: &SmartDnsList,
+) -> BTreeMap<String, Vec<String>> {
     let mut cache = BTreeMap::<String, BTreeSet<String>>::new();
     let Ok(text) = std::str::from_utf8(data) else {
         return BTreeMap::new();
@@ -1413,8 +1548,12 @@ fn parse_legacy_cache(data: &[u8], source: &SmartHostsSource, list: &SmartDnsLis
             continue;
         };
         let host = normalize_host(raw_host);
-        if !source.domains.contains(&host) { continue; }
-        let Some(source_ips) = list.domains.get(&host) else { continue; };
+        if !source.domains.contains(&host) {
+            continue;
+        }
+        let Some(source_ips) = list.domains.get(&host) else {
+            continue;
+        };
         for raw_ip in raw_ips.split(',') {
             let Ok(ip) = raw_ip.trim().parse::<Ipv4Addr>() else {
                 continue;
@@ -1436,7 +1575,11 @@ type ParsedRuntimeCache = (
     BTreeMap<String, SmartDnsFallbackEntry>,
 );
 
-fn parse_typed_cache(data: &[u8], source: &SmartHostsSource, list: &SmartDnsList) -> Result<ParsedRuntimeCache, String> {
+fn parse_typed_cache(
+    data: &[u8],
+    source: &SmartHostsSource,
+    list: &SmartDnsList,
+) -> Result<ParsedRuntimeCache, String> {
     if data.is_empty() || data.len() > MAX_CACHE_BYTES {
         return Err("typed cache size is invalid".into());
     }
@@ -1479,7 +1622,10 @@ fn parse_typed_cache(data: &[u8], source: &SmartHostsSource, list: &SmartDnsList
         let ip = ip.to_string();
         if source_hash == source.hash
             && source.domains.contains(&host)
-            && list.domains.get(&host).is_some_and(|values| values.iter().any(|candidate| candidate == &ip))
+            && list
+                .domains
+                .get(&host)
+                .is_some_and(|values| values.iter().any(|candidate| candidate == &ip))
         {
             if !seen_base.insert((host.clone(), ip.clone())) {
                 return Err("typed cache has duplicate base_verified entries".into());
@@ -1584,7 +1730,10 @@ fn write_runtime_cache(
                 continue;
             }
             if !source.domains.contains(host)
-                || !list.domains.get(host).is_some_and(|values| values.iter().any(|value| value == ip))
+                || !list
+                    .domains
+                    .get(host)
+                    .is_some_and(|values| values.iter().any(|value| value == ip))
             {
                 continue;
             }
@@ -1889,7 +2038,10 @@ mod tests {
 
     #[test]
     fn source_parser_keeps_domain_membership_but_filters_non_public_candidates() {
-        let (source, list) = parse_legacy_source(b"1.1.1.1 alpha.example\n0.0.0.0 empty.example\n192.0.2.1 alpha.example\n").unwrap();
+        let (source, list) = parse_legacy_source(
+            b"1.1.1.1 alpha.example\n0.0.0.0 empty.example\n192.0.2.1 alpha.example\n",
+        )
+        .unwrap();
         assert!(source.domains.contains("alpha.example"));
         assert!(source.domains.contains("empty.example"));
         assert_eq!(list.domains["alpha.example"], vec!["1.1.1.1"]);
@@ -1906,7 +2058,11 @@ mod tests {
     fn src_membership_is_independent_from_smartdns_candidates() {
         let dir = temporary_directory();
         fs::write(dir.join(SRC_FILE), "alpha.example\ncold.example\n").unwrap();
-        fs::write(dir.join(SMARTDNS_LIST_FILE), "1.1.1.1 alpha.example\n0.0.0.0 cold.example\n").unwrap();
+        fs::write(
+            dir.join(SMARTDNS_LIST_FILE),
+            "1.1.1.1 alpha.example\n0.0.0.0 cold.example\n",
+        )
+        .unwrap();
         let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
         let manager = SmartHostsRuntime::new(probe);
         manager.reload(&dir, true).unwrap();
@@ -1932,7 +2088,12 @@ mod tests {
         let second_list = parse_smartdns_list(b"8.8.8.8 alpha.example\n", &second).unwrap();
         assert_eq!(first.hash, second.hash);
         assert_ne!(first_list.hash, second_list.hash);
-        assert!(parse_smartdns_list(b"0.0.0.0 alpha.example\n", &first).unwrap().domains["alpha.example"].is_empty());
+        assert!(
+            parse_smartdns_list(b"0.0.0.0 alpha.example\n", &first)
+                .unwrap()
+                .domains["alpha.example"]
+                .is_empty()
+        );
     }
 
     #[test]
@@ -2001,7 +2162,10 @@ mod tests {
         let bytes = read_regular_file(&cache_path, MAX_CACHE_BYTES).unwrap();
         let text = std::str::from_utf8(&bytes).unwrap();
         assert!(text.contains("\"version\": 2"));
-        let (base, _) = { let state = manager.state.lock().unwrap(); parse_typed_cache(&bytes, &state.source, &state.smartdns_list).unwrap() };
+        let (base, _) = {
+            let state = manager.state.lock().unwrap();
+            parse_typed_cache(&bytes, &state.source, &state.smartdns_list).unwrap()
+        };
         assert_eq!(base["alpha.example"], vec!["1.1.1.1"]);
         fs::remove_dir_all(dir).unwrap();
     }
