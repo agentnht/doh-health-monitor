@@ -537,8 +537,24 @@ fn run_daemon() -> Result<(), String> {
         .map_err(|error| format!("start LucX event listener: {error}"))?;
     let dns_config = DnsServerConfig::default();
     let (_wake_tx, wake_rx) = mpsc::channel();
-    let service_shutdown = Arc::clone(&stop);
 
+    // SRC refresh owns its own lifecycle and runs independently of the
+    // ActiveDoH scheduler and the Smart Hosts enable switch.
+    let src_manager = service.smart_hosts_runtime();
+    let src_data_dir = data_path.to_path_buf();
+    let src_shutdown = Arc::clone(&stop);
+    let src_updater_thread = thread::Builder::new()
+        .name("src-updater".into())
+        .spawn(move || {
+            crate::smart_hosts_builder::src_updater_worker(
+                src_data_dir,
+                src_manager,
+                src_shutdown,
+            );
+        })
+        .map_err(|error| format!("start independent SRC updater: {error}"))?;
+
+    let service_shutdown = Arc::clone(&stop);
     let service_thread = thread::spawn(move || service.run(wake_rx, service_shutdown));
 
     let udp_stop = Arc::clone(&stop);
@@ -600,6 +616,7 @@ fn run_daemon() -> Result<(), String> {
         && !tcp_thread.is_finished()
         && !http_thread.is_finished()
         && !service_thread.is_finished()
+        && !src_updater_thread.is_finished()
         && event_thread
             .as_ref()
             .is_none_or(|handle| !handle.is_finished())
@@ -612,11 +629,12 @@ fn run_daemon() -> Result<(), String> {
         crate::logging::emit(
             "ERROR",
             format_args!(
-                "STOP requested because a worker exited: udp={} tcp={} http={} scheduler={} event_socket={}",
+                "STOP requested because a worker exited: udp={} tcp={} http={} scheduler={} src_updater={} event_socket={}",
                 udp_thread.is_finished(),
                 tcp_thread.is_finished(),
                 http_thread.is_finished(),
                 service_thread.is_finished(),
+                src_updater_thread.is_finished(),
                 event_thread
                     .as_ref()
                     .is_some_and(|handle| handle.is_finished())
@@ -638,6 +656,9 @@ fn run_daemon() -> Result<(), String> {
     service_thread
         .join()
         .map_err(|_| "ActiveDoH scheduler panicked".to_string())?;
+    src_updater_thread
+        .join()
+        .map_err(|_| "independent SRC updater panicked".to_string())?;
     if let Some(handle) = event_thread {
         handle
             .join()
