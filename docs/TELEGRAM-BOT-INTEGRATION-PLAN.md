@@ -193,7 +193,7 @@ Bot Token и allowlist хранятся в одном файле `telegram-bot.e
 
 **Внешнее исключение:** cleanup timer/service, cleanup helper и минимальная durable registration располагаются вне каталога плагина, иначе они исчезнут вместе с ним. Registration находится в /var/lib/doh-health-monitor/telegram-bot-registration.json, каталог — root:root 0700, файл — root:root 0600. В ней только plugin root/data path, фиксированные unit names, счётчик отсутствия каталога и flags системных учётных записей, созданных интеграцией. Token и allowlist не дублируются наружу.
 
-При ручной активации bot/broker binaries копируются в root-owned /usr/local/libexec/doh-health-monitor/; туда же копируются root-owned экземпляр plugin-management.sh и cleanup helper. Bot service запускает bot binary от непривилегированного пользователя; plugin-local telegram-telegram-bot.env read-only bind-mounted в /run/doh-health-monitor-telegram-bot/bot.env. Все host-level копии удаляются cleanup. Socket — /run/doh-health-monitor/management.sock.
+При ручной активации bot/broker binaries копируются в root-owned /usr/local/libexec/doh-health-monitor/; туда же копируются root-owned экземпляр plugin-management.sh и cleanup helper. Bot service запускает bot binary от непривилегированного пользователя; plugin-local telegram-bot.env read-only bind-mounted в /run/doh-health-monitor-telegram-bot/bot.env. Все host-level копии удаляются cleanup. Socket — /run/doh-health-monitor/management.sock.
 
 ### 5.3. Управление ботом через plugin-management.sh
 
