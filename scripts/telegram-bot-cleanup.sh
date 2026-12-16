@@ -112,8 +112,6 @@ fi
 
 log "Plugin directory deletion confirmed after $missing_checks checks; removing registered Telegram resources."
 systemctl disable --now "$BOT_UNIT" "$BROKER_UNIT" >/dev/null 2>&1 || true
-systemctl disable --now "$CLEANUP_TIMER" >/dev/null 2>&1 || true
-
 if systemctl is-active --quiet "$BOT_UNIT" || systemctl is-active --quiet "$BROKER_UNIT"; then
   fail "Telegram service is still active; registration retained for retry"
 fi
@@ -127,6 +125,7 @@ rm -f -- "$LIBEXEC_BROKER" "$LIBEXEC_PLUGIN_SCRIPT" "$LIBEXEC_CLEANUP"
 rmdir "$LIBEXEC_DIR" 2>/dev/null || true
 rm -rf -- /run/doh-health-monitor
 
+# Keep the watcher enabled until all fallible resource/account cleanup has succeeded.
 if [[ "$created_bot_user" == "1" ]] && id doh-health-monitor-bot >/dev/null 2>&1; then
   userdel doh-health-monitor-bot || fail "could not remove plugin-created bot user; registration retained"
 fi
@@ -136,6 +135,12 @@ fi
 if [[ "$created_bot_group" == "1" ]] && getent group doh-health-monitor-bot >/dev/null 2>&1; then
   groupdel doh-health-monitor-bot || fail "could not remove plugin-created bot group; registration retained"
 fi
+
+systemctl disable --now "$CLEANUP_TIMER" >/dev/null 2>&1 || fail "could not disable cleanup timer; registration retained for retry"
+rm -f -- "$UNIT_DIR/$CLEANUP_SERVICE" "$UNIT_DIR/$CLEANUP_TIMER"
+systemctl daemon-reload || fail "final systemd daemon-reload failed; registration retained"
+rm -f -- "$LIBEXEC_CLEANUP"
+rmdir "$LIBEXEC_DIR" 2>/dev/null || true
 
 # Registration is the final durable record; remove it only after every cleanup step succeeded.
 rm -f -- "$REGISTRATION_FILE"
