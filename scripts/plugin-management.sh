@@ -996,7 +996,7 @@ manage_smart_features() {
 
 telegram_bot_add_package() {
   local package="$1" existing
-  for existing in "\${TELEGRAM_PACKAGES[@]:-}"; do
+  for existing in "${TELEGRAM_PACKAGES[@]:-}"; do
     [[ "$existing" == "$package" ]] && return 0
   done
   TELEGRAM_PACKAGES+=("$package")
@@ -1028,62 +1028,62 @@ telegram_bot_dependency_preflight() {
   for cert_bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
     if [[ -s "$cert_bundle" ]]; then TELEGRAM_CA_BUNDLE_FOUND=1; break; fi
   done
-  if [[ "\${TELEGRAM_CA_BUNDLE_FOUND:-0}" != 1 ]]; then
+  if [[ "${TELEGRAM_CA_BUNDLE_FOUND:-0}" != 1 ]]; then
     missing=1
     TELEGRAM_NEED_CA=1
   fi
   if (( missing == 0 )); then
-    printf '[OK] Все системные зависимости Telegram Bot и broker уже установлены.\\n'
+    printf '[OK] Все системные зависимости Telegram Bot и broker уже установлены.\n'
     return 0
   fi
   [[ -r /etc/os-release ]] || { fail "Не удалось определить дистрибутив; установка зависимостей отменена."; return 1; }
   # shellcheck disable=SC1091
   . /etc/os-release
-  distro="\${ID:-}"
+  distro="${ID:-}"
   case "$distro" in
     debian|ubuntu|linuxmint|pop)
       package_manager="apt-get"
       command -v apt-get >/dev/null 2>&1 || { fail "apt-get не найден."; return 1; }
-      [[ "\${TELEGRAM_NEED_CURL:-0}" == 1 ]] && telegram_bot_add_package curl
-      [[ "\${TELEGRAM_NEED_PYTHON:-0}" == 1 ]] && telegram_bot_add_package python3
-      [[ "\${TELEGRAM_NEED_SHADOW:-0}" == 1 ]] && telegram_bot_add_package passwd
-      [[ "\${TELEGRAM_NEED_COREUTILS:-0}" == 1 ]] && telegram_bot_add_package coreutils
-      [[ "\${TELEGRAM_NEED_UTIL_LINUX:-0}" == 1 ]] && telegram_bot_add_package util-linux
-      [[ "\${TELEGRAM_NEED_CA:-0}" == 1 ]] && telegram_bot_add_package ca-certificates
+      [[ "${TELEGRAM_NEED_CURL:-0}" == 1 ]] && telegram_bot_add_package curl
+      [[ "${TELEGRAM_NEED_PYTHON:-0}" == 1 ]] && telegram_bot_add_package python3
+      [[ "${TELEGRAM_NEED_SHADOW:-0}" == 1 ]] && telegram_bot_add_package passwd
+      [[ "${TELEGRAM_NEED_COREUTILS:-0}" == 1 ]] && telegram_bot_add_package coreutils
+      [[ "${TELEGRAM_NEED_UTIL_LINUX:-0}" == 1 ]] && telegram_bot_add_package util-linux
+      [[ "${TELEGRAM_NEED_CA:-0}" == 1 ]] && telegram_bot_add_package ca-certificates
       ;;
     rhel|fedora|centos|rocky|almalinux|ol)
       if command -v dnf >/dev/null 2>&1; then package_manager="dnf"
       elif command -v yum >/dev/null 2>&1; then package_manager="yum"
       else fail "Не найден dnf/yum."; return 1; fi
-      [[ "\${TELEGRAM_NEED_CURL:-0}" == 1 ]] && telegram_bot_add_package curl
-      [[ "\${TELEGRAM_NEED_PYTHON:-0}" == 1 ]] && telegram_bot_add_package python3
-      [[ "\${TELEGRAM_NEED_SHADOW:-0}" == 1 ]] && telegram_bot_add_package shadow-utils
-      [[ "\${TELEGRAM_NEED_COREUTILS:-0}" == 1 ]] && telegram_bot_add_package coreutils
-      [[ "\${TELEGRAM_NEED_UTIL_LINUX:-0}" == 1 ]] && telegram_bot_add_package util-linux
-      [[ "\${TELEGRAM_NEED_CA:-0}" == 1 ]] && telegram_bot_add_package ca-certificates
+      [[ "${TELEGRAM_NEED_CURL:-0}" == 1 ]] && telegram_bot_add_package curl
+      [[ "${TELEGRAM_NEED_PYTHON:-0}" == 1 ]] && telegram_bot_add_package python3
+      [[ "${TELEGRAM_NEED_SHADOW:-0}" == 1 ]] && telegram_bot_add_package shadow-utils
+      [[ "${TELEGRAM_NEED_COREUTILS:-0}" == 1 ]] && telegram_bot_add_package coreutils
+      [[ "${TELEGRAM_NEED_UTIL_LINUX:-0}" == 1 ]] && telegram_bot_add_package util-linux
+      [[ "${TELEGRAM_NEED_CA:-0}" == 1 ]] && telegram_bot_add_package ca-certificates
       ;;
     alpine)
       package_manager="apk"
       command -v apk >/dev/null 2>&1 || { fail "apk не найден."; return 1; }
-      [[ "\${TELEGRAM_NEED_CURL:-0}" == 1 ]] && telegram_bot_add_package curl
-      [[ "\${TELEGRAM_NEED_PYTHON:-0}" == 1 ]] && telegram_bot_add_package python3
-      [[ "\${TELEGRAM_NEED_SHADOW:-0}" == 1 ]] && telegram_bot_add_package shadow
-      [[ "\${TELEGRAM_NEED_COREUTILS:-0}" == 1 ]] && telegram_bot_add_package coreutils
-      [[ "\${TELEGRAM_NEED_UTIL_LINUX:-0}" == 1 ]] && telegram_bot_add_package util-linux
-      [[ "\${TELEGRAM_NEED_CA:-0}" == 1 ]] && telegram_bot_add_package ca-certificates
+      [[ "${TELEGRAM_NEED_CURL:-0}" == 1 ]] && telegram_bot_add_package curl
+      [[ "${TELEGRAM_NEED_PYTHON:-0}" == 1 ]] && telegram_bot_add_package python3
+      [[ "${TELEGRAM_NEED_SHADOW:-0}" == 1 ]] && telegram_bot_add_package shadow
+      [[ "${TELEGRAM_NEED_COREUTILS:-0}" == 1 ]] && telegram_bot_add_package coreutils
+      [[ "${TELEGRAM_NEED_UTIL_LINUX:-0}" == 1 ]] && telegram_bot_add_package util-linux
+      [[ "${TELEGRAM_NEED_CA:-0}" == 1 ]] && telegram_bot_add_package ca-certificates
       ;;
     *) fail "Автоматическая установка зависимостей не настроена для '$distro'."; return 1 ;;
   esac
-  if (( \${#TELEGRAM_PACKAGES[@]} > 0 )); then
-    printf '[INFO] Устанавливаются только недостающие пакеты: %s\\n' "\${TELEGRAM_PACKAGES[*]}"
+  if (( ${#TELEGRAM_PACKAGES[@]} > 0 )); then
+    printf '[INFO] Устанавливаются только недостающие пакеты: %s\n' "${TELEGRAM_PACKAGES[*]}"
     case "$package_manager" in
       apt-get)
         apt-get update || { fail "Не удалось обновить индекс apt."; return 1; }
-        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "\${TELEGRAM_PACKAGES[@]}" || {
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${TELEGRAM_PACKAGES[@]}" || {
           fail "Не удалось установить системные зависимости."; return 1; }
         ;;
-      dnf|yum) "$package_manager" install -y "\${TELEGRAM_PACKAGES[@]}" || { fail "Не удалось установить системные зависимости."; return 1; } ;;
-      apk) apk add --no-cache "\${TELEGRAM_PACKAGES[@]}" || { fail "Не удалось установить системные зависимости."; return 1; } ;;
+      dnf|yum) "$package_manager" install -y "${TELEGRAM_PACKAGES[@]}" || { fail "Не удалось установить системные зависимости."; return 1; } ;;
+      apk) apk add --no-cache "${TELEGRAM_PACKAGES[@]}" || { fail "Не удалось установить системные зависимости."; return 1; } ;;
     esac
   fi
   for command_name in curl python3 getent groupadd useradd usermod install flock stat mktemp; do
@@ -1107,7 +1107,7 @@ telegram_bot_validate_artifacts() {
     "$PLUGIN_ROOT_DIR/scripts/telegram-bot-cleanup.sh"
     "$PLUGIN_ROOT_DIR/scripts/plugin-management.sh"
   )
-  for file in "\${required[@]}"; do
+  for file in "${required[@]}"; do
     [[ -f "$file" ]] || { fail "В ZIP отсутствует $file. Переустановите архив с полной поставкой Telegram Bot."; return 1; }
   done
   [[ -x "$PLUGIN_ROOT_DIR/bin/doh-health-monitor-telegram-bot" ]] || { fail "Telegram Bot binary не исполняемый."; return 1; }
@@ -1176,10 +1176,10 @@ telegram_bot_prompt_credentials() {
     fail "Не удалось создать защищённый каталог Telegram config."; return 1; }
   printf 'Введите отдельный Telegram Bot Token (ввод скрыт): ' >/dev/tty
   IFS= read -r -s token </dev/tty || return 1
-  printf '\\nПовторите Token для проверки (ввод скрыт): ' >/dev/tty
+  printf '\nПовторите Token для проверки (ввод скрыт): ' >/dev/tty
   IFS= read -r -s token_confirm </dev/tty || return 1
-  printf '\\n' >/dev/tty
-  if [[ "$token" != "$token_confirm" || ! "$token" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{10,}$ || \${#token} -gt 200 ]]; then
+  printf '\n' >/dev/tty
+  if [[ "$token" != "$token_confirm" || ! "$token" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{10,}$ || ${#token} -gt 200 ]]; then
     unset token token_confirm
     fail "Token пуст, имеет неверный формат или значения не совпадают."
     return 1
@@ -1201,7 +1201,7 @@ PY
     return 1
   fi
   temp_file="$(mktemp "$config_dir/.bot.env.XXXXXX")" || { unset token token_confirm; return 1; }
-  if ! printf 'DOH_TELEGRAM_BOT_TOKEN=%s\\nDOH_TELEGRAM_ALLOWED_USER_IDS=%s\\n' "$token" "$allowlist" >"$temp_file"; then
+  if ! printf 'DOH_TELEGRAM_BOT_TOKEN=%s\nDOH_TELEGRAM_ALLOWED_USER_IDS=%s\n' "$token" "$allowlist" >"$temp_file"; then
     rm -f -- "$temp_file"
     unset token token_confirm
     fail "Не удалось записать временную конфигурацию Telegram Bot."
@@ -1216,7 +1216,7 @@ PY
       return 1
     }
   chmod 0750 "$config_dir"
-  printf '[OK] Token и allowlist сохранены в plugin-local config с правами root:%s 0640.\\n' "$TELEGRAM_BOT_GROUP"
+  printf '[OK] Token и allowlist сохранены в plugin-local config с правами root:%s 0640.\n' "$TELEGRAM_BOT_GROUP"
 }
 
 telegram_bot_validate_config() {
@@ -1261,17 +1261,19 @@ telegram_bot_render_template() {
   local template="$1" output="$2"
   shift 2
   python3 - "$template" "$output" "$@" <<'PY'
-import os, sys, tempfile
+import os, re, sys, tempfile
 source, target = sys.argv[1:3]
 text = open(source, "r", encoding="utf-8").read()
 for item in sys.argv[3:]:
     key, value = item.split("=", 1)
     if key.endswith("_UID") or key.endswith("_GID"):
+        if not value.isascii() or not value.isdigit():
+            raise SystemExit("invalid numeric systemd template value")
         rendered = value
     else:
-        if any(char in value for char in "\\r\\n\\0"):
-            raise SystemExit("invalid newline in systemd template value")
-        rendered = '"' + value.replace("\\\\", "\\\\\\\\").replace('"', '\\\\"').replace("%", "%%") + '"'
+        if not value.startswith("/") or not re.fullmatch(r"[A-Za-z0-9_./:-]+", value):
+            raise SystemExit("plugin paths contain unsupported characters for systemd unit rendering")
+        rendered = '"' + value + '"'
     text = text.replace("@" + key + "@", rendered)
 if any(token in text for token in ("@BOT_", "@PLUGIN_", "@BROKER_", "@MANAGEMENT_")):
     raise SystemExit("systemd template contains an unresolved placeholder")
@@ -1309,10 +1311,10 @@ for key in ("created_bot_user", "created_bot_group", "created_management_group")
     print("1" if data[key] else "0")
 PY
   )
-  (( \${#flags[@]} == 3 )) || { fail "Не удалось проверить существующую Telegram registration."; return 1; }
-  TELEGRAM_CREATED_BOT_USER="\${flags[0]}"
-  TELEGRAM_CREATED_BOT_GROUP="\${flags[1]}"
-  TELEGRAM_CREATED_MANAGEMENT_GROUP="\${flags[2]}"
+  (( ${#flags[@]} == 3 )) || { fail "Не удалось проверить существующую Telegram registration."; return 1; }
+  TELEGRAM_CREATED_BOT_USER="${flags[0]}"
+  TELEGRAM_CREATED_BOT_GROUP="${flags[1]}"
+  TELEGRAM_CREATED_MANAGEMENT_GROUP="${flags[2]}"
 }
 
 telegram_bot_write_registration() {
@@ -1337,7 +1339,7 @@ record = {
 }
 with open(path, "w", encoding="utf-8") as stream:
     json.dump(record, stream, sort_keys=True)
-    stream.write("\\n")
+    stream.write("\n")
     stream.flush()
     os.fsync(stream.fileno())
 PY
@@ -1408,7 +1410,7 @@ telegram_bot_activate() {
     systemctl is-active --quiet "$TELEGRAM_BOT_UNIT_NAME" &&
     systemctl is-active --quiet "$TELEGRAM_CLEANUP_TIMER_NAME" || {
       fail "Одна или несколько Telegram служб не перешли в active."; return 1; }
-  printf '[OK] Telegram Bot, management broker и uninstall cleanup timer активированы.\\n'
+  printf '[OK] Telegram Bot, management broker и uninstall cleanup timer активированы.\n'
 }
 
 telegram_bot_require_registration() {
@@ -1418,17 +1420,17 @@ telegram_bot_require_registration() {
 
 telegram_bot_show_status() {
   local unit state
-  printf '\\nTelegram Bot integration\\n'
-  if [[ -s "$TELEGRAM_REGISTRATION_FILE" ]]; then printf '  Registration: установлена\\n'
-  else printf '  Registration: отсутствует (бот не активировали)\\n'; fi
+  printf '\nTelegram Bot integration\n'
+  if [[ -s "$TELEGRAM_REGISTRATION_FILE" ]]; then printf '  Registration: установлена\n'
+  else printf '  Registration: отсутствует (бот не активировали)\n'; fi
   for unit in "$TELEGRAM_BROKER_UNIT_NAME" "$TELEGRAM_BOT_UNIT_NAME" "$TELEGRAM_CLEANUP_TIMER_NAME"; do
     state="$(systemctl is-active "$unit" 2>/dev/null || true)"
     [[ -n "$state" ]] || state="inactive"
-    printf '  %-58s %s\\n' "$unit" "$state"
+    printf '  %-58s %s\n' "$unit" "$state"
   done
   if [[ -s "$TELEGRAM_REGISTRATION_FILE" ]]; then
-    printf '  Config: %s/config/telegram-bot/bot.env\\n' "$PLUGIN_ROOT_DIR"
-    printf '  Cleanup registration: %s\\n' "$TELEGRAM_REGISTRATION_FILE"
+    printf '  Config: %s/config/telegram-bot/bot.env\n' "$PLUGIN_ROOT_DIR"
+    printf '  Cleanup registration: %s\n' "$TELEGRAM_REGISTRATION_FILE"
   fi
 }
 
@@ -1440,13 +1442,13 @@ telegram_bot_start_services() {
 telegram_bot_stop_services() {
   telegram_bot_require_registration || return 1
   systemctl stop "$TELEGRAM_BOT_UNIT_NAME" "$TELEGRAM_BROKER_UNIT_NAME" || return 1
-  printf '[OK] Bot и broker остановлены; cleanup timer оставлен включённым.\\n'
+  printf '[OK] Bot и broker остановлены; cleanup timer оставлен включённым.\n'
 }
 telegram_bot_restart_services() {
   telegram_bot_require_registration || return 1
   systemctl restart "$TELEGRAM_BROKER_UNIT_NAME" &&
     systemctl restart "$TELEGRAM_BOT_UNIT_NAME" || return 1
-  printf '[OK] Bot и broker перезапущены.\\n'
+  printf '[OK] Bot и broker перезапущены.\n'
 }
 telegram_bot_configure() {
   telegram_bot_require_registration || return 1
@@ -1454,34 +1456,34 @@ telegram_bot_configure() {
   telegram_bot_prompt_credentials || return 1
   systemctl restart "$TELEGRAM_BOT_UNIT_NAME" || {
     fail "Конфигурация обновлена, но Telegram Bot не удалось перезапустить."; return 1; }
-  printf '[OK] Новая конфигурация применена.\\n'
+  printf '[OK] Новая конфигурация применена.\n'
 }
 
 manage_telegram_bot() {
   local choice
   while true; do
-    printf '\\nTelegram Bot — управление\\n'
-    printf '%s\\n' '  1) Установить/активировать Bot и management broker'
-    printf '%s\\n' '  2) Изменить Bot Token и allowlist'
-    printf '%s\\n' '  3) Запустить Bot и broker'
-    printf '%s\\n' '  4) Остановить Bot и broker'
-    printf '%s\\n' '  5) Перезапустить Bot и broker'
-    printf '%s\\n' '  6) Статус служб и cleanup timer'
-    printf '%s\\n' '  0) Назад'
+    printf '\nTelegram Bot — управление\n'
+    printf '%s\n' '  1) Установить/активировать Bot и management broker'
+    printf '%s\n' '  2) Изменить Bot Token и allowlist'
+    printf '%s\n' '  3) Запустить Bot и broker'
+    printf '%s\n' '  4) Остановить Bot и broker'
+    printf '%s\n' '  5) Перезапустить Bot и broker'
+    printf '%s\n' '  6) Статус служб и cleanup timer'
+    printf '%s\n' '  0) Назад'
     printf 'Выберите действие: '
     if ! IFS= read -r choice </dev/tty; then
-      printf '\\nУправляющий терминал закрыт.\\n'
+      printf '\nУправляющий терминал закрыт.\n'
       return 1
     fi
     case "$choice" in
-      1) telegram_bot_activate || printf '[WARN] Активация Telegram Bot завершилась ошибкой.\\n' >&2 ;;
-      2) telegram_bot_configure || printf '[WARN] Не удалось изменить конфигурацию Telegram Bot.\\n' >&2 ;;
-      3) telegram_bot_start_services || printf '[WARN] Не удалось запустить Telegram Bot.\\n' >&2 ;;
-      4) telegram_bot_stop_services || printf '[WARN] Не удалось остановить Telegram Bot.\\n' >&2 ;;
-      5) telegram_bot_restart_services || printf '[WARN] Не удалось перезапустить Telegram Bot.\\n' >&2 ;;
+      1) telegram_bot_activate || printf '[WARN] Активация Telegram Bot завершилась ошибкой.\n' >&2 ;;
+      2) telegram_bot_configure || printf '[WARN] Не удалось изменить конфигурацию Telegram Bot.\n' >&2 ;;
+      3) telegram_bot_start_services || printf '[WARN] Не удалось запустить Telegram Bot.\n' >&2 ;;
+      4) telegram_bot_stop_services || printf '[WARN] Не удалось остановить Telegram Bot.\n' >&2 ;;
+      5) telegram_bot_restart_services || printf '[WARN] Не удалось перезапустить Telegram Bot.\n' >&2 ;;
       6) telegram_bot_show_status ;;
       0) return 0 ;;
-      *) printf 'Неизвестный пункт меню.\\n' ;;
+      *) printf 'Неизвестный пункт меню.\n' ;;
     esac
   done
 }
