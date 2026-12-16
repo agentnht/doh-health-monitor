@@ -1,0 +1,307 @@
+# Telegram Management Bridge — архитектурное решение
+
+**Статус:** проектное решение для следующего этапа; требует проверки на целевой VPS до установки служб.  
+**Ветка:** `experiment/rust-isolated`.  
+**Связанный документ:** [TELEGRAM-BOT-INTEGRATION-PLAN.md](TELEGRAM-BOT-INTEGRATION-PLAN.md).
+
+## 1. Контекст
+
+Telegram-бот должен работать независимо от DNS sidecar. При этом:
+
+- LucX-UI Plugin Manager остаётся владельцем жизненного цикла sidecar;
+- DNS runtime не должен запускаться вторым независимым менеджером;
+- отдельный Telegram-бот не использует Telegram Bot Token панели;
+- бот не должен получать root-доступ или выполнять произвольные shell-команды;
+- команды управления должны работать и тогда, когда sidecar остановлен, если сама операция не требует работающего sidecar.
+
+В текущем Rust-коде уже есть loopback HTTP endpoint демона:
+
+- `GET /healthz` — health check;
+- `GET /status` — bearer-authenticated status endpoint, token хранится в `LUCX_PLUGIN_DATA/status-api.token`.
+
+Это endpoint чтения состояния, а не полноценный management API. Временный Web UI process имеет session-authenticated endpoints конфигурации, но его bootstrap/session lifecycle предназначен для интерактивной Web UI-сессии и не является подходящим API для фонового Telegram-бота.
+
+CLI Rust executable уже имеет ограниченные операции `features status`, `features smart-hosts enable|disable` и `features smartdns enable|disable`. Они требуют `LUCX_PLUGIN_DATA` и работают с конфигурацией через существующую Rust-логику.
+
+В `scripts/plugin-management.sh` уже реализован root-only механизм временной авторизации в LucX-UI API для `start/stop/restart` и проверки состояния плагина. Сейчас он вызывается из интерактивного меню либо из systemd autostart режима. Универсального неинтерактивного CLI-контракта для lifecycle-операций пока нет.
+
+## 2. Решение
+
+Выбрать **отдельный host-level management broker** как единственную привилегированную точку управления для Telegram-бота.
+
+Компоненты:
+
+1. **Telegram bot service** — отдельный непривилегированный процесс, получает Telegram updates и проверяет Telegram user ID по allowlist.
+2. **Management broker service** — отдельная системная служба с минимально необходимыми привилегиями; принимает только ограниченный локальный IPC API.
+3. **Rust sidecar** — продолжает работать под управлением LucX-UI Plugin Manager; предоставляет свои внутренние возможности только через явно разрешённый интерфейс.
+4. **LucX-UI Plugin Manager** — единственный владелец lifecycle sidecar.
+5. **plugin-management.sh** — сохраняет существующую реализацию API авторизации и становится вызываемым в строго ограниченном неинтерактивном режиме для разрешённых lifecycle действий.
+
+Схема:
+
+```text
+Telegram
+   |
+   | отдельный Bot Token / long polling
+   v
+Telegram bot service (unprivileged)
+   |
+   | Unix socket, fixed JSON request/response
+   v
+Management broker service (privileged boundary)
+   |                         |
+   | allowlisted CLI/API     | authenticated local sidecar API
+   v                         v
+plugin-management.sh       Rust sidecar
+   |
+   v
+LucX-UI Plugin Manager
+   |
+   v
+sidecar lifecycle
+```
+
+Broker не должен напрямую запускать или останавливать DNS executable. Lifecycle sidecar передаётся существующему LucX-UI Plugin Manager через уже проверенный механизм `plugin-management.sh`.
+
+## 3. IPC: Telegram bot → broker
+
+### 3.1. Транспорт
+
+Использовать Unix domain socket, предварительный путь:
+
+`/run/doh-health-monitor/management.sock`
+
+Путь является проектным значением и должен быть подтверждён при реализации с учётом стандартов целевой ОС.
+
+Требования:
+
+- каталог создаётся systemd через `RuntimeDirectory=` или эквивалент;
+- socket не доступен через TCP;
+- владелец — broker user;
+- доступ на подключение — только отдельной группе, в которую включён bot user;
+- broker дополнительно проверяет peer credentials через `SO_PEERCRED` (Linux);
+- запрос ограничен по размеру;
+- одна команда — один JSON request и один JSON response;
+- обязательны таймауты чтения, исполнения и записи;
+- некорректный JSON, неизвестные поля, неизвестная операция и превышение лимитов отклоняются.
+
+### 3.2. Формат запроса
+
+Предварительный формат:
+
+```json
+{
+  "version": 1,
+  "request_id": "opaque-client-generated-id",
+  "operation": "plugin.status",
+  "arguments": {}
+}
+```
+
+Ответ:
+
+```json
+{
+  "version": 1,
+  "request_id": "opaque-client-generated-id",
+  "ok": true,
+  "result": {},
+  "error": null
+}
+```
+
+При ошибке `ok=false`, `result=null`, `error` содержит машинный код и безопасное сообщение. В ответе запрещены секреты, токены, абсолютные пути с чувствительными данными и необработанный stderr команд.
+
+Broker должен отвергать неизвестные поля, чтобы ошибочная или будущая версия клиента не могла незаметно расширить семантику запроса.
+
+### 3.3. Первоначальный whitelist операций
+
+Read-only:
+
+- `plugin.status` — состояние плагина в LucX-UI Plugin Manager;
+- `bot.status` — состояние службы Telegram-бота;
+- `dns.status` — состояние DNS runtime, если sidecar доступен;
+- `runtime.health` — health/status sidecar;
+- `upstreams.list` — состояние upstream, если оно доступно через поддерживаемый status contract.
+
+Lifecycle:
+
+- `plugin.start`;
+- `plugin.stop`;
+- `plugin.restart`.
+
+Настройки:
+
+- `features.status`;
+- `features.smart_hosts.set` с boolean аргументом;
+- `features.smartdns.set` с boolean аргументом.
+
+Последние операции должны вызывать существующий Rust CLI через фиксированный набор аргументов, а не менять JSON самостоятельно.
+
+Это стартовый список. Полный `config.set` и произвольное редактирование конфигурации не включать до появления типизированного management API и отдельной спецификации допустимых полей.
+
+Операции `bot.start/stop/restart` через этот socket на первом этапе не предоставлять: бот не должен иметь возможность отключить сам себя командой, пришедшей через тот же канал. Управление ботом остаётся за локальным `plugin-management.sh`.
+
+## 4. Привилегии и systemd
+
+### 4.1. Telegram bot service
+
+- отдельный системный пользователь без login shell;
+- не root;
+- доступ к Bot Token и allowlist только на чтение;
+- доступ к management socket через отдельную группу;
+- не имеет доступа к Panel API admin token;
+- не имеет прямого доступа к `LUCX_PLUGIN_DATA`, если он не требуется для отдельной read-only функции;
+- `Restart=on-failure`;
+- запускается после сети и после broker socket;
+- остановка sidecar не должна останавливать bot service.
+
+### 4.2. Broker service
+
+Broker — привилегированная граница. По умолчанию рассматривать root-owned systemd service, но ограничить его поверхность:
+
+- не открывать TCP listener;
+- принимать только соединения от разрешённого bot user/group;
+- не предоставлять shell API;
+- не принимать исполняемые пути, имена systemd unit или URL от клиента;
+- все исполняемые файлы задавать абсолютными путями и фиксировать в коде/конфигурации администратора;
+- запускать процессы без shell через аргументы;
+- задавать очищенное окружение и явный allowlist env;
+- ограничивать stdout/stderr и время выполнения;
+- сериализовать lifecycle и config mutation операции общей блокировкой;
+- не возвращать клиенту необработанные stderr и данные авторизации;
+- использовать systemd sandboxing, где оно совместимо с локальным Panel CLI/API и доступом к данным плагина.
+
+Root здесь нужен только как граница для вызова существующего panel-management механизма и чтения/изменения разрешённых ресурсов. Возможность запустить broker под отдельным пользователем с узким sudo/polkit helper следует проверить на целевой панели; это предпочтительнее, если не ломает текущий CLI auth flow.
+
+### 4.3. Службы и порядок запуска
+
+Предварительные имена:
+
+- `doh-health-monitor-management-broker.service`;
+- `doh-health-monitor-telegram-bot.service`.
+
+Broker создаёт runtime directory/socket. Bot service зависит от готовности socket, но не от запуска sidecar.
+
+Broker не должен требовать, чтобы sidecar был активен для `plugin.status` и lifecycle команд. Операции runtime/config, которым нужен работающий sidecar, должны возвращать отдельный статус `runtime_unavailable`, а не зависать.
+
+Автозапуск бота и автозапуск sidecar остаются независимыми.
+
+## 5. Lifecycle sidecar через существующий механизм
+
+Нужно выделить в `scripts/plugin-management.sh` неинтерактивные команды:
+
+- `--plugin-api-status`;
+- `--plugin-api-start`;
+- `--plugin-api-stop`;
+- `--plugin-api-restart`.
+
+Имена предварительные.
+
+Требования к реализации:
+
+- команда проходит тот же `require_root` и `resolve_plugin_paths` preflight, что и текущий интерактивный режим;
+- вызывает существующие `panel_api_begin`, `panel_api_read_plugin_state`, `panel_api_action`, `panel_api_finish`;
+- не читает stdin и не открывает меню;
+- выводит только ограниченный machine-readable результат;
+- stderr очищается от секретов;
+- возвращает ненулевой exit code при отказе API, таймауте или несоответствии ожидаемого состояния;
+- не меняет существующую интерактивную семантику;
+- сохраняет проверку на работающий standalone process и удаление legacy autostart, если эти проверки входят в текущий lifecycle flow;
+- broker вызывает скрипт только с одним из фиксированных аргументов, без shell и без пользовательских аргументов.
+
+Не создавать второй механизм получения admin token: переиспользовать существующий код скрипта. Не передавать временный panel token Telegram-боту или IPC-клиенту.
+
+## 6. Доступ к Rust sidecar
+
+Текущий `GET /status` — bearer-authenticated read-only endpoint. Он не должен автоматически расширяться до произвольного management endpoint.
+
+На первом этапе:
+
+- broker может читать status через существующий защищённый endpoint, если он может безопасно получить нужный status token и адрес из фактической конфигурации;
+- token нельзя передавать в bot process или возвращать по IPC;
+- если sidecar остановлен, runtime status помечается как недоступный;
+- health endpoint остаётся health check, не каналом управления.
+
+Для изменения конфигурации и управления runtime следует добавить отдельный версионируемый типизированный API Rust sidecar либо ограниченный CLI management contract. Этот интерфейс должен:
+
+- иметь отдельную аутентификацию/доверенную границу, не переиспользовать публичный health endpoint;
+- принимать только известные операции и типизированные значения;
+- использовать общие Rust validation/apply функции;
+- сохранять текущие atomic write, backup, lock и no-follow protections;
+- не принимать произвольные пути или содержимое shell-команд;
+- иметь тесты на авторизацию, malformed payload, unknown fields, concurrency и rollback.
+
+Важное ограничение: sidecar API исчезает вместе с sidecar. Поэтому broker должен различать операции, которые могут выполняться без sidecar (Plugin Manager lifecycle и offline config операции через поддерживаемый CLI), и операции, которые требуют работающего sidecar.
+
+## 7. Конфигурация и секреты
+
+Не хранить Bot Token в `LUCX_PLUGIN_DATA` как единственной копии.
+
+Предварительное разделение:
+
+- `/etc/doh-health-monitor/telegram-bot-token` — отдельный Bot Token, root-owned, mode `0600`;
+- `/etc/doh-health-monitor/allowed-users.json` — allowlist, root-owned, mode `0600` или `0640` для bot group;
+- `/var/lib/doh-health-monitor-bot/` — устойчивое состояние бота;
+- `/run/doh-health-monitor/` — socket и runtime state broker.
+
+Пути — предварительные; при реализации проверить пользователя служб, владельцев, umask, systemd credentials и политику удаления.
+
+Токен должен передаваться боту через защищённый способ systemd (например, credentials, если поддерживается целевой systemd) или read-only файл с минимальными правами. Не передавать токен через argv, environment dump, journal или IPC.
+
+## 8. Ошибки, повторные запросы и конкуренция
+
+- lifecycle действия сериализуются;
+- config mutation сериализуются отдельно или общей блокировкой, если могут затронуть один и тот же config;
+- каждому запросу присваивается request ID;
+- повтор одного request ID не должен повторно выполнять уже завершённое опасное действие в пределах ограниченного окна;
+- broker возвращает явные коды: `unauthorized_peer`, `invalid_request`, `unsupported_operation`, `plugin_unavailable`, `runtime_unavailable`, `operation_timeout`, `operation_failed`;
+- длительная операция имеет верхний timeout и конечное состояние;
+- broker не должен считать HTTP/API acceptance успешным результатом до проверки ожидаемого plugin state;
+- Telegram handler отображает пользователю результат, а не самостоятельно интерпретирует shell output.
+
+## 9. Тестирование
+
+Unit/integration:
+
+- JSON schema и отклонение неизвестных полей;
+- peer credentials и запрет чужого UID/GID;
+- запрет TCP listener;
+- ограничение размера запроса и timeout;
+- allowlist операций;
+- корректное отображение broker errors;
+- отсутствие токенов в логах и ответах;
+- безопасный запуск процесса без shell;
+- сериализация параллельных lifecycle/config операций;
+- idempotency/replay для request ID;
+- plugin start/stop/restart через реальный тестовый adapter либо mock API;
+- корректная работа, когда sidecar остановлен;
+- корректная работа status/lifecycle, когда DNS runtime остановлен;
+- bot service остаётся активной при stop/restart sidecar;
+- uninstall и upgrade сохраняют либо удаляют bot data строго по выбранной политике.
+
+На целевом VPS отдельно проверить фактический owner sidecar, panel CLI location, права на plugin data, доступность локального Panel API и совместимость systemd sandbox.
+
+## 10. Порядок реализации после утверждения
+
+1. Добавить неинтерактивный CLI-контракт lifecycle в `plugin-management.sh`, сохранив текущий интерактивный интерфейс.
+2. Спроектировать Rust broker crate/bin и IPC protocol.
+3. Реализовать broker с минимальным whitelist read-only операций и lifecycle.
+4. Добавить тесты IPC, peer credentials, process invocation и ошибок.
+5. Добавить типизированный management API/CLI Rust для настроек и runtime.
+6. Добавить Telegram bot service с отдельным Bot Token и allowlist.
+7. Подключить bot к broker через Unix socket.
+8. Добавить systemd units и команды установки/управления в `plugin-management.sh`.
+9. Реализовать Telegram-команды по мере готовности broker API.
+10. Проверить полный lifecycle, независимость, reboot, upgrade и uninstall.
+
+## 11. Открытые проверки перед установкой на VPS
+
+1. Фактический UID/GID sidecar и владельцы `LUCX_PLUGIN_DATA`.
+2. Где расположен локальный CLI LucX-UI и какой механизм выдачи временного admin token доступен при запуске broker.
+3. Версия systemd и доступность systemd credentials.
+4. Возможность безопасно ограничить broker отдельным пользователем с минимальным sudo/polkit helper вместо root service.
+5. Какие status поля уже доступны в JSON `/status`, чтобы не создавать дублирующий endpoint.
+6. Политика удаления: сохранять bot token и allowlist при uninstall плагина или удалять их только по отдельному явному действию.
+
+До этих проверок архитектура IPC и whitelist зафиксированы как проектное направление, но systemd ownership/permissions и конкретные пути не считаются подтверждёнными для целевого VPS.
