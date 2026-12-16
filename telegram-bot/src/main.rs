@@ -1,0 +1,304 @@
+use reqwest::blocking::Client;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::env;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+
+const TELEGRAM_LONG_POLL_SECONDS: u64 = 25;
+const TELEGRAM_TIMEOUT: Duration = Duration::from_secs(35);
+const BROKER_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BotCommand {
+    Help,
+    PluginStatus,
+    PluginStart,
+    PluginStop,
+    PluginRestart,
+}
+
+impl BotCommand {
+    fn parse(text: &str) -> Option<Self> {
+        let mut words = text.split_whitespace();
+        let command = words.next()?;
+        if words.next().is_some() {
+            return None;
+        }
+        let command = command.split('@').next().unwrap_or(command);
+        match command {
+            "/start" | "/help" => Some(Self::Help),
+            "/status" | "/plugin_status" => Some(Self::PluginStatus),
+            "/plugin_start" => Some(Self::PluginStart),
+            "/plugin_stop" => Some(Self::PluginStop),
+            "/plugin_restart" => Some(Self::PluginRestart),
+            _ => None,
+        }
+    }
+
+    fn broker_command(self) -> Option<&'static str> {
+        match self {
+            Self::Help => None,
+            Self::PluginStatus => Some("plugin.status"),
+            Self::PluginStart => Some("plugin.start"),
+            Self::PluginStop => Some("plugin.stop"),
+            Self::PluginRestart => Some("plugin.restart"),
+        }
+    }
+}
+
+struct Config {
+    token: String,
+    allowed_user_ids: HashSet<u64>,
+    broker_socket: String,
+}
+
+impl Config {
+    fn from_env() -> Result<Self, String> {
+        let token = env::var("DOH_TELEGRAM_BOT_TOKEN")
+            .map_err(|_| "DOH_TELEGRAM_BOT_TOKEN is required".to_string())?;
+        if token.trim().is_empty() {
+            return Err("DOH_TELEGRAM_BOT_TOKEN must not be empty".into());
+        }
+
+        let raw_ids = env::var("DOH_TELEGRAM_ALLOWED_USER_IDS")
+            .map_err(|_| "DOH_TELEGRAM_ALLOWED_USER_IDS is required".to_string())?;
+        let allowed_user_ids = raw_ids
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                value
+                    .parse::<u64>()
+                    .map_err(|_| "allowed Telegram user IDs must be comma-separated integers".to_string())
+            })
+            .collect::<Result<HashSet<_>, _>>()?;
+        if allowed_user_ids.is_empty() {
+            return Err("at least one allowed Telegram user ID is required".into());
+        }
+
+        let broker_socket = env::var("DOH_MANAGEMENT_SOCKET")
+            .unwrap_or_else(|_| "/run/doh-health-monitor/management.sock".to_string());
+        if !broker_socket.starts_with('/') {
+            return Err("DOH_MANAGEMENT_SOCKET must be an absolute path".into());
+        }
+
+        Ok(Self {
+            token,
+            allowed_user_ids,
+            broker_socket,
+        })
+    }
+}
+
+fn telegram_call(client: &Client, token: &str, method: &str, body: &Value) -> Result<Value, String> {
+    let url = format!("https://api.telegram.org/bot{token}/{method}");
+    let response = client
+        .post(url)
+        .json(body)
+        .send()
+        .map_err(|_| "Telegram API request failed".to_string())?;
+    if !response.status().is_success() {
+        return Err("Telegram API returned an unsuccessful HTTP status".into());
+    }
+    let payload: Value = response
+        .json()
+        .map_err(|_| "Telegram API returned invalid JSON".to_string())?;
+    if payload.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err("Telegram API rejected the request".into());
+    }
+    Ok(payload)
+}
+
+fn broker_call(socket_path: &str, command: &str, request_id: &str) -> Result<Value, String> {
+    let mut stream = UnixStream::connect(socket_path)
+        .map_err(|_| "Management broker is unavailable".to_string())?;
+    stream
+        .set_read_timeout(Some(BROKER_TIMEOUT))
+        .map_err(|_| "Could not configure broker socket timeout".to_string())?;
+    stream
+        .set_write_timeout(Some(BROKER_TIMEOUT))
+        .map_err(|_| "Could not configure broker socket timeout".to_string())?;
+
+    let request = json!({
+        "version": 1,
+        "request_id": request_id,
+        "command": command
+    });
+    serde_json::to_writer(&mut stream, &request)
+        .map_err(|_| "Could not encode broker request".to_string())?;
+    stream
+        .write_all(b"\n")
+        .map_err(|_| "Could not send broker request".to_string())?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|_| "Could not read broker response".to_string())?;
+    if line.is_empty() || line.len() > 8192 {
+        return Err("Management broker returned an invalid response".into());
+    }
+    let response: Value = serde_json::from_str(line.trim())
+        .map_err(|_| "Management broker returned invalid JSON".to_string())?;
+    if response.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(response
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Management broker rejected the command")
+            .to_string());
+    }
+    Ok(response)
+}
+
+fn format_broker_result(command: BotCommand, response: &Value) -> String {
+    let result = response.get("result").unwrap_or(&Value::Null);
+    let state = result
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    match command {
+        BotCommand::PluginStatus => format!("Состояние плагина: {state}"),
+        BotCommand::PluginStart => "Команда запуска плагина выполнена.".into(),
+        BotCommand::PluginStop => "Команда остановки плагина выполнена.".into(),
+        BotCommand::PluginRestart => "Команда перезапуска плагина выполнена.".into(),
+        BotCommand::Help => help_text().into(),
+    }
+}
+
+fn help_text() -> &'static str {
+    "DoH Health Monitor\n/status — состояние плагина\n/plugin_start — запустить плагин\n/plugin_stop — остановить плагин\n/plugin_restart — перезапустить плагин\n/help — справка"
+}
+
+fn handle_message(
+    client: &Client,
+    config: &Config,
+    update_id: u64,
+    message: &Value,
+) -> Result<(), String> {
+    if message.pointer("/chat/type").and_then(Value::as_str) != Some("private") {
+        return Ok(());
+    }
+    let user_id = message
+        .pointer("/from/id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "Telegram message has no sender ID".to_string())?;
+    if !config.allowed_user_ids.contains(&user_id) {
+        return Ok(());
+    }
+    let chat_id = message
+        .pointer("/chat/id")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "Telegram message has no chat ID".to_string())?;
+    let Some(text) = message.get("text").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let reply = match BotCommand::parse(text) {
+        Some(BotCommand::Help) => help_text().to_string(),
+        Some(command) => {
+            let broker_command = command.broker_command().expect("non-help command");
+            match broker_call(&config.broker_socket, broker_command, &format!("tg-{update_id}")) {
+                Ok(response) => format_broker_result(command, &response),
+                Err(error) => format!("Ошибка: {error}"),
+            }
+        }
+        None => "Неизвестная команда. Отправьте /help.".into(),
+    };
+    telegram_call(
+        client,
+        &config.token,
+        "sendMessage",
+        &json!({"chat_id": chat_id, "text": reply}),
+    )?;
+    Ok(())
+}
+
+fn run() -> Result<(), String> {
+    let config = Config::from_env()?;
+    let client = Client::builder()
+        .timeout(TELEGRAM_TIMEOUT)
+        .build()
+        .map_err(|_| "Could not initialize HTTP client".to_string())?;
+    eprintln!("telegram-bot: starting; authorized user count={}", config.allowed_user_ids.len());
+
+    let mut offset: Option<u64> = None;
+    loop {
+        let mut request = json!({
+            "timeout": TELEGRAM_LONG_POLL_SECONDS,
+            "allowed_updates": ["message"]
+        });
+        if let Some(value) = offset {
+            request["offset"] = json!(value);
+        }
+        let payload = match telegram_call(&client, &config.token, "getUpdates", &request) {
+            Ok(value) => value,
+            Err(_) => {
+                eprintln!("telegram-bot: polling failed; retrying");
+                std::thread::sleep(Duration::from_secs(3));
+                continue;
+            }
+        };
+        let Some(updates) = payload.get("result").and_then(Value::as_array) else {
+            eprintln!("telegram-bot: Telegram returned an invalid updates payload");
+            std::thread::sleep(Duration::from_secs(3));
+            continue;
+        };
+        for update in updates {
+            let Some(update_id) = update.get("update_id").and_then(Value::as_u64) else {
+                continue;
+            };
+            offset = Some(update_id.saturating_add(1));
+            if let Some(message) = update.get("message") {
+                if handle_message(&client, &config, update_id, message).is_err() {
+                    eprintln!("telegram-bot: failed to process an update");
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("telegram-bot: {error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_explicit_commands_without_arguments_are_accepted() {
+        assert_eq!(BotCommand::parse("/start"), Some(BotCommand::Help));
+        assert_eq!(BotCommand::parse("/help"), Some(BotCommand::Help));
+        assert_eq!(BotCommand::parse("/status"), Some(BotCommand::PluginStatus));
+        assert_eq!(BotCommand::parse("/status@my_bot"), Some(BotCommand::PluginStatus));
+        assert_eq!(BotCommand::parse("/plugin_start"), Some(BotCommand::PluginStart));
+        assert_eq!(BotCommand::parse("/plugin_stop"), Some(BotCommand::PluginStop));
+        assert_eq!(BotCommand::parse("/plugin_restart"), Some(BotCommand::PluginRestart));
+        assert_eq!(BotCommand::parse("/plugin_start extra"), None);
+        assert_eq!(BotCommand::parse("plugin_start"), None);
+    }
+
+    #[test]
+    fn broker_commands_are_a_fixed_allowlist() {
+        assert_eq!(BotCommand::PluginStatus.broker_command(), Some("plugin.status"));
+        assert_eq!(BotCommand::PluginStart.broker_command(), Some("plugin.start"));
+        assert_eq!(BotCommand::PluginStop.broker_command(), Some("plugin.stop"));
+        assert_eq!(BotCommand::PluginRestart.broker_command(), Some("plugin.restart"));
+        assert_eq!(BotCommand::Help.broker_command(), None);
+    }
+
+    #[test]
+    fn allowlist_parses_numeric_user_ids() {
+        let ids = "123, 456"
+            .split(',')
+            .map(str::trim)
+            .map(|value| value.parse::<u64>().unwrap())
+            .collect::<HashSet<_>>();
+        assert!(ids.contains(&123));
+        assert!(ids.contains(&456));
+        assert!(!ids.contains(&789));
+    }
+}
