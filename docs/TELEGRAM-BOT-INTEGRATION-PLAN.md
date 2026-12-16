@@ -29,7 +29,7 @@
 - [x] `plugin-management.sh` получил пункт 5 Telegram Bot: первичная активация, изменение Token/allowlist, start/stop/restart и status.
 - [x] SSH activation проверяет наличие shipped artifacts, systemd, runtime UID/GID и права конфигурации; создаёт dedicated bot user/group и management group.
 - [x] Token вводится скрыто с повторным подтверждением; allowlist валидируется; `bot.env` создаётся как `root:doh-health-monitor-bot` `0640` в каталоге `root:doh-health-monitor-bot` `0750`.
-- [x] Broker binary и доверенные helper scripts копируются в root-owned `/usr/local/libexec/doh-health-monitor`; bot binary запускается из plugin directory непривилегированным bot user.
+- [x] Bot и broker binaries, а также доверенные helper scripts копируются в root-owned `/usr/local/libexec/doh-health-monitor`; bot service запускает bot binary от непривилегированного пользователя. Plugin-local `bot.env` read-only bind-mounted в отдельный `/run/doh-health-monitor-telegram-bot/` runtime directory.
 - [x] Внешняя registration `/var/lib/doh-health-monitor/telegram-bot-registration.json` содержит только plugin path, фиксированные resource names и flags созданных учётных записей; режим `0600`, каталог `0700`, секретов нет.
 - [x] Cleanup timer/service устанавливаются только при ручной активации. Timer повторно проверяет отсутствие plugin directory: 6 последовательных проверок с интервалом 5 минут (около 30 минут); при возвращении каталога счётчик сбрасывается.
 - [ ] Восстановить package assembly, включить bot/broker binaries и все unit/helper files в ZIP, проверить сохранение plugin-local config при upgrade.
@@ -196,7 +196,7 @@ Bot Token и allowlist хранятся внутри каталога устан
 
 **Внешнее исключение:** cleanup timer/service, cleanup helper и минимальная durable registration располагаются вне каталога плагина, иначе они исчезнут вместе с ним. Registration находится в /var/lib/doh-health-monitor/telegram-bot-registration.json, каталог — root:root 0700, файл — root:root 0600. В ней только plugin root/data path, фиксированные unit names, счётчик отсутствия каталога и flags системных учётных записей, созданных интеграцией. Token и allowlist не дублируются наружу.
 
-При ручной активации broker binary копируется в root-owned /usr/local/libexec/doh-health-monitor/; туда же копируются root-owned экземпляр plugin-management.sh и cleanup helper. Bot binary запускается непосредственно из plugin directory от непривилегированного пользователя. Все host-level копии удаляются cleanup. Socket — /run/doh-health-monitor/management.sock.
+При ручной активации bot/broker binaries копируются в root-owned /usr/local/libexec/doh-health-monitor/; туда же копируются root-owned экземпляр plugin-management.sh и cleanup helper. Bot service запускает bot binary от непривилегированного пользователя; plugin-local bot.env read-only bind-mounted в /run/doh-health-monitor-telegram-bot/bot.env. Все host-level копии удаляются cleanup. Socket — /run/doh-health-monitor/management.sock.
 
 ### 5.3. Управление ботом через plugin-management.sh
 
