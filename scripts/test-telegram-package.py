@@ -11,21 +11,12 @@ import zipfile
 
 REQUIRED = {
     "manifest.json",
-    "README.md",
     "bin/doh-health-monitor",
     "bin/doh-health-monitor-telegram-bot",
     "bin/doh-health-monitor-management-broker",
     "scripts/plugin-management.sh",
     "scripts/check-dns-integration.sh",
     "scripts/telegram-bot-cleanup.sh",
-    "systemd/doh-health-monitor-telegram-bot.service",
-    "systemd/doh-health-monitor-management-broker.service",
-    "systemd/doh-health-monitor-telegram-bot-cleanup.service",
-    "systemd/doh-health-monitor-telegram-bot-cleanup.timer",
-    "config/telegram-bot/bot.env.example",
-    "docs/TELEGRAM-BOT-INTEGRATION-PLAN.md",
-    "docs/TELEGRAM-BOT-MANAGEMENT-BRIDGE.md",
-    "docs/TELEGRAM-BOT-WEBUI-PLAN.md",
 }
 
 
@@ -61,48 +52,49 @@ def main() -> int:
         check(manifest.get("entrypoint") == "bin/doh-health-monitor", "invalid sidecar entrypoint")
         check(manifest.get("architectures") == ["amd64"], "unexpected package architecture")
 
-        bot_unit = archive.read("systemd/doh-health-monitor-telegram-bot.service").decode()
-        broker_unit = archive.read("systemd/doh-health-monitor-management-broker.service").decode()
-        cleanup_unit = archive.read("systemd/doh-health-monitor-telegram-bot-cleanup.service").decode()
-        timer_unit = archive.read("systemd/doh-health-monitor-telegram-bot-cleanup.timer").decode()
-        check("@BOT_CONFIG@" in bot_unit and "@BOT_EXEC@" in bot_unit, "bot unit placeholders missing")
-        check("BindReadOnlyPaths=" in bot_unit, "bot config is not mounted read-only")
-        check("@BROKER_EXEC@" in broker_unit and "@PLUGIN_DATA@" in broker_unit, "broker placeholders missing")
-        check("@BOT_UID@" in broker_unit and "@MANAGEMENT_GID@" in broker_unit, "broker identity placeholders missing")
-        check("telegram-bot-cleanup.sh" in cleanup_unit, "cleanup helper path missing")
-        check("OnUnitActiveSec=5min" in timer_unit, "cleanup timer interval changed unexpectedly")
-
-        check("config/telegram-bot/bot.env" not in names,
-              "runtime bot.env secret must never be embedded in the ZIP")
+        management_script = archive.read("scripts/plugin-management.sh").decode()
+        for unit_description in (
+            "Description=DoH Health Monitor Telegram Bot",
+            "Description=DoH Health Monitor Management Broker",
+            "Description=Remove DoH Health Monitor Telegram services after plugin uninstall",
+            "Description=Monitor DoH Health Monitor plugin directory for uninstall",
+        ):
+            check(unit_description in management_script,
+                  f"embedded systemd unit is missing: {unit_description}")
+        check("telegram_bot_write_unit_files()" in management_script,
+              "systemd unit definitions are not embedded in plugin-management.sh")
+        check("BindReadOnlyPaths=" in management_script,
+              "bot config is not mounted read-only")
+        check("OnUnitActiveSec=5min" in management_script,
+              "cleanup timer interval changed unexpectedly")
+        forbidden = (
+            "README.md",
+            "docs/",
+            "systemd/",
+            "config/",
+            "telegram-bot.env",
+            "telegram-bot.env.example",
+        )
+        for name in names:
+            check(not any(name == item or name.startswith(item) for item in forbidden),
+                  f"unwanted package entry is present: {name}")
         with tempfile.TemporaryDirectory(prefix="doh-plugin-upgrade-") as temp_dir:
             install_root = pathlib.Path(temp_dir) / "plugin"
             install_root.mkdir()
-            archive.extractall(install_root)
-            runtime_config = install_root / "config/telegram-bot/bot.env"
+            runtime_config = install_root / "telegram-bot.env"
             runtime_config.write_text(
-                "DOH_TELEGRAM_BOT_TOKEN=FAKE_TEST_SECRET\n"
-                "DOH_TELEGRAM_ALLOWED_USER_IDS=12345\n",
+                "DOH_TELEGRAM_BOT_TOKEN=FAKE_TEST_SECRET\\n"
+                "DOH_TELEGRAM_ALLOWED_USER_IDS=12345\\n",
                 encoding="utf-8",
             )
             runtime_config.chmod(0o640)
             archive.extractall(install_root)
             check(runtime_config.read_text(encoding="utf-8").startswith(
-                "DOH_TELEGRAM_BOT_TOKEN=FAKE_TEST_SECRET\n"
-            ), "overlay package update overwrote plugin-local bot.env")
+                "DOH_TELEGRAM_BOT_TOKEN=FAKE_TEST_SECRET\\n"
+            ), "overlay package update overwrote plugin-local telegram-bot.env")
             check((runtime_config.stat().st_mode & 0o777) == 0o640,
-                  "overlay package update changed bot.env permissions")
+                  "overlay package update changed telegram-bot.env permissions")
 
-        example = archive.read("config/telegram-bot/bot.env.example").decode()
-        check("REPLACE_WITH" in example, "bot config example must contain placeholders")
-        token_line = next((line for line in example.splitlines()
-                           if line.startswith("DOH_TELEGRAM_BOT_TOKEN=")), "")
-        token_value = token_line.split("=", 1)[1] if "=" in token_line else ""
-        check(token_value.startswith("REPLACE_WITH_"), "bot config example must not contain a real token")
-        check(not re.fullmatch(r"[0-9]{5,}:[A-Za-z0-9_-]{10,}", token_value),
-              "bot config example appears to contain a Telegram token")
-        readme = archive.read("README.md").decode()
-        check(re.search(r"[А-Яа-яЁё]", readme), "README is not localized in Russian")
-        check("только распаковывает файлы" in readme.lower(), "README must explain that ZIP extraction only extracts files")
 
     print(f"Telegram plugin package validation passed: {package}")
     return 0
