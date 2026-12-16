@@ -14,9 +14,8 @@
 - rust-core/src/bin/management-broker.rs — host-level broker, который принимает ограниченные команды от бота через Unix socket.
 - scripts/plugin-management.sh — основной SSH-интерфейс администратора; после установки доступен как команда dhm.
 - scripts/telegram-bot-cleanup.sh — cleanup watcher, который устанавливается только при явной активации бота.
-- systemd/ — шаблоны служб бота, broker и cleanup timer/service.
-- config/telegram-bot/bot.env.example — пример локальной конфигурации без настоящего секрета.
-- docs/ — архитектура, планы и результаты аудита.
+- Определения четырёх systemd units встроены в scripts/plugin-management.sh и генерируются при ручной активации.
+- docs/ — документация разработчика в репозитории; в ZIP не включается.
 
 ## Сборка и проверки
 
@@ -27,7 +26,7 @@ bash scripts/install-musl-tools.sh
 bash scripts/build-rust-core-release.sh
 ~~~
 
-Скрипт собирает sidecar, Telegram bot и management broker под x86_64-unknown-linux-musl, выполняет Rust-тесты и runtime smoke tests, формирует ZIP и проверяет его состав. Результат появляется в dist/. CI также публикует проверенный ZIP и SHA-256 как artifact на 30 дней: [GitHub Actions](https://github.com/agentnht/doh-health-monitor/actions/workflows/rust-core.yml).
+Скрипт собирает sidecar, Telegram bot и management broker под x86_64-unknown-linux-musl, выполняет Rust-тесты и runtime smoke tests, формирует компактный ZIP из manifest, бинарников и необходимых scripts; README, docs, systemd templates и config examples в ZIP не включаются. Результат появляется в dist/. CI также публикует проверенный ZIP и SHA-256 как artifact на 30 дней: [GitHub Actions](https://github.com/agentnht/doh-health-monitor/actions/workflows/rust-core.yml).
 
 ### Изолированные функциональные тесты Telegram Bot
 
@@ -69,7 +68,7 @@ DOH_TELEGRAM_BOT_TEST_BINARY=telegram-bot/target/release/doh-health-monitor-tele
 5. Скрипт проверит зависимости и наличие файлов пакета, создаст необходимые служебные учётные записи, запросит отдельный Bot Token скрытым вводом и список разрешённых Telegram user ID.
 6. Только после успешной ручной активации будут установлены и запущены bot, broker и cleanup timer.
 
-Если в ZIP отсутствуют bot/broker binaries или service templates, активация завершится безопасным отказом до регистрации служб. Не запускайте вручную бинарники из неполного пакета.
+Если в ZIP отсутствуют bot/broker binaries, cleanup helper или встроенные определения units в plugin-management.sh, активация завершится безопасным отказом до регистрации служб. Не запускайте вручную бинарники из неполного пакета.
 
 ## Управление Telegram Bot через SSH
 
@@ -96,8 +95,8 @@ DOH_TELEGRAM_BOT_TEST_BINARY=telegram-bot/target/release/doh-health-monitor-tele
 
 ## Хранение секрета и границы привилегий
 
-- Bot Token и allowlist хранятся в config/telegram-bot/bot.env внутри каталога плагина.
-- Целевые права файла: root:doh-health-monitor-bot 0640; каталога: root:doh-health-monitor-bot 0750.
+- Bot Token и allowlist хранятся в файле telegram-bot.env в корне каталога плагина.
+- Целевые права файла: root:doh-health-monitor-bot 0640.
 - Внешняя registration для cleanup не содержит Token или allowlist.
 - Bot работает от отдельного непривилегированного системного пользователя.
 - Broker — отдельная host-level служба с фиксированным JSON-протоколом, проверкой peer UID и whitelist операций.
