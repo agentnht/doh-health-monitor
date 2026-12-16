@@ -313,7 +313,7 @@ Unit/integration:
 
 Сборка и тесты GitHub Actions пройдены.
 
-В rust-core/src/bin/management-broker.rs добавлен отдельный бинарник doh-health-monitor-management-broker в том же Cargo package, что и sidecar. Это самостоятельная точка входа; broker не является частью процесса sidecar. **Требование к поставке изменено:** broker binary должен входить в ZIP-пакет LucX-плагина, а установка/обновление плагина должна устанавливать/обновлять отдельную host-level broker service. Реализация package/install hooks отложена на время bot-only этапа.
+В rust-core/src/bin/management-broker.rs добавлен отдельный бинарник doh-health-monitor-management-broker в том же Cargo package, что и sidecar. Это самостоятельная точка входа; broker не является частью процесса sidecar. При возобновлении package этапа broker binary и unit template должны входить в ZIP-пакет LucX-плагина. Установка/активация host-level service выполняется только вручную администратором через существующее SSH-меню plugin-management.sh; установка ZIP через панель ничего не активирует. Реализация package/install hooks и service activation отложена на время bot-only этапа.
 
 ### Запуск
 
@@ -375,7 +375,7 @@ Lifecycle helper запускается напрямую через std::process
 - реального socket-pair request/response с тестовым helper;
 - отказа неразрешённому UID до вызова helper.
 
-GitHub Actions прошёл cargo fmt --check, cargo check --all-targets --locked, cargo test --locked, Clippy с -D warnings, Linux x86_64 musl build, runtime preservation, release ZIP assembly и smoke-test извлечённого пакета.
+GitHub Actions run 49774941271 для commit aec50a4cac9c9ec40ce2974b9cd1dab7289fe7e1 завершился success: Telegram bot fmt/check/test/Clippy/release build и management broker fmt/test/Clippy/release build прошли. Полная сборка DNS sidecar, Linux musl sidecar build, ZIP packaging, runtime preservation и package smoke tests остаются временно отключёнными до отдельного package этапа.
 
 **Не реализовано в этом этапе:** systemd units, установка broker на VPS, полный runtime/config API, управление upstream/check/hosts, timeout выполнения helper, сериализация конкурентных запросов между несколькими клиентами и replay cache. Сервер сейчас обрабатывает подключения последовательно. Bot и broker проверяются раздельными CI steps; полная сборка DNS sidecar и ZIP/runtime checks временно отключены. Broker должен быть включён в plugin ZIP при возобновлении package/install этапа.
 
