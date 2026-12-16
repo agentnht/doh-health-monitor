@@ -189,8 +189,8 @@
     addMetric("Последнее обновление", when(smart.last_success));
     if (smart.last_error) addMetric("Последняя ошибка", smart.last_error);
     if (builder) {
-      addMetric("Проверка списков", "каждые " + number(builder.poll_interval_minutes) + " мин.");
-      addMetric("Последняя полная сборка", when(builder.last_build_at));
+      addMetric("Подогрев SmartDNS", "каждые " + number(builder.poll_interval_minutes) + " мин.");
+      addMetric("Последний подогрев SmartDNS", when(builder.last_build_at));
       for (const source of (builder.sources || [])) {
         const sha = source.last_commit_sha ? source.last_commit_sha.slice(0, 12) : "ещё не получен";
         const contentHash = source.content_hash ? source.content_hash.slice(0, 12) : "нет";
@@ -307,13 +307,12 @@
       sourceModeSelect.append(option);
     }
     sourceModeSelect.value = config.smart_hosts_source_mode || "multi-source";
-    sourceModeSelect.disabled = !smartHostsToggle.checked;
-    smartHostsToggle.addEventListener("change", () => {
+        smartHostsToggle.addEventListener("change", () => {
       sourceModeSelect.disabled = !smartHostsToggle.checked;
     });
     sourceModeLabel.append(sourceModeSelect);
     smartHostsSettings.append(sourceModeLabel);
-    addConfigField(smartHostsSettings, "Проверять файлы источников каждые (мин., 30–60)", "smart_hosts_source_poll_interval_minutes", config.smart_hosts_source_poll_interval_minutes || 60, "number");
+    addConfigField(smartHostsSettings, "Перепроверять IP-кандидаты SmartDNS каждые (мин., 30–60)", "smart_hosts_source_poll_interval_minutes", config.smart_hosts_source_poll_interval_minutes || 60, "number");
     const sourcePollInput = smartHostsSettings.querySelector('input[data-path="smart_hosts_source_poll_interval_minutes"]');
     sourcePollInput.min = "30";
     sourcePollInput.max = "60";
