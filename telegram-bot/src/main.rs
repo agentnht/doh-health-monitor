@@ -12,6 +12,7 @@ use std::time::Duration;
 const TELEGRAM_LONG_POLL_SECONDS: u64 = 25;
 const TELEGRAM_TIMEOUT: Duration = Duration::from_secs(35);
 const BROKER_TIMEOUT: Duration = Duration::from_secs(8);
+const TELEGRAM_API_BASE_URL: &str = "https://api.telegram.org";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BotCommand {
@@ -177,10 +178,28 @@ fn load_bot_config(path: &Path) -> Result<(String, HashSet<u64>), String> {
     Ok((token, allowed_user_ids))
 }
 
+#[cfg(feature = "integration-test")]
+fn validate_test_api_base_url(value: &str) -> Result<(), String> {
+    let port = value
+        .strip_prefix("http://127.0.0.1:")
+        .ok_or_else(|| "test Telegram API must use the 127.0.0.1 HTTP loopback".to_string())?;
+    if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("test Telegram API URL must contain only a loopback port".into());
+    }
+    let port = port
+        .parse::<u16>()
+        .map_err(|_| "test Telegram API port is invalid".to_string())?;
+    if port == 0 {
+        return Err("test Telegram API port must be non-zero".into());
+    }
+    Ok(())
+}
+
 struct Config {
     token: String,
     allowed_user_ids: HashSet<u64>,
     broker_socket: String,
+    api_base_url: String,
 }
 
 impl Config {
@@ -195,21 +214,33 @@ impl Config {
             return Err("DOH_MANAGEMENT_SOCKET must be an absolute path".into());
         }
 
+        #[cfg(feature = "integration-test")]
+        let api_base_url = {
+            let candidate = env::var("DOH_TELEGRAM_TEST_API_BASE_URL")
+                .unwrap_or_else(|_| TELEGRAM_API_BASE_URL.to_string());
+            validate_test_api_base_url(&candidate)?;
+            candidate
+        };
+        #[cfg(not(feature = "integration-test"))]
+        let api_base_url = TELEGRAM_API_BASE_URL.to_string();
+
         Ok(Self {
             token,
             allowed_user_ids,
             broker_socket,
+            api_base_url,
         })
     }
 }
 
 fn telegram_call(
     client: &Client,
+    api_base_url: &str,
     token: &str,
     method: &str,
     body: &Value,
 ) -> Result<Value, String> {
-    let url = format!("https://api.telegram.org/bot{token}/{method}");
+    let url = format!("{api_base_url}/bot{token}/{method}");
     let response = client
         .post(url)
         .json(body)
@@ -339,6 +370,7 @@ fn handle_message(
     };
     if telegram_call(
         client,
+        &config.api_base_url,
         &config.token,
         "sendMessage",
         &json!({"chat_id": chat_id, "text": reply}),
@@ -396,7 +428,7 @@ fn run() -> Result<(), String> {
         if let Some(value) = offset {
             request["offset"] = json!(value);
         }
-        let payload = match telegram_call(&client, &config.token, "getUpdates", &request) {
+        let payload = match telegram_call(&client, &config.api_base_url, &config.token, "getUpdates", &request) {
             Ok(value) => value,
             Err(_) => {
                 eprintln!("telegram-bot: polling failed; retrying");
