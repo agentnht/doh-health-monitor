@@ -138,7 +138,7 @@ Broker должен отвергать неизвестные поля, чтоб
 - Bot config хранится в одном plugin-local файле `telegram-bot.env` в корне каталога плагина с owner/group/mode root:doh-health-monitor-bot 0640.
 - Внешняя registration /var/lib/doh-health-monitor/telegram-bot-registration.json имеет root:root 0600, родительский каталог root:root 0700 и не содержит секретов.
 - Bot/broker binaries, root-owned копия plugin-management.sh и cleanup helper копируются в /usr/local/libexec/doh-health-monitor. Bot service запускает staged bot binary от непривилегированного bot user. Plugin-local telegram-bot.env read-only bind-mounted в отдельный /run/doh-health-monitor-telegram-bot/bot.env runtime path.
-- Unit templates рендерятся с проверенными абсолютными путями и фиксированными UID/GID. После регистрации включаются broker, cleanup timer и bot.
+- Unit files генерируются непосредственно из heredoc-определений в `plugin-management.sh` с актуальными путями и UID/GID. После регистрации включаются broker, cleanup timer и bot.
 - Cleanup timer/service и registration создаются только при успешном явном activation. Если бот никогда не активировали, timer, bot/broker units и registration не существуют.
 
 Cleanup watcher запускается каждые 5 минут и требует 6 последовательных подтверждений отсутствия plugin directory (около 30 минут). При возвращении каталога счётчик сбрасывается. После подтверждённого uninstall cleanup останавливает bot/broker, удаляет только фиксированные unit files, делает daemon-reload, удаляет root-owned copies и runtime paths, удаляет только созданные интеграцией учётные записи, затем отключает/удаляет cleanup timer/service/helper и registration последней. Общие системные пакеты не удаляются. Ошибка на основных шагах оставляет registration и watcher для повторной попытки.
@@ -147,7 +147,7 @@ Cleanup watcher запускается каждые 5 минут и требуе
 
 - отдельный системный пользователь doh-health-monitor-bot без login shell;
 - не root;
-- config доступен только на чтение через primary group; root-owned bot.env имеет mode 0640, config directory — 0750; systemd bind-mounts его read-only в bot RuntimeDirectory, чтобы bot не зависел от traversal permissions plugin directory;
+- config доступен только на чтение через primary group; root-owned `telegram-bot.env` имеет mode 0640; systemd bind-mounts его read-only в bot RuntimeDirectory, чтобы bot не зависел от traversal permissions plugin directory;
 - доступ к management socket через SupplementaryGroups=doh-health-monitor-management;
 - не имеет доступа к Panel API admin token или прямых root capabilities;
 - запускается после сети; systemd Wants/After задаёт запуск broker раньше bot, но bot не привязан к sidecar lifecycle;
@@ -245,7 +245,7 @@ Bot Token и allowlist хранятся внутри plugin directory в кор�
 
 Unit definitions для bot, broker, cleanup service и cleanup timer встроены в `plugin-management.sh` и генерируются при активации с актуальными путями и проверенными UID/GID.
 
-Bot/broker binaries и trusted helper scripts копируются в /usr/local/libexec/doh-health-monitor как root-owned files. Bot binary запускается непривилегированным bot user; plugin-local bot.env монтируется read-only в его runtime directory. Cleanup удаляет bot/broker/helper copies и systemd resources после подтверждённого удаления plugin directory.
+Bot/broker binaries и trusted helper scripts копируются в /usr/local/libexec/doh-health-monitor как root-owned files. Bot binary запускается непривилегированным bot user; plugin-local telegram-bot.env монтируется read-only в его runtime directory. Cleanup удаляет bot/broker/helper copies и systemd resources после подтверждённого удаления plugin directory.
 
 ## 8. Ошибки, повторные запросы и конкуренция
 
@@ -375,6 +375,6 @@ Lifecycle helper запускается напрямую через std::process
 
 GitHub Actions run 49775835152 для commit 29d607f84ae5046f795d1339cccdaf6459f95554 завершился success: Telegram bot fmt/check/test/Clippy/release build и management broker fmt/test/Clippy/release build прошли. В тесте broker отдельно проверяется CLI output с разным количеством пробелов после `SmartDNS:`, чтобы не зависеть от выравнивания текста. Полная сборка DNS sidecar, Linux musl sidecar build, ZIP packaging, runtime preservation и package smoke tests остаются временно отключёнными до отдельного package этапа.
 
-**Остаётся вне текущего этапа:** фактическая установка на VPS; package assembly и ZIP delivery binaries/templates; полный runtime/config API и управление upstream/check/hosts; timeout выполнения helper, сериализация конкурентных запросов и replay cache. Сервер сейчас обрабатывает подключения последовательно. Bot и broker проверяются раздельными CI steps; полная сборка DNS sidecar и ZIP/runtime checks временно отключены.
+**Остаётся вне текущего этапа:** фактическая установка на VPS; package assembly и ZIP delivery binaries/helpers; полный runtime/config API и управление upstream/check/hosts; timeout выполнения helper, сериализация конкурентных запросов и replay cache. Сервер сейчас обрабатывает подключения последовательно. Bot и broker проверяются раздельными CI steps; полная сборка DNS sidecar и ZIP/runtime checks временно отключены.
 
 В текущем этапе реализованы пункт 5 существующего `dhm` menu, ручная установка/управление bot и broker, dependency preflight, plugin-local секреты, внешняя registration и cleanup watcher. CI для shell syntax и bot/broker Rust checks проверяется отдельно. Полная сборка DNS sidecar и ZIP packaging пока отключены; activation из ZIP без bot/broker artifacts откажет на preflight. На VPS systemd units не устанавливались. Следующий этап — восстановить package assembly/runtime preservation, затем отдельно проверить UID/GID, пути, sandbox и upgrade/uninstall на целевом VPS.
