@@ -1272,6 +1272,7 @@ PY
   fi
 }
 
+# Generate the four host-level systemd units here; no unit templates are shipped in the ZIP.
 telegram_bot_write_unit_files() {
   local libexec="$TELEGRAM_LIBEXEC_DIR"
   local bot_unit="$1" broker_unit="$2" cleanup_unit="$3" cleanup_timer="$4"
