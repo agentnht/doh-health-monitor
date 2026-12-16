@@ -688,8 +688,42 @@ impl SmartHostsRuntime {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         publish_src_generation(data_dir, &source, src, &metadata)?;
-        let enabled = self.status().enabled;
-        self.reload_with_catalog_lock(data_dir, enabled)
+
+        // SRC publication updates membership only. It must not parse, wait for,
+        // or fail because of the optional SmartDNS list or Smart Hosts cache.
+        let mut dir = self.data_dir.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let same_dir = dir.as_deref() == Some(data_dir);
+        let source_changed = !same_dir || state.source.hash != source.hash;
+        if source_changed {
+            state.generation = state.generation.saturating_add(1);
+            state.source_generation = state.source_generation.saturating_add(1);
+            state.source = source;
+            state.smartdns_list = SmartDnsList::default();
+            state.cache.clear();
+            state.fallbacks.clear();
+            state.probe_states.clear();
+            state.operations.clear();
+            state.negative.clear();
+            *dir = Some(data_dir.to_path_buf());
+        }
+        let enabled = state.enabled;
+        drop(state);
+        drop(dir);
+        if source_changed {
+            self.legacy_migration_pending.store(false, Ordering::Release);
+            if enabled {
+                self.schedule_persist();
+            }
+            crate::logging::emit(
+                "INFO",
+                format_args!(
+                    "SRC generation published source_domains={} smart_hosts_enabled={enabled}",
+                    self.status().source_domains
+                ),
+            );
+        }
+        Ok(source_changed)
     }
 
     pub fn publish_smartdns_list(
