@@ -390,7 +390,7 @@ where
         return Err("Builder prewarm cancelled or timed out".into());
     }
     verify_before_publish()?;
-    let (source_changed, catalog) =
+    let (list_changed, catalog) =
         publish_catalog(data_dir, manager, source_hash, domains, &verified)?;
     Ok(PrewarmPublication {
         list_changed,
