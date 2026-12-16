@@ -66,6 +66,8 @@ pub struct BuilderState {
     pub last_build_fingerprint: String,
     pub last_build_at: String,
     pub last_build_mode: String,
+    pub last_src_update_epoch_seconds: i64,
+    pub last_src_update_mode: String,
     pub domain_sources: BTreeMap<String, Vec<String>>,
     pub cache_population_version: i64,
 }
@@ -627,6 +629,12 @@ fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
     let last_build_fingerprint = take_optional_string(root.remove("last_build_fingerprint"))?;
     let last_build_at = take_optional_string(root.remove("last_build_at"))?;
     let last_build_mode = take_optional_string(root.remove("last_build_mode"))?;
+    let last_src_update_epoch_seconds = match root.remove("last_src_update_epoch_seconds") {
+        None | Some(Json::Null) => 0,
+        Some(Json::Number(value)) if value >= 0 => value,
+        _ => return Err("last_src_update_epoch_seconds must be non-negative".into()),
+    };
+    let last_src_update_mode = take_optional_string(root.remove("last_src_update_mode"))?;
     let domain_sources = match root.remove("domain_sources") {
         None | Some(Json::Null) => BTreeMap::new(),
         Some(Json::Object(values)) => values
@@ -662,6 +670,8 @@ fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
         last_build_fingerprint,
         last_build_at,
         last_build_mode,
+        last_src_update_epoch_seconds,
+        last_src_update_mode,
         domain_sources,
         cache_population_version,
     })
@@ -754,11 +764,13 @@ pub fn save_state(data_dir: &Path, state: &BuilderState) -> Result<(), String> {
         .collect::<Vec<_>>()
         .join(",");
     let json = format!(
-        "{{\n\"source_commits\":{{{source_commits}}},\n\"source_files\":{{{}}},\n\"last_build_fingerprint\":{},\n\"last_build_at\":{},\n\"last_build_mode\":{},\n\"domain_sources\":{{{domain_sources}}},\n\"cache_population_version\":{}\n}}\n",
+        "{{\n\"source_commits\":{{{source_commits}}},\n\"source_files\":{{{}}},\n\"last_build_fingerprint\":{},\n\"last_build_at\":{},\n\"last_build_mode\":{},\n\"last_src_update_epoch_seconds\":{},\n\"last_src_update_mode\":{},\n\"domain_sources\":{{{domain_sources}}},\n\"cache_population_version\":{}\n}}\n",
         source_files.join(","),
         config::json_quote(&state.last_build_fingerprint),
         config::json_quote(&state.last_build_at),
         config::json_quote(&state.last_build_mode),
+        state.last_src_update_epoch_seconds.max(0),
+        config::json_quote(&state.last_src_update_mode),
         state.cache_population_version.max(0),
     );
     if json.len() > MAX_STATE_BYTES {
@@ -1233,8 +1245,21 @@ pub fn src_updater_worker(
             "SRC_UPDATER started schedule_hours=24 smart_hosts_independent=true active_doh_independent=true"
         ),
     );
-    let mut last_mode = String::new();
-    let mut next_run = std::time::Instant::now();
+    let persisted = load_state(&data_dir);
+    let mut last_mode = persisted.last_src_update_mode;
+    let now_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let elapsed = now_epoch.saturating_sub(persisted.last_src_update_epoch_seconds.max(0) as u64);
+    let initial_delay = if persisted.last_src_update_epoch_seconds > 0
+        && elapsed < SRC_UPDATE_INTERVAL.as_secs()
+    {
+        Duration::from_secs(SRC_UPDATE_INTERVAL.as_secs() - elapsed)
+    } else {
+        Duration::ZERO
+    };
+    let mut next_run = std::time::Instant::now() + initial_delay;
     while !shutdown.load(std::sync::atomic::Ordering::Acquire) {
         match crate::config::Config::load_directory_unpersisted(&data_dir) {
             Ok((config, _)) => {
@@ -1455,6 +1480,20 @@ pub fn run_src_update_cycle(
         return Err("SRC update cancelled before publication".into());
     }
     let published = manager.publish_src_snapshot(data_dir, &raw_src, &provenance)?;
+    state.last_src_update_epoch_seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .min(i64::MAX as u64) as i64;
+    state.last_src_update_mode = normalize_mode(mode);
+    if let Err(error) = save_state(data_dir, &state) {
+        crate::logging::emit(
+            "WARN",
+            format_args!(
+                "SRC generation published but update timestamp checkpoint failed; restart may refresh early: {error}"
+            ),
+        );
+    }
     Ok(SrcUpdateResult {
         published,
         domain_count: domains.len(),
