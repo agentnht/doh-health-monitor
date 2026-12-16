@@ -450,6 +450,30 @@ mod tests {
     }
 
     #[test]
+    fn config_file_loader_accepts_private_owner_and_group_read_permissions() {
+        use std::fs::{self, OpenOptions};
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "doh-bot-config-valid-{}-{}",
+            std::process::id(),
+            NEXT_FILE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+        file.write_all(b"DOH_TELEGRAM_BOT_TOKEN=123456:secret\nDOH_TELEGRAM_ALLOWED_USER_IDS=123,456\n").unwrap();
+        drop(file);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+
+        let (token, ids) = load_bot_config(&path).unwrap();
+        assert_eq!(token, "123456:secret");
+        assert_eq!(ids, HashSet::from([123_u64, 456_u64]));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn config_file_loader_rejects_world_accessible_permissions() {
         use std::fs::{self, OpenOptions};
         use std::io::Write;
