@@ -1540,7 +1540,7 @@ pub fn run_src_update_cycle(
             state
                 .source_files
                 .get(&spec.id)
-                .is_some_and(|source| !source.last_error.is_empty())
+                .map_or(false, |source| !source.last_error.is_empty())
         })
         .count();
     Ok(SrcUpdateResult {
