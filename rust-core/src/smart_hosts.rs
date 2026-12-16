@@ -726,7 +726,7 @@ impl SmartHostsRuntime {
         if state.negative.get(&host).is_some_and(|until| *until > now) {
             return (Vec::new(), lease, false);
         }
-        let Some(candidates) = state.source.domains.get(&host).cloned() else {
+        let Some(candidates) = state.smartdns_list.domains.get(&host).cloned() else {
             remember_negative(&mut state.negative, &host, now);
             return (Vec::new(), lease, false);
         };
@@ -866,7 +866,7 @@ impl SmartHostsRuntime {
         {
             return None;
         }
-        let source = state.source.domains.get(&host)?;
+        let source = state.smartdns_list.domains.get(&host)?;
         if addresses.iter().any(|ip| {
             !source.iter().any(|candidate| candidate == ip)
                 || ip
