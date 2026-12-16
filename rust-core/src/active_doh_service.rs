@@ -1146,10 +1146,26 @@ impl ActiveDohService {
     pub fn load(data_dir: &Path) -> Result<Self, String> {
         let (config, doh_urls) = Config::load_directory(data_dir)?;
         let mut service = Self::from_snapshot(config, doh_urls)?;
-        service
+        if let Err(error) = service
             .resolver
             .smart_hosts
-            .reload(data_dir, service.config.smart_hosts_enabled)?;
+            .reload(data_dir, service.config.smart_hosts_enabled)
+        {
+            crate::logging::emit(
+                "WARN",
+                format_args!(
+                    "Smart Hosts initialization failed; SRC updater and ActiveDoH will continue independently: {error}"
+                ),
+            );
+            if let Err(src_error) = service.resolver.smart_hosts.reload(data_dir, false) {
+                crate::logging::emit(
+                    "ERROR",
+                    format_args!(
+                        "SRC membership could not be loaded at startup; independent updater will attempt recovery: {src_error}"
+                    ),
+                );
+            }
+        }
         service.resolver.smart_hosts.start_background();
         service.data_dir = Some(data_dir.to_path_buf());
         Ok(service)
@@ -1251,10 +1267,21 @@ impl ActiveDohService {
                 crate::logging::emit(
                     "WARN",
                     format_args!(
-                        "Smart Hosts source reload rejected; retaining last good runtime: {error}"
+                        "Smart Hosts reload rejected; retrying SRC-only reload while preserving ActiveDoH: {error}"
                     ),
                 );
-                false
+                match self.resolver.smart_hosts.reload(&data_dir, false) {
+                    Ok(changed) => changed,
+                    Err(src_error) => {
+                        crate::logging::emit(
+                            "ERROR",
+                            format_args!(
+                                "SRC-only reload failed; previous in-memory SRC snapshot retained: {src_error}"
+                            ),
+                        );
+                        false
+                    }
+                }
             }
         };
         self.resolver.smart_hosts.start_background();
