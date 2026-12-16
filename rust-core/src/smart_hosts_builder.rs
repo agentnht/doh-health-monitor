@@ -2288,6 +2288,10 @@ mod tests {
                 },
             )
         };
+        let provenance = domains.iter().map(|domain| (domain.clone(), vec!["test-source".to_owned()])).collect::<BTreeMap<_, _>>();
+        manager.publish_src_snapshot(&data_dir, &serialize_src(&domains), &provenance).unwrap();
+        manager.reload(&data_dir, true).unwrap();
+        let source_hash = manager.source_hash();
         let PrewarmPublication {
             source_changed: published,
             catalog,
@@ -2296,6 +2300,7 @@ mod tests {
             &data_dir,
             &manager,
             &domains,
+            &source_hash,
             &resolvers,
             std::time::Instant::now(),
             &stop,
@@ -2409,7 +2414,11 @@ mod tests {
         // Legacy Go checkpoints do not record the source mode, so rebuild
         // once rather than assuming the old catalogue matches the active mode.
         assert!(needs_build(
-            &state,
+            &PrewarmState {
+                last_build_fingerprint: state.last_build_fingerprint.clone(),
+                last_build_at: state.last_build_at.clone(),
+                last_build_mode: state.last_build_mode.clone(),
+            },
             MODE_MULTI_SOURCE,
             false,
             false,
@@ -2419,11 +2428,10 @@ mod tests {
 
     #[test]
     fn source_mode_change_triggers_builder_immediately() {
-        let state = BuilderState {
+        let state = PrewarmState {
             last_build_fingerprint: "same-fingerprint".into(),
             last_build_at: "2026-12-10T00:01:00Z".into(),
             last_build_mode: MODE_MULTI_SOURCE.into(),
-            ..BuilderState::default()
         };
         assert!(needs_build(
             &state,
