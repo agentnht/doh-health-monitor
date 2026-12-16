@@ -64,6 +64,10 @@ def main() -> int:
               "systemd unit definitions are not embedded in plugin-management.sh")
         check("BindReadOnlyPaths=" in management_script,
               "bot config is not mounted read-only")
+        check('bot_config="$PLUGIN_ROOT_DIR/telegram-bot.env"' in management_script,
+              "bot config is not stored as a single file in the plugin root")
+        check("plugin_root_uid" in management_script and "plugin_root_mode" in management_script,
+              "plugin-root ownership/write permissions are not checked before creating the secret")
         check("OnUnitActiveSec=5min" in management_script,
               "cleanup timer interval changed unexpectedly")
         forbidden = (
