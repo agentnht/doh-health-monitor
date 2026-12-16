@@ -225,37 +225,6 @@ fn process_connection(
     )
 }
 
-fn prepare_socket(path: &Path, socket_gid: u32) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        let metadata = fs::metadata(parent)
-            .map_err(|error| format!("inspect socket directory {}: {error}", parent.display()))?;
-        if !metadata.is_dir() {
-            return Err("socket parent is not a directory".into());
-        }
-    }
-
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            if !metadata.file_type().is_socket() || metadata.uid() != unsafe { libc::geteuid() } {
-                return Err("refusing to replace a non-socket or foreign-owned path".into());
-            }
-            fs::remove_file(path)
-                .map_err(|error| format!("remove stale broker socket: {error}"))?;
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("inspect broker socket path: {error}")),
-    }
-
-    let listener = UnixListener::bind(path)
-        .map_err(|error| format!("bind broker socket {}: {error}", path.display()))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o660))
-        .map_err(|error| format!("set broker socket permissions: {error}"))?;
-    let result = unsafe { libc::chown_path_placeholder() };
-    let _ = result;
-    let _ = socket_gid;
-    Ok(())
-}
-
 fn parse_args() -> Result<(PathBuf, PathBuf, u32, u32), String> {
     let mut socket = None;
     let mut script = None;
