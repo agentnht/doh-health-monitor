@@ -1013,7 +1013,7 @@ telegram_bot_dependency_preflight() {
   TELEGRAM_NEED_CA=0
   TELEGRAM_CA_BUNDLE_FOUND=0
   systemd_require_available || return 1
-  for command_name in curl python3 getent groupadd useradd usermod install flock stat mktemp; do
+  for command_name in curl python3 getent groupadd useradd usermod install flock stat mktemp id; do
     if ! command -v "$command_name" >/dev/null 2>&1; then
       missing=1
       case "$command_name" in
@@ -1086,7 +1086,7 @@ telegram_bot_dependency_preflight() {
       apk) apk add --no-cache "${TELEGRAM_PACKAGES[@]}" || { fail "Не удалось установить системные зависимости."; return 1; } ;;
     esac
   fi
-  for command_name in curl python3 getent groupadd useradd usermod install flock stat mktemp; do
+  for command_name in curl python3 getent groupadd useradd usermod install flock stat mktemp id; do
     command -v "$command_name" >/dev/null 2>&1 || { fail "После установки отсутствует команда $command_name."; return 1; }
   done
   for cert_bundle in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
@@ -1292,9 +1292,6 @@ PY
 }
 
 telegram_bot_read_registration_flags() {
-  TELEGRAM_CREATED_BOT_USER=0
-  TELEGRAM_CREATED_BOT_GROUP=0
-  TELEGRAM_CREATED_MANAGEMENT_GROUP=0
   [[ -s "$TELEGRAM_REGISTRATION_FILE" ]] || return 0
   [[ "$(stat -c '%u:%a' "$TELEGRAM_REGISTRATION_FILE")" == "0:600" ]] || {
     fail "Внешняя Telegram registration имеет небезопасные права."; return 1; }
