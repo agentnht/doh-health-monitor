@@ -3,9 +3,9 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::os::unix::process::CommandExt;
 use std::time::Duration;
 
 const MAX_REQUEST_BYTES: usize = 4096;
@@ -161,7 +161,9 @@ fn write_response(stream: &mut UnixStream, value: &serde_json::Value) -> Result<
 fn parse_feature_status(stdout: &str) -> Result<serde_json::Value, String> {
     fn enabled(stdout: &str, label: &str) -> Result<bool, String> {
         let prefix = format!("  {label}: ");
-        let line = stdout.lines().find(|line| line.starts_with(&prefix))
+        let line = stdout
+            .lines()
+            .find(|line| line.starts_with(&prefix))
             .ok_or_else(|| format!("plugin did not report {label} state"))?;
         match line.trim_start_matches(&prefix).trim() {
             "ВКЛЮЧЕНО" => Ok(true),
@@ -175,8 +177,12 @@ fn parse_feature_status(stdout: &str) -> Result<serde_json::Value, String> {
     }))
 }
 
-fn run_feature_operation(operation: Operation, config: &BrokerConfig) -> Result<serde_json::Value, String> {
-    let (feature, action) = operation.feature_arguments()
+fn run_feature_operation(
+    operation: Operation,
+    config: &BrokerConfig,
+) -> Result<serde_json::Value, String> {
+    let (feature, action) = operation
+        .feature_arguments()
         .ok_or_else(|| "invalid feature operation".to_string())?;
     let mut command = Command::new(&config.plugin_binary);
     command
@@ -193,7 +199,9 @@ fn run_feature_operation(operation: Operation, config: &BrokerConfig) -> Result<
     if !action.is_empty() {
         command.arg(action);
     }
-    let output = command.output().map_err(|_| "could not execute the fixed plugin settings operation".to_string())?;
+    let output = command
+        .output()
+        .map_err(|_| "could not execute the fixed plugin settings operation".to_string())?;
     if !output.status.success() {
         return Err("plugin settings operation failed validation or could not be saved".into());
     }
@@ -280,7 +288,10 @@ fn process_connection(
                     "error": "plugin management operation failed"
                 }),
             )?;
-            return Err(format!("plugin management command exited with {}", output.status));
+            return Err(format!(
+                "plugin management command exited with {}",
+                output.status
+            ));
         }
         let result: serde_json::Value = serde_json::from_slice(&output.stdout)
             .map_err(|_| "plugin management returned invalid JSON".to_string())?;
@@ -336,10 +347,18 @@ fn parse_args() -> Result<(PathBuf, PathBuf, PathBuf, PathBuf, u32, u32, u32, u3
         match argument.as_str() {
             "--socket" if socket.is_none() => socket = Some(PathBuf::from(value)),
             "--plugin-management" if script.is_none() => script = Some(PathBuf::from(value)),
-            "--plugin-binary" if plugin_binary.is_none() => plugin_binary = Some(PathBuf::from(value)),
-            "--plugin-data" if plugin_data_dir.is_none() => plugin_data_dir = Some(PathBuf::from(value)),
-            "--plugin-uid" if plugin_uid.is_none() => plugin_uid = Some(value.parse::<u32>().map_err(|_| "invalid --plugin-uid")?),
-            "--plugin-gid" if plugin_gid.is_none() => plugin_gid = Some(value.parse::<u32>().map_err(|_| "invalid --plugin-gid")?),
+            "--plugin-binary" if plugin_binary.is_none() => {
+                plugin_binary = Some(PathBuf::from(value))
+            }
+            "--plugin-data" if plugin_data_dir.is_none() => {
+                plugin_data_dir = Some(PathBuf::from(value))
+            }
+            "--plugin-uid" if plugin_uid.is_none() => {
+                plugin_uid = Some(value.parse::<u32>().map_err(|_| "invalid --plugin-uid")?)
+            }
+            "--plugin-gid" if plugin_gid.is_none() => {
+                plugin_gid = Some(value.parse::<u32>().map_err(|_| "invalid --plugin-gid")?)
+            }
             "--allowed-uid" if allowed_uid.is_none() => {
                 allowed_uid = Some(value.parse::<u32>().map_err(|_| "invalid --allowed-uid")?)
             }
@@ -365,9 +384,20 @@ fn run() -> Result<(), String> {
     if unsafe { libc::geteuid() } != 0 {
         return Err("management broker must run as root".into());
     }
-    let (socket_path, script_path, plugin_binary, plugin_data_dir, plugin_uid, plugin_gid, allowed_uid, socket_gid) = parse_args()?;
-    if !script_path.is_absolute() || !socket_path.is_absolute()
-        || !plugin_binary.is_absolute() || !plugin_data_dir.is_absolute()
+    let (
+        socket_path,
+        script_path,
+        plugin_binary,
+        plugin_data_dir,
+        plugin_uid,
+        plugin_gid,
+        allowed_uid,
+        socket_gid,
+    ) = parse_args()?;
+    if !script_path.is_absolute()
+        || !socket_path.is_absolute()
+        || !plugin_binary.is_absolute()
+        || !plugin_data_dir.is_absolute()
     {
         return Err("all broker paths must be absolute".into());
     }
@@ -395,7 +425,9 @@ fn run() -> Result<(), String> {
     }
 
     if plugin_uid == 0 {
-        return Err("plugin settings commands must run under an unprivileged plugin runtime UID".into());
+        return Err(
+            "plugin settings commands must run under an unprivileged plugin runtime UID".into(),
+        );
     }
     let binary_metadata = fs::symlink_metadata(&plugin_binary)
         .map_err(|error| format!("inspect plugin binary: {error}"))?;
@@ -580,14 +612,19 @@ mod tests {
         let (mut client, server) = UnixStream::pair().unwrap();
         let allowed_uid = unsafe { libc::geteuid() };
         let script_for_thread = script.clone();
-        let worker =
-            std::thread::spawn(move || process_connection(server, allowed_uid, &BrokerConfig {
-                script_path: script_for_thread,
-                plugin_binary: PathBuf::from("/nonexistent/plugin"),
-                plugin_data_dir: PathBuf::from("/nonexistent/data"),
-                plugin_uid: allowed_uid,
-                plugin_gid: unsafe { libc::getegid() },
-            }));
+        let worker = std::thread::spawn(move || {
+            process_connection(
+                server,
+                allowed_uid,
+                &BrokerConfig {
+                    script_path: script_for_thread,
+                    plugin_binary: PathBuf::from("/nonexistent/plugin"),
+                    plugin_data_dir: PathBuf::from("/nonexistent/data"),
+                    plugin_uid: allowed_uid,
+                    plugin_gid: unsafe { libc::getegid() },
+                },
+            )
+        });
         client
             .write_all(br#"{"version":1,"request_id":"r1","command":"plugin.status"}"#)
             .unwrap();
@@ -610,13 +647,17 @@ mod tests {
         let (mut client, server) = UnixStream::pair().unwrap();
         let denied_uid = unsafe { libc::geteuid() }.wrapping_add(1);
         let worker = std::thread::spawn(move || {
-            process_connection(server, denied_uid, &BrokerConfig {
-                script_path: PathBuf::from("/nonexistent/script"),
-                plugin_binary: PathBuf::from("/nonexistent/plugin"),
-                plugin_data_dir: PathBuf::from("/nonexistent/data"),
-                plugin_uid: denied_uid,
-                plugin_gid: unsafe { libc::getegid() },
-            })
+            process_connection(
+                server,
+                denied_uid,
+                &BrokerConfig {
+                    script_path: PathBuf::from("/nonexistent/script"),
+                    plugin_binary: PathBuf::from("/nonexistent/plugin"),
+                    plugin_data_dir: PathBuf::from("/nonexistent/data"),
+                    plugin_uid: denied_uid,
+                    plugin_gid: unsafe { libc::getegid() },
+                },
+            )
         });
         client
             .write_all(br#"{"version":1,"request_id":"r2","command":"plugin.status"}"#)
