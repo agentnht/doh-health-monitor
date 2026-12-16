@@ -41,7 +41,7 @@ Python harness запускает настоящий собранный бина
 cargo test --manifest-path telegram-bot/Cargo.toml --features integration-test
 cargo build --manifest-path telegram-bot/Cargo.toml --features integration-test --release
 DOH_TELEGRAM_BOT_TEST_BINARY=telegram-bot/target/release/doh-health-monitor-telegram-bot \
-  python3 scripts/test-telegram-bot-integration.py
+  bash scripts/test-telegram-bot-venv.sh
 ~~~
 
 Функция подмены Telegram API доступна только при compile-time feature integration-test и принимает исключительно http://127.0.0.1:<port>. Обычная release-сборка всегда использует официальный HTTPS endpoint Telegram.
@@ -49,7 +49,8 @@ DOH_TELEGRAM_BOT_TEST_BINARY=telegram-bot/target/release/doh-health-monitor-tele
 Проверка состава ZIP без установки:
 
 ~~~bash
-python3 scripts/test-telegram-package.py dist/doh-health-monitor-v3.2.0.zip
+DOH_TELEGRAM_BOT_TEST_BINARY=telegram-bot/target/release/doh-health-monitor-telegram-bot \
+  bash scripts/test-telegram-bot-venv.sh dist/doh-health-monitor-v3.2.0.zip
 ~~~
 
 ## Установка плагина и активация бота
