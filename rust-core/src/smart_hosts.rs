@@ -1532,18 +1532,27 @@ fn read_smartdns_list_snapshot(
             parse_smartdns_list(&bytes, source)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match read_regular_file(&data_dir.join(SMARTDNS_LIST_FILE), MAX_SOURCE_BYTES) {
-                Ok(bytes) => parse_smartdns_list(&bytes, source),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    match read_regular_file(&data_dir.join(SOURCE_FILE), MAX_SOURCE_BYTES) {
-                        Ok(legacy) => parse_legacy_source(&legacy).map(|(_, list)| list),
+            // Once generation-based SRC is active, an unbound legacy list is
+            // stale by definition. Legacy list fallback is only for migration
+            // installations that have not published an SRC generation pointer.
+            match read_regular_file(&data_dir.join(SRC_CURRENT_FILE), 256) {
+                Ok(_) => Ok(SmartDnsList::default()),
+                Err(pointer_error) if pointer_error.kind() == std::io::ErrorKind::NotFound => {
+                    match read_regular_file(&data_dir.join(SMARTDNS_LIST_FILE), MAX_SOURCE_BYTES) {
+                        Ok(bytes) => parse_smartdns_list(&bytes, source),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            Ok(SmartDnsList::default())
+                            match read_regular_file(&data_dir.join(SOURCE_FILE), MAX_SOURCE_BYTES) {
+                                Ok(legacy) => parse_legacy_source(&legacy).map(|(_, list)| list),
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                    Ok(SmartDnsList::default())
+                                }
+                                Err(error) => Err(format!("read legacy Smart Hosts source: {error}")),
+                            }
                         }
-                        Err(error) => Err(format!("read legacy Smart Hosts source: {error}")),
+                        Err(error) => Err(format!("read SmartDNS list: {error}")),
                     }
                 }
-                Err(error) => Err(format!("read SmartDNS list: {error}")),
+                Err(error) => Err(format!("read SRC generation pointer: {error}")),
             }
         }
         Err(error) => Err(format!("read SmartDNS list pointer: {error}")),
