@@ -3229,46 +3229,40 @@ fn probe_smart_hosts_pair(
         let Ok(answers) = crate::bootstrap_resolver::parse_response(&query, &response, 1) else {
             continue;
         };
-        let mut website_ips = answers
-            .into_iter()
-            .filter_map(|answer| match answer {
-                IpAddr::V4(value) if crate::smart_hosts::is_public_ipv4(&value) => {
-                    Some(value.to_string())
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        website_ips.sort();
-        website_ips.dedup();
-        for website_ip in website_ips.into_iter().take(8) {
-            let remaining = timeout.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                return false;
-            }
-            let url = format!("https://{domain}/");
-            let Ok(response) = doh_client::send_pinned_https_get_detailed(
-                &url,
-                domain,
-                website_ip.parse().unwrap(),
-                remaining,
-                doh_client::MAX_HTTPS_RESPONSE,
-            ) else {
-                continue;
-            };
-            let is_gemini = domain.eq_ignore_ascii_case("gemini.google.com");
-            let reachable = if is_gemini {
-                !crate::smart_hosts_builder::gemini_region_blocked(&response.body)
-                    && ((200..300).contains(&response.status)
-                        || crate::smart_hosts_builder::gemini_redirect_allowed(
-                            response.status,
-                            response.location.as_deref(),
-                        ))
-            } else {
-                (200..400).contains(&response.status)
-            };
-            if !reachable {
-                continue;
-            }
+        let has_public_a = answers.iter().any(|answer| {
+            matches!(answer, IpAddr::V4(value) if crate::smart_hosts::is_public_ipv4(value))
+        });
+        if !has_public_a || !matches!(ip, IpAddr::V4(value) if crate::smart_hosts::is_public_ipv4(&value)) {
+            continue;
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return false;
+        }
+        let url = format!("https://{domain}/");
+        // AUTO-CACHE must verify the exact Source candidate returned to the
+        // client, not a separate A record for the website.
+        let Ok(response) = doh_client::send_pinned_https_get_detailed(
+            &url,
+            domain,
+            ip,
+            remaining,
+            doh_client::MAX_HTTPS_RESPONSE,
+        ) else {
+            continue;
+        };
+        let is_gemini = domain.eq_ignore_ascii_case("gemini.google.com");
+        let reachable = if is_gemini {
+            !crate::smart_hosts_builder::gemini_region_blocked(&response.body)
+                && ((200..300).contains(&response.status)
+                    || crate::smart_hosts_builder::gemini_redirect_allowed(
+                        response.status,
+                        response.location.as_deref(),
+                    ))
+        } else {
+            (200..400).contains(&response.status)
+        };
+        if reachable {
             return true;
         }
     }
