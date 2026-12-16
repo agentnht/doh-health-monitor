@@ -7,6 +7,8 @@ on:
     branches: [main]
     paths:
       - "telegram-bot/**"
+      - "config/telegram-bot/**"
+      - "systemd/doh-health-monitor-telegram-bot.service"
       - "docs/TELEGRAM-BOT-INTEGRATION-PLAN.md"
       - "docs/TELEGRAM-BOT-MANAGEMENT-BRIDGE.md"
       - ".github/workflows/rust-core.yml"
