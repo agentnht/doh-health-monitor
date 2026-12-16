@@ -268,7 +268,6 @@ fn process_connection(
     let result = if let Some(argument) = request.operation.script_argument() {
         let output = Command::new(&config.script_path)
             .arg(argument)
-            .env_clear()
             .output()
             .map_err(|error| format!("execute fixed plugin-management operation: {error}"))?;
         if !output.status.success() {
@@ -309,11 +308,7 @@ fn process_connection(
         }
     };
 
-    /* removed legacy lifecycle-only execution */
-    if false {
-        return Err("unreachable legacy operation branch".into());
-    }
-    write_response
+    write_response(
         &mut stream,
         &serde_json::json!({
             "ok": true,
