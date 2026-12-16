@@ -18,7 +18,7 @@ ProtectControlGroups=true
 ProtectClock=true
 ProtectHostname=true
 RestrictAddressFamilies=AF_UNIX
-ReadWritePaths=/var/lib/doh-health-monitor /etc/systemd/system /etc/passwd /etc/passwd- /etc/group /etc/group- /etc/shadow /etc/shadow- /etc/gshadow /etc/gshadow- /etc/subuid /etc/subuid- /etc/subgid /etc/subgid- /usr/local/libexec/doh-health-monitor /run /run/lock
+ReadWritePaths=/var/lib/doh-health-monitor /etc /usr/local/libexec/doh-health-monitor /run /run/lock
 
 [Install]
 WantedBy=multi-user.target
