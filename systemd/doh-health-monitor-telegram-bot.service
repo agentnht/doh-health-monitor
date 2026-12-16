@@ -8,9 +8,10 @@ Type=simple
 User=doh-health-monitor-bot
 Group=doh-health-monitor-bot
 SupplementaryGroups=doh-health-monitor-management
-EnvironmentFile=/etc/doh-health-monitor/telegram-bot.env
+# Template only: activation replaces @PLUGIN_ROOT@ with the resolved plugin directory.
+Environment=DOH_TELEGRAM_BOT_CONFIG=@PLUGIN_ROOT@/config/telegram-bot/bot.env
 Environment=DOH_MANAGEMENT_SOCKET=/run/doh-health-monitor/management.sock
-ExecStart=/usr/local/libexec/doh-health-monitor/doh-health-monitor-telegram-bot
+ExecStart=@PLUGIN_ROOT@/bin/doh-health-monitor-telegram-bot
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=15s
