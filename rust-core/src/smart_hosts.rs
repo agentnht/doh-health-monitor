@@ -17,7 +17,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const SOURCE_FILE: &str = "smart-hosts-source.txt";
+const SOURCE_FILE: &str = "smart-hosts-source.txt"; // legacy combined format
+const SRC_FILE: &str = "smart-hosts-src.txt";
+const SMARTDNS_LIST_FILE: &str = "smartdns-list.txt";
 const LEGACY_CACHE_FILE: &str = "smart-hosts-cache.txt";
 const RUNTIME_CACHE_FILE: &str = "smart-hosts-runtime-cache.json";
 const RUNTIME_CACHE_VERSION: i64 = 2;
@@ -44,6 +46,12 @@ pub type PairProbe = dyn Fn(&str, &str, Duration) -> bool + Send + Sync + 'stati
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SmartHostsSource {
+    pub domains: BTreeSet<String>,
+    pub hash: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SmartDnsList {
     pub domains: BTreeMap<String, Vec<String>>,
     pub hash: String,
 }
@@ -155,6 +163,7 @@ struct RuntimeState {
     active_doh_generation: u64,
     selection_generation: u64,
     source: SmartHostsSource,
+    smartdns_list: SmartDnsList,
     cache: BTreeMap<String, Vec<String>>,
     fallbacks: BTreeMap<String, SmartDnsFallbackEntry>,
     probe_states: BTreeMap<PairKey, PairState>,
@@ -206,6 +215,7 @@ impl SmartHostsRuntime {
                 state.generation = state.generation.saturating_add(1);
                 state.source_generation = state.source_generation.saturating_add(1);
                 state.source = SmartHostsSource::default();
+                state.smartdns_list = SmartDnsList::default();
                 state.cache.clear();
                 state.fallbacks.clear();
                 state.probe_states.clear();
