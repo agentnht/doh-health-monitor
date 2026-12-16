@@ -291,9 +291,9 @@ Unit/integration:
 5. Добавить типизированный management API/CLI Rust для настроек и runtime.
 6. Добавить Telegram bot service с отдельным Bot Token и allowlist.
 7. Подключить bot к broker через Unix socket.
-8. Добавить systemd unit templates и команды установки/управления в существующее SSH-меню `plugin-management.sh`; установка units выполняется только после явного выбора администратора.
+8. [x] Добавить systemd unit templates и ручную установку/управление в существующее SSH-меню `plugin-management.sh`; установка units выполняется только после явного выбора администратора.
 9. Реализовать Telegram-команды по мере готовности broker API.
-10. Проверить полный lifecycle, независимость, reboot, upgrade и uninstall.
+10. Проверить полный lifecycle, независимость, reboot, upgrade и uninstall на целевом VPS.
 
 ## 11. Открытые технические проверки перед установкой на VPS
 
@@ -309,11 +309,9 @@ Unit/integration:
 До этих проверок архитектура IPC и whitelist зафиксированы как проектное направление, но systemd ownership/permissions и конкретные пути не считаются подтверждёнными для целевого VPS.
 
 
-## 12. Текущая реализация broker skeleton (2026-12-16)
+## 12. Реализованный broker и host activation flow (2026-12-16)
 
-Сборка и тесты GitHub Actions пройдены.
-
-В rust-core/src/bin/management-broker.rs добавлен отдельный бинарник doh-health-monitor-management-broker в том же Cargo package, что и sidecar. Это самостоятельная точка входа; broker не является частью процесса sidecar. При возобновлении package этапа broker binary и unit template должны входить в ZIP-пакет LucX-плагина. Установка/активация host-level service выполняется только вручную администратором через существующее SSH-меню plugin-management.sh; установка ZIP через панель ничего не активирует. Реализация package/install hooks и service activation отложена на время bot-only этапа.
+В rust-core/src/bin/management-broker.rs находится отдельный бинарник doh-health-monitor-management-broker в том же Cargo package, что и sidecar. Это самостоятельный процесс; broker не является частью sidecar. В текущем этапе добавлены broker systemd template, bot/cleanup unit templates, ручная установка и управление через пункт 5 существующего dhm menu, dependency preflight и cleanup watcher. Бинарники и templates уже есть в исходниках, но ZIP packaging временно отключён: текущий ZIP ещё не содержит bot/broker artifacts и activation безопасно остановится на preflight. Установка на VPS не выполнялась.
 
 ### Запуск
 
@@ -377,6 +375,6 @@ Lifecycle helper запускается напрямую через std::process
 
 GitHub Actions run 49775835152 для commit 29d607f84ae5046f795d1339cccdaf6459f95554 завершился success: Telegram bot fmt/check/test/Clippy/release build и management broker fmt/test/Clippy/release build прошли. В тесте broker отдельно проверяется CLI output с разным количеством пробелов после `SmartDNS:`, чтобы не зависеть от выравнивания текста. Полная сборка DNS sidecar, Linux musl sidecar build, ZIP packaging, runtime preservation и package smoke tests остаются временно отключёнными до отдельного package этапа.
 
-**Не реализовано в этом этапе:** systemd units, установка broker на VPS, полный runtime/config API, управление upstream/check/hosts, timeout выполнения helper, сериализация конкурентных запросов между несколькими клиентами и replay cache. Сервер сейчас обрабатывает подключения последовательно. Bot и broker проверяются раздельными CI steps; полная сборка DNS sidecar и ZIP/runtime checks временно отключены. Broker должен быть включён в plugin ZIP при возобновлении package/install этапа.
+**Остаётся вне текущего этапа:** фактическая установка на VPS; package assembly и ZIP delivery binaries/templates; полный runtime/config API и управление upstream/check/hosts; timeout выполнения helper, сериализация конкурентных запросов и replay cache. Сервер сейчас обрабатывает подключения последовательно. Bot и broker проверяются раздельными CI steps; полная сборка DNS sidecar и ZIP/runtime checks временно отключены.
 
 В текущем этапе реализованы пункт 5 существующего `dhm` menu, ручная установка/управление bot и broker, dependency preflight, plugin-local секреты, внешняя registration и cleanup watcher. CI для shell syntax и bot/broker Rust checks проверяется отдельно. Полная сборка DNS sidecar и ZIP packaging пока отключены; activation из ZIP без bot/broker artifacts откажет на preflight. На VPS systemd units не устанавливались. Следующий этап — восстановить package assembly/runtime preservation, затем отдельно проверить UID/GID, пути, sandbox и upgrade/uninstall на целевом VPS.
