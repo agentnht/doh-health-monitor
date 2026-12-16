@@ -345,7 +345,18 @@ fn process_connection(
     )
 }
 
-fn parse_args() -> Result<(PathBuf, PathBuf, PathBuf, PathBuf, u32, u32, u32, u32), String> {
+struct BrokerArgs {
+    socket_path: PathBuf,
+    script_path: PathBuf,
+    plugin_binary: PathBuf,
+    plugin_data_dir: PathBuf,
+    plugin_uid: u32,
+    plugin_gid: u32,
+    allowed_uid: u32,
+    socket_gid: u32,
+}
+
+fn parse_args() -> Result<BrokerArgs, String> {
     let mut socket = None;
     let mut script = None;
     let mut plugin_binary = None;
@@ -383,23 +394,23 @@ fn parse_args() -> Result<(PathBuf, PathBuf, PathBuf, PathBuf, u32, u32, u32, u3
             _ => return Err(format!("unknown or duplicate argument: {argument}")),
         }
     }
-    Ok((
-        socket.ok_or("required: --socket")?,
-        script.ok_or("required: --plugin-management")?,
-        plugin_binary.ok_or("required: --plugin-binary")?,
-        plugin_data_dir.ok_or("required: --plugin-data")?,
-        plugin_uid.ok_or("required: --plugin-uid")?,
-        plugin_gid.ok_or("required: --plugin-gid")?,
-        allowed_uid.ok_or("required: --allowed-uid")?,
-        socket_gid.ok_or("required: --socket-gid")?,
-    ))
+    Ok(BrokerArgs {
+        socket_path: socket.ok_or("required: --socket")?,
+        script_path: script.ok_or("required: --plugin-management")?,
+        plugin_binary: plugin_binary.ok_or("required: --plugin-binary")?,
+        plugin_data_dir: plugin_data_dir.ok_or("required: --plugin-data")?,
+        plugin_uid: plugin_uid.ok_or("required: --plugin-uid")?,
+        plugin_gid: plugin_gid.ok_or("required: --plugin-gid")?,
+        allowed_uid: allowed_uid.ok_or("required: --allowed-uid")?,
+        socket_gid: socket_gid.ok_or("required: --socket-gid")?,
+    })
 }
 
 fn run() -> Result<(), String> {
     if unsafe { libc::geteuid() } != 0 {
         return Err("management broker must run as root".into());
     }
-    let (
+    let BrokerArgs {
         socket_path,
         script_path,
         plugin_binary,
@@ -408,7 +419,7 @@ fn run() -> Result<(), String> {
         plugin_gid,
         allowed_uid,
         socket_gid,
-    ) = parse_args()?;
+    } = parse_args()?;
     if !script_path.is_absolute()
         || !socket_path.is_absolute()
         || !plugin_binary.is_absolute()
