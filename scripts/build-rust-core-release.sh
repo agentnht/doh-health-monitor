@@ -75,19 +75,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$STAGE/bin" "$STAGE/scripts" "$STAGE/systemd" "$STAGE/config/telegram-bot" "$STAGE/docs"
+mkdir -p "$STAGE/bin" "$STAGE/scripts"
 install -m 0755 "$BIN" "$STAGE/bin/$ID"
 install -m 0755 "$BROKER_BIN" "$STAGE/bin/doh-health-monitor-management-broker"
 install -m 0755 "$BOT_BIN" "$STAGE/bin/doh-health-monitor-telegram-bot"
 install -m 0644 manifest.json "$STAGE/manifest.json"
-install -m 0644 README.md "$STAGE/README.md"
-install -m 0644 docs/TELEGRAM-BOT-INTEGRATION-PLAN.md docs/TELEGRAM-BOT-MANAGEMENT-BRIDGE.md docs/TELEGRAM-BOT-WEBUI-PLAN.md "$STAGE/docs/"
 install -m 0755 scripts/plugin-management.sh scripts/check-dns-integration.sh scripts/telegram-bot-cleanup.sh "$STAGE/scripts/"
-install -m 0644 systemd/doh-health-monitor-telegram-bot.service \
-    systemd/doh-health-monitor-management-broker.service \
-    systemd/doh-health-monitor-telegram-bot-cleanup.service \
-    systemd/doh-health-monitor-telegram-bot-cleanup.timer "$STAGE/systemd/"
-install -m 0644 config/telegram-bot/bot.env.example "$STAGE/config/telegram-bot/"
 
 PACKAGE="$DIST/$ID-v$VERSION.zip"
 rm -f "$PACKAGE" "$PACKAGE.sha256"
@@ -105,18 +98,9 @@ for required in \
     "bin/doh-health-monitor-management-broker" \
     "bin/doh-health-monitor-telegram-bot" \
     "manifest.json" \
-    "README.md" \
-    "docs/TELEGRAM-BOT-INTEGRATION-PLAN.md" \
-    "docs/TELEGRAM-BOT-MANAGEMENT-BRIDGE.md" \
-    "docs/TELEGRAM-BOT-WEBUI-PLAN.md" \
     "scripts/plugin-management.sh" \
     "scripts/check-dns-integration.sh" \
-    "scripts/telegram-bot-cleanup.sh" \
-    "systemd/doh-health-monitor-telegram-bot.service" \
-    "systemd/doh-health-monitor-management-broker.service" \
-    "systemd/doh-health-monitor-telegram-bot-cleanup.service" \
-    "systemd/doh-health-monitor-telegram-bot-cleanup.timer" \
-    "config/telegram-bot/bot.env.example"; do
+    "scripts/telegram-bot-cleanup.sh"; do
     unzip -Z1 "$PACKAGE" | grep -Fx "$required" >/dev/null || {
         echo "Package is missing required file: $required" >&2
         exit 1
