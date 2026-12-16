@@ -1090,9 +1090,9 @@ mod tests {
             TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let (cfg, urls) = Config::load_directory(&dir).unwrap();
-        assert_eq!(cfg.upstreams.len(), 6);
+        assert_eq!(cfg.upstreams.len(), 5);
         assert_eq!(cfg.groups[0].checks.len(), 9);
-        assert_eq!(urls.len(), 6);
+        assert_eq!(urls.len(), 5);
         std::fs::write(
             dir.join("local-hosts.txt"),
             "# hosts\nlocal.example;192.0.2.5;\n",
@@ -1129,10 +1129,10 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn parses_go_default_config_contract() {
+    fn parses_rust_default_config_contract() {
         let c = Config::default_config();
         assert_eq!(c.dns_listen_udp.to_string(), "127.0.0.1:5355");
-        assert_eq!(c.upstreams.len(), 6);
+        assert_eq!(c.upstreams.len(), 5);
         assert_eq!(c.groups[0].id, "google");
         assert_eq!(c.groups[0].checks.len(), 9);
         assert_eq!(c.bootstrap_sockets().len(), 2);
