@@ -191,6 +191,7 @@
     if (builder) {
       addMetric("Обновление SRC", "раз в 24 часа");
       addMetric("Последнее обновление SRC", when(builder.last_src_update_at));
+      if (builder.last_src_update_error) addMetric("Ошибка обновления SRC", builder.last_src_update_error);
       addMetric("Подогрев SmartDNS", "каждые " + number(builder.poll_interval_minutes) + " мин.");
       addMetric("Последний подогрев SmartDNS", when(builder.last_build_at));
       for (const source of (builder.sources || [])) {
