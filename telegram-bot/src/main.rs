@@ -463,6 +463,16 @@ fn main() {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "integration-test")]
+    #[test]
+    fn test_api_url_is_restricted_to_loopback_http() {
+        assert!(validate_test_api_base_url("http://127.0.0.1:8080").is_ok());
+        assert!(validate_test_api_base_url("https://api.telegram.org").is_err());
+        assert!(validate_test_api_base_url("http://example.com:8080").is_err());
+        assert!(validate_test_api_base_url("http://127.0.0.1:8080/path").is_err());
+        assert!(validate_test_api_base_url("http://127.0.0.1:0").is_err());
+    }
+
     #[test]
     fn bot_config_parser_accepts_only_expected_settings() {
         let (token, ids) = parse_bot_config(
