@@ -2454,6 +2454,67 @@ mod tests {
     }
 
     #[test]
+    fn builder_rejects_candidate_when_its_tls_probe_fails_even_if_website_a_is_available() {
+        use crate::active_doh_selector::{Candidate, EndpointProbe};
+        use std::sync::atomic::AtomicBool;
+
+        let now = SystemTime::now();
+        let candidate = Candidate {
+            server_id: "candidate-tls-failure".into(),
+            url: "https://resolver.example/dns-query".into(),
+            hostname: "resolver.example".into(),
+            ipv4: vec!["8.8.8.8".into()],
+            ipv6: Vec::new(),
+            endpoint_probes: vec![EndpointProbe {
+                ip: "8.8.8.8".into(),
+                success: true,
+                duration: Duration::from_millis(1),
+                source: "dns".into(),
+                error: None,
+            }],
+            selected_endpoint_ip: Some("8.8.8.8".into()),
+            resolved_by: None,
+            candidate_source: "dns".into(),
+            last_probe_at: Some(now),
+            resolution_error: None,
+            resolved_at: now,
+            config_generation: 1,
+        };
+        let query = crate::bootstrap_resolver::build_query("ready.example", 1).unwrap();
+        let mut dns_response = query.clone();
+        dns_response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        dns_response[6..8].copy_from_slice(&1u16.to_be_bytes());
+        dns_response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        dns_response.extend_from_slice(&120u32.to_be_bytes());
+        dns_response.extend_from_slice(&4u16.to_be_bytes());
+        dns_response.extend_from_slice(&[93, 184, 216, 34]);
+
+        let stop = AtomicBool::new(false);
+        let https_peer = std::sync::Mutex::new(None);
+        let result = lookup_domain_via_resolver_with(
+            "ready.example",
+            &candidate,
+            std::time::Instant::now(),
+            &stop,
+            |_candidate, endpoint_ip, _query, _timeout| {
+                Some((dns_response.clone(), std::net::IpAddr::V4(endpoint_ip)))
+            },
+            |_url, _domain, target_ip, _timeout| {
+                *https_peer.lock().unwrap() = Some(target_ip);
+                // Simulate TLS/SAN failure on the returned candidate IP.
+                None
+            },
+        );
+
+        assert!(result.is_none(), "failed candidate TLS must reject publication");
+        assert_eq!(
+            *https_peer.lock().unwrap(),
+            Some("8.8.8.8".parse().unwrap()),
+            "Builder must probe the candidate IP, not the successful website A record",
+        );
+    }
+
+    #[test]
     fn builder_prewarms_positive_candidates_and_publishes_pinned_endpoint_ips() {
         use crate::active_doh_selector::{Candidate, EndpointProbe};
         use crate::smart_hosts::{PairProbe, SmartHostsRuntime};
