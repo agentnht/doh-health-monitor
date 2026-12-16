@@ -429,7 +429,13 @@ fn run() -> Result<(), String> {
         if let Some(value) = offset {
             request["offset"] = json!(value);
         }
-        let payload = match telegram_call(&client, &config.api_base_url, &config.token, "getUpdates", &request) {
+        let payload = match telegram_call(
+            &client,
+            &config.api_base_url,
+            &config.token,
+            "getUpdates",
+            &request,
+        ) {
             Ok(value) => value,
             Err(_) => {
                 eprintln!("telegram-bot: polling failed; retrying");
