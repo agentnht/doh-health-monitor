@@ -58,6 +58,7 @@ jobs:
           bash -n scripts/test-rust-core-runtime.sh
           bash -n scripts/install-musl-tools.sh
           bash -n scripts/build-rust-core-release.sh
+          bash -n scripts/plugin-management.sh
           python3 -c "import ast, pathlib; [ast.parse(pathlib.Path(p).read_text(encoding='utf-8')) for p in ('scripts/rust-core-audit-emulator.py', 'scripts/rust-core-bootstrap-dns-emulator.py', 'scripts/rust-core-doh-https-emulator.py')]"
       - name: Run unit tests
         run: cargo test --manifest-path rust-core/Cargo.toml --locked
