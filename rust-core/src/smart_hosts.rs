@@ -709,7 +709,14 @@ impl SmartHostsRuntime {
     }
 
     pub fn source_domains_snapshot(&self) -> Vec<String> {
-        self.state.lock().unwrap_or_else(|p| p.into_inner()).source.domains.iter().cloned().collect()
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .source
+            .domains
+            .iter()
+            .cloned()
+            .collect()
     }
 
     pub fn source_hash(&self) -> String {
@@ -1348,10 +1355,18 @@ fn retry_delay(failures: u32) -> Duration {
 }
 
 fn serialize_src_provenance(provenance: &BTreeMap<String, Vec<String>>) -> Vec<u8> {
-    let entries = provenance.iter().map(|(domain, ids)| {
-        let ids = ids.iter().map(|id| config::json_quote(id)).collect::<Vec<_>>().join(",");
-        format!("{}:[{}]", config::json_quote(domain), ids)
-    }).collect::<Vec<_>>().join(",");
+    let entries = provenance
+        .iter()
+        .map(|(domain, ids)| {
+            let ids = ids
+                .iter()
+                .map(|id| config::json_quote(id))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{}:[{}]", config::json_quote(domain), ids)
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     format!("{{{entries}}}\n").into_bytes()
 }
 
@@ -1362,16 +1377,22 @@ fn valid_generation_id(value: &str) -> bool {
 fn read_src_snapshot(data_dir: &Path) -> Result<SmartHostsSource, String> {
     match read_regular_file(&data_dir.join(SRC_CURRENT_FILE), 256) {
         Ok(pointer) => {
-            let text = std::str::from_utf8(&pointer).map_err(|_| "SRC pointer is not UTF-8")?;
+            let text =
+                std::str::from_utf8(&pointer).map_err(|_| "SRC pointer is not UTF-8")?;
             let fields = text.lines().collect::<Vec<_>>();
-            if fields.len() != 3 || !valid_generation_id(fields[0]) || !valid_generation_id(fields[1]) || !valid_generation_id(fields[2]) {
+            if fields.len() != 3
+                || !valid_generation_id(fields[0])
+                || !valid_generation_id(fields[1])
+                || !valid_generation_id(fields[2])
+            {
                 return Err("SRC generation pointer is invalid".into());
             }
             let generation_dir = data_dir.join(SRC_GENERATIONS_DIR).join(fields[0]);
             let src = read_regular_file(&generation_dir.join("src.txt"), MAX_SOURCE_BYTES)
                 .map_err(|error| format!("read immutable SRC generation: {error}"))?;
-            let metadata = read_regular_file(&generation_dir.join("provenance.json"), MAX_CACHE_BYTES)
-                .map_err(|error| format!("read SRC provenance metadata: {error}"))?;
+            let metadata =
+                read_regular_file(&generation_dir.join("provenance.json"), MAX_CACHE_BYTES)
+                    .map_err(|error| format!("read SRC provenance metadata: {error}"))?;
             if sha256_hex(&metadata) != fields[2] {
                 return Err("SRC provenance metadata hash mismatch".into());
             }
@@ -1387,7 +1408,9 @@ fn read_src_snapshot(data_dir: &Path) -> Result<SmartHostsSource, String> {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     match read_regular_file(&data_dir.join(SOURCE_FILE), MAX_SOURCE_BYTES) {
                         Ok(bytes) => parse_legacy_source(&bytes).map(|(source, _)| source),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(SmartHostsSource::default()),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            Ok(SmartHostsSource::default())
+                        }
                         Err(error) => Err(format!("read legacy Smart Hosts source: {error}")),
                     }
                 }
@@ -1398,19 +1421,30 @@ fn read_src_snapshot(data_dir: &Path) -> Result<SmartHostsSource, String> {
     }
 }
 
-fn read_smartdns_list_snapshot(data_dir: &Path, source: &SmartHostsSource) -> Result<SmartDnsList, String> {
+fn read_smartdns_list_snapshot(
+    data_dir: &Path,
+    source: &SmartHostsSource,
+) -> Result<SmartDnsList, String> {
     match read_regular_file(&data_dir.join(SMARTDNS_LIST_CURRENT_FILE), 256) {
         Ok(pointer) => {
-            let text = std::str::from_utf8(&pointer).map_err(|_| "SmartDNS list pointer is not UTF-8")?;
+            let text = std::str::from_utf8(&pointer)
+                .map_err(|_| "SmartDNS list pointer is not UTF-8")?;
             let fields = text.lines().collect::<Vec<_>>();
-            if fields.len() != 2 || !valid_generation_id(fields[0]) || !valid_generation_id(fields[1]) || fields[0] != source.hash {
+            if fields.len() != 2
+                || !valid_generation_id(fields[0])
+                || !valid_generation_id(fields[1])
+                || fields[0] != source.hash
+            {
                 return Ok(SmartDnsList::default());
             }
-            let bytes = match read_regular_file(&data_dir.join(SMARTDNS_LIST_FILE), MAX_SOURCE_BYTES) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(SmartDnsList::default()),
-                Err(error) => return Err(format!("read SmartDNS list: {error}")),
-            };
+            let bytes =
+                match read_regular_file(&data_dir.join(SMARTDNS_LIST_FILE), MAX_SOURCE_BYTES) {
+                    Ok(bytes) => bytes,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(SmartDnsList::default());
+                    }
+                    Err(error) => return Err(format!("read SmartDNS list: {error}")),
+                };
             if sha256_hex(&bytes) != fields[1] {
                 return Ok(SmartDnsList::default());
             }
@@ -1422,7 +1456,9 @@ fn read_smartdns_list_snapshot(data_dir: &Path, source: &SmartHostsSource) -> Re
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     match read_regular_file(&data_dir.join(SOURCE_FILE), MAX_SOURCE_BYTES) {
                         Ok(legacy) => parse_legacy_source(&legacy).map(|(_, list)| list),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(SmartDnsList::default()),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            Ok(SmartDnsList::default())
+                        }
                         Err(error) => Err(format!("read legacy Smart Hosts source: {error}")),
                     }
                 }
@@ -1433,14 +1469,25 @@ fn read_smartdns_list_snapshot(data_dir: &Path, source: &SmartHostsSource) -> Re
     }
 }
 
-fn publish_src_generation(data_dir: &Path, source: &SmartHostsSource, src: &[u8], metadata: &[u8]) -> Result<(), String> {
+fn publish_src_generation(
+    data_dir: &Path,
+    source: &SmartHostsSource,
+    src: &[u8],
+    metadata: &[u8],
+) -> Result<(), String> {
     let root = data_dir.join(SRC_GENERATIONS_DIR);
     match fs::symlink_metadata(&root) {
-        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => return Err("SRC generations path must be a real directory".into()),
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err("SRC generations path must be a real directory".into());
+        }
         Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&root).map_err(|error| format!("create SRC generations directory: {error}"))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&root)
+                .map_err(|error| format!("create SRC generations directory: {error}"))?;
+        }
         Err(error) => return Err(format!("inspect SRC generations directory: {error}")),
     }
+
     let metadata_hash = sha256_hex(metadata);
     let generation_id = sha256_hex(format!("{}\n{}", source.hash, metadata_hash).as_bytes());
     let generation_dir = root.join(&generation_id);
@@ -1452,25 +1499,40 @@ fn publish_src_generation(data_dir: &Path, source: &SmartHostsSource, src: &[u8]
         }
         let existing = read_regular_file(&generation_dir.join("src.txt"), MAX_SOURCE_BYTES)
             .map_err(|error| format!("verify existing SRC generation: {error}"))?;
-        let existing_metadata = read_regular_file(&generation_dir.join("provenance.json"), MAX_CACHE_BYTES)
-            .map_err(|error| format!("verify existing SRC metadata: {error}"))?;
+        let existing_metadata =
+            read_regular_file(&generation_dir.join("provenance.json"), MAX_CACHE_BYTES)
+                .map_err(|error| format!("verify existing SRC metadata: {error}"))?;
         if existing != src || existing_metadata != metadata {
             return Err("immutable SRC generation already exists with different contents".into());
         }
     } else {
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let temporary = root.join(format!(".{}.{}.{}.tmp", source.hash, std::process::id(), sequence));
-        fs::create_dir(&temporary).map_err(|error| format!("create temporary SRC generation: {error}"))?;
+        let temporary = root.join(format!(
+            ".{}.{}.{}.tmp",
+            generation_id,
+            std::process::id(),
+            sequence
+        ));
+        fs::create_dir(&temporary)
+            .map_err(|error| format!("create temporary SRC generation: {error}"))?;
         let result = (|| {
             atomic_write(&temporary.join("src.txt"), src, MAX_SOURCE_BYTES)?;
-            atomic_write(&temporary.join("provenance.json"), metadata, MAX_CACHE_BYTES)?;
+            atomic_write(
+                &temporary.join("provenance.json"),
+                metadata,
+                MAX_CACHE_BYTES,
+            )?;
             if let Ok(directory) = File::open(&temporary) {
                 directory.sync_all().map_err(|error| error.to_string())?;
             }
-            fs::rename(&temporary, &generation_dir).map_err(|error| format!("publish immutable SRC generation: {error}"))?;
+            fs::rename(&temporary, &generation_dir)
+                .map_err(|error| format!("publish immutable SRC generation: {error}"))?;
             Ok::<(), String>(())
         })();
-        if result.is_err() { let _ = fs::remove_dir_all(&temporary); return result; }
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&temporary);
+            return result;
+        }
     }
     let pointer = format!("{}\n{}\n{}\n", generation_id, source.hash, metadata_hash);
     atomic_write(&data_dir.join(SRC_CURRENT_FILE), pointer.as_bytes(), 256)
@@ -2325,7 +2387,11 @@ mod tests {
         let pointer_one = fs::read(dir.join(SRC_CURRENT_FILE)).unwrap();
         let source = read_src_snapshot(&dir).unwrap();
         assert!(source.domains.contains("alpha.example"));
-        let fields = std::str::from_utf8(&pointer_one).unwrap().lines().map(str::to_owned).collect::<Vec<_>>();
+        let fields = std::str::from_utf8(&pointer_one)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
         assert_eq!(fields.len(), 3);
         assert_eq!(fields[1], source.hash);
         assert!(dir.join(SRC_GENERATIONS_DIR).join(&fields[0]).join("provenance.json").is_file());
@@ -2333,7 +2399,11 @@ mod tests {
         let second = BTreeMap::from([("alpha.example".to_owned(), vec!["source-b".to_owned()])]);
         manager.publish_src_snapshot(&dir, src, &second).unwrap();
         let pointer_two = fs::read(dir.join(SRC_CURRENT_FILE)).unwrap();
-        assert_ne!(pointer_one, pointer_two, "provenance changes create a new immutable generation");
+        assert_ne!(
+            pointer_one,
+            pointer_two,
+            "provenance changes create a new immutable generation"
+        );
         assert_eq!(manager.source_hash(), source.hash);
         fs::remove_dir_all(dir).unwrap();
     }
