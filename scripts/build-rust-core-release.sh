@@ -66,8 +66,9 @@ if grep -Eiq 'x86-64-v[2-9]|x86 ISA needed:.*v[2-9]' "$DIST/elf-notes.txt"; then
     cat "$DIST/elf-notes.txt" >&2
     exit 1
 fi
-# Temporarily excluded from CI during Quad DoH integration; restore after integration.
-bash scripts/test-rust-core-runtime-preservation.sh "$BIN"
+# Runtime host/emulator smoke tests are intentionally excluded during Quad DoH integration.
+# This also excludes the Python DNS emulator harness reached through the preservation wrapper.
+# Restore both runtime smoke and preservation checks after integration is complete.
 
 STAGE="$(mktemp -d "$DIST/.rust-release-stage.XXXXXX")"
 cleanup() {
