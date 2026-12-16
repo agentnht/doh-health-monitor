@@ -23,8 +23,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: telegram-bot-${{ github.head_ref || github.ref_name }}-${{ github.event_name }}
-  cancel-in-progress: true
+  group: telegram-bot-${{ github.ref_name }}-${{ github.sha }}-${{ github.event_name }}
+  cancel-in-progress: false
 
 jobs:
   telegram-bot:
