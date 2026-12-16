@@ -23,7 +23,7 @@ SmartDNS и ActiveDoH — одна функциональная подсисте
 3. `0.0.0.0` никогда не возвращается DNS-клиенту. Если кандидат отсутствует, SmartDNS использует IP текущего активного endpoint-а; если endpoint недоступен — возвращает безопасную DNS-ошибку.
 4. Quad DoH получает исходный DNS wire query и возвращает обычный DNS-ответ запрошенного домена.
 5. Quad DoH полностью независим от ActiveDoH selector, его bootstrap, состояния, поколений и кэша.
-6. Приоритет A-запроса: local-hosts override → действительный Smart Hosts Runtime cache (`base_verified`, затем identity-bound `smartdns_fallback`) → SRC membership → SmartDNS (member) / Quad DoH (non-member).
+6. Приоритет A-запроса: local-hosts override → branch-aware Runtime cache, валидируемый относительно текущего SRC generation → SRC membership → SmartDNS (member) / Quad DoH (non-member). Smart Hosts `base_verified`/`smartdns_fallback` разрешены только для SRC member; non-member cache hit может быть только из отдельного Quad DoH cache.
 7. Smart Hosts Runtime cache и его coalescing не должны смешивать base/fallback или разные поколения; AUTO-CACHE наполняет и перепроверяет только `base_verified`, Runtime Fallback управляет `smartdns_fallback`. ActiveDoH `DnsCache` остаётся отдельным кэшем обычного forwarding path и не должен обходить SRC routing.
 8. Существующие сетевые правила Xray не удаляются, пока интеграционно не доказан полный путь DNS → TCP → TLS с корректным SNI.
 9. Pinned IP меняет только TCP peer, но не TLS identity: сертификат DoH transport должен соответствовать hostname DoH URL; сертификат HTTPS-проверки сайта должен соответствовать hostname проверяемого домена. Проверки hostname/SAN и цепочки сертификата обязательны.
@@ -216,6 +216,8 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 ### DNS Runtime и ветвление
 - local-hosts имеет высший приоритет;
 - Smart Hosts Runtime cache hit/miss для `base_verified` и `smartdns_fallback`, freshness/identity/generation/reset;
+- cached SmartDNS fallback для домена вне текущего SRC не должен обходить membership и Quad DoH;
+- cache namespace/branch binding не позволяет Quad DoH response выдаваться как SmartDNS или наоборот;
 - AUTO-CACHE повторная TLS-проверка пары domain/IP, backoff и last-known-good;
 - ActiveDoH `DnsCache` TTL/stale/reset отдельно, без обхода Smart Hosts/SRC маршрута;
 - SRC member → кандидат SmartDNS;
