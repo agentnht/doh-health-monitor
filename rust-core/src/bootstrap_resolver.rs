@@ -57,7 +57,15 @@ impl BootstrapResolver {
         hostname: &str,
         shutdown: &AtomicBool,
     ) -> Result<BootstrapResolution, BootstrapError> {
-        let deadline = Instant::now() + self.timeout;
+        self.resolve_detailed_until_deadline(hostname, shutdown, Instant::now() + self.timeout)
+    }
+
+    pub(crate) fn resolve_detailed_until_deadline(
+        &self,
+        hostname: &str,
+        shutdown: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<BootstrapResolution, BootstrapError> {
         let mut addresses = BTreeSet::new();
         let mut resolved_by = None;
         let mut last_error = BootstrapError::Transport;
