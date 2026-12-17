@@ -1546,16 +1546,16 @@ for transport, query in (("UDP", query_udp), ("TCP", query_tcp)):
     assert non_member == ["203.0.113.42"], (transport, non_member)
     assert "1.0.0.2" not in non_member, (transport, non_member)
 
-    # Quad routing is A-only. Both SRC members and non-members must retain
-    # the pre-existing ActiveDoH AAAA path and receive the real IPv6 answer.
+    # This Stage 7 fixture has SmartDNS enabled and IPv6 disabled. Preserve
+    # its existing AAAA/NODATA behavior for both SRC members and non-members;
+    # neither query may be diverted into the A-only Quad DoH transport.
     member_aaaa = query("site.audit.test", 0xA720 + suffix, qtype=28)
     non_member_aaaa = query("quad-only.audit.test", 0xA730 + suffix, qtype=28)
-    expected_aaaa = ["2606:4700:4700::1111"]
-    assert member_aaaa == expected_aaaa, (transport, member_aaaa)
-    assert non_member_aaaa == expected_aaaa, (transport, non_member_aaaa)
+    assert member_aaaa == [], (transport, member_aaaa)
+    assert non_member_aaaa == [], (transport, non_member_aaaa)
     print(
         f"Xray DNS/{transport}: SRC member -> SmartDNS {member[0]}; "
-        f"non-member -> Quad DoH {non_member[0]}; AAAA -> unchanged ActiveDoH"
+        f"non-member -> Quad DoH {non_member[0]}; AAAA -> unchanged SmartDNS NODATA"
     )
 
 PY
