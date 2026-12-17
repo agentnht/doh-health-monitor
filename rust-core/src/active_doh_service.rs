@@ -4064,10 +4064,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
 
         let src_a = b"member.example\n";
-        let provenance_a = BTreeMap::from([(
-            "member.example".to_owned(),
-            vec!["source-a".to_owned()],
-        )]);
+        let provenance_a =
+            BTreeMap::from([("member.example".to_owned(), vec!["source-a".to_owned()])]);
         service
             .resolver
             .smart_hosts
@@ -4199,7 +4197,10 @@ mod tests {
             let key_a = quad_runtime_cache_key(&query, &generation_a, runtime_generation).unwrap();
             let key_b = quad_runtime_cache_key(&query, &generation_b, runtime_generation).unwrap();
             assert_ne!(key_a, key_b);
-            assert_ne!(key_b, quad_runtime_cache_key(&query, &generation_c, runtime_generation).unwrap());
+            assert_ne!(
+                key_b,
+                quad_runtime_cache_key(&query, &generation_c, runtime_generation).unwrap()
+            );
 
             let cached_a = service
                 .resolver
