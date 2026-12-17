@@ -2743,7 +2743,11 @@ enum AQueryRoute {
     Unavailable,
 }
 
-fn route_a_query(is_src_member: bool, smartdns_enabled: bool, smart_hosts_enabled: bool) -> AQueryRoute {
+fn route_a_query(
+    is_src_member: bool,
+    smartdns_enabled: bool,
+    smart_hosts_enabled: bool,
+) -> AQueryRoute {
     if !is_src_member {
         return AQueryRoute::QuadDoh;
     }
@@ -2850,9 +2854,7 @@ fn handle_dns_query_until(
             }
             // Stage 6 replaces this fail-closed placeholder with the isolated
             // Quad DoH transport. Non-members must never enter ActiveDoH.
-            AQueryRoute::QuadDoh | AQueryRoute::Unavailable => {
-                dns_server::servfail_response(query)
-            }
+            AQueryRoute::QuadDoh | AQueryRoute::Unavailable => dns_server::servfail_response(query),
         };
     }
     if !diagnostic && settings.smartdns_enabled {
@@ -3631,26 +3633,11 @@ mod tests {
 
     #[test]
     fn a_query_routing_uses_src_membership_before_feature_toggles() {
-        assert_eq!(
-            route_a_query(true, true, true),
-            AQueryRoute::SmartHosts
-        );
-        assert_eq!(
-            route_a_query(true, true, false),
-            AQueryRoute::SmartDns
-        );
-        assert_eq!(
-            route_a_query(true, false, true),
-            AQueryRoute::Unavailable
-        );
-        assert_eq!(
-            route_a_query(false, true, true),
-            AQueryRoute::QuadDoh
-        );
-        assert_eq!(
-            route_a_query(false, false, false),
-            AQueryRoute::QuadDoh
-        );
+        assert_eq!(route_a_query(true, true, true), AQueryRoute::SmartHosts);
+        assert_eq!(route_a_query(true, true, false), AQueryRoute::SmartDns);
+        assert_eq!(route_a_query(true, false, true), AQueryRoute::Unavailable);
+        assert_eq!(route_a_query(false, true, true), AQueryRoute::QuadDoh);
+        assert_eq!(route_a_query(false, false, false), AQueryRoute::QuadDoh);
     }
 
     fn forwarding_candidate() -> Candidate {
