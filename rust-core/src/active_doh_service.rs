@@ -3786,9 +3786,8 @@ mod tests {
     #[test]
     fn quad_runtime_cache_key_is_isolated_by_src_generation() {
         let query = vec![
-            0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0,
-            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
-            0, 1, 0, 1,
+            0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 7, b'e', b'x', b'a', b'm', b'p', b'l',
+            b'e', 3, b'c', b'o', b'm', 0, 0, 1, 0, 1,
         ];
         let generation_a = "a".repeat(64);
         let generation_b = "b".repeat(64);
@@ -3803,9 +3802,8 @@ mod tests {
     #[test]
     fn quad_runtime_cache_is_src_scoped_and_never_serves_stale_answers() {
         let query = vec![
-            0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0,
-            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
-            0, 1, 0, 1,
+            0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 7, b'e', b'x', b'a', b'm', b'p', b'l',
+            b'e', 3, b'c', b'o', b'm', 0, 0, 1, 0, 1,
         ];
         let key_a = quad_runtime_cache_key(&query, &"a".repeat(64)).unwrap();
         let key_b = quad_runtime_cache_key(&query, &"b".repeat(64)).unwrap();
@@ -3817,12 +3815,7 @@ mod tests {
         };
         let mut response = query.clone();
         response[2] |= 0x80;
-        assert!(cache.store_with_ttl(
-            &key_a,
-            &response,
-            Duration::from_millis(10),
-            limits,
-        ));
+        assert!(cache.store_with_ttl(&key_a, &response, Duration::from_millis(10), limits,));
 
         assert!(cache.get(&key_a, 0x1234, Duration::ZERO).is_some());
         assert!(cache.get(&key_b, 0x1234, Duration::ZERO).is_none());
