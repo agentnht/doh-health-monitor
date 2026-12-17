@@ -4155,6 +4155,88 @@ mod tests {
     }
 
     #[test]
+    fn late_quad_transport_response_is_never_cached() {
+        let config = Config::default_config();
+        let urls = config
+            .upstreams
+            .iter()
+            .map(|upstream| {
+                (
+                    upstream.id.clone(),
+                    format!("https://{}.example/dns-query", upstream.id),
+                )
+            })
+            .collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let mut settings = service
+            .resolver
+            .settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        settings.cache_limits.enabled = true;
+        let query = smartdns_query("late.example", 1, false);
+        let src_generation = "c".repeat(64);
+        let runtime_generation = service
+            .resolver
+            .quad_doh
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .generation();
+        let deadline = Instant::now() + Duration::from_millis(80);
+        let mut late_answer = query.clone();
+        late_answer[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        late_answer[6..8].copy_from_slice(&1u16.to_be_bytes());
+        late_answer.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        late_answer.extend_from_slice(&30u32.to_be_bytes());
+        late_answer.extend_from_slice(&4u16.to_be_bytes());
+        late_answer.extend_from_slice(&[203, 0, 113, 30]);
+
+        let response = std::thread::scope(|scope| {
+            let (started_tx, started_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let worker = scope.spawn(|| {
+                quad_doh_dns_response_with_transport(
+                    &service.resolver,
+                    &query,
+                    &src_generation,
+                    &settings,
+                    deadline,
+                    None,
+                    move |_runtime, _query, _deadline, _shutdown| {
+                        started_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        Ok(late_answer)
+                    },
+                )
+            });
+            started_rx
+                .recv_timeout(Duration::from_secs(1))
+                .expect("controlled Quad transport must start");
+            while Instant::now() < deadline {
+                thread::yield_now();
+            }
+            release_tx.send(()).unwrap();
+            worker.join().unwrap()
+        });
+
+        assert_eq!(
+            u16::from_be_bytes([response[2], response[3]]) & 0x000f,
+            2,
+            "a response arriving after the DNS deadline must become SERVFAIL"
+        );
+        let key = quad_runtime_cache_key(&query, &src_generation, runtime_generation).unwrap();
+        assert!(
+            service
+                .resolver
+                .quad_cache
+                .get(&key, 0x1234, Duration::ZERO)
+                .is_none(),
+            "a late transport response must never populate the Quad cache"
+        );
+    }
+
+    #[test]
     fn quad_runtime_cache_is_src_and_transport_scoped_and_never_serves_stale_answers() {
         let query = vec![
             0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 7, b'e', b'x', b'a', b'm', b'p', b'l',
