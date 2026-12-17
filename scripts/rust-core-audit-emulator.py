@@ -379,8 +379,8 @@ for attempt in range(20):
 assert upstream_ok, "selected DoH upstream did not answer upstream.audit.test"
 
 # 9. A DoH response with a mismatched DNS transaction ID must be rejected.
-# The resulting short-lived SERVFAIL cache must ignore the request ID in its
-# key but restore the current request ID when serving the cached failure.
+# Quad DoH does not cache transport/protocol failures, so each request is
+# independently validated and receives SERVFAIL.
 def query_dns_once(name, identifier):
     query = dns_query(name, identifier)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
