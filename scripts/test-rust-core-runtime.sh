@@ -29,8 +29,12 @@ CERT_PREEXISTING=0
 CERT_INSTALL_ATTEMPTED=0
 LOOPBACK_ADD_ATTEMPTED=0
 LOOPBACK_LABEL="lo:ra-${BASHPID}"
+SECONDARY_LOOPBACK_LABEL="lo:sa-${BASHPID}"
+QUAD_LOOPBACK_LABEL="lo:qa-${BASHPID}"
 IPV6_ADDRESS="2606:4700:4700::1111"
 IPV6_ADDR_ADD_ATTEMPTED=0
+SECONDARY_ADDR_ADD_ATTEMPTED=0
+QUAD_ADDR_ADD_ATTEMPTED=0
 DATA="$TMP/data"
 LOG="$TMP/daemon.log"
 mkdir -m 700 "$DATA"
@@ -125,6 +129,12 @@ EXPIRED_HTTPS_LAUNCH_PID=""
 IPV6_HTTPS_PID=""
 IPV6_HTTPS_LAUNCH_PID=""
 IPV6_DAEMON_PID=""
+SECONDARY_HTTPS_PID=""
+SECONDARY_HTTPS_LAUNCH_PID=""
+QUAD_HTTPS_PID=""
+QUAD_HTTPS_LAUNCH_PID=""
+XRAY_PID=""
+STAGE7_PID=""
 SLOW_QUERY_PID=""
 cleanup() {
     local status=$?
@@ -155,6 +165,30 @@ cleanup() {
     if [[ -n "$IPV6_DAEMON_PID" ]] && kill -0 "$IPV6_DAEMON_PID" 2>/dev/null; then
         kill -TERM "$IPV6_DAEMON_PID" 2>/dev/null || true
         wait "$IPV6_DAEMON_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$XRAY_PID" ]] && kill -0 "$XRAY_PID" 2>/dev/null; then
+        kill -TERM "$XRAY_PID" 2>/dev/null || true
+        wait "$XRAY_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$STAGE7_PID" ]] && kill -0 "$STAGE7_PID" 2>/dev/null; then
+        kill -TERM "$STAGE7_PID" 2>/dev/null || true
+        wait "$STAGE7_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$SECONDARY_HTTPS_PID" ]]; then
+        sudo -n kill -TERM "$SECONDARY_HTTPS_PID" 2>/dev/null || true
+    elif [[ -n "$SECONDARY_HTTPS_LAUNCH_PID" ]]; then
+        sudo -n kill -TERM "$SECONDARY_HTTPS_LAUNCH_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$SECONDARY_HTTPS_LAUNCH_PID" ]]; then
+        wait "$SECONDARY_HTTPS_LAUNCH_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$QUAD_HTTPS_PID" ]]; then
+        sudo -n kill -TERM "$QUAD_HTTPS_PID" 2>/dev/null || true
+    elif [[ -n "$QUAD_HTTPS_LAUNCH_PID" ]]; then
+        sudo -n kill -TERM "$QUAD_HTTPS_LAUNCH_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$QUAD_HTTPS_LAUNCH_PID" ]]; then
+        wait "$QUAD_HTTPS_LAUNCH_PID" 2>/dev/null || true
     fi
     if [[ -n "$HTTPS_PID" ]]; then
         sudo -n kill -TERM "$HTTPS_PID" 2>/dev/null || true
@@ -203,6 +237,20 @@ cleanup() {
             [[ "$status" != "0" ]] || status=1
         elif sudo -n ip -o -6 addr show dev lo | grep -Fq "$IPV6_ADDRESS/128"; then
             echo "audit-owned IPv6 loopback address remains after cleanup: $IPV6_ADDRESS" >&2
+            [[ "$status" != "0" ]] || status=1
+        fi
+    fi
+    if [[ "$SECONDARY_ADDR_ADD_ATTEMPTED" == "1" ]] \
+        && sudo -n ip -o -4 addr show dev lo | grep -Fq " $SECONDARY_LOOPBACK_LABEL"; then
+        if ! sudo -n ip addr del 1.0.0.1/32 dev lo label "$SECONDARY_LOOPBACK_LABEL"; then
+            echo "failed to remove audit-owned secondary loopback address $SECONDARY_LOOPBACK_LABEL" >&2
+            [[ "$status" != "0" ]] || status=1
+        fi
+    fi
+    if [[ "$QUAD_ADDR_ADD_ATTEMPTED" == "1" ]] \
+        && sudo -n ip -o -4 addr show dev lo | grep -Fq " $QUAD_LOOPBACK_LABEL"; then
+        if ! sudo -n ip addr del 1.0.0.2/32 dev lo label "$QUAD_LOOPBACK_LABEL"; then
+            echo "failed to remove audit-owned Quad loopback address $QUAD_LOOPBACK_LABEL" >&2
             [[ "$status" != "0" ]] || status=1
         fi
     fi
@@ -274,7 +322,7 @@ cat > "$TMP/doh-server.ext" <<'EOF'
 basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
-subjectAltName=DNS:valid.bootstrap-audit.invalid,DNS:probe.bootstrap-audit.invalid,DNS:ipv6.bootstrap-audit.invalid
+subjectAltName=DNS:valid.bootstrap-audit.invalid,DNS:secondary.bootstrap-audit.invalid,DNS:quad.bootstrap-audit.invalid,DNS:probe.bootstrap-audit.invalid,DNS:ipv6.bootstrap-audit.invalid,DNS:site.audit.test
 EOF
 openssl x509 -req -in "$TMP/doh-server.csr" \
     -CA "$TMP/audit-ca.crt" -CAkey "$TMP/audit-ca.key" -CAcreateserial \
@@ -336,7 +384,7 @@ if [[ "$LOOPBACK_PREEXISTING" != "1" ]]; then
     sudo -n ip addr add 1.1.1.1/32 dev lo label "$LOOPBACK_LABEL"
 fi
 
-sudo -n env DOH_HTTPS_PID_FILE="$TMP/doh-https.pid" python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \
+sudo -n env DOH_HTTPS_PID_FILE="$TMP/doh-https.pid" DOH_HTTPS_SITE_HOST="site.audit.test" python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \
     "$TMP/doh-server.crt" "$TMP/doh-server.key" 443 >"$TMP/doh-https.log" 2>&1 &
 HTTPS_LAUNCH_PID=$!
 for _ in $(seq 1 50); do
@@ -1115,4 +1163,377 @@ wait "$IPV6_DAEMON_PID" || {
     exit 1
 }
 IPV6_DAEMON_PID=""
-echo "Rust runtime smoke passed: DNS/HTTP stress, DoH validation, bootstrap fallback, TLS verification, IPv6 AAAA bootstrap and pinned HTTPS, and prompt SIGTERM cancellation of an in-flight DoH request."
+
+# Stage 7: exercise the real Xray DNS outbound -> Rust Runtime -> SmartDNS/Quad
+# DoH path, then verify client TLS/SNI against the returned SmartDNS endpoint IP.
+if ! sudo -n ip -o -4 addr show dev lo | grep -Eq ' inet 1[.]0[.]0[.]1/32([[:space:]]|$)'; then
+    SECONDARY_ADDR_ADD_ATTEMPTED=1
+    sudo -n ip addr add 1.0.0.1/32 dev lo label "$SECONDARY_LOOPBACK_LABEL"
+fi
+if ! sudo -n ip -o -4 addr show dev lo | grep -Eq ' inet 1[.]0[.]0[.]2/32([[:space:]]|$)'; then
+    QUAD_ADDR_ADD_ATTEMPTED=1
+    sudo -n ip addr add 1.0.0.2/32 dev lo label "$QUAD_LOOPBACK_LABEL"
+fi
+
+sudo -n env DOH_HTTPS_PID_FILE="$TMP/secondary-doh-https.pid" \
+    DOH_HTTPS_VALID_HOST="secondary.bootstrap-audit.invalid" \
+    DOH_HTTPS_SITE_HOST="site.audit.test" \
+    python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \
+    "$TMP/doh-server.crt" "$TMP/doh-server.key" 443 "1.0.0.1" \
+    >"$TMP/secondary-doh-https.log" 2>&1 &
+SECONDARY_HTTPS_LAUNCH_PID=$!
+for _ in $(seq 1 50); do
+    if [[ -s "$TMP/secondary-doh-https.pid" ]]; then
+        SECONDARY_HTTPS_PID="$(cat "$TMP/secondary-doh-https.pid")"
+    fi
+    grep -Fq 'DOH_HTTPS_EMULATOR_READY' "$TMP/secondary-doh-https.log" 2>/dev/null && break
+    kill -0 "$SECONDARY_HTTPS_LAUNCH_PID" 2>/dev/null || { cat "$TMP/secondary-doh-https.log" >&2; exit 1; }
+    sleep 0.1
+done
+grep -Fq 'DOH_HTTPS_EMULATOR_READY' "$TMP/secondary-doh-https.log" || {
+    cat "$TMP/secondary-doh-https.log" >&2
+    echo "secondary HTTPS endpoint emulator did not become ready" >&2
+    exit 1
+}
+
+sudo -n env DOH_HTTPS_PID_FILE="$TMP/quad-doh-https.pid" \
+    DOH_HTTPS_VALID_HOST="quad.bootstrap-audit.invalid" \
+    DOH_HTTPS_SITE_HOST="site.audit.test" \
+    DOH_HTTPS_A_RECORD="203.0.113.42" \
+    python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \
+    "$TMP/doh-server.crt" "$TMP/doh-server.key" 443 "1.0.0.2" \
+    >"$TMP/quad-doh-https.log" 2>&1 &
+QUAD_HTTPS_LAUNCH_PID=$!
+for _ in $(seq 1 50); do
+    if [[ -s "$TMP/quad-doh-https.pid" ]]; then
+        QUAD_HTTPS_PID="$(cat "$TMP/quad-doh-https.pid")"
+    fi
+    grep -Fq 'DOH_HTTPS_EMULATOR_READY' "$TMP/quad-doh-https.log" 2>/dev/null && break
+    kill -0 "$QUAD_HTTPS_LAUNCH_PID" 2>/dev/null || { cat "$TMP/quad-doh-https.log" >&2; exit 1; }
+    sleep 0.1
+done
+grep -Fq 'DOH_HTTPS_EMULATOR_READY' "$TMP/quad-doh-https.log" || {
+    cat "$TMP/quad-doh-https.log" >&2
+    echo "Quad DoH endpoint emulator did not become ready" >&2
+    exit 1
+}
+
+STAGE7_DATA="$TMP/stage7-data"
+STAGE7_LOG="$TMP/stage7-daemon.log"
+mkdir -m 700 "$STAGE7_DATA"
+cp "$ROOT/defaults/config.json" "$STAGE7_DATA/config.json"
+read -r STAGE7_DNS_PORT STAGE7_HTTP_PORT XRAY_PORT < <(python3 - <<'PY'
+import socket
+
+for _ in range(100):
+    dns_tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    dns_udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    http = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    xray_tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    xray_udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        dns_tcp.bind(("127.0.0.1", 0))
+        dns_port = dns_tcp.getsockname()[1]
+        dns_udp.bind(("127.0.0.1", dns_port))
+        http.bind(("127.0.0.1", 0))
+        xray_tcp.bind(("127.0.0.1", 0))
+        xray_port = xray_tcp.getsockname()[1]
+        xray_udp.bind(("127.0.0.1", xray_port))
+        print(dns_port, http.getsockname()[1], xray_port)
+        break
+    except OSError:
+        pass
+    finally:
+        dns_tcp.close()
+        dns_udp.close()
+        http.close()
+        xray_tcp.close()
+        xray_udp.close()
+else:
+    raise SystemExit("could not reserve Stage 7 DNS, HTTP and Xray ports")
+PY
+)
+python3 - "$STAGE7_DATA/config.json" "$STAGE7_DNS_PORT" "$STAGE7_HTTP_PORT" <<'PY'
+import json
+import sys
+
+path, dns_port, http_port = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+with open(path, encoding="utf-8") as stream:
+    config = json.load(stream)
+config["dns_listen_udp"] = f"127.0.0.1:{dns_port}"
+config["dns_listen_tcp"] = f"127.0.0.1:{dns_port}"
+config["http_listen"] = f"127.0.0.1:{http_port}"
+config["reload_interval_seconds"] = 300
+config["doh_timeout_seconds"] = 3
+config["dns_query_timeout_seconds"] = 5
+config["dns_max_concurrent"] = 32
+config["bootstrap_resolvers"] = ["::1", "127.0.0.1"]
+config["quad_doh_url"] = "https://quad.bootstrap-audit.invalid/dns-query"
+config["quad_doh_timeout_seconds"] = 3
+config["quad_doh_bootstrap_resolvers"] = ["::1", "127.0.0.1"]
+config["smartdns_enabled"] = True
+config["smart_hosts_enabled"] = False
+config["ipv6_enabled"] = False
+config["gemini_api"]["enabled"] = False
+config["health"]["interval_seconds"] = 1500
+config["health"]["timeout_seconds"] = 3
+config["health"]["failure_threshold"] = 1
+config["health"]["success_threshold"] = 1
+config["upstreams"] = [
+    {"id": "valid", "name": "Primary SmartDNS endpoint"},
+    {"id": "secondary", "name": "Secondary SmartDNS endpoint"},
+]
+config["groups"] = [{"id": "google", "upstreams": ["valid", "secondary"]}]
+config["cache"]["enabled"] = False
+with open(path, "w", encoding="utf-8") as stream:
+    json.dump(config, stream)
+    stream.write("\n")
+PY
+printf 'valid;https://valid.bootstrap-audit.invalid/dns-query\nsecondary;https://secondary.bootstrap-audit.invalid/dns-query\n' > "$STAGE7_DATA/doh-servers.txt"
+printf 'probe.bootstrap-audit.invalid;A;1;https://probe.bootstrap-audit.invalid/;200;1\n' > "$STAGE7_DATA/tst-domen.txt"
+printf 'site.audit.test\n' > "$STAGE7_DATA/smart-hosts-src.txt"
+
+LUCX_PLUGIN_DATA="$STAGE7_DATA" LUCX_PLUGIN_SOCKET="$TMP/stage7-events.sock" \
+    "$BIN" >"$STAGE7_LOG" 2>&1 &
+STAGE7_PID=$!
+STAGE7_HEALTH_OK=0
+for _ in $(seq 1 200); do
+    if ! kill -0 "$STAGE7_PID" 2>/dev/null; then
+        cat "$STAGE7_LOG" >&2
+        echo "Stage 7 Rust daemon exited before becoming healthy" >&2
+        exit 1
+    fi
+    CODE="$(curl --connect-timeout 1 --max-time 2 -sS -o "$TMP/stage7-health" -w '%{http_code}' \
+        "http://127.0.0.1:$STAGE7_HTTP_PORT/healthz" 2>/dev/null || true)"
+    if [[ "$CODE" == "200" ]] && [[ "$(cat "$TMP/stage7-health")" == "ok" ]]; then
+        STAGE7_HEALTH_OK=1
+        break
+    fi
+    sleep 0.1
+done
+[[ "$STAGE7_HEALTH_OK" == "1" ]] || {
+    cat "$STAGE7_LOG" >&2
+    echo "Stage 7 Rust daemon did not become healthy" >&2
+    exit 1
+}
+
+STAGE7_STATUS="$TMP/stage7-status.json"
+STAGE7_ACTIVE=0
+for _ in $(seq 1 200); do
+    TOKEN="$(cat "$STAGE7_DATA/status-api.token" 2>/dev/null || true)"
+    if [[ "$TOKEN" =~ ^[a-f0-9]{64}$ ]] && \
+        curl --connect-timeout 1 --max-time 2 -fsS \
+            -H "Authorization: Bearer $TOKEN" \
+            "http://127.0.0.1:$STAGE7_HTTP_PORT/status" -o "$STAGE7_STATUS" 2>/dev/null; then
+        if jq -e '.smartdns.enabled == true and .smartdns.active == true and (.smartdns.ipv4 == "1.1.1.1" or .smartdns.ipv4 == "1.0.0.1") and .smart_hosts.source_domains == 1' "$STAGE7_STATUS" >/dev/null 2>&1; then
+            STAGE7_ACTIVE=1
+            break
+        fi
+    fi
+    sleep 0.1
+done
+[[ "$STAGE7_ACTIVE" == "1" ]] || {
+    cat "$STAGE7_LOG" >&2
+    cat "$STAGE7_STATUS" >&2 2>/dev/null || true
+    echo "Stage 7 SmartDNS did not publish an active SRC-member endpoint IP" >&2
+    exit 1
+}
+
+XRAY_VERSION="v26.11.9"
+XRAY_ARCHIVE="$TMP/Xray-linux-64.zip"
+XRAY_DIR="$TMP/xray-dist"
+mkdir -m 700 "$XRAY_DIR"
+curl --connect-timeout 10 --max-time 120 --retry 3 --fail --location --silent --show-error \
+    "https://github.com/XTLS/Xray-core/releases/download/$XRAY_VERSION/Xray-linux-64.zip" \
+    -o "$XRAY_ARCHIVE"
+printf '%s  %s\n' "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82" "$XRAY_ARCHIVE" | sha256sum --check
+unzip -q "$XRAY_ARCHIVE" -d "$XRAY_DIR"
+XRAY_BIN="$XRAY_DIR/xray"
+[[ -x "$XRAY_BIN" ]] || { echo "Pinned Xray binary was not found in release archive" >&2; exit 1; }
+
+XRAY_CONFIG="$TMP/xray-dns-config.json"
+python3 - "$XRAY_CONFIG" "$XRAY_PORT" "$STAGE7_DNS_PORT" <<'PY'
+import json
+import sys
+
+path, xray_port, dns_port = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+config = {
+    "log": {"loglevel": "warning"},
+    "inbounds": [{
+        "listen": "127.0.0.1",
+        "port": xray_port,
+        "protocol": "dokodemo-door",
+        "settings": {
+            "network": "tcp,udp",
+            "address": "8.8.8.8",
+            "port": 53,
+            "followRedirect": False,
+        },
+    }],
+    "outbounds": [
+        {"tag": "direct", "protocol": "freedom", "settings": {}},
+        {"tag": "blocked", "protocol": "blackhole", "settings": {}},
+        {"tag": "dns-out", "protocol": "dns", "settings": {
+            "rewriteNetwork": "udp",
+            "rewriteAddress": "127.0.0.1",
+            "rewritePort": dns_port,
+            "rules": [
+                {"action": "direct", "domain": ["site.audit.test", "quad-only.audit.test"]},
+                {"action": "hijack"},
+            ],
+        }},
+    ],
+    "routing": {
+        "domainStrategy": "AsIs",
+        "rules": [
+            {"type": "field", "port": "53", "network": "tcp,udp", "outboundTag": "dns-out"},
+            {"type": "field", "ip": ["geoip:private"], "outboundTag": "blocked"},
+        ],
+    },
+    "dns": {"servers": ["9.9.9.9"]},
+}
+with open(path, "w", encoding="utf-8") as stream:
+    json.dump(config, stream)
+    stream.write("\n")
+PY
+
+DOH_SKIP_PLUGIN_HEALTH_CHECK=1 \
+DOH_STATUS_URL="http://127.0.0.1:$STAGE7_HTTP_PORT/status" \
+XRAY_CONFIG="$XRAY_CONFIG" \
+DOH_PLUGIN_PORT="$STAGE7_DNS_PORT" \
+LUCX_PLUGIN_DATA="$STAGE7_DATA" \
+    bash "$ROOT/scripts/check-dns-integration.sh"
+
+"$XRAY_BIN" run -c "$XRAY_CONFIG" >"$TMP/xray.log" 2>&1 &
+XRAY_PID=$!
+XRAY_READY=0
+for _ in $(seq 1 100); do
+    if ! kill -0 "$XRAY_PID" 2>/dev/null; then
+        cat "$TMP/xray.log" >&2
+        echo "Xray DNS test process exited during startup" >&2
+        exit 1
+    fi
+    if ss -H -l -t -u 2>/dev/null | grep -Eq "127[.]0[.]0[.]1:$XRAY_PORT([[:space:]]|$)"; then
+        XRAY_READY=1
+        break
+    fi
+    sleep 0.1
+done
+[[ "$XRAY_READY" == "1" ]] || {
+    cat "$TMP/xray.log" >&2
+    echo "Xray DNS test inbound did not become ready" >&2
+    exit 1
+}
+
+python3 - "$XRAY_PORT" <<'PY'
+import socket
+import struct
+import sys
+
+port = int(sys.argv[1])
+
+
+def make_query(name, identifier, qtype=1):
+    qname = b"".join(bytes((len(label),)) + label.encode("ascii") for label in name.split(".")) + b"\x00"
+    return struct.pack("!HHHHHH", identifier, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", qtype, 1)
+
+
+def skip_name(packet, offset):
+    while True:
+        length = packet[offset]
+        if length & 0xC0 == 0xC0:
+            return offset + 2
+        if length == 0:
+            return offset + 1
+        offset += length + 1
+
+
+def parse_a(packet, identifier):
+    assert packet[:2] == struct.pack("!H", identifier), packet.hex()
+    flags, qdcount, ancount = struct.unpack_from("!HHH", packet, 2)
+    assert flags & 0x8000 and flags & 0x000F == 0, packet.hex()
+    assert qdcount == 1, packet.hex()
+    offset = skip_name(packet, 12) + 4
+    addresses = []
+    for _ in range(ancount):
+        offset = skip_name(packet, offset)
+        rtype, rclass, _ttl, rdlength = struct.unpack_from("!HHIH", packet, offset)
+        offset += 10
+        rdata = packet[offset:offset + rdlength]
+        offset += rdlength
+        if rtype == 1 and rclass == 1 and rdlength == 4:
+            addresses.append(socket.inet_ntoa(rdata))
+    return addresses
+
+
+def query_udp(name, identifier):
+    query = make_query(name, identifier)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.settimeout(8)
+        client.sendto(query, ("127.0.0.1", port))
+        response, _ = client.recvfrom(65535)
+    return parse_a(response, identifier)
+
+
+def query_tcp(name, identifier):
+    query = make_query(name, identifier)
+    with socket.create_connection(("127.0.0.1", port), timeout=8) as client:
+        client.sendall(struct.pack("!H", len(query)) + query)
+        prefix = client.recv(2)
+        assert len(prefix) == 2, "Xray DNS/TCP response omitted frame length"
+        length = struct.unpack("!H", prefix)[0]
+        response = bytearray()
+        while len(response) < length:
+            chunk = client.recv(length - len(response))
+            assert chunk, "Xray DNS/TCP response ended mid-frame"
+            response.extend(chunk)
+    return parse_a(bytes(response), identifier)
+
+
+for transport, query in (("UDP", query_udp), ("TCP", query_tcp)):
+    member = query("site.audit.test", 0xA700 + (0 if transport == "UDP" else 1))
+    assert len(member) == 1 and member[0] in {"1.1.1.1", "1.0.0.1"}, (transport, member)
+    non_member = query("quad-only.audit.test", 0xA710 + (0 if transport == "UDP" else 1))
+    assert non_member == ["203.0.113.42"], (transport, non_member)
+    assert "1.0.0.2" not in non_member, (transport, non_member)
+    print(f"Xray DNS/{transport}: SRC member -> SmartDNS {member[0]}; non-member -> Quad DoH {non_member[0]}")
+
+PY
+
+for endpoint_ip in 1.1.1.1 1.0.0.1; do
+    printf 'GET / HTTP/1.1\r\nHost: site.audit.test\r\nConnection: close\r\n\r\n' | \
+        timeout 8 openssl s_client -connect "$endpoint_ip:443" -servername site.audit.test \
+            -verify_hostname site.audit.test -CAfile "$TMP/audit-ca.crt" -verify_return_error -quiet \
+            >"$TMP/tls-$endpoint_ip.out" 2>"$TMP/tls-$endpoint_ip.err" || {
+                cat "$TMP/tls-$endpoint_ip.err" >&2
+                echo "TLS/SNI validation failed for SmartDNS endpoint candidate $endpoint_ip" >&2
+                exit 1
+            }
+    grep -q '^HTTP/1[.]1 200 OK' "$TMP/tls-$endpoint_ip.out" || {
+        cat "$TMP/tls-$endpoint_ip.out" >&2
+        echo "SmartDNS endpoint candidate $endpoint_ip did not serve site.audit.test over HTTPS" >&2
+        exit 1
+    }
+done
+grep -Fq 'SNI host=site.audit.test' "$TMP/doh-https.log"
+grep -Fq 'SNI host=site.audit.test' "$TMP/secondary-doh-https.log"
+if printf '' | timeout 5 openssl s_client -connect 1.1.1.1:443 -servername wrong.audit.test \
+    -verify_hostname wrong.audit.test -CAfile "$TMP/audit-ca.crt" -verify_return_error \
+    >"$TMP/wrong-sni.out" 2>&1; then
+    echo "TLS unexpectedly accepted a certificate for a different hostname" >&2
+    exit 1
+fi
+
+grep -Fq 'POST host=quad.bootstrap-audit.invalid qname=quad-only.audit.test qtype=1 status=200' "$TMP/quad-doh-https.log" || {
+    cat "$TMP/quad-doh-https.log" >&2
+    echo "non-member DNS query did not reach the independent Quad DoH endpoint" >&2
+    exit 1
+}
+if grep -Fq 'qname=quad-only.audit.test' "$TMP/doh-https.log" "$TMP/secondary-doh-https.log"; then
+    echo "non-member Quad DoH query leaked into the ActiveDoH upstream path" >&2
+    exit 1
+fi
+
+echo "Xray end-to-end passed: UDP/TCP port-53 interception, Runtime SRC routing, SmartDNS endpoint TLS/SNI on multiple IPs, isolated Quad DoH for non-members."
+
+echo "Rust runtime smoke passed: DNS/HTTP stress, DoH validation, bootstrap fallback, TLS verification, IPv6 AAAA bootstrap and pinned HTTPS, prompt SIGTERM cancellation, and Xray DNS/SmartDNS/Quad end-to-end."
