@@ -1510,6 +1510,33 @@ impl ActiveDohService {
             };
             let smartdns =
                 smartdns_status_json(&settings, snapshot.smartdns.as_ref(), SystemTime::now());
+            let quad_doh = resolver
+                .quad_doh
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            let (quad_requests, quad_successes, quad_failures) = quad_doh.counters();
+            let quad_cache = quad_doh.cache_stats();
+            let quad_last_error = quad_doh
+                .last_error()
+                .map(|error| json_quote(&format!("{error:?}")))
+                .unwrap_or_else(|| "null".into());
+            let quad_doh_json = format!(
+                "{{\"enabled\":true,\"hostname\":{},\"available\":{},\"generation\":{},\"timeout_seconds\":{},\"requests\":{},\"successes\":{},\"failures\":{},\"cache_entries\":{},\"cache_hits\":{},\"stale_cache_hits\":{},\"cache_bytes\":{},\"bootstrap_cache_entries\":{},\"last_error\":{}}}",
+                json_quote(quad_doh.endpoint_host()),
+                quad_doh.is_available(),
+                quad_doh.generation(),
+                quad_doh.timeout_seconds(),
+                quad_requests,
+                quad_successes,
+                quad_failures,
+                quad_cache.entries,
+                quad_cache.hits,
+                quad_cache.stale_hits,
+                quad_cache.bytes,
+                quad_doh.bootstrap_cache_entries(),
+                quad_last_error,
+            );
             let smart_hosts_status = resolver.smart_hosts.status();
             let smart_hosts_json = format!(
                 "{{\"enabled\":{},\"source_sha256\":{},\"source_domains\":{},\"source_ipv4_candidates\":{},\"cache_domains\":{},\"cache_ipv4\":{},\"probe_successes\":{},\"probe_failures\":{},\"active_operations\":{},\"active_probes\":{},\"last_error\":{}}}",
@@ -1540,7 +1567,7 @@ impl ActiveDohService {
                     "\"cache\":{},{}",
                     "\"dns_server\":{},",
                     "\"groups\":{},\"doh_bootstrap\":{},",
-                    "\"smartdns\":{},",
+                    "\"smartdns\":{},\"quad_doh\":{},",
                     "\"smart_hosts\":{},\"smart_hosts_builder\":{},",
                     "\"gemini_api\":{},\"queries\":{},\"cache_hits\":{},\"dns_coalesced\":{},\"stale_cache_hits\":{},",
                     "\"failures\":{},\"bootstrap_extra_attempts\":{},\"hedge_wins\":{},\"dns_quality_rejections\":{},",
@@ -1561,6 +1588,7 @@ impl ActiveDohService {
                 groups_json,
                 doh_bootstrap_json,
                 smartdns,
+                quad_doh_json,
                 smart_hosts_json,
                 builder_json,
                 json_quote(if settings.gemini_enabled {
