@@ -642,7 +642,7 @@ for spec in \
     "http-404.audit.test:404:1" \
     "http-503.audit.test:503:1" \
     "http-content-type.audit.test:200:1" \
-    "http-short-body.audit.test:200:2" \
+    "http-short-body.audit.test:200:1" \
     "http-oversize-body.audit.test:200:1"; do
     IFS=: read -r name expected_status expected_count <<< "$spec"
     actual="$(grep -Fc "POST host=quad.bootstrap-audit.invalid qname=$name qtype=1 status=$expected_status" "$TMP/runtime-quad-doh-https.log" || true)"
