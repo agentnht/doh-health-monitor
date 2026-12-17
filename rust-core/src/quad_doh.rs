@@ -1,0 +1,438 @@
+//! Independent Quad DoH transport for DNS names outside the published SRC.
+//!
+//! This module owns its endpoint configuration, bootstrap resolver, bootstrap
+//! address cache, pinned HTTP clients, response cache and counters. It never
+//! reads or calls the ActiveDoH selector or its resolver/cache state.
+
+use crate::bootstrap_resolver::BootstrapResolver;
+use crate::config::CacheConfig;
+use crate::dns_cache::{
+    cache_key, minimum_response_ttl, prepare_dns_response_for_cache_with_policy, question_info,
+    validate_dns_sections,
+};
+use crate::dns_cache_store::{CacheLimits, DnsCache};
+use crate::doh_client::{self, DohError};
+use reqwest::blocking::{Client, Response};
+use reqwest::Url;
+use std::collections::HashMap;
+use std::io::Read;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const MAX_RESPONSE_BYTES: usize = 65_535;
+const BOOTSTRAP_CACHE_TTL: Duration = Duration::from_secs(300);
+const MAX_BOOTSTRAP_CACHE_ENTRIES: usize = 256;
+const MAX_HTTP_CLIENTS: usize = 32;
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+static NOT_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuadDohError {
+    InvalidEndpoint,
+    InvalidQuery,
+    Bootstrap,
+    Transport,
+    PeerMismatch,
+    HttpStatus(u16),
+    InvalidContentType,
+    ResponseTooLarge,
+    InvalidDnsResponse,
+    Timeout,
+    Cancelled,
+}
+
+struct Endpoint {
+    url: Url,
+    host: String,
+    port: u16,
+    literal_ip: Option<IpAddr>,
+}
+
+struct BootstrapCacheEntry {
+    addresses: Vec<IpAddr>,
+    expires: Instant,
+}
+
+pub struct QuadDohRuntime {
+    endpoint: Endpoint,
+    bootstrap: BootstrapResolver,
+    bootstrap_cache: Mutex<HashMap<String, BootstrapCacheEntry>>,
+    clients: Mutex<HashMap<IpAddr, Arc<Client>>>,
+    cache: DnsCache,
+    cache_limits: CacheLimits,
+    cache_min_ttl: u32,
+    cache_max_ttl: u32,
+    cache_negative_ttl: u32,
+    cache_stale_window: Duration,
+    timeout: Duration,
+    generation: u64,
+    requests: AtomicU64,
+    successes: AtomicU64,
+    failures: AtomicU64,
+}
+
+impl QuadDohRuntime {
+    pub fn new(
+        url: &str,
+        bootstrap_resolvers: Vec<SocketAddr>,
+        timeout: Duration,
+        cache: &CacheConfig,
+    ) -> Result<Self, String> {
+        if timeout.is_zero() {
+            return Err("Quad DoH timeout must be non-zero".into());
+        }
+        let url = Url::parse(url).map_err(|_| "invalid Quad DoH URL".to_string())?;
+        if url.scheme() != "https"
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("Quad DoH URL must be an HTTPS URL without userinfo or fragment".into());
+        }
+        let host = url
+            .host_str()
+            .ok_or_else(|| "Quad DoH URL has no hostname".to_string())?
+            .to_owned();
+        let port = url
+            .port_or_known_default()
+            .ok_or_else(|| "Quad DoH URL has no port".to_string())?;
+        let literal_ip = host.parse::<IpAddr>().ok();
+        let bootstrap = BootstrapResolver::new(bootstrap_resolvers, timeout)
+            .map_err(|error| format!("invalid Quad DoH bootstrap resolver: {error:?}"))?;
+        Ok(Self {
+            endpoint: Endpoint {
+                url,
+                host,
+                port,
+                literal_ip,
+            },
+            bootstrap,
+            bootstrap_cache: Mutex::new(HashMap::new()),
+            clients: Mutex::new(HashMap::new()),
+            cache: DnsCache::default(),
+            cache_limits: CacheLimits {
+                enabled: cache.enabled,
+                max_entries: cache.max_entries,
+                max_bytes: cache.max_bytes,
+            },
+            cache_min_ttl: cache.min_ttl_seconds.min(u32::MAX as u64) as u32,
+            cache_max_ttl: cache.max_ttl_seconds.min(u32::MAX as u64) as u32,
+            cache_negative_ttl: cache.negative_ttl_seconds.min(u32::MAX as u64) as u32,
+            cache_stale_window: Duration::from_secs(cache.stale_ttl_seconds),
+            timeout,
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            requests: AtomicU64::new(0),
+            successes: AtomicU64::new(0),
+            failures: AtomicU64::new(0),
+        })
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn counters(&self) -> (u64, u64, u64) {
+        (
+            self.requests.load(Ordering::Relaxed),
+            self.successes.load(Ordering::Relaxed),
+            self.failures.load(Ordering::Relaxed),
+        )
+    }
+
+    pub fn cache_stats(&self) -> crate::dns_cache_store::CacheStats {
+        self.cache.stats()
+    }
+
+    fn resolve_bootstrap(
+        &self,
+        shutdown: &AtomicBool,
+    ) -> Result<Vec<IpAddr>, QuadDohError> {
+        if let Some(ip) = self.endpoint.literal_ip {
+            return Ok(vec![ip]);
+        }
+        let now = Instant::now();
+        {
+            let mut cache = self
+                .bootstrap_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache.retain(|_, entry| entry.expires > now);
+            if let Some(entry) = cache.get(&self.endpoint.host) {
+                return Ok(entry.addresses.clone());
+            }
+        }
+        let resolution = self
+            .bootstrap
+            .resolve_detailed_until(&self.endpoint.host, shutdown)
+            .map_err(|error| match error {
+                crate::bootstrap_resolver::BootstrapError::Cancelled => QuadDohError::Cancelled,
+                crate::bootstrap_resolver::BootstrapError::Timeout => QuadDohError::Timeout,
+                _ => QuadDohError::Bootstrap,
+            })?;
+        let addresses = resolution.addresses;
+        if addresses.is_empty() {
+            return Err(QuadDohError::Bootstrap);
+        }
+        let mut cache = self
+            .bootstrap_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if cache.len() >= MAX_BOOTSTRAP_CACHE_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(
+            self.endpoint.host.clone(),
+            BootstrapCacheEntry {
+                addresses: addresses.clone(),
+                expires: Instant::now() + BOOTSTRAP_CACHE_TTL,
+            },
+        );
+        Ok(addresses)
+    }
+
+    fn client_for_ip(&self, ip: IpAddr) -> Result<Arc<Client>, QuadDohError> {
+        let ip = ip.to_canonical();
+        let mut clients = self
+            .clients
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(client) = clients.get(&ip) {
+            return Ok(Arc::clone(client));
+        }
+        if clients.len() >= MAX_HTTP_CLIENTS {
+            clients.clear();
+        }
+        let client = Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(self.timeout)
+            .timeout(self.timeout)
+            .resolve_to_addrs(
+                &self.endpoint.host,
+                &[SocketAddr::new(ip, self.endpoint.port)],
+            )
+            .pool_idle_timeout(Some(Duration::from_secs(10)))
+            .pool_max_idle_per_host(1)
+            .build()
+            .map_err(|_| QuadDohError::Transport)?;
+        let client = Arc::new(client);
+        clients.insert(ip, Arc::clone(&client));
+        Ok(client)
+    }
+
+    fn validate_http_response(
+        &self,
+        response: &mut Response,
+        expected_ip: IpAddr,
+        query: &[u8],
+    ) -> Result<Vec<u8>, QuadDohError> {
+        if response.remote_addr().map(|address| address.ip().to_canonical())
+            != Some(expected_ip.to_canonical())
+        {
+            return Err(QuadDohError::PeerMismatch);
+        }
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(QuadDohError::HttpStatus(status));
+        }
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        if !content_type
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .eq_ignore_ascii_case("application/dns-message")
+        {
+            return Err(QuadDohError::InvalidContentType);
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+        {
+            return Err(QuadDohError::ResponseTooLarge);
+        }
+        let mut body = Vec::new();
+        response
+            .take(MAX_RESPONSE_BYTES.saturating_add(1) as u64)
+            .read_to_end(&mut body)
+            .map_err(|_| QuadDohError::Transport)?;
+        if body.len() > MAX_RESPONSE_BYTES {
+            return Err(QuadDohError::ResponseTooLarge);
+        }
+        if !doh_client::validate_dns_response(query, &body) {
+            return Err(QuadDohError::InvalidDnsResponse);
+        }
+        Ok(body)
+    }
+
+    fn exchange(
+        &self,
+        ip: IpAddr,
+        query: &[u8],
+        timeout: Duration,
+    ) -> Result<Vec<u8>, QuadDohError> {
+        let client = self.client_for_ip(ip)?;
+        let mut response = client
+            .post(self.endpoint.url.clone())
+            .timeout(timeout)
+            .header(reqwest::header::ACCEPT, "application/dns-message")
+            .header(reqwest::header::CONTENT_TYPE, "application/dns-message")
+            .body(query.to_vec())
+            .send()
+            .map_err(|error| {
+                if error.is_timeout() {
+                    QuadDohError::Timeout
+                } else {
+                    QuadDohError::Transport
+                }
+            })?;
+        self.validate_http_response(&mut response, ip, query)
+    }
+
+    pub fn resolve_query(
+        &self,
+        query: &[u8],
+        shutdown: Option<&AtomicBool>,
+    ) -> Result<Vec<u8>, QuadDohError> {
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        let shutdown = shutdown.unwrap_or(&NOT_SHUTTING_DOWN);
+        if shutdown.load(Ordering::Acquire) {
+            return Err(QuadDohError::Cancelled);
+        }
+        if query.len() < 12
+            || query.len() > MAX_RESPONSE_BYTES
+            || query[2] & 0x80 != 0
+            || query[2] & 0x40 != 0
+            || question_info(query).is_none()
+            || !validate_dns_sections(query)
+        {
+            self.failures.fetch_add(1, Ordering::Relaxed);
+            return Err(QuadDohError::InvalidQuery);
+        }
+        let request_id = u16::from_be_bytes([query[0], query[1]]);
+        let key = cache_key(query);
+        if let Some(key) = key.as_deref()
+            && let Some(cached) = self.cache.get(key, request_id, Duration::ZERO)
+        {
+            self.successes.fetch_add(1, Ordering::Relaxed);
+            return Ok(cached);
+        }
+
+        let started = Instant::now();
+        let result = (|| {
+            let addresses = self.resolve_bootstrap(shutdown)?;
+            let mut last_error = QuadDohError::Transport;
+            for ip in addresses {
+                if shutdown.load(Ordering::Acquire) {
+                    return Err(QuadDohError::Cancelled);
+                }
+                let remaining = self.timeout.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    last_error = QuadDohError::Timeout;
+                    break;
+                }
+                match self.exchange(ip, query, remaining) {
+                    Ok(response) => return Ok(response),
+                    Err(error) => last_error = error,
+                }
+            }
+            Err(last_error)
+        })();
+
+        match result {
+            Ok(response) => {
+                if let Some(key) = key {
+                    let mut cache_response = response.clone();
+                    if prepare_dns_response_for_cache_with_policy(
+                        &mut cache_response,
+                        self.cache_min_ttl,
+                        self.cache_max_ttl,
+                        self.cache_negative_ttl,
+                    ) && let Some(ttl) = minimum_response_ttl(&cache_response)
+                    {
+                        self.cache.store_with_ttl(
+                            &key,
+                            &cache_response,
+                            Duration::from_secs(ttl as u64),
+                            self.cache_limits,
+                        );
+                    }
+                }
+                self.successes.fetch_add(1, Ordering::Relaxed);
+                Ok(response)
+            }
+            Err(error) => {
+                if let Some(key) = key
+                    && let Some(stale) = self.cache.get_stale(
+                        &key,
+                        request_id,
+                        self.cache_stale_window,
+                    )
+                {
+                    self.successes.fetch_add(1, Ordering::Relaxed);
+                    return Ok(stale);
+                }
+                self.failures.fetch_add(1, Ordering::Relaxed);
+                Err(error)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn query() -> Vec<u8> {
+        vec![
+            0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 3, b'w', b'w', b'w', 7, b'e', b'x',
+            b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1,
+        ]
+    }
+
+    fn cache_config() -> CacheConfig {
+        CacheConfig {
+            enabled: true,
+            min_ttl_seconds: 1,
+            max_ttl_seconds: 300,
+            negative_ttl_seconds: 15,
+            stale_ttl_seconds: 30,
+            max_entries: 128,
+            max_bytes: 64 * 1024,
+        }
+    }
+
+    #[test]
+    fn rejects_non_https_endpoint_and_userinfo() {
+        let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
+        assert!(QuadDohRuntime::new("http://dns.quad9.net/dns-query", bootstrap.clone(), Duration::from_secs(2), &cache_config()).is_err());
+        assert!(QuadDohRuntime::new("https://user@dns.quad9.net/dns-query", bootstrap, Duration::from_secs(2), &cache_config()).is_err());
+    }
+
+    #[test]
+    fn validates_wire_query_and_preserves_independent_runtime_generation() {
+        let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
+        let first = QuadDohRuntime::new("https://dns.quad9.net/dns-query", bootstrap.clone(), Duration::from_secs(2), &cache_config()).unwrap();
+        let second = QuadDohRuntime::new("https://dns.quad9.net/dns-query", bootstrap, Duration::from_secs(2), &cache_config()).unwrap();
+        assert_ne!(first.generation(), second.generation());
+        assert_eq!(first.resolve_query(&query(), Some(&AtomicBool::new(true))), Err(QuadDohError::Cancelled));
+        assert_eq!(first.resolve_query(&query(), None).unwrap_err(), QuadDohError::Bootstrap);
+    }
+
+    #[test]
+    fn rejects_malformed_dns_queries_before_bootstrap_network_io() {
+        let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
+        let runtime = QuadDohRuntime::new("https://dns.quad9.net/dns-query", bootstrap, Duration::from_secs(2), &cache_config()).unwrap();
+        let mut malformed = query();
+        malformed[4..6].copy_from_slice(&2u16.to_be_bytes());
+        assert_eq!(runtime.resolve_query(&malformed, None), Err(QuadDohError::InvalidQuery));
+    }
+}
