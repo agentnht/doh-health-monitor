@@ -3853,7 +3853,10 @@ mod tests {
         let same_src_new_quad_runtime = quad_runtime_cache_key(&query, &generation_a, 2).unwrap();
 
         assert!(key_a.starts_with("quad:"));
-        assert_ne!(key_a, key_b, "SRC generation changes must isolate cache entries");
+        assert_ne!(
+            key_a, key_b,
+            "SRC generation changes must isolate cache entries"
+        );
         assert_ne!(
             key_a, same_src_new_quad_runtime,
             "changing the Quad DoH endpoint/runtime must invalidate prior answers"
