@@ -321,7 +321,7 @@ impl QuadDohRuntime {
         let request_id = u16::from_be_bytes([query[0], query[1]]);
         let key = cache_key(query);
         if let Some(key) = key.as_deref()
-            && let Some(cached) = self.cache.get(key, request_id, Duration::ZERO)
+            && let Some(cached) = self.cache.get(key, request_id, self.cache_stale_window)
         {
             self.successes.fetch_add(1, Ordering::Relaxed);
             return Ok(cached);
