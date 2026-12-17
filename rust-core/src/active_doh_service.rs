@@ -3784,6 +3784,57 @@ mod tests {
     }
 
     #[test]
+    fn quad_doh_transport_failure_returns_servfail_without_active_doh_fallback() {
+        let config = Config::default_config();
+        let urls = config
+            .upstreams
+            .iter()
+            .map(|upstream| {
+                (
+                    upstream.id.clone(),
+                    format!("https://{}.example/dns-query", upstream.id),
+                )
+            })
+            .collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let query = smartdns_query("www.example", 1, false);
+        let settings = service
+            .resolver
+            .settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let src_generation = "a".repeat(64);
+        let shutdown = AtomicBool::new(true);
+
+        let response = quad_doh_dns_response(
+            &service.resolver,
+            &query,
+            &src_generation,
+            &settings,
+            Some(&shutdown),
+        );
+
+        assert_eq!(&response[..2], &query[..2]);
+        assert_eq!(
+            u16::from_be_bytes([response[2], response[3]]) & 0x000f,
+            2,
+            "Quad DoH transport errors must become SERVFAIL"
+        );
+        assert_eq!(
+            service
+                .resolver
+                .quad_doh
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .counters()
+                .0,
+            1,
+            "the independent Quad transport must receive the request"
+        );
+    }
+
+    #[test]
     fn quad_runtime_cache_key_is_isolated_by_src_generation() {
         let query = vec![
             0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 7, b'e', b'x', b'a', b'm', b'p', b'l',
