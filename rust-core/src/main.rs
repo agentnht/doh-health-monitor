@@ -134,6 +134,7 @@ mod local_hosts;
 mod logging;
 mod lucx_events;
 mod plugin_check;
+mod quad_doh;
 mod smart_hosts;
 mod smart_hosts_builder;
 
