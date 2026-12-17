@@ -674,19 +674,22 @@ impl SmartHostsRuntime {
         );
     }
 
-    /// SRC membership remains readable even when the optional Smart Hosts
-    /// candidate feature is disabled.
-    pub fn is_member(&self, raw_host: &str) -> bool {
+    /// Return SRC membership independently of the optional Smart Hosts
+    /// candidate feature. None means no valid SRC snapshot is loaded yet.
+    pub fn src_membership(&self, raw_host: &str) -> Option<bool> {
         let host = normalize_host(raw_host);
         if !valid_host(&host) {
-            return false;
+            return None;
         }
-        self.state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .source
-            .domains
-            .contains(&host)
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.source.hash.is_empty() {
+            return None;
+        }
+        Some(state.source.domains.contains(&host))
+    }
+
+    pub fn is_member(&self, raw_host: &str) -> bool {
+        self.src_membership(raw_host) == Some(true)
     }
 
     /// Suppress AAAA only for SRC members while Smart Hosts is enabled.
