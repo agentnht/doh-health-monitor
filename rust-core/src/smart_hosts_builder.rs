@@ -2488,6 +2488,11 @@ mod tests {
         dns_response.extend_from_slice(&4u16.to_be_bytes());
         dns_response.extend_from_slice(&[93, 184, 216, 34]);
 
+        assert_eq!(resolver_ipv4(&candidate).as_deref(), Some("8.8.8.8"));
+        assert!(
+            crate::bootstrap_resolver::parse_response(&query, &dns_response, 1).is_ok(),
+            "test DNS fixture must be a valid A response"
+        );
         let stop = AtomicBool::new(false);
         let https_peer = std::sync::Mutex::new(None);
         let result = lookup_domain_via_resolver_with(
