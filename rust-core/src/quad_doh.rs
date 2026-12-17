@@ -457,6 +457,12 @@ mod tests {
         let content_type = content_type.to_owned();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
             let mut request = Vec::new();
             let mut buffer = [0u8; 1024];
             loop {
