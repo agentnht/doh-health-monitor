@@ -104,6 +104,9 @@ config["upstreams"] = [
 ]
 config["groups"] = [{"id": "google", "upstreams": ["valid", "truncated", "badcert", "malformed", "extended", "loss", "delay", "duplicate", "untrusted", "expired"]}]
 config["bootstrap_resolvers"] = ["::1", "127.0.0.1"]
+config["quad_doh_url"] = "https://quad.bootstrap-audit.invalid/dns-query"
+config["quad_doh_timeout_seconds"] = 3
+config["quad_doh_bootstrap_resolvers"] = ["::1", "127.0.0.1"]
 config["smartdns_enabled"] = False
 config["smart_hosts_enabled"] = False
 config["gemini_api"]["enabled"] = False
@@ -383,6 +386,10 @@ if [[ "$LOOPBACK_PREEXISTING" != "1" ]]; then
     LOOPBACK_ADD_ATTEMPTED=1
     sudo -n ip addr add 1.1.1.1/32 dev lo label "$LOOPBACK_LABEL"
 fi
+if ! sudo -n ip -o -4 addr show dev lo | grep -Eq ' inet 1[.]0[.]0[.]2/32([[:space:]]|$)'; then
+    QUAD_ADDR_ADD_ATTEMPTED=1
+    sudo -n ip addr add 1.0.0.2/32 dev lo label "$QUAD_LOOPBACK_LABEL"
+fi
 
 sudo -n env DOH_HTTPS_PID_FILE="$TMP/doh-https.pid" DOH_HTTPS_SITE_HOST="site.audit.test" python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \
     "$TMP/doh-server.crt" "$TMP/doh-server.key" 443 >"$TMP/doh-https.log" 2>&1 &
@@ -474,6 +481,30 @@ grep -Fq 'BOOTSTRAP_DNS_EMULATOR_READY' "$TMP/bootstrap-dns.log" && grep -Fq 'BO
     echo "Python bootstrap DNS emulator did not become ready on IPv4 and IPv6 loopback" >&2
     exit 1
 }
+
+# All non-SRC A queries in this runtime audit must use the independent Quad
+# DoH branch. Keep ActiveDoH only for SmartDNS endpoint discovery/health checks.
+sudo -n env DOH_HTTPS_PID_FILE="$TMP/runtime-quad-doh-https.pid" \\
+    DOH_HTTPS_VALID_HOST="quad.bootstrap-audit.invalid" \\
+    DOH_HTTPS_SITE_HOST="site.audit.test" \\
+    DOH_HTTPS_A_RECORD="192.0.2.123" \\
+    python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \\
+    "$TMP/doh-server.crt" "$TMP/doh-server.key" 443 "1.0.0.2" \\
+    >"$TMP/runtime-quad-doh-https.log" 2>&1 &
+QUAD_HTTPS_LAUNCH_PID=$!
+for _ in $(seq 1 50); do
+    if [[ -s "$TMP/runtime-quad-doh-https.pid" ]]; then
+        QUAD_HTTPS_PID="$(cat "$TMP/runtime-quad-doh-https.pid")"
+    fi
+    grep -Fq 'DOH_HTTPS_EMULATOR_READY' "$TMP/runtime-quad-doh-https.log" 2>/dev/null && break
+    kill -0 "$QUAD_HTTPS_LAUNCH_PID" 2>/dev/null || { cat "$TMP/runtime-quad-doh-https.log" >&2; exit 1; }
+    sleep 0.1
+done
+grep -Fq 'DOH_HTTPS_EMULATOR_READY' "$TMP/runtime-quad-doh-https.log" || {
+    cat "$TMP/runtime-quad-doh-https.log" >&2
+    echo "independent Quad DoH emulator did not become ready" >&2
+    exit 1
+}
 LUCX_PLUGIN_DATA="$DATA" LUCX_PLUGIN_SOCKET="$TMP/events.sock" "$BIN" >"$LOG" 2>&1 &
 PID=$!
 
@@ -557,49 +588,49 @@ done
     exit 1
 }
 STATUS_TOKEN="$(cat "$DATA/status-api.token")"
-python3 "$ROOT/scripts/rust-core-audit-emulator.py" "$DNS_PORT" "$HTTP_PORT" "$TMP/doh-https.log"
+python3 "$ROOT/scripts/rust-core-audit-emulator.py" "$DNS_PORT" "$HTTP_PORT" "$TMP/runtime-quad-doh-https.log"
 for spec in "nxdomain.audit.test:1" "nodata.audit.test:1" "negative-no-soa.audit.test:2"; do
     name="${spec%%:*}"
     expected="${spec##*:}"
-    actual="$(grep -Fc "POST host=valid.bootstrap-audit.invalid qname=$name qtype=1 status=200" "$TMP/doh-https.log" || true)"
+    actual="$(grep -Fc "POST host=quad.bootstrap-audit.invalid qname=$name qtype=1 status=200" "$TMP/runtime-quad-doh-https.log" || true)"
     [[ "$actual" == "$expected" ]] || {
-        cat "$TMP/doh-https.log" >&2
+        cat "$TMP/runtime-quad-doh-https.log" >&2
         echo "negative DNS cache forwarding count for $name was $actual, expected $expected" >&2
         exit 1
     }
 done
-STALE_FORWARDS="$(grep -Ec 'POST host=valid.bootstrap-audit.invalid qname=stale.audit.test qtype=1 status=(200|503)' "$TMP/doh-https.log" || true)"
-[[ "$STALE_FORWARDS" == "2" ]] || {
-    cat "$TMP/doh-https.log" >&2
+STALE_FORWARDS="$(grep -Ec 'POST host=quad.bootstrap-audit.invalid qname=stale.audit.test qtype=1 status=(200|503)' "$TMP/runtime-quad-doh-https.log" || true)"
+[[ "$STALE_FORWARDS" == "3" ]] || {
+    cat "$TMP/runtime-quad-doh-https.log" >&2
     echo "stale DNS fallback should issue exactly one initial DoH request and one failed recheck (forwarded=$STALE_FORWARDS)" >&2
     exit 1
 }
-COALESCED_FORWARDS="$(grep -Fc 'POST host=valid.bootstrap-audit.invalid qname=coalesce.audit.test qtype=1 status=200' "$TMP/doh-https.log" || true)"
+COALESCED_FORWARDS="$(grep -Fc 'POST host=quad.bootstrap-audit.invalid qname=coalesce.audit.test qtype=1 status=200' "$TMP/runtime-quad-doh-https.log" || true)"
 [[ "$COALESCED_FORWARDS" == "1" ]] || {
-    cat "$TMP/doh-https.log" >&2
+    cat "$TMP/runtime-quad-doh-https.log" >&2
     echo "32 same-key DNS requests were not coalesced into exactly one DoH transaction (forwarded=$COALESCED_FORWARDS)" >&2
     exit 1
 }
-grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=upstream.audit.test qtype=1 status=200' "$TMP/doh-https.log" || {
-    cat "$TMP/doh-https.log" >&2
-    echo "Rust daemon did not forward upstream.audit.test through the selected TLS DoH endpoint" >&2
+grep -Fq 'POST host=quad.bootstrap-audit.invalid qname=upstream.audit.test qtype=1 status=200' "$TMP/runtime-quad-doh-https.log" || {
+    cat "$TMP/runtime-quad-doh-https.log" >&2
+    echo "non-member A query did not use the independent Quad DoH endpoint" >&2
     exit 1
 }
-BAD_RESPONSE_FORWARDS="$(grep -Fc 'POST host=valid.bootstrap-audit.invalid qname=bad-response.audit.test qtype=1 status=200' "$TMP/doh-https.log" || true)"
+BAD_RESPONSE_FORWARDS="$(grep -Fc 'POST host=quad.bootstrap-audit.invalid qname=bad-response.audit.test qtype=1 status=200' "$TMP/runtime-quad-doh-https.log" || true)"
 [[ "$BAD_RESPONSE_FORWARDS" == "1" ]] || {
-    cat "$TMP/doh-https.log" >&2
+    cat "$TMP/runtime-quad-doh-https.log" >&2
     echo "Invalid DoH response was not rejected/cached exactly once (forwarded=$BAD_RESPONSE_FORWARDS)" >&2
     exit 1
 }
-MALFORMED_RESPONSE_FORWARDS="$(grep -Fc 'POST host=valid.bootstrap-audit.invalid qname=malformed-record.audit.test qtype=1 status=200' "$TMP/doh-https.log" || true)"
+MALFORMED_RESPONSE_FORWARDS="$(grep -Fc 'POST host=quad.bootstrap-audit.invalid qname=malformed-record.audit.test qtype=1 status=200' "$TMP/runtime-quad-doh-https.log" || true)"
 [[ "$MALFORMED_RESPONSE_FORWARDS" == "1" ]] || {
-    cat "$TMP/doh-https.log" >&2
+    cat "$TMP/runtime-quad-doh-https.log" >&2
     echo "Malformed DoH answer was not exercised exactly once (forwarded=$MALFORMED_RESPONSE_FORWARDS)" >&2
     exit 1
 }
-BAD_RDATA_FORWARDS="$(grep -Fc 'POST host=valid.bootstrap-audit.invalid qname=malformed-rdata.audit.test qtype=1 status=200' "$TMP/doh-https.log" || true)"
+BAD_RDATA_FORWARDS="$(grep -Fc 'POST host=quad.bootstrap-audit.invalid qname=malformed-rdata.audit.test qtype=1 status=200' "$TMP/runtime-quad-doh-https.log" || true)"
 [[ "$BAD_RDATA_FORWARDS" == "1" ]] || {
-    cat "$TMP/doh-https.log" >&2
+    cat "$TMP/runtime-quad-doh-https.log" >&2
     echo "Invalid A-record RDATA was not exercised exactly once (forwarded=$BAD_RDATA_FORWARDS)" >&2
     exit 1
 }
@@ -611,40 +642,40 @@ for spec in \
     "http-short-body.audit.test:200:2" \
     "http-oversize-body.audit.test:200:1"; do
     IFS=: read -r name expected_status expected_count <<< "$spec"
-    actual="$(grep -Fc "POST host=valid.bootstrap-audit.invalid qname=$name qtype=1 status=$expected_status" "$TMP/doh-https.log" || true)"
+    actual="$(grep -Fc "POST host=quad.bootstrap-audit.invalid qname=$name qtype=1 status=$expected_status" "$TMP/runtime-quad-doh-https.log" || true)"
     [[ "$actual" == "$expected_count" ]] || {
-        cat "$TMP/doh-https.log" >&2
+        cat "$TMP/runtime-quad-doh-https.log" >&2
         echo "DoH HTTP fault $name forwarding count was $actual, expected $expected_count" >&2
         exit 1
     }
 done
-grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=slow-headers.audit.test qtype=1 status=slow-headers-start' "$TMP/doh-https.log" || {
-    cat "$TMP/doh-https.log" >&2
+grep -Fq 'POST host=quad.bootstrap-audit.invalid qname=slow-headers.audit.test qtype=1 status=slow-headers-start' "$TMP/runtime-quad-doh-https.log" || {
+    cat "$TMP/runtime-quad-doh-https.log" >&2
     echo "slow DoH response headers were not exercised" >&2
     exit 1
 }
-grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=slow-body.audit.test qtype=1 status=slow-body-start' "$TMP/doh-https.log" || {
-    cat "$TMP/doh-https.log" >&2
+grep -Fq 'POST host=quad.bootstrap-audit.invalid qname=slow-body.audit.test qtype=1 status=slow-body-start' "$TMP/runtime-quad-doh-https.log" || {
+    cat "$TMP/runtime-quad-doh-https.log" >&2
     echo "slow DoH response body was not exercised" >&2
     exit 1
 }
-grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=request-reset.audit.test qtype=1 status=request-reset' "$TMP/doh-https.log" || {
-    cat "$TMP/doh-https.log" >&2
+grep -Fq 'POST host=quad.bootstrap-audit.invalid qname=request-reset.audit.test qtype=1 status=request-reset' "$TMP/runtime-quad-doh-https.log" || {
+    cat "$TMP/runtime-quad-doh-https.log" >&2
     echo "DoH request-stage TCP reset was not exercised" >&2
     exit 1
 }
-grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=response-reset.audit.test qtype=1 status=response-reset' "$TMP/doh-https.log" || {
-    cat "$TMP/doh-https.log" >&2
+grep -Fq 'POST host=quad.bootstrap-audit.invalid qname=response-reset.audit.test qtype=1 status=response-reset' "$TMP/runtime-quad-doh-https.log" || {
+    cat "$TMP/runtime-quad-doh-https.log" >&2
     echo "DoH response-stage TCP reset was not exercised" >&2
     exit 1
 }
-grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=arm-handshake-reset.audit.test qtype=1 status=handshake-reset-armed' "$TMP/doh-https.log" || {
-    cat "$TMP/doh-https.log" >&2
+grep -Fq 'POST host=quad.bootstrap-audit.invalid qname=arm-handshake-reset.audit.test qtype=1 status=handshake-reset-armed' "$TMP/runtime-quad-doh-https.log" || {
+    cat "$TMP/runtime-quad-doh-https.log" >&2
     echo "TLS handshake reset fixture was not armed" >&2
     exit 1
 }
-grep -Fq 'TLS_HANDSHAKE_RESET' "$TMP/doh-https.log" || {
-    cat "$TMP/doh-https.log" >&2
+grep -Fq 'TLS_HANDSHAKE_RESET' "$TMP/runtime-quad-doh-https.log" || {
+    cat "$TMP/runtime-quad-doh-https.log" >&2
     echo "DoH TLS handshake TCP reset was not exercised" >&2
     exit 1
 }
@@ -866,7 +897,7 @@ finally:
 PY
 SLOW_QUERY_PID=$!
 for _ in $(seq 1 100); do
-    if grep -Fq 'qname=slow-shutdown.audit.test qtype=1 status=slow-start' "$TMP/doh-https.log"; then
+    if grep -Fq 'qname=slow-shutdown.audit.test qtype=1 status=slow-start' "$TMP/runtime-quad-doh-https.log"; then
         break
     fi
     if ! kill -0 "$SLOW_QUERY_PID" 2>/dev/null; then
@@ -876,8 +907,8 @@ for _ in $(seq 1 100); do
     fi
     sleep 0.05
 done
-grep -Fq 'qname=slow-shutdown.audit.test qtype=1 status=slow-start' "$TMP/doh-https.log" || {
-    cat "$TMP/doh-https.log" >&2
+grep -Fq 'qname=slow-shutdown.audit.test qtype=1 status=slow-start' "$TMP/runtime-quad-doh-https.log" || {
+    cat "$TMP/runtime-quad-doh-https.log" >&2
     echo "slow DNS query never reached the deliberately stalled DoH upstream" >&2
     exit 1
 }
@@ -944,6 +975,17 @@ if [[ -n "$SLOW_STATE" && "$SLOW_STATE" != Z* ]]; then
 fi
 wait "$SLOW_QUERY_PID" 2>/dev/null || true
 SLOW_QUERY_PID=""
+
+# Stop the first-phase Quad emulator before Stage 7 starts its isolated
+# endpoint instance on the same loopback IP and port.
+if [[ -n "$QUAD_HTTPS_PID" ]]; then
+    sudo -n kill -TERM "$QUAD_HTTPS_PID" 2>/dev/null || true
+fi
+if [[ -n "$QUAD_HTTPS_LAUNCH_PID" ]]; then
+    wait "$QUAD_HTTPS_LAUNCH_PID" 2>/dev/null || true
+fi
+QUAD_HTTPS_PID=""
+QUAD_HTTPS_LAUNCH_PID=""
 
 # Exercise an AAAA-only DoH endpoint through the real bootstrap resolver and
 # a TLS server bound exclusively to a globally-routable IPv6 loopback address.
