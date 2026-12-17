@@ -2212,17 +2212,18 @@ fn smartdns_prewarmer_loop(
         if shutdown.load(Ordering::Acquire) {
             return;
         }
-        let settings = resolver
-            .settings
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let poll_interval = Duration::from_secs(
-            crate::smart_hosts_builder::normalize_poll_interval(
-                settings.smart_hosts_source_poll_interval_minutes,
+        let poll_interval = {
+            let settings = resolver
+                .settings
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Duration::from_secs(
+                crate::smart_hosts_builder::normalize_poll_interval(
+                    settings.smart_hosts_source_poll_interval_minutes,
+                )
+                .saturating_mul(60),
             )
-            .saturating_mul(60),
-        );
+        };
         let periodic_due = if first_cycle {
             false
         } else {
@@ -2236,6 +2237,11 @@ fn smartdns_prewarmer_loop(
         if shutdown.load(Ordering::Acquire) {
             return;
         }
+        let settings = resolver
+            .settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         if !settings.smart_hosts_enabled || !resolver.smart_hosts.status().enabled {
             continue;
         }
