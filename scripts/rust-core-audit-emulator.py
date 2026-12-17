@@ -471,24 +471,19 @@ for name, identifier in (
     assert struct.unpack_from("!H", reset_response, 6)[0] == 0, reset_response.hex()
 
 
-# 16. A one-second positive answer must remain available as stale data after
-# the DoH server starts returning 503, and repeated queries must not hammer it.
+# 16. Quad DoH must never serve stale data. After a one-second answer expires,
+# upstream failures become SERVFAIL on every request rather than stale A records.
 stale_first_query, stale_first_response = query_dns_once("stale.audit.test", 0xD005)
 assert stale_first_response[:2] == stale_first_query[:2]
 assert stale_first_response[2] & 0x80 and (stale_first_response[3] & 0x0F) == 0
 assert_a_answer(stale_first_response)
 assert a_record_ttl(stale_first_response) == 1
 time.sleep(1.15)
-stale_second_query, stale_second_response = query_dns_once("stale.audit.test", 0xD006)
-assert stale_second_response[:2] == stale_second_query[:2]
-assert stale_second_response[2] & 0x80 and (stale_second_response[3] & 0x0F) == 0
-assert_a_answer(stale_second_response)
-assert a_record_ttl(stale_second_response) == 1
-stale_third_query, stale_third_response = query_dns_once("stale.audit.test", 0xD007)
-assert stale_third_response[:2] == stale_third_query[:2]
-assert stale_third_response[2] & 0x80 and (stale_third_response[3] & 0x0F) == 0
-assert_a_answer(stale_third_response)
-assert a_record_ttl(stale_third_response) == 1
+for identifier in (0xD006, 0xD007):
+    failed_query, failed_response = query_dns_once("stale.audit.test", identifier)
+    assert failed_response[:2] == failed_query[:2]
+    assert failed_response[2] & 0x80 and (failed_response[3] & 0x0F) == 2, failed_response.hex()
+    assert struct.unpack_from("!H", failed_response, 6)[0] == 0, failed_response.hex()
 
 # 13. NXDOMAIN and NOERROR/NODATA require SOA-derived negative TTLs;
 # NXDOMAIN without SOA must never enter the response cache.
