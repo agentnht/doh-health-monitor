@@ -10,6 +10,8 @@
   "reload_interval_seconds": 5,
   "dns_query_timeout_seconds": 15,
   "doh_timeout_seconds": 10,
+  "quad_doh_url": "https://dns.quad9.net/dns-query",
+  "quad_doh_timeout_seconds": 10,
   "dns_max_concurrent": 256,
   "health": {
     "interval_seconds": 1500,
@@ -68,6 +70,10 @@
   "bootstrap_resolvers": [
     "1.1.1.1",
     "8.8.8.8"
+  ],
+  "quad_doh_bootstrap_resolvers": [
+    "9.9.9.9",
+    "149.112.112.112"
   ],
   "local_hosts": {}
 }
