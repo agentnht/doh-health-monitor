@@ -23,7 +23,7 @@ use crate::dns_server::{self, PeerDnsHandler};
 use crate::doh_client;
 use crate::http_server::StatusHandler;
 use crate::local_hosts;
-use crate::quad_doh::QuadDohRuntime;
+use crate::quad_doh::{QuadDohError, QuadDohRuntime};
 use crate::smart_hosts::{SmartDnsFallbackIdentity, SmartHostsRuntime};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
@@ -3177,6 +3177,46 @@ fn quad_runtime_cache_key(
     cache_key(query).map(|key| format!("quad:{src_generation}:{quad_runtime_generation}:{key}"))
 }
 
+fn resolve_quad_query_interruptibly(
+    runtime: Arc<QuadDohRuntime>,
+    query: &[u8],
+    shutdown: Option<&AtomicBool>,
+) -> Result<Vec<u8>, QuadDohError> {
+    let Some(shutdown) = shutdown else {
+        return runtime.resolve_query(query, None);
+    };
+    if shutdown.load(Ordering::Acquire) {
+        return runtime.resolve_query(query, Some(shutdown));
+    }
+
+    // reqwest's blocking request cannot be interrupted in-place. Run the
+    // bounded exchange on a detached worker and poll shutdown on the DNS
+    // request thread; the process may exit without waiting for a stalled
+    // upstream socket to reach its transport timeout.
+    let query = query.to_vec();
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("quad-doh-request".into())
+        .spawn(move || {
+            let result = runtime.resolve_query(&query, None);
+            let _ = sender.send(result);
+        })
+        .map_err(|_| QuadDohError::Transport)?;
+
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            return Err(QuadDohError::Cancelled);
+        }
+        match receiver.recv_timeout(Duration::from_millis(10)) {
+            Ok(result) => return result,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(QuadDohError::Transport);
+            }
+        }
+    }
+}
+
 fn quad_doh_dns_response(
     resolver: &SharedResolver,
     query: &[u8],
@@ -3223,7 +3263,7 @@ fn quad_doh_dns_response(
         return cached;
     }
 
-    match runtime.resolve_query(query, shutdown) {
+    match resolve_quad_query_interruptibly(runtime, query, shutdown) {
         Ok(response) => {
             if settings.cache_limits.enabled
                 && let Some(key) = key
