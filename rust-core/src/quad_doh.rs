@@ -380,7 +380,20 @@ impl QuadDohRuntime {
                 }
                 match self.exchange(ip, query, remaining) {
                     Ok(response) => return Ok(response),
-                    Err(error) => last_error = error,
+                    Err(error) => {
+                        if matches!(
+                            error,
+                            QuadDohError::Transport
+                                | QuadDohError::Timeout
+                                | QuadDohError::PeerMismatch
+                        ) {
+                            self.clients
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .remove(&ip.to_canonical());
+                        }
+                        last_error = error;
+                    }
                 }
             }
             Err(last_error)
@@ -415,6 +428,14 @@ impl QuadDohRuntime {
             }
             Err(error) => {
                 self.available.store(false, Ordering::Release);
+                if self.endpoint.literal_ip.is_none()
+                    && error != QuadDohError::Cancelled
+                {
+                    self.bootstrap_cache
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .remove(&self.endpoint.host);
+                }
                 *self
                     .last_error
                     .lock()
