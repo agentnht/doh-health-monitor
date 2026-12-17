@@ -1595,13 +1595,16 @@ if grep -Fq 'qname=quad-only.audit.test qtype=1' "$TMP/doh-https.log" "$TMP/seco
     echo "non-member A query leaked into the ActiveDoH upstream path" >&2
     exit 1
 fi
-# With IPv6 disabled in this SmartDNS-enabled fixture, AAAA is answered
-# locally as NODATA. It must not be sent to ActiveDoH or the A-only Quad DoH.
-if grep -Fq 'qtype=28' "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" "$TMP/quad-doh-https.log"; then
-    cat "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" "$TMP/quad-doh-https.log" >&2
-    echo "AAAA query bypassed the existing IPv6-disabled SmartDNS NODATA behavior" >&2
-    exit 1
-fi
+# With IPv6 disabled in this SmartDNS-enabled fixture, these client AAAA
+# questions are answered locally as NODATA. Ignore unrelated qtype=28 health
+# probes (for example qname=x); only the tested client names must stay local.
+for name in site.audit.test quad-only.audit.test; do
+    if grep -Fq "qname=$name qtype=28" "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" "$TMP/quad-doh-https.log"; then
+        cat "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" "$TMP/quad-doh-https.log" >&2
+        echo "AAAA query for $name bypassed the existing IPv6-disabled SmartDNS NODATA behavior" >&2
+        exit 1
+    fi
+done
 
 echo "Xray end-to-end passed: UDP/TCP port-53 interception, SRC A routing, unchanged ActiveDoH AAAA routing, SmartDNS endpoint TLS/SNI on multiple IPs, isolated Quad DoH for non-members."
 
