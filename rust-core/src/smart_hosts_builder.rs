@@ -435,9 +435,8 @@ pub fn prewarm_fingerprint(
     src_generation: &str,
     resolver_ips: &BTreeMap<String, String>,
 ) -> String {
-    let mut canonical = format!(
-        "verification-version={VERIFICATION_VERSION}\nsrc-generation={src_generation}\n"
-    );
+    let mut canonical =
+        format!("verification-version={VERIFICATION_VERSION}\nsrc-generation={src_generation}\n");
     for (id, ip) in resolver_ips {
         canonical.push_str(&format!("resolver:{id}={ip}\n"));
     }
@@ -2747,10 +2746,8 @@ mod tests {
 
     #[test]
     fn prewarm_state_uses_its_own_checkpoint_and_migrates_legacy_once() {
-        let dir = std::env::temp_dir().join(format!(
-            "builder-prewarm-state-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("builder-prewarm-state-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let legacy = br#"{
