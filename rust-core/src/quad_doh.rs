@@ -447,6 +447,123 @@ mod tests {
         );
     }
 
+    fn mock_http_response(status: u16, content_type: &str, body: Vec<u8>) -> Response {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let content_type = content_type.to_owned();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                let Some(header_end) = request.windows(4).position(|part| part == b"\\r\\n\\r\\n")
+                else {
+                    continue;
+                };
+                let headers = String::from_utf8_lossy(&request[..header_end]);
+                let content_length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                if request.len() >= header_end + 4 + content_length {
+                    break;
+                }
+            }
+
+            let reason = if status == 200 { "OK" } else { "Service Unavailable" };
+            let headers = format!(
+                "HTTP/1.1 {status} {reason}\\r\\nContent-Type: {content_type}\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n",
+                body.len()
+            );
+            stream.write_all(headers.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+        });
+
+        let client = Client::builder().no_proxy().build().unwrap();
+        let response = client
+            .post(format!("http://{address}/dns-query"))
+            .body("query")
+            .send()
+            .unwrap();
+        server.join().unwrap();
+        response
+    }
+
+    fn valid_response(query: &[u8]) -> Vec<u8> {
+        let mut response = query.to_vec();
+        response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        response[6..8].copy_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        response.extend_from_slice(&30u32.to_be_bytes());
+        response.extend_from_slice(&4u16.to_be_bytes());
+        response.extend_from_slice(&[9, 9, 9, 9]);
+        response
+    }
+
+    #[test]
+    fn validates_actual_http_status_content_type_size_and_dns_body() {
+        let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
+        let runtime = QuadDohRuntime::new(
+            "https://dns.quad9.net/dns-query",
+            bootstrap,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let query = query();
+        let expected_peer = "127.0.0.1".parse::<IpAddr>().unwrap();
+        let valid = valid_response(&query);
+
+        let mut response = mock_http_response(200, "application/dns-message", valid.clone());
+        assert_eq!(
+            runtime.validate_http_response(&mut response, expected_peer, &query),
+            Ok(valid)
+        );
+
+        let mut response = mock_http_response(503, "application/dns-message", valid.clone());
+        assert_eq!(
+            runtime.validate_http_response(&mut response, expected_peer, &query),
+            Err(QuadDohError::HttpStatus(503))
+        );
+
+        let mut response = mock_http_response(200, "text/plain", valid.clone());
+        assert_eq!(
+            runtime.validate_http_response(&mut response, expected_peer, &query),
+            Err(QuadDohError::InvalidContentType)
+        );
+
+        let mut response = mock_http_response(
+            200,
+            "application/dns-message",
+            vec![0; MAX_RESPONSE_BYTES + 1],
+        );
+        assert_eq!(
+            runtime.validate_http_response(&mut response, expected_peer, &query),
+            Err(QuadDohError::ResponseTooLarge)
+        );
+
+        let mut malformed = valid;
+        malformed[0] ^= 0xff;
+        let mut response = mock_http_response(200, "application/dns-message", malformed);
+        assert_eq!(
+            runtime.validate_http_response(&mut response, expected_peer, &query),
+            Err(QuadDohError::InvalidDnsResponse)
+        );
+    }
+
     #[test]
     fn pinned_quad_client_rejects_untrusted_tls_certificate() {
         use base64::Engine as _;
