@@ -2249,10 +2249,8 @@ fn smartdns_prewarmer_loop(
         let pool = resolver_pool_snapshot(&resolver);
         let src_generation = resolver.smart_hosts.source_hash();
         let prewarm_state = crate::smart_hosts_builder::load_prewarm_state(&data_dir);
-        let current_fingerprint = crate::smart_hosts_builder::prewarm_fingerprint(
-            &src_generation,
-            &pool.resolver_ips(),
-        );
+        let current_fingerprint =
+            crate::smart_hosts_builder::prewarm_fingerprint(&src_generation, &pool.resolver_ips());
         let incomplete = resolver.smart_hosts.domains_without_candidates() > 0;
         let should_run = crate::smart_hosts_builder::needs_build(
             &prewarm_state,
