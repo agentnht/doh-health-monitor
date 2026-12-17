@@ -139,10 +139,6 @@ impl BootstrapResolver {
         if remaining.is_zero() {
             return Err(BootstrapError::Timeout);
         }
-        let poll_interval = Duration::from_millis(100).min(remaining);
-        socket
-            .set_read_timeout(Some(poll_interval))
-            .map_err(|_| BootstrapError::Transport)?;
         socket
             .set_write_timeout(Some(remaining))
             .map_err(|_| BootstrapError::Transport)?;
@@ -152,6 +148,13 @@ impl BootstrapResolver {
             if shutdown.load(Ordering::Acquire) {
                 return Err(BootstrapError::Cancelled);
             }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(BootstrapError::Timeout);
+            }
+            socket
+                .set_read_timeout(Some(Duration::from_millis(100).min(remaining)))
+                .map_err(|_| BootstrapError::Transport)?;
             match socket.recv(&mut buffer) {
                 Ok(length) => break length,
                 Err(error)
