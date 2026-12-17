@@ -597,24 +597,21 @@ mod tests {
         base64::engine::general_purpose::STANDARD.decode(value).unwrap()
     }
 
-    fn tls_test_server(
+    fn start_tls_test_server(
         bind_ip: IpAddr,
         certificate: &str,
         private_key: &str,
-        client: &Client,
-        url: &str,
         query: &[u8],
-    ) -> (Result<Response, reqwest::Error>, Option<String>, IpAddr) {
+    ) -> (u16, std::thread::JoinHandle<(Option<String>, IpAddr)>) {
         use std::io::Write;
         use std::net::TcpListener;
-        use std::thread;
 
         let listener = TcpListener::bind(SocketAddr::new(bind_ip, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let certificate = decode_fixture(certificate);
         let private_key = decode_fixture(private_key);
         let response_body = valid_response(query);
-        let server = thread::spawn(move || {
+        let server = std::thread::spawn(move || {
             let (mut socket, peer) = listener.accept().unwrap();
             let config = rustls::ServerConfig::builder()
                 .with_no_client_auth()
@@ -648,7 +645,15 @@ mod tests {
             }
             (sni, peer.ip())
         });
+        (port, server)
+    }
 
+    fn tls_test_request(
+        client: &Client,
+        url: &str,
+        query: &[u8],
+        server: std::thread::JoinHandle<(Option<String>, IpAddr)>,
+    ) -> (Result<Response, reqwest::Error>, Option<String>, IpAddr) {
         let response = client
             .post(url)
             .header(reqwest::header::ACCEPT, "application/dns-message")
@@ -674,24 +679,19 @@ mod tests {
 
     #[test]
     fn trusted_certificate_for_hostname_succeeds_when_tcp_is_pinned_to_ip() {
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let runtime = test_runtime(port);
         let pinned_ip = "127.0.0.1".parse::<IpAddr>().unwrap();
+        let query = query();
+        let (port, server) =
+            start_tls_test_server(pinned_ip, TRUSTED_CERT_DER, TRUSTED_KEY_DER, &query);
+        let runtime = test_runtime(port);
         let client = runtime
             .build_client_for_ip(pinned_ip, Some(trusted_test_root()))
             .unwrap();
-        let query = query();
-        let (response, sni, peer) = tls_test_server(
-            pinned_ip,
-            TRUSTED_CERT_DER,
-            TRUSTED_KEY_DER,
+        let (response, sni, peer) = tls_test_request(
             &client,
             &format!("https://doh.test:{port}/dns-query"),
             &query,
+            server,
         );
         assert_eq!(sni.as_deref(), Some("doh.test"));
         assert_eq!(peer, pinned_ip);
@@ -704,71 +704,58 @@ mod tests {
 
     #[test]
     fn trusted_certificate_with_wrong_san_is_rejected() {
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let runtime = test_runtime(port);
         let pinned_ip = "127.0.0.1".parse::<IpAddr>().unwrap();
+        let query = query();
+        let (port, server) =
+            start_tls_test_server(pinned_ip, WRONG_SAN_CERT_DER, WRONG_SAN_KEY_DER, &query);
+        let runtime = test_runtime(port);
         let client = runtime
             .build_client_for_ip(pinned_ip, Some(trusted_test_root()))
             .unwrap();
-        let (response, _, _) = tls_test_server(
-            pinned_ip,
-            WRONG_SAN_CERT_DER,
-            WRONG_SAN_KEY_DER,
+        let (response, _, _) = tls_test_request(
             &client,
             &format!("https://doh.test:{port}/dns-query"),
-            &query(),
+            &query,
+            server,
         );
         assert!(response.is_err(), "a trusted chain with the wrong SAN must fail");
     }
 
     #[test]
     fn untrusted_certificate_is_rejected_even_when_san_matches() {
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let runtime = test_runtime(port);
         let pinned_ip = "127.0.0.1".parse::<IpAddr>().unwrap();
+        let query = query();
+        let (port, server) =
+            start_tls_test_server(pinned_ip, UNTRUSTED_CERT_DER, UNTRUSTED_KEY_DER, &query);
+        let runtime = test_runtime(port);
         let client = runtime
             .build_client_for_ip(pinned_ip, Some(trusted_test_root()))
             .unwrap();
-        let (response, _, _) = tls_test_server(
-            pinned_ip,
-            UNTRUSTED_CERT_DER,
-            UNTRUSTED_KEY_DER,
+        let (response, _, _) = tls_test_request(
             &client,
             &format!("https://doh.test:{port}/dns-query"),
-            &query(),
+            &query,
+            server,
         );
         assert!(response.is_err(), "an untrusted chain must fail");
     }
 
     #[test]
     fn rejects_tls_peer_when_connected_ip_differs_from_expected_pin() {
-        use std::net::TcpListener;
-
         let actual_ip = "127.0.0.2".parse::<IpAddr>().unwrap();
         let pinned_ip = "127.0.0.1".parse::<IpAddr>().unwrap();
-        let listener = TcpListener::bind(SocketAddr::new(actual_ip, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let query = query();
+        let (port, server) =
+            start_tls_test_server(actual_ip, TRUSTED_CERT_DER, TRUSTED_KEY_DER, &query);
         let runtime = test_runtime(port);
         let client = runtime
             .build_client_for_ip(actual_ip, Some(trusted_test_root()))
             .unwrap();
-        let query = query();
-        let (response, sni, peer) = tls_test_server(
-            actual_ip,
-            TRUSTED_CERT_DER,
-            TRUSTED_KEY_DER,
+        let (response, sni, peer) = tls_test_request(
             &client,
             &format!("https://doh.test:{port}/dns-query"),
             &query,
+            server,
         );
         assert_eq!(sni.as_deref(), Some("doh.test"));
         assert_eq!(peer, actual_ip);
