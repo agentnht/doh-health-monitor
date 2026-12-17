@@ -483,8 +483,7 @@ mod tests {
 
         let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
         let url = format!("https://127.0.0.1:{port}/dns-query");
-        let runtime =
-            QuadDohRuntime::new(&url, bootstrap, Duration::from_secs(2), &cache_config()).unwrap();
+        let runtime = QuadDohRuntime::new(&url, bootstrap, Duration::from_secs(2)).unwrap();
         let client = runtime.client_for_ip("127.0.0.1".parse().unwrap()).unwrap();
         assert!(client.get(url).send().is_err());
         server.join().unwrap();
