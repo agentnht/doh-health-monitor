@@ -2184,27 +2184,21 @@ fn smartdns_prewarmer_worker(
     resolver: Arc<SharedResolver>,
     data_dir: PathBuf,
 ) {
-    let (mode, poll_minutes) = {
+    let poll_minutes = {
         let settings = resolver
             .settings
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        (
-            settings.smart_hosts_source_mode.clone(),
-            crate::smart_hosts_builder::normalize_poll_interval(
-                settings.smart_hosts_source_poll_interval_minutes,
-            ),
+        crate::smart_hosts_builder::normalize_poll_interval(
+            settings.smart_hosts_source_poll_interval_minutes,
         )
     };
     crate::logging::emit(
         "INFO",
-        format_args!("SMARTDNS_PREWARMER started mode={mode} poll_interval={poll_minutes}m"),
+        format_args!("SMARTDNS_PREWARMER started poll_interval={poll_minutes}m"),
     );
     smartdns_prewarmer_loop(wake, shutdown, resolver, data_dir);
-    crate::logging::emit(
-        "INFO",
-        format_args!("SMARTDNS_PREWARMER stopped mode={mode}"),
-    );
+    crate::logging::emit("INFO", format_args!("SMARTDNS_PREWARMER stopped"));
 }
 
 fn smartdns_prewarmer_loop(
@@ -2251,13 +2245,11 @@ fn smartdns_prewarmer_loop(
         let prewarm_state = crate::smart_hosts_builder::load_prewarm_state(&data_dir);
         let current_fingerprint = crate::smart_hosts_builder::prewarm_fingerprint(
             &src_generation,
-            &settings.smart_hosts_source_mode,
             &pool.resolver_ips(),
         );
         let incomplete = resolver.smart_hosts.domains_without_candidates() > 0;
         let should_run = crate::smart_hosts_builder::needs_build(
             &prewarm_state,
-            &settings.smart_hosts_source_mode,
             periodic_due,
             incomplete,
             &current_fingerprint,
@@ -2268,7 +2260,6 @@ fn smartdns_prewarmer_loop(
 
         match crate::smart_hosts_builder::run_cycle(
             &data_dir,
-            &settings.smart_hosts_source_mode,
             &resolver.smart_hosts,
             pool,
             || resolver_pool_snapshot(&resolver),
@@ -2278,12 +2269,11 @@ fn smartdns_prewarmer_loop(
                 crate::logging::emit(
                     "INFO",
                     format_args!(
-                        "SMARTDNS_PREWARMER published domains={} warmed_domains={} checked_pairs={} resolvers={} mode={}",
+                        "SMARTDNS_PREWARMER published domains={} warmed_domains={} checked_pairs={} resolvers={}",
                         result.domain_count,
                         result.candidate_domain_count,
                         result.checked_pairs,
-                        result.resolver_count,
-                        settings.smart_hosts_source_mode
+                        result.resolver_count
                     ),
                 );
             }
