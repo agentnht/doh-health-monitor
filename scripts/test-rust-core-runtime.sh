@@ -620,9 +620,9 @@ grep -Fq 'POST host=quad.bootstrap-audit.invalid qname=upstream.audit.test qtype
     exit 1
 }
 BAD_RESPONSE_FORWARDS="$(grep -Fc 'POST host=quad.bootstrap-audit.invalid qname=bad-response.audit.test qtype=1 status=200' "$TMP/runtime-quad-doh-https.log" || true)"
-[[ "$BAD_RESPONSE_FORWARDS" == "1" ]] || {
+[[ "$BAD_RESPONSE_FORWARDS" == "2" ]] || {
     cat "$TMP/runtime-quad-doh-https.log" >&2
-    echo "Invalid DoH response was not rejected/cached exactly once (forwarded=$BAD_RESPONSE_FORWARDS)" >&2
+    echo "Invalid Quad DoH response was not independently rejected on both requests (forwarded=$BAD_RESPONSE_FORWARDS)" >&2
     exit 1
 }
 MALFORMED_RESPONSE_FORWARDS="$(grep -Fc 'POST host=quad.bootstrap-audit.invalid qname=malformed-record.audit.test qtype=1 status=200' "$TMP/runtime-quad-doh-https.log" || true)"
