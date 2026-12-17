@@ -42,6 +42,7 @@ const ANSWER_TTL: u32 = 60;
 const PERSIST_DEBOUNCE: Duration = Duration::from_secs(1);
 const CACHE_REFRESH_INTERVAL: Duration = Duration::from_secs(3 * 60 * 60);
 const CACHE_REFRESH_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+const MAX_CONSECUTIVE_FAILURES: u32 = 3;
 const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_secs(30);
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -550,6 +551,7 @@ impl SmartHostsRuntime {
         let mut successes = 0u64;
         let mut failures = 0u64;
         let mut checked = BTreeSet::new();
+        let all_probes_failed = results.values().all(|verified| !verified);
         for pair in &pairs {
             checked.insert(pair.clone());
             let verified_now = results.get(pair).copied().unwrap_or(false);
@@ -569,7 +571,13 @@ impl SmartHostsRuntime {
                     successes = successes.saturating_add(1);
                 } else {
                     next.consecutive_failures = next.consecutive_failures.saturating_add(1);
-                    next.verified = false;
+                    // A periodic sweep with zero successes is treated as a possible
+                    // resolver/network outage: retain the complete last-known-good
+                    // snapshot. In a mixed-result sweep, retire only this pair after
+                    // the configured consecutive-failure threshold.
+                    next.verified = current.verified
+                        && (all_probes_failed
+                            || next.consecutive_failures < MAX_CONSECUTIVE_FAILURES);
                     next.next_probe_at = now.checked_add(retry_delay(next.consecutive_failures));
                     failures = failures.saturating_add(1);
                 }
@@ -584,6 +592,45 @@ impl SmartHostsRuntime {
                     .push(pair.ip.clone());
             }
         }
+        if all_probes_failed {
+            // Do not publish a reduced cache during a total refresh failure. Persist
+            // the failure counters, but keep the last-known-good addresses available.
+            if write_runtime_cache(
+                directory,
+                &state.source,
+                &state.smartdns_list,
+                &state.cache,
+                &next_states,
+                &state.fallbacks,
+            )
+            .is_err()
+            {
+                state.last_error = "could not persist AUTO-CACHE outage failure counters".into();
+                crate::logging::emit(
+                    "ERROR",
+                    format_args!(
+                        "SMART_HOSTS cache refresh persist_failed reason=all_probes_failed checked={} failures={} last_known_good_retained=true",
+                        pairs.len(),
+                        failures
+                    ),
+                );
+                return;
+            }
+            state.probe_states = next_states;
+            state.probe_successes = state.probe_successes.saturating_add(successes);
+            state.probe_failures = state.probe_failures.saturating_add(failures);
+            state.last_error.clear();
+            crate::logging::emit(
+                "WARN",
+                format_args!(
+                    "SMART_HOSTS cache refresh rejected reason=all_probes_failed checked={} failures={} last_known_good_retained=true",
+                    pairs.len(),
+                    failures
+                ),
+            );
+            return;
+        }
+
         // Preserve client pairs added or revalidated after this sweep snapshot.
         for (host, addresses) in &state.cache {
             for ip in addresses {
@@ -1263,14 +1310,18 @@ impl SmartHostsRuntime {
         }
 
         pair.consecutive_failures = pair.consecutive_failures.saturating_add(1);
-        pair.verified = false;
+        let retire_pair = !pair.verified
+            || pair.consecutive_failures >= MAX_CONSECUTIVE_FAILURES;
+        pair.verified = !retire_pair;
         pair.next_probe_at = now.checked_add(retry_delay(pair.consecutive_failures));
         state.probe_failures = state.probe_failures.saturating_add(1);
         state.probe_states.insert(key, pair);
-        if let Some(addresses) = state.cache.get_mut(host) {
-            addresses.retain(|value| value != ip);
-            if addresses.is_empty() {
-                state.cache.remove(host);
+        if retire_pair {
+            if let Some(addresses) = state.cache.get_mut(host) {
+                addresses.retain(|value| value != ip);
+                if addresses.is_empty() {
+                    state.cache.remove(host);
+                }
             }
         }
         drop(state);
@@ -3176,7 +3227,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_cache_partial_success_replaces_only_the_failed_pairs() {
+    fn auto_cache_partial_success_retires_only_the_pair_after_three_failures() {
         let dir = temporary_directory();
         fs::write(
             dir.join(SOURCE_FILE),
@@ -3191,33 +3242,33 @@ mod tests {
         manager.reload(&dir, true).unwrap();
         let (addresses, _, ready) = manager.resolve_a("alpha.example", true);
         assert!(ready);
-        assert!(!addresses.is_empty());
+        assert_eq!(addresses.len(), 2);
         wait_until_idle(&manager);
-        assert_eq!(
-            manager.state.lock().unwrap().cache["alpha.example"].len(),
-            2
-        );
 
         fail_first.store(true, Ordering::Relaxed);
         let generation = manager.state.lock().unwrap().generation;
-        manager.refresh_verified_cache(generation, std::time::Instant::now());
-
-        let state = manager.state.lock().unwrap();
-        assert_eq!(state.cache["alpha.example"], vec!["8.8.8.8"]);
-        assert_eq!(state.probe_failures, 1);
-        assert!(
-            !state.probe_states[&PairKey {
+        for failure_number in 1..=3 {
+            manager.refresh_verified_cache(generation, std::time::Instant::now());
+            let state = manager.state.lock().unwrap();
+            let first_pair = &state.probe_states[&PairKey {
                 host: "alpha.example".into(),
-                ip: "1.1.1.1".into()
-            }]
-                .verified
-        );
-        drop(state);
+                ip: "1.1.1.1".into(),
+            }];
+            assert_eq!(first_pair.consecutive_failures, failure_number);
+            if failure_number < MAX_CONSECUTIVE_FAILURES {
+                assert!(first_pair.verified);
+                assert_eq!(state.cache["alpha.example"].len(), 2);
+            } else {
+                assert!(!first_pair.verified);
+                assert_eq!(state.cache["alpha.example"], vec!["8.8.8.8"]);
+            }
+            assert_eq!(state.probe_failures, u64::from(failure_number));
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn auto_cache_all_failures_preserve_the_previous_cache_snapshot() {
+    fn auto_cache_total_failure_retains_last_known_good_and_counts_failures() {
         let dir = temporary_directory();
         fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
         let fail = Arc::new(AtomicBool::new(false));
@@ -3232,12 +3283,63 @@ mod tests {
         fail.store(true, Ordering::Relaxed);
 
         let generation = manager.state.lock().unwrap().generation;
-        manager.refresh_verified_cache(generation, std::time::Instant::now());
+        for failure_number in 1..=3 {
+            manager.refresh_verified_cache(generation, std::time::Instant::now());
+            let state = manager.state.lock().unwrap();
+            assert_eq!(state.cache["alpha.example"], vec!["1.1.1.1"]);
+            assert_eq!(state.probe_failures, u64::from(failure_number));
+            let pair = &state.probe_states[&PairKey {
+                host: "alpha.example".into(),
+                ip: "1.1.1.1".into(),
+            }];
+            assert_eq!(pair.consecutive_failures, failure_number);
+            assert!(pair.verified, "a total outage must retain the LKG pair");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
-        let state = manager.state.lock().unwrap();
-        assert_eq!(state.cache["alpha.example"], vec!["1.1.1.1"]);
-        assert_eq!(state.probe_failures, 0);
-        drop(state);
+    #[test]
+    fn request_path_retires_previously_verified_pair_after_three_failures() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let (addresses, lease, ready) = manager.resolve_a("alpha.example", true);
+        assert!(ready);
+        assert_eq!(addresses, vec!["1.1.1.1"]);
+        wait_until_idle(&manager);
+
+        let operation = Arc::new(DomainOperation::new());
+        manager
+            .state
+            .lock()
+            .unwrap()
+            .operations
+            .insert("alpha.example".into(), Arc::clone(&operation));
+
+        for failure_number in 1..=3 {
+            assert!(!manager.record_probe(
+                "alpha.example",
+                "1.1.1.1",
+                lease,
+                &operation,
+                false,
+            ));
+            let state = manager.state.lock().unwrap();
+            let pair = &state.probe_states[&PairKey {
+                host: "alpha.example".into(),
+                ip: "1.1.1.1".into(),
+            }];
+            assert_eq!(pair.consecutive_failures, failure_number);
+            if failure_number < MAX_CONSECUTIVE_FAILURES {
+                assert!(pair.verified);
+                assert_eq!(state.cache["alpha.example"], vec!["1.1.1.1"]);
+            } else {
+                assert!(!pair.verified);
+                assert!(!state.cache.contains_key("alpha.example"));
+            }
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
