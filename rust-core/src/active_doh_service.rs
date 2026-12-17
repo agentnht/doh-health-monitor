@@ -3629,6 +3629,30 @@ mod tests {
 
     static TEMP_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
+    #[test]
+    fn a_query_routing_uses_src_membership_before_feature_toggles() {
+        assert_eq!(
+            route_a_query(true, true, true),
+            AQueryRoute::SmartHosts
+        );
+        assert_eq!(
+            route_a_query(true, true, false),
+            AQueryRoute::SmartDns
+        );
+        assert_eq!(
+            route_a_query(true, false, true),
+            AQueryRoute::Unavailable
+        );
+        assert_eq!(
+            route_a_query(false, true, true),
+            AQueryRoute::QuadDoh
+        );
+        assert_eq!(
+            route_a_query(false, false, false),
+            AQueryRoute::QuadDoh
+        );
+    }
+
     fn forwarding_candidate() -> Candidate {
         Candidate {
             server_id: "resolver-a".into(),
