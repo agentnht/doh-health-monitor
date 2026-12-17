@@ -830,7 +830,9 @@ mod tests {
         use std::thread;
 
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-        socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
         let resolver = socket.local_addr().unwrap();
         let server = thread::spawn(move || {
             let mut packet = [0u8; 512];
