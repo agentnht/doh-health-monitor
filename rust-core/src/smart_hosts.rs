@@ -2527,7 +2527,9 @@ mod tests {
         assert!(!manager.is_member("cache-only.example"));
         {
             let mut state = manager.state.lock().unwrap();
-            state.cache.insert("cache-only.example".into(), vec!["8.8.8.8".into()]);
+            state
+                .cache
+                .insert("cache-only.example".into(), vec!["8.8.8.8".into()]);
         }
         assert!(
             !manager.is_member("cache-only.example"),
