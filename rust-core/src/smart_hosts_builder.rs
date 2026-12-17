@@ -2489,9 +2489,10 @@ mod tests {
         dns_response.extend_from_slice(&[93, 184, 216, 34]);
 
         assert_eq!(resolver_ipv4(&candidate).as_deref(), Some("8.8.8.8"));
-        assert!(
-            crate::bootstrap_resolver::parse_response(&query, &dns_response, 1).is_ok(),
-            "test DNS fixture must be a valid A response"
+        assert_eq!(
+            crate::bootstrap_resolver::parse_response(&query, &dns_response, 1).unwrap(),
+            vec!["93.184.216.34".parse::<std::net::IpAddr>().unwrap()],
+            "test DNS fixture must contain the expected public A record"
         );
         let stop = AtomicBool::new(false);
         let https_peer = std::sync::Mutex::new(None);
