@@ -11,8 +11,8 @@ use crate::dns_cache::{
 };
 use crate::dns_cache_store::{CacheLimits, DnsCache};
 use crate::doh_client;
-use reqwest::blocking::{Client, Response};
 use reqwest::Url;
+use reqwest::blocking::{Client, Response};
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
@@ -183,10 +183,7 @@ impl QuadDohRuntime {
             .clone()
     }
 
-    fn resolve_bootstrap(
-        &self,
-        shutdown: &AtomicBool,
-    ) -> Result<Vec<IpAddr>, QuadDohError> {
+    fn resolve_bootstrap(&self, shutdown: &AtomicBool) -> Result<Vec<IpAddr>, QuadDohError> {
         if let Some(ip) = self.endpoint.literal_ip {
             return Ok(vec![ip]);
         }
@@ -335,8 +332,7 @@ impl QuadDohRuntime {
             *self
                 .last_error
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                Some(QuadDohError::Cancelled);
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(QuadDohError::Cancelled);
             return Err(QuadDohError::Cancelled);
         }
         if doh_client::validate_dns_query(query, self.timeout).is_err() {
@@ -419,9 +415,7 @@ impl QuadDohRuntime {
             }
             Err(error) => {
                 self.available.store(false, Ordering::Release);
-                if self.endpoint.literal_ip.is_none()
-                    && error != QuadDohError::Cancelled
-                {
+                if self.endpoint.literal_ip.is_none() && error != QuadDohError::Cancelled {
                     self.bootstrap_cache
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -432,11 +426,9 @@ impl QuadDohRuntime {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.clone());
                 if let Some(key) = key
-                    && let Some(stale) = self.cache.get_stale(
-                        &key,
-                        request_id,
-                        self.cache_stale_window,
-                    )
+                    && let Some(stale) =
+                        self.cache
+                            .get_stale(&key, request_id, self.cache_stale_window)
                 {
                     self.successes.fetch_add(1, Ordering::Relaxed);
                     return Ok(stale);
@@ -474,7 +466,10 @@ mod tests {
     #[test]
     fn validates_http_peer_content_type_and_dns_wire_response() {
         let expected_ip = "9.9.9.9".parse::<IpAddr>().unwrap();
-        assert!(peer_matches(Some(SocketAddr::new(expected_ip, 443)), expected_ip));
+        assert!(peer_matches(
+            Some(SocketAddr::new(expected_ip, 443)),
+            expected_ip
+        ));
         assert!(!peer_matches(
             Some("1.1.1.1:443".parse().unwrap()),
             expected_ip
@@ -512,17 +507,48 @@ mod tests {
     #[test]
     fn rejects_non_https_endpoint_and_userinfo() {
         let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
-        assert!(QuadDohRuntime::new("http://dns.quad9.net/dns-query", bootstrap.clone(), Duration::from_secs(2), &cache_config()).is_err());
-        assert!(QuadDohRuntime::new("https://user@dns.quad9.net/dns-query", bootstrap, Duration::from_secs(2), &cache_config()).is_err());
+        assert!(
+            QuadDohRuntime::new(
+                "http://dns.quad9.net/dns-query",
+                bootstrap.clone(),
+                Duration::from_secs(2),
+                &cache_config()
+            )
+            .is_err()
+        );
+        assert!(
+            QuadDohRuntime::new(
+                "https://user@dns.quad9.net/dns-query",
+                bootstrap,
+                Duration::from_secs(2),
+                &cache_config()
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn validates_wire_query_and_preserves_independent_runtime_generation() {
         let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
-        let first = QuadDohRuntime::new("https://dns.quad9.net/dns-query", bootstrap.clone(), Duration::from_secs(2), &cache_config()).unwrap();
-        let second = QuadDohRuntime::new("https://dns.quad9.net/dns-query", bootstrap, Duration::from_secs(2), &cache_config()).unwrap();
+        let first = QuadDohRuntime::new(
+            "https://dns.quad9.net/dns-query",
+            bootstrap.clone(),
+            Duration::from_secs(2),
+            &cache_config(),
+        )
+        .unwrap();
+        let second = QuadDohRuntime::new(
+            "https://dns.quad9.net/dns-query",
+            bootstrap,
+            Duration::from_secs(2),
+            &cache_config(),
+        )
+        .unwrap();
         assert_ne!(first.generation(), second.generation());
-        assert_eq!(first.resolve_query(&query(), Some(&AtomicBool::new(true))), Err(QuadDohError::Cancelled));
+        assert_eq!(
+            first.resolve_query(&query(), Some(&AtomicBool::new(true))),
+            Err(QuadDohError::Cancelled)
+        );
         assert!(!first.is_available());
         assert_eq!(first.last_error(), Some(QuadDohError::Cancelled));
     }
@@ -530,9 +556,18 @@ mod tests {
     #[test]
     fn rejects_malformed_dns_queries_before_bootstrap_network_io() {
         let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
-        let runtime = QuadDohRuntime::new("https://dns.quad9.net/dns-query", bootstrap, Duration::from_secs(2), &cache_config()).unwrap();
+        let runtime = QuadDohRuntime::new(
+            "https://dns.quad9.net/dns-query",
+            bootstrap,
+            Duration::from_secs(2),
+            &cache_config(),
+        )
+        .unwrap();
         let mut malformed = query();
         malformed[4..6].copy_from_slice(&2u16.to_be_bytes());
-        assert_eq!(runtime.resolve_query(&malformed, None), Err(QuadDohError::InvalidQuery));
+        assert_eq!(
+            runtime.resolve_query(&malformed, None),
+            Err(QuadDohError::InvalidQuery)
+        );
     }
 }
