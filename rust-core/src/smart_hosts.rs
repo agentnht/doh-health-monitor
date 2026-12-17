@@ -575,7 +575,8 @@ impl SmartHostsRuntime {
                     // resolver/network outage: retain the complete last-known-good
                     // snapshot. In a mixed-result sweep, retire only this pair after
                     // the configured consecutive-failure threshold.
-                    next.verified = current.verified
+                    let was_verified = next.verified;
+                    next.verified = was_verified
                         && (all_probes_failed
                             || next.consecutive_failures < MAX_CONSECUTIVE_FAILURES);
                     next.next_probe_at = now.checked_add(retry_delay(next.consecutive_failures));
