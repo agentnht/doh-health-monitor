@@ -677,6 +677,13 @@ impl SmartHostsRuntime {
     /// Return SRC membership independently of the optional Smart Hosts
     /// candidate feature. None means no valid SRC snapshot is loaded yet.
     pub fn src_membership(&self, raw_host: &str) -> Option<bool> {
+        self.src_membership_with_generation(raw_host)
+            .map(|(member, _generation)| member)
+    }
+
+    /// Read membership and its immutable SRC identity under the same lock so
+    /// Runtime cache keys cannot be built from a different SRC generation.
+    pub fn src_membership_with_generation(&self, raw_host: &str) -> Option<(bool, String)> {
         let host = normalize_host(raw_host);
         if !valid_host(&host) {
             return None;
@@ -685,7 +692,10 @@ impl SmartHostsRuntime {
         if state.source.hash.is_empty() {
             return None;
         }
-        Some(state.source.domains.contains(&host))
+        Some((
+            state.source.domains.contains(&host),
+            state.source.hash.clone(),
+        ))
     }
 
     pub fn is_member(&self, raw_host: &str) -> bool {
