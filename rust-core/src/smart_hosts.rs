@@ -3297,7 +3297,10 @@ mod tests {
         assert!(ready);
         assert!(!addresses.is_empty());
         wait_until_idle(&manager);
-        assert_eq!(manager.state.lock().unwrap().cache["alpha.example"].len(), 2);
+        assert_eq!(
+            manager.state.lock().unwrap().cache["alpha.example"].len(),
+            2
+        );
 
         fail_first.store(true, Ordering::Relaxed);
         let generation = manager.state.lock().unwrap().generation;
