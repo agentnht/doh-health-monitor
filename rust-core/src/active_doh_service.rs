@@ -2735,6 +2735,28 @@ fn forward_candidate_hedged(
     )
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AQueryRoute {
+    SmartHosts,
+    SmartDns,
+    QuadDoh,
+    Unavailable,
+}
+
+fn route_a_query(is_src_member: bool, smartdns_enabled: bool, smart_hosts_enabled: bool) -> AQueryRoute {
+    if !is_src_member {
+        return AQueryRoute::QuadDoh;
+    }
+    if !smartdns_enabled {
+        return AQueryRoute::Unavailable;
+    }
+    if smart_hosts_enabled {
+        AQueryRoute::SmartHosts
+    } else {
+        AQueryRoute::SmartDns
+    }
+}
+
 fn handle_dns_query_counted_until(
     resolver: &Arc<SharedResolver>,
     query: &[u8],
@@ -2813,10 +2835,25 @@ fn handle_dns_query_until(
         return smart_hosts_nodata_response(query);
     }
     if !diagnostic
-        && settings.smart_hosts_enabled
-        && question_info(query).is_some_and(|(_, qtype, qclass, _)| qtype == 1 && qclass == 1)
+        && let Some((host, qtype, qclass, _)) = question_info(query)
+        && qtype == 1
+        && qclass == 1
     {
-        return smart_hosts_dns_response(resolver, query, &snapshot, settings.smartdns_enabled);
+        return match route_a_query(
+            resolver.smart_hosts.is_member(&host),
+            settings.smartdns_enabled,
+            settings.smart_hosts_enabled,
+        ) {
+            AQueryRoute::SmartHosts => smart_hosts_dns_response(resolver, query, &snapshot, true),
+            AQueryRoute::SmartDns => {
+                smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled)
+            }
+            // Stage 6 replaces this fail-closed placeholder with the isolated
+            // Quad DoH transport. Non-members must never enter ActiveDoH.
+            AQueryRoute::QuadDoh | AQueryRoute::Unavailable => {
+                dns_server::servfail_response(query)
+            }
+        };
     }
     if !diagnostic && settings.smartdns_enabled {
         return smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled);
