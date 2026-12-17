@@ -1550,9 +1550,11 @@ PY
 for endpoint_ip in 1.1.1.1 1.0.0.1; do
     printf 'GET / HTTP/1.1\r\nHost: site.audit.test\r\nConnection: close\r\n\r\n' | \
         timeout 8 openssl s_client -connect "$endpoint_ip:443" -servername site.audit.test \
-            -verify_hostname site.audit.test -CAfile "$TMP/audit-ca.crt" -verify_return_error -quiet \
+            -verify_hostname site.audit.test -CAfile "$TMP/audit-ca.crt" -verify_return_error \
+            -ignore_unexpected_eof -quiet \
             >"$TMP/tls-$endpoint_ip.out" 2>"$TMP/tls-$endpoint_ip.err" || {
                 cat "$TMP/tls-$endpoint_ip.err" >&2
+                cat "$TMP/tls-$endpoint_ip.out" >&2
                 echo "TLS/SNI validation failed for SmartDNS endpoint candidate $endpoint_ip" >&2
                 exit 1
             }
