@@ -111,6 +111,9 @@ pub struct Config {
     pub cache: CacheConfig,
     pub upstreams: Vec<Upstream>,
     pub bootstrap_resolvers: Vec<IpAddr>,
+    pub quad_doh_url: String,
+    pub quad_doh_timeout_seconds: u64,
+    pub quad_doh_bootstrap_resolvers: Vec<IpAddr>,
     pub groups: Vec<Group>,
     pub gemini_api: GeminiApi,
 }
@@ -557,6 +560,18 @@ impl Config {
             }
         };
         let bootstrap_resolvers = ip_list(take(&mut root, "bootstrap_resolvers"), &[])?;
+        let quad_doh_url = string(
+            take(&mut root, "quad_doh_url"),
+            "https://dns.quad9.net/dns-query",
+        )?
+        .trim()
+        .to_owned();
+        let quad_doh_timeout_seconds =
+            integer(take(&mut root, "quad_doh_timeout_seconds"), 10)? as u64;
+        let quad_doh_bootstrap_resolvers = ip_list(
+            take(&mut root, "quad_doh_bootstrap_resolvers"),
+            &["9.9.9.9", "149.112.112.112"],
+        )?;
         let upstreams = match take(&mut root, "upstreams") {
             None | Some(Json::Null) => Vec::new(),
             Some(v) => {
@@ -704,6 +719,9 @@ impl Config {
             cache,
             upstreams,
             bootstrap_resolvers,
+            quad_doh_url,
+            quad_doh_timeout_seconds,
+            quad_doh_bootstrap_resolvers,
             groups,
             gemini_api,
         };
@@ -730,7 +748,7 @@ impl Config {
             .collect::<Vec<_>>();
         let checks = parse_health(include_str!("../../defaults/tst-domen.txt"))
             .expect("embedded health checks are valid");
-        Self{local_hosts:BTreeMap::new(),smartdns_enabled:false,smart_hosts_enabled:false,smart_hosts_source_url:"https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts".into(),smart_hosts_source_mode:"multi-source".into(),smart_hosts_source_poll_interval_minutes:60,ipv6_enabled:false,dns_listen_udp:"127.0.0.1:5355".parse().unwrap(),dns_listen_tcp:"127.0.0.1:5355".parse().unwrap(),http_listen:"127.0.0.1:18765".parse().unwrap(),reload_interval_seconds:5,dns_query_timeout_seconds:15,doh_timeout_seconds:10,dns_max_concurrent:256,health:HealthConfig{interval_seconds:1500,timeout_seconds:5,failure_threshold:1,success_threshold:1},cache:CacheConfig{enabled:true,min_ttl_seconds:5,max_ttl_seconds:300,negative_ttl_seconds:15,stale_ttl_seconds:1800,max_entries:8192,max_bytes:8<<20},upstreams:upstreams.clone(),bootstrap_resolvers:vec!["1.1.1.1".parse().unwrap(),"8.8.8.8".parse().unwrap()],groups:vec![Group{id:"google".into(),upstreams:upstreams.iter().map(|u|u.id.clone()).collect(),checks}],gemini_api:GeminiApi{enabled:false,required_for_group:false,group_id:"google".into(),model:"gemini-3.8-flash".into(),interval_seconds:1800,key_file:"gemini_api_key".into(),prompt:"Reply with exactly OK.".into(),max_output_tokens:8}}
+        Self{local_hosts:BTreeMap::new(),smartdns_enabled:false,smart_hosts_enabled:false,smart_hosts_source_url:"https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts".into(),smart_hosts_source_mode:"multi-source".into(),smart_hosts_source_poll_interval_minutes:60,ipv6_enabled:false,dns_listen_udp:"127.0.0.1:5355".parse().unwrap(),dns_listen_tcp:"127.0.0.1:5355".parse().unwrap(),http_listen:"127.0.0.1:18765".parse().unwrap(),reload_interval_seconds:5,dns_query_timeout_seconds:15,doh_timeout_seconds:10,dns_max_concurrent:256,health:HealthConfig{interval_seconds:1500,timeout_seconds:5,failure_threshold:1,success_threshold:1},cache:CacheConfig{enabled:true,min_ttl_seconds:5,max_ttl_seconds:300,negative_ttl_seconds:15,stale_ttl_seconds:1800,max_entries:8192,max_bytes:8<<20},upstreams:upstreams.clone(),bootstrap_resolvers:vec!["1.1.1.1".parse().unwrap(),"8.8.8.8".parse().unwrap()],quad_doh_url:"https://dns.quad9.net/dns-query".into(),quad_doh_timeout_seconds:10,quad_doh_bootstrap_resolvers:vec!["9.9.9.9".parse().unwrap(),"149.112.112.112".parse().unwrap()],groups:vec![Group{id:"google".into(),upstreams:upstreams.iter().map(|u|u.id.clone()).collect(),checks}],gemini_api:GeminiApi{enabled:false,required_for_group:false,group_id:"google".into(),model:"gemini-3.8-flash".into(),interval_seconds:1800,key_file:"gemini_api_key".into(),prompt:"Reply with exactly OK.".into(),max_output_tokens:8}}
     }
     pub fn to_json_pretty(&self) -> String {
         let local_hosts = self
@@ -851,6 +869,21 @@ impl Config {
                         .collect::<Vec<_>>(),
                 ),
             ),
+            ("quad_doh_url", json_quote(&self.quad_doh_url)),
+            (
+                "quad_doh_timeout_seconds",
+                self.quad_doh_timeout_seconds.to_string(),
+            ),
+            (
+                "quad_doh_bootstrap_resolvers",
+                json_string_array(
+                    &self
+                        .quad_doh_bootstrap_resolvers
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                ),
+            ),
             ("groups", format!("[{}]", groups)),
             ("gemini_api", gemini),
         ];
@@ -881,6 +914,22 @@ impl Config {
             return Err(format!(
                 "bootstrap_resolvers must contain at most {MAX_BOOTSTRAP_RESOLVERS} unique IP addresses"
             ));
+        }
+        let unique_quad_bootstrap_resolvers: BTreeSet<_> =
+            self.quad_doh_bootstrap_resolvers.iter().collect();
+        if self.quad_doh_bootstrap_resolvers.is_empty()
+            || self.quad_doh_bootstrap_resolvers.len() > MAX_BOOTSTRAP_RESOLVERS
+            || unique_quad_bootstrap_resolvers.len() != self.quad_doh_bootstrap_resolvers.len()
+        {
+            return Err(format!(
+                "quad_doh_bootstrap_resolvers must contain 1..={MAX_BOOTSTRAP_RESOLVERS} unique IP addresses"
+            ));
+        }
+        if !crate::config_sources::valid_https_url(&self.quad_doh_url, true)
+            || self.quad_doh_url.len() > 2048
+            || !(1..=60).contains(&self.quad_doh_timeout_seconds)
+        {
+            return Err("invalid Quad DoH URL or timeout".into());
         }
         if !range(self.health.interval_seconds, 5, 3600)
             || !range(self.health.timeout_seconds, 1, 60)
@@ -1065,6 +1114,16 @@ impl Config {
     }
     pub fn doh_timeout(&self) -> Duration {
         Duration::from_secs(self.doh_timeout_seconds)
+    }
+    pub fn quad_doh_bootstrap_sockets(&self) -> Vec<SocketAddr> {
+        self.quad_doh_bootstrap_resolvers
+            .iter()
+            .copied()
+            .map(|ip| SocketAddr::new(ip, 53))
+            .collect()
+    }
+    pub fn quad_doh_timeout(&self) -> Duration {
+        Duration::from_secs(self.quad_doh_timeout_seconds)
     }
 }
 
