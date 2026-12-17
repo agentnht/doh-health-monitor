@@ -71,6 +71,8 @@ pub struct QuadDohRuntime {
     requests: AtomicU64,
     successes: AtomicU64,
     failures: AtomicU64,
+    available: std::sync::atomic::AtomicBool,
+    last_error: Mutex<Option<QuadDohError>>,
 }
 
 impl QuadDohRuntime {
@@ -127,6 +129,8 @@ impl QuadDohRuntime {
             requests: AtomicU64::new(0),
             successes: AtomicU64::new(0),
             failures: AtomicU64::new(0),
+            available: std::sync::atomic::AtomicBool::new(false),
+            last_error: Mutex::new(None),
         })
     }
 
@@ -144,6 +148,17 @@ impl QuadDohRuntime {
 
     pub fn cache_stats(&self) -> crate::dns_cache_store::CacheStats {
         self.cache.stats()
+    }
+
+    pub fn is_available(&self) -> bool {
+        self.available.load(Ordering::Acquire)
+    }
+
+    pub fn last_error(&self) -> Option<QuadDohError> {
+        self.last_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     fn resolve_bootstrap(
@@ -350,6 +365,11 @@ impl QuadDohRuntime {
 
         match result {
             Ok(response) => {
+                self.available.store(true, Ordering::Release);
+                *self
+                    .last_error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                 if let Some(key) = key {
                     let mut cache_response = response.clone();
                     if prepare_dns_response_for_cache_with_policy(
@@ -371,6 +391,11 @@ impl QuadDohRuntime {
                 Ok(response)
             }
             Err(error) => {
+                self.available.store(false, Ordering::Release);
+                *self
+                    .last_error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.clone());
                 if let Some(key) = key
                     && let Some(stale) = self.cache.get_stale(
                         &key,
@@ -425,6 +450,8 @@ mod tests {
         let second = QuadDohRuntime::new("https://dns.quad9.net/dns-query", bootstrap, Duration::from_secs(2), &cache_config()).unwrap();
         assert_ne!(first.generation(), second.generation());
         assert_eq!(first.resolve_query(&query(), Some(&AtomicBool::new(true))), Err(QuadDohError::Cancelled));
+        assert!(!first.is_available());
+        assert_eq!(first.last_error(), Some(QuadDohError::Cancelled));
     }
 
     #[test]
