@@ -1229,11 +1229,17 @@ mod tests {
         assert_eq!(defaults.quad_doh_timeout_seconds, 10);
         assert_eq!(
             defaults.quad_doh_bootstrap_resolvers,
-            vec!["9.9.9.9".parse::<IpAddr>().unwrap(), "149.112.112.112".parse().unwrap()]
+            vec![
+                "9.9.9.9".parse::<IpAddr>().unwrap(),
+                "149.112.112.112".parse().unwrap()
+            ]
         );
         let restored = Config::from_json(&defaults.to_json_pretty()).unwrap();
         assert_eq!(restored.quad_doh_url, defaults.quad_doh_url);
-        assert_eq!(restored.quad_doh_timeout_seconds, defaults.quad_doh_timeout_seconds);
+        assert_eq!(
+            restored.quad_doh_timeout_seconds,
+            defaults.quad_doh_timeout_seconds
+        );
         assert_eq!(
             restored.quad_doh_bootstrap_resolvers,
             defaults.quad_doh_bootstrap_resolvers
@@ -1242,10 +1248,20 @@ mod tests {
 
     #[test]
     fn rejects_invalid_quad_doh_endpoint_timeout_and_bootstrap() {
-        assert!(Config::from_json(&config(r#""quad_doh_url":"http://dns.quad9.net/dns-query""#)).is_err());
+        assert!(
+            Config::from_json(&config(
+                r#""quad_doh_url":"http://dns.quad9.net/dns-query""#
+            ))
+            .is_err()
+        );
         assert!(Config::from_json(&config(r#""quad_doh_timeout_seconds":0"#)).is_err());
         assert!(Config::from_json(&config(r#""quad_doh_bootstrap_resolvers":[]"#)).is_err());
-        assert!(Config::from_json(&config(r#""quad_doh_bootstrap_resolvers":["resolver.example"]"#)).is_err());
+        assert!(
+            Config::from_json(&config(
+                r#""quad_doh_bootstrap_resolvers":["resolver.example"]"#
+            ))
+            .is_err()
+        );
     }
 
     #[test]
