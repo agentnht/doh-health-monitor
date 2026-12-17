@@ -321,6 +321,13 @@ impl QuadDohRuntime {
         self.requests.fetch_add(1, Ordering::Relaxed);
         let shutdown = shutdown.unwrap_or(&NOT_SHUTTING_DOWN);
         if shutdown.load(Ordering::Acquire) {
+            self.failures.fetch_add(1, Ordering::Relaxed);
+            self.available.store(false, Ordering::Release);
+            *self
+                .last_error
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                Some(QuadDohError::Cancelled);
             return Err(QuadDohError::Cancelled);
         }
         if query.len() < 12
@@ -331,6 +338,12 @@ impl QuadDohRuntime {
             || !validate_dns_sections(query)
         {
             self.failures.fetch_add(1, Ordering::Relaxed);
+            self.available.store(false, Ordering::Release);
+            *self
+                .last_error
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                Some(QuadDohError::InvalidQuery);
             return Err(QuadDohError::InvalidQuery);
         }
         let request_id = u16::from_be_bytes([query[0], query[1]]);
