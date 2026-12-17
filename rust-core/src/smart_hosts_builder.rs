@@ -2173,8 +2173,6 @@ mod tests {
         );
         assert_ne!(
             baseline,
-         assert_ne!(
-            baseline,
             prewarm_fingerprint("src-generation-a", &second_resolvers),
             "a changed ActiveDoH resolver pin must trigger a SmartDNS prewarm"
         );
