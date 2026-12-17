@@ -2835,8 +2835,8 @@ fn handle_dns_query_until(
         return smart_hosts_nodata_response(query);
     }
     if !diagnostic {
-        if let Some((host, qtype, qclass, _)) = question_info(query) {
-            if qtype == 1 && qclass == 1 {
+        match question_info(query) {
+            Some((host, 1, 1, _)) => {
                 return match route_a_query(
                     resolver.smart_hosts.src_membership(&host),
                     settings.smartdns_enabled,
@@ -2855,6 +2855,7 @@ fn handle_dns_query_until(
                     }
                 };
             }
+            _ => {}
         }
     }
     if !diagnostic && settings.smartdns_enabled {
