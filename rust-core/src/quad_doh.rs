@@ -609,12 +609,14 @@ mod tests {
         use std::net::TcpListener;
 
         let listener = TcpListener::bind(SocketAddr::new(bind_ip, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let local_addr = listener.local_addr().unwrap();
+        let port = local_addr.port();
+        let local_ip = local_addr.ip();
         let certificate = decode_fixture(certificate);
         let private_key = decode_fixture(private_key);
         let response_body = valid_response(query);
         let server = std::thread::spawn(move || {
-            let (mut socket, peer) = listener.accept().unwrap();
+            let (mut socket, _) = listener.accept().unwrap();
             let config = rustls::ServerConfig::builder()
                 .with_no_client_auth()
                 .with_single_cert(
@@ -627,7 +629,7 @@ mod tests {
             let mut connection = rustls::ServerConnection::new(Arc::new(config)).unwrap();
             while connection.is_handshaking() {
                 if connection.complete_io(&mut socket).is_err() {
-                    return (None, peer.ip());
+                    return (None, local_ip);
                 }
             }
             let sni = connection.server_name().map(str::to_owned);
@@ -638,14 +640,14 @@ mod tests {
             if connection.writer().write_all(headers.as_bytes()).is_err()
                 || connection.writer().write_all(&response_body).is_err()
             {
-                return (sni, peer.ip());
+                return (sni, local_ip);
             }
             while connection.wants_write() {
                 if connection.write_tls(&mut socket).is_err() {
                     break;
                 }
             }
-            (sni, peer.ip())
+            (sni, local_ip)
         });
         (port, server)
     }
