@@ -3289,7 +3289,7 @@ fn quad_doh_dns_response(
     }
 
     match resolve_quad_query_interruptibly(runtime, query, deadline, shutdown) {
-        Ok(response) => {
+        Ok(response) if Instant::now() < deadline => {
             if settings.cache_limits.enabled
                 && let Some(key) = key
             {
@@ -3311,8 +3311,8 @@ fn quad_doh_dns_response(
             }
             response
         }
-        // No stale-answer fallback: transport errors must become DNS errors.
-        Err(_) => dns_server::servfail_response(query),
+        // A result that arrives after the Runtime deadline is never cached or returned.
+        Ok(_) | Err(_) => dns_server::servfail_response(query),
     }
 }
 
@@ -3927,6 +3927,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn quad_coalescing_wait_uses_the_original_runtime_deadline() {
+        let config = Config::default_config();
+        let urls = config
+            .upstreams
+            .iter()
+            .map(|upstream| {
+                (
+                    upstream.id.clone(),
+                    format!("https://{}.example/dns-query", upstream.id),
+                )
+            })
+            .collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let query = smartdns_query("outside.example", 1, false);
+        let settings = service
+            .resolver
+            .settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let src_generation = "b".repeat(64);
+        let runtime = service
+            .resolver
+            .quad_doh
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let cache_key = quad_runtime_cache_key(&query, &src_generation, runtime.generation())
+            .unwrap();
+        let flight_key = format!("quad-flight:{cache_key}");
+        let _owner = service
+            .resolver
+            .acquire_dns_flight(&flight_key, Instant::now() + Duration::from_secs(1), None)
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_millis(80);
+        let started = Instant::now();
+        let response = quad_doh_dns_response(
+            &service.resolver,
+            &query,
+            &src_generation,
+            &settings,
+            deadline,
+            None,
+        );
+        assert!(started.elapsed() < Duration::from_millis(400));
+        assert_eq!(
+            u16::from_be_bytes([response[2], response[3]]) & 0x000f,
+            2,
+            "Quad coalescing must time out within the DNS Runtime budget"
+        );
+    }
     #[test]
     fn quad_runtime_cache_key_is_isolated_by_src_generation() {
         let query = vec![
