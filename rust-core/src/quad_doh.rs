@@ -172,7 +172,14 @@ impl QuadDohRuntime {
             .clone()
     }
 
-    fn resolve_bootstrap(&self, shutdown: &AtomicBool) -> Result<Vec<IpAddr>, QuadDohError> {
+    fn resolve_bootstrap(
+        &self,
+        shutdown: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<Vec<IpAddr>, QuadDohError> {
+        if Instant::now() >= deadline {
+            return Err(QuadDohError::Timeout);
+        }
         if let Some(ip) = self.endpoint.literal_ip {
             return Ok(vec![ip]);
         }
@@ -323,6 +330,15 @@ impl QuadDohRuntime {
         query: &[u8],
         shutdown: Option<&AtomicBool>,
     ) -> Result<Vec<u8>, QuadDohError> {
+        self.resolve_query_until(query, shutdown, Instant::now() + self.timeout)
+    }
+
+    pub(crate) fn resolve_query_until(
+        &self,
+        query: &[u8],
+        shutdown: Option<&AtomicBool>,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, QuadDohError> {
         self.requests.fetch_add(1, Ordering::Relaxed);
         let shutdown = shutdown.unwrap_or(&NOT_SHUTTING_DOWN);
         if shutdown.load(Ordering::Acquire) {
@@ -344,21 +360,31 @@ impl QuadDohRuntime {
                 Some(QuadDohError::InvalidQuery);
             return Err(QuadDohError::InvalidQuery);
         }
-        let started = Instant::now();
+        let transport_deadline = (Instant::now() + self.timeout).min(deadline);
         let result = (|| {
-            let addresses = self.resolve_bootstrap(shutdown)?;
+            if Instant::now() >= transport_deadline {
+                return Err(QuadDohError::Timeout);
+            }
+            let addresses = self.resolve_bootstrap(shutdown, transport_deadline)?;
+            if Instant::now() >= transport_deadline {
+                return Err(QuadDohError::Timeout);
+            }
             let mut last_error = QuadDohError::Transport;
             for ip in addresses {
                 if shutdown.load(Ordering::Acquire) {
                     return Err(QuadDohError::Cancelled);
                 }
-                let remaining = self.timeout.saturating_sub(started.elapsed());
+                let remaining = transport_deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
                     last_error = QuadDohError::Timeout;
                     break;
                 }
                 match self.exchange(ip, query, remaining) {
-                    Ok(response) => return Ok(response),
+                    Ok(response) if Instant::now() < transport_deadline => return Ok(response),
+                    Ok(_) => {
+                        last_error = QuadDohError::Timeout;
+                        break;
+                    }
                     Err(error) => {
                         if error == QuadDohError::Transport
                             || error == QuadDohError::Timeout
