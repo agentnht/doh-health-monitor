@@ -1495,7 +1495,7 @@ def skip_name(packet, offset):
         offset += length + 1
 
 
-def parse_a(packet, identifier):
+def parse_records(packet, identifier, qtype):
     assert packet[:2] == struct.pack("!H", identifier), packet.hex()
     flags, qdcount, ancount = struct.unpack_from("!HHH", packet, 2)
     assert flags & 0x8000 and flags & 0x000F == 0, packet.hex()
@@ -1508,22 +1508,23 @@ def parse_a(packet, identifier):
         offset += 10
         rdata = packet[offset:offset + rdlength]
         offset += rdlength
-        if rtype == 1 and rclass == 1 and rdlength == 4:
-            addresses.append(socket.inet_ntoa(rdata))
+        expected_length = 4 if qtype == 1 else 16
+        if rtype == qtype and rclass == 1 and rdlength == expected_length:
+            addresses.append(socket.inet_ntop(socket.AF_INET if qtype == 1 else socket.AF_INET6, rdata))
     return addresses
 
 
-def query_udp(name, identifier):
-    query = make_query(name, identifier)
+def query_udp(name, identifier, qtype=1):
+    query = make_query(name, identifier, qtype)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
         client.settimeout(8)
         client.sendto(query, ("127.0.0.1", port))
         response, _ = client.recvfrom(65535)
-    return parse_a(response, identifier)
+    return parse_records(response, identifier, qtype)
 
 
-def query_tcp(name, identifier):
-    query = make_query(name, identifier)
+def query_tcp(name, identifier, qtype=1):
+    query = make_query(name, identifier, qtype)
     with socket.create_connection(("127.0.0.1", port), timeout=8) as client:
         client.sendall(struct.pack("!H", len(query)) + query)
         prefix = client.recv(2)
@@ -1534,16 +1535,28 @@ def query_tcp(name, identifier):
             chunk = client.recv(length - len(response))
             assert chunk, "Xray DNS/TCP response ended mid-frame"
             response.extend(chunk)
-    return parse_a(bytes(response), identifier)
+    return parse_records(bytes(response), identifier, qtype)
 
 
 for transport, query in (("UDP", query_udp), ("TCP", query_tcp)):
-    member = query("site.audit.test", 0xA700 + (0 if transport == "UDP" else 1))
+    suffix = 0 if transport == "UDP" else 1
+    member = query("site.audit.test", 0xA700 + suffix)
     assert len(member) == 1 and member[0] in {"1.1.1.1", "1.0.0.1"}, (transport, member)
-    non_member = query("quad-only.audit.test", 0xA710 + (0 if transport == "UDP" else 1))
+    non_member = query("quad-only.audit.test", 0xA710 + suffix)
     assert non_member == ["203.0.113.42"], (transport, non_member)
     assert "1.0.0.2" not in non_member, (transport, non_member)
-    print(f"Xray DNS/{transport}: SRC member -> SmartDNS {member[0]}; non-member -> Quad DoH {non_member[0]}")
+
+    # Quad routing is A-only. Both SRC members and non-members must retain
+    # the pre-existing ActiveDoH AAAA path and receive the real IPv6 answer.
+    member_aaaa = query("site.audit.test", 0xA720 + suffix, qtype=28)
+    non_member_aaaa = query("quad-only.audit.test", 0xA730 + suffix, qtype=28)
+    expected_aaaa = ["2606:4700:4700::1111"]
+    assert member_aaaa == expected_aaaa, (transport, member_aaaa)
+    assert non_member_aaaa == expected_aaaa, (transport, non_member_aaaa)
+    print(
+        f"Xray DNS/{transport}: SRC member -> SmartDNS {member[0]}; "
+        f"non-member -> Quad DoH {non_member[0]}; AAAA -> unchanged ActiveDoH"
+    )
 
 PY
 
@@ -1578,11 +1591,23 @@ grep -Fq 'POST host=quad.bootstrap-audit.invalid qname=quad-only.audit.test qtyp
     echo "non-member DNS query did not reach the independent Quad DoH endpoint" >&2
     exit 1
 }
-if grep -Fq 'qname=quad-only.audit.test' "$TMP/doh-https.log" "$TMP/secondary-doh-https.log"; then
-    echo "non-member Quad DoH query leaked into the ActiveDoH upstream path" >&2
+if grep -Fq 'qname=quad-only.audit.test qtype=1' "$TMP/doh-https.log" "$TMP/secondary-doh-https.log"; then
+    echo "non-member A query leaked into the ActiveDoH upstream path" >&2
+    exit 1
+fi
+for name in site.audit.test quad-only.audit.test; do
+    grep -Fq "qname=$name qtype=28 status=200" "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" || {
+        cat "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" >&2
+        echo "AAAA query for $name did not stay on the existing ActiveDoH path" >&2
+        exit 1
+    }
+done
+if grep -Fq 'qtype=28' "$TMP/quad-doh-https.log"; then
+    cat "$TMP/quad-doh-https.log" >&2
+    echo "AAAA query was incorrectly routed through the A-only Quad DoH branch" >&2
     exit 1
 fi
 
-echo "Xray end-to-end passed: UDP/TCP port-53 interception, Runtime SRC routing, SmartDNS endpoint TLS/SNI on multiple IPs, isolated Quad DoH for non-members."
+echo "Xray end-to-end passed: UDP/TCP port-53 interception, SRC A routing, unchanged ActiveDoH AAAA routing, SmartDNS endpoint TLS/SNI on multiple IPs, isolated Quad DoH for non-members."
 
 echo "Rust runtime smoke passed: DNS/HTTP stress, DoH validation, bootstrap fallback, TLS verification, IPv6 AAAA bootstrap and pinned HTTPS, prompt SIGTERM cancellation, and Xray DNS/SmartDNS/Quad end-to-end."
