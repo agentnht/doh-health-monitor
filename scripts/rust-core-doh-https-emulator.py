@@ -11,8 +11,10 @@ import time
 import urllib.parse
 
 
-PROBE_NAME = "probe.bootstrap-audit.invalid"
-VALID_DOH_HOST = os.environ.get("DOH_HTTPS_VALID_HOST", "valid.bootstrap-audit.invalid")
+PROBE_NAME = os.environ.get("DOH_HTTPS_PROBE_NAME", "probe.bootstrap-audit.invalid").lower()
+VALID_DOH_HOST = os.environ.get("DOH_HTTPS_VALID_HOST", "valid.bootstrap-audit.invalid").lower()
+SITE_HOST = os.environ.get("DOH_HTTPS_SITE_HOST", "site.audit.test").lower()
+DNS_A_RECORD = os.environ.get("DOH_HTTPS_A_RECORD", "192.0.2.123")
 STALE_QUERY_COUNT = 0
 STALE_QUERY_LOCK = threading.Lock()
 SATURATION_ACTIVE = 0
@@ -66,7 +68,7 @@ def make_dns_response(query, parsed):
         authority = soa
         authority_count = 1
     elif name != "negative-no-soa.audit.test" and qclass == 1 and qtype == 1:
-        address = "1.1.1.1" if name == PROBE_NAME else "192.0.2.123"
+        address = "1.1.1.1" if name == PROBE_NAME else DNS_A_RECORD
         answer = (
             b"\xC0\x0C"
             + struct.pack("!HHIH", 1, 1, 60, 4)
@@ -103,7 +105,7 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(400)
             return
         host = hosts[0].split(":", 1)[0].lower()
-        if host not in {PROBE_NAME, VALID_DOH_HOST} or self.path != "/":
+        if host not in {PROBE_NAME, VALID_DOH_HOST, SITE_HOST} or self.path != "/":
             self.send_error(404)
             return
         if self.headers.get_all("Transfer-Encoding") or len(lengths) > 1 or (lengths and lengths[0] != "0"):
@@ -467,6 +469,11 @@ def main():
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.set_alpn_protocols(["http/1.1"])
     context.load_cert_chain(certfile=cert, keyfile=key)
+
+    def log_sni(_socket, server_name, _context):
+        print(f"SNI host={server_name or ''}", flush=True)
+
+    context.set_servername_callback(log_sni)
     server = DoHHTTPServer((bind_host, port), context, address_family)
     pid_file = os.environ.get("DOH_HTTPS_PID_FILE")
     if pid_file:
