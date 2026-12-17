@@ -1036,11 +1036,20 @@ impl SmartHostsRuntime {
         let previous_failed = state
             .probe_states
             .values()
-            .filter(|pair| !pair.verified)
+            .filter(|pair| !pair.verified || pair.consecutive_failures > 0)
             .count();
         state.active_doh_generation = active_doh_generation;
         state.selection_generation = selection_generation;
-        state.probe_states.retain(|_, pair| pair.verified);
+        state.probe_states.retain(|_, pair| {
+            if !pair.verified {
+                return false;
+            }
+            if pair.consecutive_failures > 0 {
+                pair.consecutive_failures = 0;
+                pair.next_probe_at = None;
+            }
+            true
+        });
         state.operations.clear();
         crate::logging::emit(
             "INFO",
@@ -1316,12 +1325,10 @@ impl SmartHostsRuntime {
         pair.next_probe_at = now.checked_add(retry_delay(pair.consecutive_failures));
         state.probe_failures = state.probe_failures.saturating_add(1);
         state.probe_states.insert(key, pair);
-        if retire_pair {
-            if let Some(addresses) = state.cache.get_mut(host) {
-                addresses.retain(|value| value != ip);
-                if addresses.is_empty() {
-                    state.cache.remove(host);
-                }
+        if retire_pair && let Some(addresses) = state.cache.get_mut(host) {
+            addresses.retain(|value| value != ip);
+            if addresses.is_empty() {
+                state.cache.remove(host);
             }
         }
         drop(state);
@@ -3119,6 +3126,58 @@ mod tests {
             2,
             "the failed pair is retried against the newly published resolver selection"
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn active_doh_scope_change_resets_failure_backoff_for_a_retained_pair() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
+        let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
+        let manager = SmartHostsRuntime::new(probe);
+        manager.reload(&dir, true).unwrap();
+        let (addresses, lease, ready) = manager.resolve_a("alpha.example", true);
+        assert!(ready);
+        assert_eq!(addresses, vec!["1.1.1.1"]);
+        wait_until_idle(&manager);
+
+        let operation = Arc::new(DomainOperation::new());
+        manager
+            .state
+            .lock()
+            .unwrap()
+            .operations
+            .insert("alpha.example".into(), Arc::clone(&operation));
+        assert!(!manager.record_probe(
+            "alpha.example",
+            "1.1.1.1",
+            lease,
+            &operation,
+            false,
+        ));
+        {
+            let state = manager.state.lock().unwrap();
+            let pair = &state.probe_states[&PairKey {
+                host: "alpha.example".into(),
+                ip: "1.1.1.1".into(),
+            }];
+            assert!(pair.verified);
+            assert_eq!(pair.consecutive_failures, 1);
+            assert!(pair.next_probe_at.is_some());
+            assert_eq!(state.cache["alpha.example"], vec!["1.1.1.1"]);
+        }
+
+        manager.set_probe_scope(4, 11);
+        let state = manager.state.lock().unwrap();
+        let pair = &state.probe_states[&PairKey {
+            host: "alpha.example".into(),
+            ip: "1.1.1.1".into(),
+        }];
+        assert!(pair.verified);
+        assert_eq!(pair.consecutive_failures, 0);
+        assert!(pair.next_probe_at.is_none());
+        assert_eq!(state.cache["alpha.example"], vec!["1.1.1.1"]);
+        drop(state);
         fs::remove_dir_all(dir).unwrap();
     }
 
