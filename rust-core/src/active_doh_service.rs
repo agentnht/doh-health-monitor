@@ -3815,11 +3815,11 @@ mod tests {
         };
         let mut response = query.clone();
         response[2] |= 0x80;
-        assert!(cache.store_with_ttl(&key_a, &response, Duration::from_millis(10), limits,));
+        assert!(cache.store_with_ttl(&key_a, &response, Duration::from_secs(1), limits,));
 
         assert!(cache.get(&key_a, 0x1234, Duration::ZERO).is_some());
         assert!(cache.get(&key_b, 0x1234, Duration::ZERO).is_none());
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(1100));
         assert!(
             cache.get(&key_a, 0x1234, Duration::ZERO).is_none(),
             "expired Quad answers must not be served as stale on upstream failure"
