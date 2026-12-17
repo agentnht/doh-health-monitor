@@ -5370,7 +5370,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_dns_cache_hit_restores_transaction_id_without_an_active_endpoint() {
+    fn fresh_aaaa_dns_cache_hit_restores_transaction_id_without_an_active_endpoint() {
         let config = Config::default_config();
         let urls = config
             .upstreams
@@ -5385,7 +5385,7 @@ mod tests {
         let service = ActiveDohService::from_snapshot(config, urls).unwrap();
         let mut query = vec![0xabu8, 0xcdu8, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
         query.extend_from_slice(&[
-            3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1,
+            3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 28, 0, 1,
         ]);
         let key = cache_key(&query).unwrap();
         let snapshot = service.resolver.snapshot.read().unwrap().clone();
@@ -5395,10 +5395,12 @@ mod tests {
         response[..2].copy_from_slice(&[0x12, 0x34]);
         response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
         response[6..8].copy_from_slice(&1u16.to_be_bytes());
-        response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        response.extend_from_slice(&[0xc0, 0x0c, 0, 28, 0, 1]);
         response.extend_from_slice(&30u32.to_be_bytes());
-        response.extend_from_slice(&4u16.to_be_bytes());
-        response.extend_from_slice(&[1, 1, 1, 1]);
+        response.extend_from_slice(&16u16.to_be_bytes());
+        response.extend_from_slice(&[
+            0x20, 0x01, 0x48, 0x60, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0x88, 0x88,
+        ]);
         assert!(service.resolver.cache.store_with_ttl(
             &cache_keys.fresh,
             &response,
@@ -5409,7 +5411,12 @@ mod tests {
         let answer = handler(&query);
         assert_eq!(&answer[..2], &[0xab, 0xcd]);
         assert_eq!(answer[3] & 0x0f, 0);
-        assert_eq!(&answer[answer.len() - 4..], &[1, 1, 1, 1]);
+        assert_eq!(
+            &answer[answer.len() - 16..],
+            &[
+                0x20, 0x01, 0x48, 0x60, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0x88, 0x88,
+            ]
+        );
 
         assert!(service.resolver.cache.store_with_ttl(
             &cache_keys.fresh,
@@ -5430,6 +5437,47 @@ mod tests {
             u32::from_be_bytes(stale[ttl_offset..ttl_offset + 4].try_into().unwrap()),
             1
         );
+    }
+
+    #[test]
+    fn active_doh_a_cache_cannot_bypass_src_membership() {
+        let config = Config::default_config();
+        let urls = config
+            .upstreams
+            .iter()
+            .map(|upstream| {
+                (
+                    upstream.id.clone(),
+                    format!("https://{}.example/dns-query", upstream.id),
+                )
+            })
+            .collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let mut query = vec![0xabu8, 0xcdu8, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        query.extend_from_slice(&[
+            3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1,
+        ]);
+        let key = cache_key(&query).unwrap();
+        let snapshot = service.resolver.snapshot.read().unwrap().clone();
+        let cache_keys = ResolverCacheKeys::new(&key, FailureScope::of(&snapshot));
+        let mut response = query.clone();
+        response[..2].copy_from_slice(&[0x12, 0x34]);
+        response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        response[6..8].copy_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        response.extend_from_slice(&30u32.to_be_bytes());
+        response.extend_from_slice(&4u16.to_be_bytes());
+        response.extend_from_slice(&[1, 1, 1, 1]);
+        assert!(service.resolver.cache.store_with_ttl(
+            &cache_keys.fresh,
+            &response,
+            Duration::from_secs(30),
+            service.resolver.settings.read().unwrap().cache_limits,
+        ));
+
+        let answer = service.dns_handler()(&query);
+        assert_eq!(answer[3] & 0x0f, 2, "unknown SRC membership must fail closed");
+        assert_ne!(&answer[answer.len() - 4..], &[1, 1, 1, 1]);
     }
 
     #[test]
