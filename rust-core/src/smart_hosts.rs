@@ -2518,6 +2518,66 @@ mod tests {
     }
 
     #[test]
+    fn src_membership_is_independent_from_smart_hosts_enablement_and_cache() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "0.0.0.0 alpha.example\n").unwrap();
+        let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
+        manager.reload(&dir, true).unwrap();
+        assert!(manager.is_member("alpha.example"));
+        assert!(!manager.is_member("cache-only.example"));
+        {
+            let mut state = manager.state.lock().unwrap();
+            state.cache.insert("cache-only.example".into(), vec!["8.8.8.8".into()]);
+        }
+        assert!(
+            !manager.is_member("cache-only.example"),
+            "a stale cache key must never create SRC membership"
+        );
+        assert!(manager.suppresses_aaaa("alpha.example"));
+        manager.reload(&dir, false).unwrap();
+        assert!(
+            manager.is_member("alpha.example"),
+            "SRC membership must remain available while Smart Hosts is disabled"
+        );
+        assert!(!manager.suppresses_aaaa("alpha.example"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn resolve_a_rejects_nonmember_even_if_stale_cache_and_list_contain_it() {
+        let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "0.0.0.0 alpha.example\n").unwrap();
+        let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
+        manager.reload(&dir, true).unwrap();
+        {
+            let mut state = manager.state.lock().unwrap();
+            state
+                .smartdns_list
+                .domains
+                .insert("outside.example".into(), vec!["8.8.8.8".into()]);
+            state
+                .cache
+                .insert("outside.example".into(), vec!["8.8.8.8".into()]);
+            state.probe_states.insert(
+                PairKey {
+                    host: "outside.example".into(),
+                    ip: "8.8.8.8".into(),
+                },
+                PairState {
+                    last_checked: Some(SystemTime::now()),
+                    next_probe_at: Some(SystemTime::now() + SUCCESS_RECHECK),
+                    consecutive_failures: 0,
+                    verified: true,
+                },
+            );
+        }
+        let (addresses, _, ready) = manager.resolve_a("outside.example", false);
+        assert!(addresses.is_empty());
+        assert!(!ready);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn src_membership_is_independent_from_smartdns_candidates() {
         let dir = temporary_directory();
         fs::write(dir.join(SRC_FILE), "alpha.example\ncold.example\n").unwrap();
@@ -2570,7 +2630,7 @@ mod tests {
     fn typed_cache_round_trip_keeps_fallback_identity_separate_from_source_hash() {
         let (source, list) = parse_legacy_source(b"1.1.1.1 alpha.example\n").unwrap();
         let fallback = SmartDnsFallbackEntry {
-            host: "old.example".into(),
+            host: "alpha.example".into(),
             ipv4: "8.8.8.8".into(),
             server_id: "resolver-a".into(),
             active_doh_generation: 4,
@@ -2594,13 +2654,13 @@ mod tests {
             state,
         );
         let mut fallbacks = BTreeMap::new();
-        fallbacks.insert("old.example".into(), fallback);
+        fallbacks.insert("alpha.example".into(), fallback);
         let dir = temporary_directory();
         write_runtime_cache(&dir, &source, &list, &cache, &states, &fallbacks).unwrap();
         let bytes = read_regular_file(&dir.join(RUNTIME_CACHE_FILE), MAX_CACHE_BYTES).unwrap();
         let (base, restored) = parse_typed_cache(&bytes, &source, &list).unwrap();
         assert_eq!(base["alpha.example"], vec!["1.1.1.1"]);
-        assert_eq!(restored["old.example"].server_id, "resolver-a");
+        assert_eq!(restored["alpha.example"].server_id, "resolver-a");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2972,7 +3032,7 @@ mod tests {
 
         fs::write(dir.join(SOURCE_FILE), "0.0.0.0 beta.example\n").unwrap();
         assert!(manager.reload(&dir, true).unwrap());
-        assert!(manager.store_fallback("alpha.example", &identity));
+        assert!(!manager.store_fallback("alpha.example", &identity));
         assert!(
             manager
                 .with_fallback_response(old_lease, "alpha.example", &identity, |ip| ip
@@ -2982,8 +3042,17 @@ mod tests {
         );
 
         let (_, new_lease, _) = manager.resolve_a("beta.example", false);
+        assert!(
+            manager
+                .with_fallback_response(new_lease, "alpha.example", &identity, |ip| ip
+                    .as_bytes()
+                    .to_vec(),)
+                .is_none(),
+            "a fallback from the previous SRC membership must not cross branches"
+        );
+        assert!(manager.store_fallback("beta.example", &identity));
         assert_eq!(
-            manager.with_fallback_response(new_lease, "alpha.example", &identity, |ip| ip
+            manager.with_fallback_response(new_lease, "beta.example", &identity, |ip| ip
                 .as_bytes()
                 .to_vec()),
             Some(b"1.1.1.1".to_vec()),
@@ -2994,6 +3063,7 @@ mod tests {
     #[test]
     fn fallback_is_invalidated_when_identity_changes() {
         let dir = temporary_directory();
+        fs::write(dir.join(SOURCE_FILE), "0.0.0.0 alpha.example\n").unwrap();
         let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
         let manager = SmartHostsRuntime::new(probe);
         manager.reload(&dir, true).unwrap();
