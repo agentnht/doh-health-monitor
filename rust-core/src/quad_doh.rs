@@ -594,7 +594,9 @@ mod tests {
 
     fn decode_fixture(value: &str) -> Vec<u8> {
         use base64::Engine as _;
-        base64::engine::general_purpose::STANDARD.decode(value).unwrap()
+        base64::engine::general_purpose::STANDARD
+            .decode(value)
+            .unwrap()
     }
 
     fn start_tls_test_server(
@@ -718,7 +720,10 @@ mod tests {
             &query,
             server,
         );
-        assert!(response.is_err(), "a trusted chain with the wrong SAN must fail");
+        assert!(
+            response.is_err(),
+            "a trusted chain with the wrong SAN must fail"
+        );
     }
 
     #[test]
@@ -759,7 +764,8 @@ mod tests {
         );
         assert_eq!(sni.as_deref(), Some("doh.test"));
         assert_eq!(peer, actual_ip);
-        let mut response = response.expect("hostname TLS identity should pass independently of IP pin");
+        let mut response =
+            response.expect("hostname TLS identity should pass independently of IP pin");
         assert_eq!(
             runtime.validate_http_response(&mut response, pinned_ip, &query),
             Err(QuadDohError::PeerMismatch)
