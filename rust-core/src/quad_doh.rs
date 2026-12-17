@@ -72,6 +72,38 @@ fn validate_dns_body(query: &[u8], body: &[u8]) -> Result<(), QuadDohError> {
     Ok(())
 }
 
+fn exchange_addresses_until<F>(
+    addresses: &[IpAddr],
+    deadline: Instant,
+    shutdown: &AtomicBool,
+    mut exchange: F,
+) -> Result<Vec<u8>, QuadDohError>
+where
+    F: FnMut(IpAddr, Duration) -> Result<Vec<u8>, QuadDohError>,
+{
+    let mut last_error = QuadDohError::Transport;
+    for ip in addresses {
+        if shutdown.load(Ordering::Acquire) {
+            return Err(QuadDohError::Cancelled);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(QuadDohError::Timeout);
+        }
+        match exchange(*ip, remaining) {
+            Ok(response) if Instant::now() < deadline => return Ok(response),
+            Ok(_) => return Err(QuadDohError::Timeout),
+            Err(error) => {
+                last_error = error;
+                if Instant::now() >= deadline {
+                    return Err(QuadDohError::Timeout);
+                }
+            }
+        }
+    }
+    Err(last_error)
+}
+
 pub struct QuadDohRuntime {
     endpoint: Endpoint,
     bootstrap: BootstrapResolver,
@@ -374,37 +406,19 @@ impl QuadDohRuntime {
             if Instant::now() >= transport_deadline {
                 return Err(QuadDohError::Timeout);
             }
-            let mut last_error = QuadDohError::Transport;
-            for ip in addresses {
-                if shutdown.load(Ordering::Acquire) {
-                    return Err(QuadDohError::Cancelled);
+            exchange_addresses_until(&addresses, transport_deadline, shutdown, |ip, remaining| {
+                let result = self.exchange(ip, query, remaining);
+                if matches!(
+                    result,
+                    Err(QuadDohError::Transport | QuadDohError::Timeout | QuadDohError::PeerMismatch)
+                ) {
+                    self.clients
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .remove(&ip.to_canonical());
                 }
-                let remaining = transport_deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    last_error = QuadDohError::Timeout;
-                    break;
-                }
-                match self.exchange(ip, query, remaining) {
-                    Ok(response) if Instant::now() < transport_deadline => return Ok(response),
-                    Ok(_) => {
-                        last_error = QuadDohError::Timeout;
-                        break;
-                    }
-                    Err(error) => {
-                        if error == QuadDohError::Transport
-                            || error == QuadDohError::Timeout
-                            || error == QuadDohError::PeerMismatch
-                        {
-                            self.clients
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                .remove(&ip.to_canonical());
-                        }
-                        last_error = error;
-                    }
-                }
-            }
-            Err(last_error)
+                result
+            })
         })();
 
         match result {
@@ -855,6 +869,97 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(300));
         server.join().unwrap();
     }
+    #[test]
+    fn retries_share_one_transport_deadline_instead_of_resetting_the_timeout() {
+        use std::thread;
+
+        let addresses = vec![
+            "9.9.9.9".parse::<IpAddr>().unwrap(),
+            "1.1.1.1".parse::<IpAddr>().unwrap(),
+        ];
+        let shutdown = AtomicBool::new(false);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut budgets = Vec::new();
+        let response = exchange_addresses_until(
+            &addresses,
+            deadline,
+            &shutdown,
+            |_ip, remaining| {
+                budgets.push(remaining);
+                if budgets.len() == 1 {
+                    thread::sleep(Duration::from_millis(100));
+                    Err(QuadDohError::Transport)
+                } else {
+                    Ok(vec![1, 2, 3])
+                }
+            },
+        );
+        assert_eq!(response, Ok(vec![1, 2, 3]));
+        assert_eq!(budgets.len(), 2);
+        assert!(
+            budgets[1] + Duration::from_millis(80) < budgets[0],
+            "a retry must receive only the remaining shared transport budget"
+        );
+    }
+
+    #[test]
+    fn transport_deadline_cap_applies_even_when_dns_runtime_deadline_is_longer() {
+        use std::net::UdpSocket;
+        use std::thread;
+
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let resolver = socket.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let mut packet = [0u8; 512];
+            socket.recv_from(&mut packet).unwrap();
+        });
+        let runtime = QuadDohRuntime::new(
+            "https://doh.test/dns-query",
+            vec![resolver],
+            Duration::from_millis(120),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let started = Instant::now();
+        assert_eq!(
+            runtime.resolve_query_until(&query(), None, deadline),
+            Err(QuadDohError::Timeout)
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(350),
+            "the configured Quad transport cap must bound bootstrap work"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_success_arriving_after_the_shared_retry_deadline_is_rejected() {
+        use std::thread;
+
+        let addresses = vec![
+            "9.9.9.9".parse::<IpAddr>().unwrap(),
+            "1.1.1.1".parse::<IpAddr>().unwrap(),
+        ];
+        let shutdown = AtomicBool::new(false);
+        let deadline = Instant::now() + Duration::from_millis(40);
+        let mut attempts = 0;
+        let result = exchange_addresses_until(
+            &addresses,
+            deadline,
+            &shutdown,
+            |_ip, _remaining| {
+                attempts += 1;
+                thread::sleep(Duration::from_millis(60));
+                Ok(vec![4, 5, 6])
+            },
+        );
+        assert_eq!(result, Err(QuadDohError::Timeout));
+        assert_eq!(attempts, 1, "an expired deadline must prevent another retry");
+    }
+
     #[test]
     fn rejects_non_https_endpoint_and_userinfo() {
         let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
