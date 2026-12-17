@@ -3166,11 +3166,17 @@ fn current_smartdns_fallback_identity(
     })
 }
 
-fn quad_runtime_cache_key(query: &[u8], src_generation: &str) -> Option<String> {
+fn quad_runtime_cache_key(
+    query: &[u8],
+    src_generation: &str,
+    quad_runtime_generation: u64,
+) -> Option<String> {
     if src_generation.is_empty() {
         return None;
     }
-    cache_key(query).map(|key| format!("quad:{src_generation}:{key}"))
+    cache_key(query).map(|key| {
+        format!("quad:{src_generation}:{quad_runtime_generation}:{key}")
+    })
 }
 
 fn quad_doh_dns_response(
@@ -3180,8 +3186,14 @@ fn quad_doh_dns_response(
     settings: &ResolverSettings,
     shutdown: Option<&AtomicBool>,
 ) -> Vec<u8> {
-    // The branch and cache key use the same SRC snapshot identity.
-    let key = quad_runtime_cache_key(query, src_generation);
+    // The cache scope follows both the SRC snapshot used for routing and the
+    // exact Quad endpoint configuration/runtime used for the exchange.
+    let runtime = resolver
+        .quad_doh
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let key = quad_runtime_cache_key(query, src_generation, runtime.generation());
     let request_id = u16::from_be_bytes([query[0], query[1]]);
     if settings.cache_limits.enabled
         && let Some(key) = key.as_deref()
@@ -3191,11 +3203,6 @@ fn quad_doh_dns_response(
         return cached;
     }
 
-    let runtime = resolver
-        .quad_doh
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
     match runtime.resolve_query(query, shutdown) {
         Ok(response) => {
             if settings.cache_limits.enabled
@@ -3842,22 +3849,29 @@ mod tests {
         ];
         let generation_a = "a".repeat(64);
         let generation_b = "b".repeat(64);
-        let key_a = quad_runtime_cache_key(&query, &generation_a).unwrap();
-        let key_b = quad_runtime_cache_key(&query, &generation_b).unwrap();
+        let key_a = quad_runtime_cache_key(&query, &generation_a, 1).unwrap();
+        let key_b = quad_runtime_cache_key(&query, &generation_b, 1).unwrap();
+
+        let same_src_new_quad_runtime =
+            quad_runtime_cache_key(&query, &generation_a, 2).unwrap();
 
         assert!(key_a.starts_with("quad:"));
-        assert_ne!(key_a, key_b);
-        assert!(quad_runtime_cache_key(&query, "").is_none());
+        assert_ne!(key_a, key_b, "SRC generation changes must isolate cache entries");
+        assert_ne!(
+            key_a, same_src_new_quad_runtime,
+            "changing the Quad DoH endpoint/runtime must invalidate prior answers"
+        );
+        assert!(quad_runtime_cache_key(&query, "", 1).is_none());
     }
 
     #[test]
-    fn quad_runtime_cache_is_src_scoped_and_never_serves_stale_answers() {
+    fn quad_runtime_cache_is_src_and_transport_scoped_and_never_serves_stale_answers() {
         let query = vec![
             0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 7, b'e', b'x', b'a', b'm', b'p', b'l',
             b'e', 3, b'c', b'o', b'm', 0, 0, 1, 0, 1,
         ];
-        let key_a = quad_runtime_cache_key(&query, &"a".repeat(64)).unwrap();
-        let key_b = quad_runtime_cache_key(&query, &"b".repeat(64)).unwrap();
+        let key_a = quad_runtime_cache_key(&query, &"a".repeat(64), 1).unwrap();
+        let key_b = quad_runtime_cache_key(&query, &"b".repeat(64), 1).unwrap();
         let cache = DnsCache::default();
         let limits = CacheLimits {
             enabled: true,
