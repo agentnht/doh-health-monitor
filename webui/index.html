@@ -261,7 +261,12 @@
       </div>
       <div class="config-block">
         <div class="result-head"><h3>Bootstrap resolvers</h3><button class="secondary small" type="button" data-default-section="bootstrap_resolvers">По умолчанию</button></div>
-        <label class="field">IP-адреса, по одному на строку<textarea id="config-bootstrap" rows="3" spellcheck="false"></textarea></label>
+        <label class="field">IP-адреса ActiveDoH, по одному на строку<textarea id="config-bootstrap" rows="3" spellcheck="false"></textarea></label>
+      </div>
+      <div class="config-block">
+        <h3>Quad DoH · независимый upstream</h3>
+        <p class="muted">Используется только для доменов вне SRC. Bootstrap resolvers и DNS response cache изолированы от ActiveDoH.</p>
+        <label class="field">Quad DoH bootstrap IP-адреса, по одному на строку<textarea id="config-quad-bootstrap" rows="3" spellcheck="false"></textarea></label>
       </div>
       <div class="config-block">
         <h3>Gemini API</h3>
