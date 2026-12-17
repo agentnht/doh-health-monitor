@@ -7,8 +7,7 @@
 use crate::bootstrap_resolver::BootstrapResolver;
 use crate::config::CacheConfig;
 use crate::dns_cache::{
-    cache_key, minimum_response_ttl, prepare_dns_response_for_cache_with_policy, question_info,
-    validate_dns_sections,
+    cache_key, minimum_response_ttl, prepare_dns_response_for_cache_with_policy,
 };
 use crate::dns_cache_store::{CacheLimits, DnsCache};
 use crate::doh_client;
@@ -340,13 +339,7 @@ impl QuadDohRuntime {
                 Some(QuadDohError::Cancelled);
             return Err(QuadDohError::Cancelled);
         }
-        if query.len() < 12
-            || query.len() > MAX_RESPONSE_BYTES
-            || query[2] & 0x80 != 0
-            || query[3] & 0x40 != 0
-            || question_info(query).is_none()
-            || !validate_dns_sections(query)
-        {
+        if doh_client::validate_dns_query(query, self.timeout).is_err() {
             self.failures.fetch_add(1, Ordering::Relaxed);
             self.available.store(false, Ordering::Release);
             *self
