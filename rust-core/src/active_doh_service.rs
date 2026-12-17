@@ -3645,18 +3645,12 @@ mod tests {
             route_a_query(Some(true), false, true),
             AQueryRoute::Unavailable
         );
-        assert_eq!(
-            route_a_query(Some(false), true, true),
-            AQueryRoute::QuadDoh
-        );
+        assert_eq!(route_a_query(Some(false), true, true), AQueryRoute::QuadDoh);
         assert_eq!(
             route_a_query(Some(false), false, false),
             AQueryRoute::QuadDoh
         );
-        assert_eq!(
-            route_a_query(None, true, true),
-            AQueryRoute::Unavailable
-        );
+        assert_eq!(route_a_query(None, true, true), AQueryRoute::Unavailable);
     }
 
     fn forwarding_candidate() -> Candidate {
