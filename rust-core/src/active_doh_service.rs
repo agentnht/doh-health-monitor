@@ -4051,16 +4051,40 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         settings.cache_limits.enabled = true;
+        settings.smartdns_enabled = true;
+        settings.smart_hosts_enabled = true;
         let query = smartdns_query("outside.example", 1, false);
-        let generation_a = "a".repeat(64);
-        let generation_b = "b".repeat(64);
-        let published_generation = Arc::new(Mutex::new(generation_a.clone()));
         let runtime_generation = service
             .resolver
             .quad_doh
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .generation();
+        let dir = temp_dir();
+        fs::create_dir_all(&dir).unwrap();
+
+        let src_a = b"member.example\n";
+        let provenance_a = BTreeMap::from([(
+            "member.example".to_owned(),
+            vec!["source-a".to_owned()],
+        )]);
+        service
+            .resolver
+            .smart_hosts
+            .publish_src_snapshot(&dir, src_a, &provenance_a)
+            .unwrap();
+        let (member_a, generation_a) = service
+            .resolver
+            .smart_hosts
+            .src_membership_with_generation("outside.example")
+            .unwrap();
+        let route_a = route_a_query(
+            Some(member_a),
+            settings.smartdns_enabled,
+            settings.smart_hosts_enabled,
+        );
+        assert!(!member_a);
+        assert_eq!(route_a, AQueryRoute::QuadDoh);
 
         let make_answer = |address: [u8; 4]| {
             let mut response = query.clone();
@@ -4103,22 +4127,37 @@ mod tests {
                 .recv_timeout(Duration::from_secs(1))
                 .expect("old SRC generation request must enter transport");
 
-            // Publish SRC generation B while the request holding generation A
-            // is still blocked inside its controlled transport.
-            *published_generation
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = generation_b.clone();
-            let request_generation_b = published_generation
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            assert_eq!(request_generation_b, generation_b);
+            // Publish a new SRC generation while the old Quad request is blocked.
+            let src_b = b"member.example\nother.example\n";
+            let provenance_b = BTreeMap::from([
+                ("member.example".to_owned(), vec!["source-a".to_owned()]),
+                ("other.example".to_owned(), vec!["source-b".to_owned()]),
+            ]);
+            service
+                .resolver
+                .smart_hosts
+                .publish_src_snapshot(&dir, src_b, &provenance_b)
+                .unwrap();
+            let (member_b, generation_b) = service
+                .resolver
+                .smart_hosts
+                .src_membership_with_generation("outside.example")
+                .unwrap();
+            let route_b = route_a_query(
+                Some(member_b),
+                settings.smartdns_enabled,
+                settings.smart_hosts_enabled,
+            );
+            assert!(!member_b);
+            assert_eq!(route_b, AQueryRoute::QuadDoh);
+            assert_ne!(generation_a, generation_b);
 
+            // A second request overlaps the old one and must use the newly published SRC identity.
             let new_answer_for_transport = new_answer.clone();
             let new_response = quad_doh_dns_response_with_transport(
                 &service.resolver,
                 &query,
-                &request_generation_b,
+                &generation_b,
                 &settings,
                 Instant::now() + Duration::from_secs(3),
                 None,
@@ -4126,8 +4165,33 @@ mod tests {
             );
             assert_eq!(&new_response[new_response.len() - 4..], &[203, 0, 113, 20]);
 
-            // Let the old-generation response arrive after B has already been
-            // published and cached. It may populate only A's unreachable key.
+            // Change membership while request A is still in flight. Its captured route remains Quad.
+            let src_c = b"member.example\nother.example\noutside.example\n";
+            let provenance_c = BTreeMap::from([
+                ("member.example".to_owned(), vec!["source-a".to_owned()]),
+                ("other.example".to_owned(), vec!["source-b".to_owned()]),
+                ("outside.example".to_owned(), vec!["source-c".to_owned()]),
+            ]);
+            service
+                .resolver
+                .smart_hosts
+                .publish_src_snapshot(&dir, src_c, &provenance_c)
+                .unwrap();
+            let (member_c, generation_c) = service
+                .resolver
+                .smart_hosts
+                .src_membership_with_generation("outside.example")
+                .unwrap();
+            let route_c = route_a_query(
+                Some(member_c),
+                settings.smartdns_enabled,
+                settings.smart_hosts_enabled,
+            );
+            assert!(member_c);
+            assert_eq!(route_c, AQueryRoute::SmartHosts);
+            assert_eq!(route_a, AQueryRoute::QuadDoh);
+
+            // Complete the old Quad exchange only after the SRC membership and route changed.
             release_tx.send(()).unwrap();
             let old_response = old_request.join().unwrap();
             assert_eq!(&old_response[old_response.len() - 4..], &[203, 0, 113, 10]);
@@ -4135,22 +4199,27 @@ mod tests {
             let key_a = quad_runtime_cache_key(&query, &generation_a, runtime_generation).unwrap();
             let key_b = quad_runtime_cache_key(&query, &generation_b, runtime_generation).unwrap();
             assert_ne!(key_a, key_b);
+            assert_ne!(key_b, quad_runtime_cache_key(&query, &generation_c, runtime_generation).unwrap());
 
             let cached_a = service
                 .resolver
                 .quad_cache
                 .get(&key_a, 0x1234, Duration::ZERO)
-                .expect("old response remains scoped to its captured SRC generation");
+                .expect("late old response may only populate its captured old-generation key");
             let cached_b = service
                 .resolver
                 .quad_cache
                 .get(&key_b, 0x1234, Duration::ZERO)
-                .expect("new generation cache entry must remain available");
+                .expect("the newer request must retain its own generation cache entry");
             assert_eq!(&cached_a[cached_a.len() - 4..], &[203, 0, 113, 10]);
             assert_eq!(&cached_b[cached_b.len() - 4..], &[203, 0, 113, 20]);
-        });
-    }
 
+            // A request using the latest membership no longer selects Quad at all.
+            assert_eq!(route_c, AQueryRoute::SmartHosts);
+        });
+
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn late_quad_transport_response_is_never_cached() {
         let config = Config::default_config();
