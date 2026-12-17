@@ -87,6 +87,10 @@ jobs:
         run: bash scripts/install-musl-tools.sh
       - name: Build and test complete plugin ZIP
         run: bash scripts/build-rust-core-release.sh
+      - name: Test Xray DNS integration checker
+        run: bash scripts/test-check-dns-integration.sh
+      - name: Test Xray DNS to SmartDNS and Quad DoH end-to-end
+        run: sudo -n bash scripts/test-rust-core-runtime.sh "$GITHUB_WORKSPACE/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor"
       - name: Upload verified plugin ZIP
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
