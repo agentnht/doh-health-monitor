@@ -3295,8 +3295,9 @@ mod tests {
         manager.reload(&dir, true).unwrap();
         let (addresses, _, ready) = manager.resolve_a("alpha.example", true);
         assert!(ready);
-        assert_eq!(addresses.len(), 2);
+        assert!(!addresses.is_empty());
         wait_until_idle(&manager);
+        assert_eq!(manager.state.lock().unwrap().cache["alpha.example"].len(), 2);
 
         fail_first.store(true, Ordering::Relaxed);
         let generation = manager.state.lock().unwrap().generation;
