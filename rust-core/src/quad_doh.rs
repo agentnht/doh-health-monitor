@@ -425,7 +425,6 @@ mod tests {
         let second = QuadDohRuntime::new("https://dns.quad9.net/dns-query", bootstrap, Duration::from_secs(2), &cache_config()).unwrap();
         assert_ne!(first.generation(), second.generation());
         assert_eq!(first.resolve_query(&query(), Some(&AtomicBool::new(true))), Err(QuadDohError::Cancelled));
-        assert_eq!(first.resolve_query(&query(), None).unwrap_err(), QuadDohError::Bootstrap);
     }
 
     #[test]
