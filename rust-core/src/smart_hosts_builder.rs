@@ -485,12 +485,16 @@ pub struct PrewarmState {
 
 pub fn load_prewarm_state(data_dir: &Path) -> PrewarmState {
     let path = data_dir.join(PREWARM_STATE_FILE);
-    let Ok(bytes) = read_regular_file(&path, 16 * 1024) else {
-        let legacy = load_state(data_dir);
-        return PrewarmState {
-            last_build_fingerprint: legacy.last_build_fingerprint,
-            last_build_at: legacy.last_build_at,
-        };
+    let bytes = match read_regular_file(&path, 16 * 1024) {
+        Ok(bytes) => bytes,
+        Err(error) if error.contains("No such file or directory") => {
+            let legacy = load_state(data_dir);
+            return PrewarmState {
+                last_build_fingerprint: legacy.last_build_fingerprint,
+                last_build_at: legacy.last_build_at,
+            };
+        }
+        Err(_) => return PrewarmState::default(),
     };
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return PrewarmState::default();
@@ -2739,6 +2743,46 @@ mod tests {
             false,
             "new-src-generation-fingerprint"
         ));
+    }
+
+    #[test]
+    fn prewarm_state_uses_its_own_checkpoint_and_migrates_legacy_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "builder-prewarm-state-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = br#"{
+            "source_commits": {},
+            "source_files": {},
+            "last_build_fingerprint": "legacy-fingerprint",
+            "last_build_at": "2026-12-10T00:00:00Z",
+            "last_build_mode": "multi-source",
+            "domain_sources": {},
+            "cache_population_version": 1
+        }"#;
+        fs::write(dir.join(STATE_FILE), legacy).unwrap();
+        assert_eq!(
+            load_prewarm_state(&dir),
+            PrewarmState {
+                last_build_fingerprint: "legacy-fingerprint".into(),
+                last_build_at: "2026-12-10T00:00:00Z".into(),
+            }
+        );
+
+        let state = PrewarmState {
+            last_build_fingerprint: "published-src-generation".into(),
+            last_build_at: "2026-12-17T00:00:00Z".into(),
+        };
+        save_prewarm_state(&dir, &state).unwrap();
+        let checkpoint = fs::read_to_string(dir.join(PREWARM_STATE_FILE)).unwrap();
+        assert!(checkpoint.contains("last_build_fingerprint"));
+        assert!(checkpoint.contains("last_build_at"));
+        assert!(!checkpoint.contains("last_build_mode"));
+        assert!(!checkpoint.contains("source_commits"));
+        assert_eq!(load_prewarm_state(&dir), state);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
