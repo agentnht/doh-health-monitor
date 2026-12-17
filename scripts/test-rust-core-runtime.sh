@@ -1137,7 +1137,8 @@ qname = b"".join(bytes((len(label),)) + label.encode("ascii") for label in label
 
 
 def make_query(identifier):
-    return struct.pack("!HHHHHH", identifier, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 1, 1)
+    # AAAA stays on the existing ActiveDoH path; only A queries are split by SRC.
+    return struct.pack("!HHHHHH", identifier, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 28, 1)
 
 
 def check_response(response, identifier):
@@ -1157,8 +1158,9 @@ def check_response(response, identifier):
         offset += 1
     rtype, rclass, _ttl, rdlength = struct.unpack_from("!HHIH", response, offset)
     offset += 10
-    assert rtype == 1 and rclass == 1 and rdlength == 4, response.hex()
-    assert response[offset:offset + 4] == socket.inet_aton("192.0.2.123"), response.hex()
+    assert rtype == 28 and rclass == 1 and rdlength == 16, response.hex()
+    expected = socket.inet_pton(socket.AF_INET6, "2606:4700:4700::1111")
+    assert response[offset:offset + 16] == expected, response.hex()
 
 
 udp_query = make_query(0xD066)
@@ -1192,7 +1194,7 @@ grep -Fq 'GET host=ipv6.bootstrap-audit.invalid path=/ status=200' "$TMP/ipv6-do
     echo "pinned HTTPS health probe did not reach the IPv6 DoH emulator" >&2
     exit 1
 }
-grep -Fq 'POST host=ipv6.bootstrap-audit.invalid qname=ipv6-connect.audit.test qtype=1 status=200' "$TMP/ipv6-doh-https.log" || {
+grep -Fq 'POST host=ipv6.bootstrap-audit.invalid qname=ipv6-connect.audit.test qtype=28 status=200' "$TMP/ipv6-doh-https.log" || {
     cat "$TMP/ipv6-doh-https.log" >&2
     echo "DNS query did not reach the IPv6 DoH emulator" >&2
     exit 1
