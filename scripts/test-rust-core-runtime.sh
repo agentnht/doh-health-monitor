@@ -1595,16 +1595,11 @@ if grep -Fq 'qname=quad-only.audit.test qtype=1' "$TMP/doh-https.log" "$TMP/seco
     echo "non-member A query leaked into the ActiveDoH upstream path" >&2
     exit 1
 fi
-for name in site.audit.test quad-only.audit.test; do
-    grep -Fq "qname=$name qtype=28 status=200" "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" || {
-        cat "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" >&2
-        echo "AAAA query for $name did not stay on the existing ActiveDoH path" >&2
-        exit 1
-    }
-done
-if grep -Fq 'qtype=28' "$TMP/quad-doh-https.log"; then
-    cat "$TMP/quad-doh-https.log" >&2
-    echo "AAAA query was incorrectly routed through the A-only Quad DoH branch" >&2
+# With IPv6 disabled in this SmartDNS-enabled fixture, AAAA is answered
+# locally as NODATA. It must not be sent to ActiveDoH or the A-only Quad DoH.
+if grep -Fq 'qtype=28' "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" "$TMP/quad-doh-https.log"; then
+    cat "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" "$TMP/quad-doh-https.log" >&2
+    echo "AAAA query bypassed the existing IPv6-disabled SmartDNS NODATA behavior" >&2
     exit 1
 fi
 
