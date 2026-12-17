@@ -55,6 +55,29 @@ struct BootstrapCacheEntry {
     expires: Instant,
 }
 
+fn is_dns_message_content_type(value: &str) -> bool {
+    value
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case("application/dns-message")
+}
+
+fn peer_matches(peer: Option<SocketAddr>, expected_ip: IpAddr) -> bool {
+    peer.map(|address| address.ip().to_canonical()) == Some(expected_ip.to_canonical())
+}
+
+fn validate_dns_body(query: &[u8], body: &[u8]) -> Result<(), QuadDohError> {
+    if body.len() > MAX_RESPONSE_BYTES {
+        return Err(QuadDohError::ResponseTooLarge);
+    }
+    if !doh_client::validate_dns_response(query, body) {
+        return Err(QuadDohError::InvalidDnsResponse);
+    }
+    Ok(())
+}
+
 pub struct QuadDohRuntime {
     endpoint: Endpoint,
     bootstrap: BootstrapResolver,
@@ -245,9 +268,7 @@ impl QuadDohRuntime {
         expected_ip: IpAddr,
         query: &[u8],
     ) -> Result<Vec<u8>, QuadDohError> {
-        if response.remote_addr().map(|address| address.ip().to_canonical())
-            != Some(expected_ip.to_canonical())
-        {
+        if !peer_matches(response.remote_addr(), expected_ip) {
             return Err(QuadDohError::PeerMismatch);
         }
         let status = response.status().as_u16();
@@ -259,13 +280,7 @@ impl QuadDohRuntime {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default();
-        if !content_type
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .eq_ignore_ascii_case("application/dns-message")
-        {
+        if !is_dns_message_content_type(content_type) {
             return Err(QuadDohError::InvalidContentType);
         }
         if response
@@ -280,12 +295,7 @@ impl QuadDohRuntime {
             .take(MAX_RESPONSE_BYTES.saturating_add(1) as u64)
             .read_to_end(&mut body)
             .map_err(|_| QuadDohError::Transport)?;
-        if body.len() > MAX_RESPONSE_BYTES {
-            return Err(QuadDohError::ResponseTooLarge);
-        }
-        if !doh_client::validate_dns_response(query, &body) {
-            return Err(QuadDohError::InvalidDnsResponse);
-        }
+        validate_dns_body(query, &body)?;
         Ok(body)
     }
 
@@ -447,6 +457,44 @@ mod tests {
             max_entries: 128,
             max_bytes: 64 * 1024,
         }
+    }
+
+    #[test]
+    fn validates_http_peer_content_type_and_dns_wire_response() {
+        let expected_ip = "9.9.9.9".parse::<IpAddr>().unwrap();
+        assert!(peer_matches(Some(SocketAddr::new(expected_ip, 443)), expected_ip));
+        assert!(!peer_matches(
+            Some("1.1.1.1:443".parse().unwrap()),
+            expected_ip
+        ));
+        assert!(!peer_matches(None, expected_ip));
+
+        assert!(is_dns_message_content_type("application/dns-message"));
+        assert!(is_dns_message_content_type(
+            "Application/DNS-Message; charset=binary"
+        ));
+        assert!(!is_dns_message_content_type("text/plain"));
+
+        let query = query();
+        let mut response = query.clone();
+        response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        response[6..8].copy_from_slice(&1u16.to_be_bytes());
+        response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        response.extend_from_slice(&30u32.to_be_bytes());
+        response.extend_from_slice(&4u16.to_be_bytes());
+        response.extend_from_slice(&[9, 9, 9, 9]);
+        assert_eq!(validate_dns_body(&query, &response), Ok(()));
+
+        let mut wrong_id = response.clone();
+        wrong_id[0] ^= 0xff;
+        assert_eq!(
+            validate_dns_body(&query, &wrong_id),
+            Err(QuadDohError::InvalidDnsResponse)
+        );
+        assert_eq!(
+            validate_dns_body(&query, &vec![0; MAX_RESPONSE_BYTES + 1]),
+            Err(QuadDohError::ResponseTooLarge)
+        );
     }
 
     #[test]
