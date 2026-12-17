@@ -3101,7 +3101,7 @@ fn smart_hosts_dns_response(
     let Some((host, qtype, qclass, _)) = question_info(query) else {
         return dns_server::servfail_response(query);
     };
-    if qtype != 1 || qclass != 1 {
+    if qtype != 1 || qclass != 1 || !resolver.smart_hosts.is_member(&host) {
         return dns_server::servfail_response(query);
     }
 
