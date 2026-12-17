@@ -3148,13 +3148,7 @@ mod tests {
             .unwrap()
             .operations
             .insert("alpha.example".into(), Arc::clone(&operation));
-        assert!(!manager.record_probe(
-            "alpha.example",
-            "1.1.1.1",
-            lease,
-            &operation,
-            false,
-        ));
+        assert!(!manager.record_probe("alpha.example", "1.1.1.1", lease, &operation, false,));
         {
             let state = manager.state.lock().unwrap();
             let pair = &state.probe_states[&PairKey {
