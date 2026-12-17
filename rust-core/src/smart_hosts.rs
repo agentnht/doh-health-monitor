@@ -2665,6 +2665,42 @@ mod tests {
     }
 
     #[test]
+    fn typed_cache_discards_smartdns_fallback_for_nonmembers() {
+        let (source, list) = parse_legacy_source(b"1.1.1.1 alpha.example\n").unwrap();
+        let data = format!(
+            "{{\"version\":{RUNTIME_CACHE_VERSION},\"base_verified\":[],\"smartdns_fallback\":[{{\"hostname\":\"outside.example\",\"ipv4\":\"8.8.8.8\",\"server_id\":\"resolver-a\",\"active_doh_generation\":4,\"selection_generation\":7,\"created_at\":\"2026-12-10T00:00:00Z\"}}]}}"
+        );
+        let (_, restored) = parse_typed_cache(data.as_bytes(), &source, &list).unwrap();
+        assert!(
+            restored.is_empty(),
+            "a persisted fallback outside current SRC must not cross into the SmartDNS branch"
+        );
+
+        let fallback = SmartDnsFallbackEntry {
+            host: "outside.example".into(),
+            ipv4: "8.8.8.8".into(),
+            server_id: "resolver-a".into(),
+            active_doh_generation: 4,
+            selection_generation: 7,
+            created_at: "2026-12-10T00:00:00Z".into(),
+        };
+        let fallbacks = BTreeMap::from([("outside.example".into(), fallback)]);
+        let dir = temporary_directory();
+        write_runtime_cache(
+            &dir,
+            &source,
+            &list,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &fallbacks,
+        )
+        .unwrap();
+        let persisted = read_regular_file(&dir.join(RUNTIME_CACHE_FILE), MAX_CACHE_BYTES).unwrap();
+        assert!(!String::from_utf8_lossy(&persisted).contains("outside.example"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn legacy_text_cache_is_migrated_to_typed_runtime_cache() {
         let dir = temporary_directory();
         fs::write(dir.join(SOURCE_FILE), "1.1.1.1 alpha.example\n").unwrap();
