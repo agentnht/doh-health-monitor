@@ -330,6 +330,8 @@
     addConfigField(general, "Reload interval (сек.)", "reload_interval_seconds", config.reload_interval_seconds, "number");
     addConfigField(general, "DNS query timeout (сек.)", "dns_query_timeout_seconds", config.dns_query_timeout_seconds, "number");
     addConfigField(general, "DoH timeout (сек.)", "doh_timeout_seconds", config.doh_timeout_seconds, "number");
+    addConfigField(general, "Quad DoH URL", "quad_doh_url", config.quad_doh_url);
+    addConfigField(general, "Quad DoH timeout (сек.)", "quad_doh_timeout_seconds", config.quad_doh_timeout_seconds, "number");
     addConfigField(general, "DNS max concurrent", "dns_max_concurrent", config.dns_max_concurrent, "number");
     addConfigField(general, "SmartDNS: отвечать глобальным IP выбранного сервера", "smartdns_enabled", config.smartdns_enabled, "checkbox");
     addConfigField(general, "IPv6: отвечать на AAAA (SmartDNS)", "ipv6_enabled", config.ipv6_enabled, "checkbox");
@@ -349,6 +351,7 @@
     addConfigField(cache, "Max entries", "cache.max_entries", config.cache.max_entries, "number");
     addConfigField(cache, "Max bytes", "cache.max_bytes", config.cache.max_bytes, "number");
     $("config-bootstrap").value = (config.bootstrap_resolvers || []).join("\n");
+    $("config-quad-bootstrap").value = (config.quad_doh_bootstrap_resolvers || []).join("\n");
 
     const gemini = $("config-gemini");
     addConfigField(gemini, "Enabled", "gemini_api.enabled", config.gemini_api.enabled, "checkbox");
@@ -387,6 +390,7 @@
       setPath(next, input.dataset.path, value);
     }
     next.bootstrap_resolvers = $("config-bootstrap").value.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
+    next.quad_doh_bootstrap_resolvers = $("config-quad-bootstrap").value.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
     return next;
   }
 
