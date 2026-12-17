@@ -484,12 +484,12 @@ grep -Fq 'BOOTSTRAP_DNS_EMULATOR_READY' "$TMP/bootstrap-dns.log" && grep -Fq 'BO
 
 # All non-SRC A queries in this runtime audit must use the independent Quad
 # DoH branch. Keep ActiveDoH only for SmartDNS endpoint discovery/health checks.
-sudo -n env DOH_HTTPS_PID_FILE="$TMP/runtime-quad-doh-https.pid" \\
-    DOH_HTTPS_VALID_HOST="quad.bootstrap-audit.invalid" \\
-    DOH_HTTPS_SITE_HOST="site.audit.test" \\
-    DOH_HTTPS_A_RECORD="192.0.2.123" \\
-    python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \\
-    "$TMP/doh-server.crt" "$TMP/doh-server.key" 443 "1.0.0.2" \\
+sudo -n env DOH_HTTPS_PID_FILE="$TMP/runtime-quad-doh-https.pid" \
+    DOH_HTTPS_VALID_HOST="quad.bootstrap-audit.invalid" \
+    DOH_HTTPS_SITE_HOST="site.audit.test" \
+    DOH_HTTPS_A_RECORD="192.0.2.123" \
+    python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \
+    "$TMP/doh-server.crt" "$TMP/doh-server.key" 443 "1.0.0.2" \
     >"$TMP/runtime-quad-doh-https.log" 2>&1 &
 QUAD_HTTPS_LAUNCH_PID=$!
 for _ in $(seq 1 50); do
@@ -602,7 +602,7 @@ done
 STALE_FORWARDS="$(grep -Ec 'POST host=quad.bootstrap-audit.invalid qname=stale.audit.test qtype=1 status=(200|503)' "$TMP/runtime-quad-doh-https.log" || true)"
 [[ "$STALE_FORWARDS" == "3" ]] || {
     cat "$TMP/runtime-quad-doh-https.log" >&2
-    echo "stale DNS fallback should issue exactly one initial DoH request and one failed recheck (forwarded=$STALE_FORWARDS)" >&2
+    echo "Quad DoH must not serve stale DNS data; expected one initial success and two failed upstream attempts (forwarded=$STALE_FORWARDS)" >&2
     exit 1
 }
 COALESCED_FORWARDS="$(grep -Fc 'POST host=quad.bootstrap-audit.invalid qname=coalesce.audit.test qtype=1 status=200' "$TMP/runtime-quad-doh-https.log" || true)"
