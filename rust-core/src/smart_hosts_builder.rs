@@ -433,12 +433,10 @@ pub fn serialize_smartdns_list(catalog: &BTreeMap<String, Vec<String>>) -> Vec<u
 
 pub fn prewarm_fingerprint(
     src_generation: &str,
-    mode: &str,
     resolver_ips: &BTreeMap<String, String>,
 ) -> String {
     let mut canonical = format!(
-        "verification-version={VERIFICATION_VERSION}\nsrc-generation={src_generation}\nmode={}\n",
-        normalize_mode(mode)
+        "verification-version={VERIFICATION_VERSION}\nsrc-generation={src_generation}\n"
     );
     for (id, ip) in resolver_ips {
         canonical.push_str(&format!("resolver:{id}={ip}\n"));
@@ -483,7 +481,6 @@ pub fn source_snapshot_path(data_dir: &Path, source_id: &str) -> Result<PathBuf,
 pub struct PrewarmState {
     pub last_build_fingerprint: String,
     pub last_build_at: String,
-    pub last_build_mode: String,
 }
 
 pub fn load_prewarm_state(data_dir: &Path) -> PrewarmState {
@@ -493,7 +490,6 @@ pub fn load_prewarm_state(data_dir: &Path) -> PrewarmState {
         return PrewarmState {
             last_build_fingerprint: legacy.last_build_fingerprint,
             last_build_at: legacy.last_build_at,
-            last_build_mode: legacy.last_build_mode,
         };
     };
     let Ok(text) = std::str::from_utf8(&bytes) else {
@@ -509,16 +505,14 @@ pub fn load_prewarm_state(data_dir: &Path) -> PrewarmState {
     PrewarmState {
         last_build_fingerprint: take(&mut root, "last_build_fingerprint"),
         last_build_at: take(&mut root, "last_build_at"),
-        last_build_mode: take(&mut root, "last_build_mode"),
     }
 }
 
 pub fn save_prewarm_state(data_dir: &Path, state: &PrewarmState) -> Result<(), String> {
     let json = format!(
-        "{{\n\"last_build_fingerprint\":{},\n\"last_build_at\":{},\n\"last_build_mode\":{}\n}}\n",
+        "{{\n\"last_build_fingerprint\":{},\n\"last_build_at\":{}\n}}\n",
         config::json_quote(&state.last_build_fingerprint),
         config::json_quote(&state.last_build_at),
-        config::json_quote(&state.last_build_mode),
     );
     atomic_write(
         &data_dir.join(PREWARM_STATE_FILE),
@@ -529,7 +523,6 @@ pub fn save_prewarm_state(data_dir: &Path, state: &PrewarmState) -> Result<(), S
 
 pub fn needs_build(
     state: &PrewarmState,
-    mode: &str,
     periodic_due: bool,
     incomplete: bool,
     current_fingerprint: &str,
@@ -537,7 +530,6 @@ pub fn needs_build(
     periodic_due
         || incomplete
         || state.last_build_at.is_empty()
-        || (!state.last_build_at.is_empty() && state.last_build_mode != normalize_mode(mode))
         || current_fingerprint != state.last_build_fingerprint
 }
 
@@ -1633,11 +1625,10 @@ where
         return Err("SRC generation changed before SmartDNS prewarm".into());
     }
 
-    let fingerprint =
-        prewarm_fingerprint(&source_hash, mode, &initial_pool.resolver_ips());
+    let fingerprint = prewarm_fingerprint(&source_hash, &initial_pool.resolver_ips());
     let prewarm_state = load_prewarm_state(data_dir);
     let incomplete = manager.domains_without_candidates() > 0;
-    if !needs_build(&prewarm_state, mode, false, incomplete, &fingerprint) {
+    if !needs_build(&prewarm_state, false, incomplete, &fingerprint) {
         let status = manager.status();
         return Ok(BuildCycleResult {
             published: false,
@@ -1683,7 +1674,6 @@ where
         &PrewarmState {
             last_build_fingerprint: fingerprint,
             last_build_at: rfc3339_utc(SystemTime::now()),
-            last_build_mode: normalize_mode(mode),
         },
     )
     .map_err(|_| "could not persist SmartDNS Prewarmer checkpoint".to_string())?;
@@ -2174,23 +2164,20 @@ mod tests {
     }
 
     #[test]
-    fn prewarm_fingerprint_tracks_src_generation_mode_and_resolver_pins() {
+    fn prewarm_fingerprint_tracks_src_generation_and_resolver_pins() {
         let first_resolvers = BTreeMap::from([("resolver-a".into(), "1.1.1.1".into())]);
         let second_resolvers = BTreeMap::from([("resolver-a".into(), "8.8.8.8".into())]);
-        let baseline = prewarm_fingerprint("src-generation-a", MODE_MULTI_SOURCE, &first_resolvers);
+        let baseline = prewarm_fingerprint("src-generation-a", &first_resolvers);
         assert_ne!(
             baseline,
-            prewarm_fingerprint("src-generation-b", MODE_MULTI_SOURCE, &first_resolvers),
+            prewarm_fingerprint("src-generation-b", &first_resolvers),
             "a newly published SRC generation must trigger a SmartDNS prewarm"
         );
         assert_ne!(
             baseline,
-            prewarm_fingerprint("src-generation-a", MODE_RUSSIA_FANCY_LISTS, &first_resolvers),
-            "a source mode change must trigger a SmartDNS prewarm"
-        );
-        assert_ne!(
+         assert_ne!(
             baseline,
-            prewarm_fingerprint("src-generation-a", MODE_MULTI_SOURCE, &second_resolvers),
+            prewarm_fingerprint("src-generation-a", &second_resolvers),
             "a changed ActiveDoH resolver pin must trigger a SmartDNS prewarm"
         );
     }
@@ -2751,56 +2738,27 @@ mod tests {
             &PrewarmState {
                 last_build_fingerprint: state.last_build_fingerprint.clone(),
                 last_build_at: state.last_build_at.clone(),
-                last_build_mode: state.last_build_mode.clone(),
-            },
-            MODE_MULTI_SOURCE,
+                 },
             false,
             false,
-            "old-fingerprint"
+            "new-src-generation-fingerprint"
         ));
     }
 
     #[test]
-    fn source_mode_change_triggers_builder_immediately() {
+    fn prewarm_rebuild_triggers_on_schedule_incomplete_or_fingerprint_change() {
         let state = PrewarmState {
             last_build_fingerprint: "same-fingerprint".into(),
             last_build_at: "2026-12-10T00:01:00Z".into(),
-            last_build_mode: MODE_MULTI_SOURCE.into(),
         };
+        assert!(!needs_build(&state, false, false, "same-fingerprint"));
+        assert!(needs_build(&state, true, false, "same-fingerprint"));
+        assert!(needs_build(&state, false, true, "same-fingerprint"));
         assert!(needs_build(
             &state,
-            MODE_RUSSIA_FANCY_LISTS,
             false,
             false,
-            "same-fingerprint"
-        ));
-        assert!(!needs_build(
-            &state,
-            MODE_MULTI_SOURCE,
-            false,
-            false,
-            "same-fingerprint"
-        ));
-        assert!(needs_build(
-            &state,
-            MODE_MULTI_SOURCE,
-            true,
-            false,
-            "same-fingerprint"
-        ));
-        assert!(needs_build(
-            &state,
-            MODE_MULTI_SOURCE,
-            false,
-            true,
-            "same-fingerprint"
-        ));
-        assert!(needs_build(
-            &state,
-            MODE_MULTI_SOURCE,
-            false,
-            false,
-            "changed-resolver-fingerprint"
+            "changed-src-or-resolver-fingerprint"
         ));
     }
 
