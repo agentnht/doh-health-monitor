@@ -23,6 +23,7 @@ use crate::dns_server::{self, PeerDnsHandler};
 use crate::doh_client;
 use crate::http_server::StatusHandler;
 use crate::local_hosts;
+use crate::quad_doh::QuadDohRuntime;
 use crate::smart_hosts::{SmartDnsFallbackIdentity, SmartHostsRuntime};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
@@ -551,6 +552,7 @@ struct SharedResolver {
     inflight_changed: Condvar,
     failure_cache: Mutex<HashMap<String, FailureCacheEntry>>,
     smart_hosts: Arc<SmartHostsRuntime>,
+    quad_doh: RwLock<Arc<QuadDohRuntime>>,
 }
 
 const DOH_FORWARD_LATENCY_BOUNDS_MS: [u64; 8] = [50, 100, 200, 400, 800, 1600, 3200, 60_000];
@@ -1179,6 +1181,12 @@ impl ActiveDohService {
         let (endpoints, targets) = build_runtime_inputs(&config, &doh_urls)?;
         let bootstrap_resolvers = config.bootstrap_sockets();
         let settings = ResolverSettings::from_config(&config);
+        let quad_doh = Arc::new(QuadDohRuntime::new(
+            &config.quad_doh_url,
+            config.quad_doh_bootstrap_sockets(),
+            config.quad_doh_timeout(),
+            &config.cache,
+        )?);
         let dns_gate = DnsRequestGate::new(config.dns_max_concurrent);
         let resolver = Arc::new_cyclic(|weak: &Weak<SharedResolver>| {
             let weak_resolver = weak.clone();
@@ -1208,6 +1216,7 @@ impl ActiveDohService {
                 inflight_changed: Condvar::new(),
                 failure_cache: Mutex::new(HashMap::new()),
                 smart_hosts: SmartHostsRuntime::new(probe),
+                quad_doh: RwLock::new(Arc::clone(&quad_doh)),
             }
         });
         Ok(Self {
@@ -1311,6 +1320,24 @@ impl ActiveDohService {
 
         if same_active_doh_generation_inputs(&config, &doh_urls, &self.config, &self.doh_urls) {
             Config::persist_snapshot(&data_dir, &persisted_config)?;
+            if requested_config.quad_doh_url != self.persisted_config.quad_doh_url
+                || requested_config.quad_doh_timeout_seconds
+                    != self.persisted_config.quad_doh_timeout_seconds
+                || requested_config.quad_doh_bootstrap_resolvers
+                    != self.persisted_config.quad_doh_bootstrap_resolvers
+            {
+                let quad_doh = Arc::new(QuadDohRuntime::new(
+                    &requested_config.quad_doh_url,
+                    requested_config.quad_doh_bootstrap_sockets(),
+                    requested_config.quad_doh_timeout(),
+                    &requested_config.cache,
+                )?);
+                *self
+                    .resolver
+                    .quad_doh
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = quad_doh;
+            }
             *self
                 .resolver
                 .settings
@@ -1326,6 +1353,17 @@ impl ActiveDohService {
 
         let (endpoints, targets) = build_runtime_inputs(&config, &doh_urls)?;
         Config::persist_snapshot(&data_dir, &persisted_config)?;
+        let quad_doh = Arc::new(QuadDohRuntime::new(
+            &requested_config.quad_doh_url,
+            requested_config.quad_doh_bootstrap_sockets(),
+            requested_config.quad_doh_timeout(),
+            &requested_config.cache,
+        )?);
+        *self
+            .resolver
+            .quad_doh
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = quad_doh;
         let bootstrap_resolvers = config.bootstrap_sockets();
         let settings = ResolverSettings::from_config(&config);
         let _cache_scope_guard = self
@@ -2846,7 +2884,8 @@ fn handle_dns_query_until(
             }
             // Stage 6 replaces this fail-closed placeholder with the isolated
             // Quad DoH transport. Non-members must never enter ActiveDoH.
-            AQueryRoute::QuadDoh | AQueryRoute::Unavailable => dns_server::servfail_response(query),
+            AQueryRoute::QuadDoh => quad_doh_dns_response(resolver, query, shutdown),
+            AQueryRoute::Unavailable => dns_server::servfail_response(query),
         };
     }
     if !diagnostic && settings.smartdns_enabled {
@@ -3084,6 +3123,22 @@ fn current_smartdns_fallback_identity(
         selection_generation: snapshot.selection_generation,
         ipv4: address.ipv4.clone()?,
     })
+}
+
+fn quad_doh_dns_response(
+    resolver: &SharedResolver,
+    query: &[u8],
+    shutdown: Option<&AtomicBool>,
+) -> Vec<u8> {
+    let runtime = resolver
+        .quad_doh
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    match runtime.resolve_query(query, shutdown) {
+        Ok(response) => response,
+        Err(_) => dns_server::servfail_response(query),
+    }
 }
 
 fn smart_hosts_dns_response(
