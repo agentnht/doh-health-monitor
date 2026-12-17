@@ -2703,7 +2703,7 @@ mod tests {
         restored.reload(&dir, true).unwrap();
         assert_eq!(
             restored.state.lock().unwrap().smartdns_list.domains["alpha.example"],
-            vec!["1.1.1.1"]
+            vec!["1.1.1.1".to_owned()]
         );
 
         first
@@ -2713,7 +2713,7 @@ mod tests {
         after_publish.reload(&dir, true).unwrap();
         assert_eq!(
             after_publish.state.lock().unwrap().smartdns_list.domains["alpha.example"],
-            vec!["8.8.8.8"]
+            vec!["8.8.8.8".to_owned()]
         );
         fs::remove_dir_all(dir).unwrap();
     }
