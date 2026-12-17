@@ -3193,6 +3193,12 @@ fn quad_doh_dns_response(
         .clone();
     let key = quad_runtime_cache_key(query, src_generation, runtime.generation());
     let request_id = u16::from_be_bytes([query[0], query[1]]);
+    // Let the transport account for cancellation consistently, but never wait
+    // for a flight or start network work once daemon shutdown has begun.
+    if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        let _ = runtime.resolve_query(query, shutdown);
+        return dns_server::servfail_response(query);
+    }
     // Quad coalescing has its own branch/generation namespace. It may share
     // the resolver's bounded flight registry, but can never join an ActiveDoH
     // request or a request from another SRC/Quad runtime generation.
