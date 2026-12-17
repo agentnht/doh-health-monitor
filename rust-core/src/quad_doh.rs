@@ -329,6 +329,7 @@ impl QuadDohRuntime {
     }
 
     #[cfg(test)]
+    #[cfg(test)]
     pub fn resolve_query(
         &self,
         query: &[u8],
