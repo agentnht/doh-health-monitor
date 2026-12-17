@@ -534,7 +534,7 @@ mod tests {
         let mut response = mock_http_response(200, "application/dns-message", valid.clone());
         assert_eq!(
             runtime.validate_http_response(&mut response, expected_peer, &query),
-            Ok(valid)
+            Ok(valid.clone())
         );
 
         let mut response = mock_http_response(503, "application/dns-message", valid.clone());
