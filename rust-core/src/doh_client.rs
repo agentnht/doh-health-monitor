@@ -659,7 +659,7 @@ fn dns_query_ecs_scope_is_zero(query: &[u8]) -> bool {
     true
 }
 
-fn validate_dns_query(query: &[u8], timeout: Duration) -> Result<(), DohError> {
+pub fn validate_dns_query(query: &[u8], timeout: Duration) -> Result<(), DohError> {
     if query.len() < 12
         || query.len() > MAX_DOH_RESPONSE
         || timeout.is_zero()
