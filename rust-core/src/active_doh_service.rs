@@ -705,6 +705,9 @@ impl SharedResolver {
             if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                 return None;
             }
+            if Instant::now() >= deadline {
+                return None;
+            }
             if active.insert(key.to_owned()) {
                 return Some(DnsFlightGuard {
                     resolver: self,
@@ -2849,6 +2852,7 @@ fn handle_dns_query_until(
     peer: Option<SocketAddr>,
     shutdown: Option<&AtomicBool>,
 ) -> Vec<u8> {
+    let query_started = Instant::now();
     if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return Vec::new();
     }
@@ -2894,6 +2898,7 @@ fn handle_dns_query_until(
             .clone();
         (settings, snapshot)
     };
+    let query_deadline = query_started + settings.dns_query_timeout;
     if let Some(response) = local_hosts::response(query, &settings.local_hosts) {
         return response;
     }
@@ -2924,7 +2929,14 @@ fn handle_dns_query_until(
                     .as_ref()
                     .map(|(_, generation)| generation.as_str())
                     .unwrap_or_default();
-                quad_doh_dns_response(resolver, query, src_generation, &settings, shutdown)
+                quad_doh_dns_response(
+                    resolver,
+                    query,
+                    src_generation,
+                    &settings,
+                    query_deadline,
+                    shutdown,
+                )
             }
             AQueryRoute::Unavailable => dns_server::servfail_response(query),
         };
@@ -2976,7 +2988,6 @@ fn handle_dns_query_until(
         restore_question_wire_case(&mut stale, query);
         return stale;
     }
-    let query_deadline = Instant::now() + settings.dns_query_timeout;
     let _flight = if !diagnostic && settings.cache_limits.enabled {
         cache_keys.as_ref().and_then(|cache_keys| {
             resolver.acquire_dns_flight(&cache_keys.flight, query_deadline, shutdown)
@@ -3180,13 +3191,14 @@ fn quad_runtime_cache_key(
 fn resolve_quad_query_interruptibly(
     runtime: Arc<QuadDohRuntime>,
     query: &[u8],
+    deadline: Instant,
     shutdown: Option<&AtomicBool>,
 ) -> Result<Vec<u8>, QuadDohError> {
     let Some(shutdown) = shutdown else {
-        return runtime.resolve_query(query, None);
+        return runtime.resolve_query_until(query, None, deadline);
     };
     if shutdown.load(Ordering::Acquire) {
-        return runtime.resolve_query(query, Some(shutdown));
+        return runtime.resolve_query_until(query, Some(shutdown), deadline);
     }
 
     // reqwest's blocking request cannot be interrupted in-place. Run the
@@ -3198,7 +3210,7 @@ fn resolve_quad_query_interruptibly(
     std::thread::Builder::new()
         .name("quad-doh-request".into())
         .spawn(move || {
-            let result = runtime.resolve_query(&query, None);
+            let result = runtime.resolve_query_until(&query, None, deadline);
             let _ = sender.send(result);
         })
         .map_err(|_| QuadDohError::Transport)?;
@@ -3207,8 +3219,18 @@ fn resolve_quad_query_interruptibly(
         if shutdown.load(Ordering::Acquire) {
             return Err(QuadDohError::Cancelled);
         }
-        match receiver.recv_timeout(Duration::from_millis(10)) {
-            Ok(result) => return result,
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(QuadDohError::Timeout);
+        }
+        match receiver.recv_timeout(remaining.min(Duration::from_millis(10))) {
+            Ok(result) => {
+                return if Instant::now() < deadline {
+                    result
+                } else {
+                    Err(QuadDohError::Timeout)
+                };
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 return Err(QuadDohError::Transport);
@@ -3222,6 +3244,7 @@ fn quad_doh_dns_response(
     query: &[u8],
     src_generation: &str,
     settings: &ResolverSettings,
+    deadline: Instant,
     shutdown: Option<&AtomicBool>,
 ) -> Vec<u8> {
     // The cache scope follows both the SRC snapshot used for routing and the
@@ -3236,7 +3259,7 @@ fn quad_doh_dns_response(
     // Let the transport account for cancellation consistently, but never wait
     // for a flight or start network work once daemon shutdown has begun.
     if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-        let _ = runtime.resolve_query(query, shutdown);
+        let _ = runtime.resolve_query_until(query, shutdown, deadline);
         return dns_server::servfail_response(query);
     }
     // Quad coalescing has its own branch/generation namespace. It may share
@@ -3245,7 +3268,6 @@ fn quad_doh_dns_response(
     let flight_key = key.as_ref().map(|key| format!("quad-flight:{key}"));
     let _flight = match flight_key.as_deref() {
         Some(flight_key) => {
-            let deadline = Instant::now() + settings.dns_query_timeout;
             match resolver.acquire_dns_flight(flight_key, deadline, shutdown) {
                 Some(guard) => Some(guard),
                 None => return dns_server::servfail_response(query),
@@ -3253,6 +3275,9 @@ fn quad_doh_dns_response(
         }
         None => None,
     };
+    if Instant::now() >= deadline {
+        return dns_server::servfail_response(query);
+    }
     // A previous same-key request may have populated the cache while this
     // request waited for its branch-scoped flight.
     if settings.cache_limits.enabled
@@ -3263,7 +3288,7 @@ fn quad_doh_dns_response(
         return cached;
     }
 
-    match resolve_quad_query_interruptibly(runtime, query, shutdown) {
+    match resolve_quad_query_interruptibly(runtime, query, deadline, shutdown) {
         Ok(response) => {
             if settings.cache_limits.enabled
                 && let Some(key) = key
@@ -3879,6 +3904,7 @@ mod tests {
             &query,
             &src_generation,
             &settings,
+            Instant::now() + settings.dns_query_timeout,
             Some(&shutdown),
         );
 
