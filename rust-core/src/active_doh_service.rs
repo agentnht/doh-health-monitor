@@ -4195,12 +4195,16 @@ mod tests {
         let response = std::thread::scope(|scope| {
             let (started_tx, started_rx) = mpsc::channel();
             let (release_tx, release_rx) = mpsc::channel();
-            let worker = scope.spawn(|| {
+            let resolver = &service.resolver;
+            let query_ref = &query;
+            let generation_ref = &src_generation;
+            let settings_ref = &settings;
+            let worker = scope.spawn(move || {
                 quad_doh_dns_response_with_transport(
-                    &service.resolver,
-                    &query,
-                    &src_generation,
-                    &settings,
+                    resolver,
+                    query_ref,
+                    generation_ref,
+                    settings_ref,
                     deadline,
                     None,
                     move |_runtime, _query, _deadline, _shutdown| {
