@@ -625,7 +625,9 @@ impl SmartHostsRuntime {
         let next_fallbacks = state
             .fallbacks
             .iter()
-            .filter(|(host, _)| !next_cache.contains_key(*host))
+            .filter(|(host, _)| {
+                state.source.domains.contains(*host) && !next_cache.contains_key(*host)
+            })
             .map(|(host, entry)| (host.clone(), entry.clone()))
             .collect::<BTreeMap<_, _>>();
         if write_runtime_cache(
@@ -672,7 +674,22 @@ impl SmartHostsRuntime {
         );
     }
 
-    /// Suppress AAAA for names present in Source or the verified cache.
+    /// SRC membership remains readable even when the optional Smart Hosts
+    /// candidate feature is disabled.
+    pub fn is_member(&self, raw_host: &str) -> bool {
+        let host = normalize_host(raw_host);
+        if !valid_host(&host) {
+            return false;
+        }
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .source
+            .domains
+            .contains(&host)
+    }
+
+    /// Suppress AAAA only for SRC members while Smart Hosts is enabled.
     /// Manual local-host overrides are evaluated before this membership check.
     pub fn suppresses_aaaa(&self, raw_host: &str) -> bool {
         let host = normalize_host(raw_host);
@@ -680,7 +697,7 @@ impl SmartHostsRuntime {
             return false;
         }
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.enabled && (state.source.domains.contains(&host) || state.cache.contains_key(&host))
+        state.enabled && state.source.domains.contains(&host)
     }
 
     pub fn publish_src_snapshot(
@@ -857,7 +874,7 @@ impl SmartHostsRuntime {
             active_doh_generation: state.active_doh_generation,
             selection_generation: state.selection_generation,
         };
-        if !state.enabled || !valid_host(&host) {
+        if !state.enabled || !valid_host(&host) || !state.source.domains.contains(&host) {
             return (Vec::new(), lease, false);
         }
         let now = SystemTime::now();
@@ -1000,6 +1017,7 @@ impl SmartHostsRuntime {
             || state.source_generation != lease.source_generation
             || state.active_doh_generation != lease.active_doh_generation
             || state.selection_generation != lease.selection_generation
+            || !state.source.domains.contains(&host)
             || addresses.is_empty()
         {
             return None;
@@ -1023,7 +1041,7 @@ impl SmartHostsRuntime {
     ) -> Option<String> {
         let host = normalize_host(raw_host);
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if !state.enabled || !valid_host(&host) {
+        if !state.enabled || !valid_host(&host) || !state.source.domains.contains(&host) {
             return None;
         }
         let entry = state.fallbacks.get(&host).cloned()?;
@@ -1056,7 +1074,7 @@ impl SmartHostsRuntime {
             return false;
         }
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if !state.enabled {
+        if !state.enabled || !state.source.domains.contains(&host) {
             return false;
         }
         if !state.fallbacks.contains_key(&host) && state.fallbacks.len() >= MAX_CACHE_DOMAINS {
@@ -1097,6 +1115,7 @@ impl SmartHostsRuntime {
             || state.source_generation != lease.source_generation
             || state.active_doh_generation != lease.active_doh_generation
             || state.selection_generation != lease.selection_generation
+            || !state.source.domains.contains(&host)
         {
             return None;
         }
@@ -2104,7 +2123,7 @@ fn parse_typed_cache(
             selection_generation,
             created_at,
         };
-        if fallbacks.insert(host, record).is_some() {
+        if source.domains.contains(&host) && fallbacks.insert(host, record).is_some() {
             return Err("typed cache has duplicate smartdns_fallback entries".into());
         }
     }
@@ -2190,11 +2209,15 @@ fn write_runtime_cache(
             ));
         }
     }
-    let fallback_json = fallbacks.values().map(|entry| format!(
-        "{{\"hostname\":{},\"ipv4\":{},\"server_id\":{},\"active_doh_generation\":{},\"selection_generation\":{},\"created_at\":{}}}",
-        config::json_quote(&entry.host), config::json_quote(&entry.ipv4), config::json_quote(&entry.server_id),
-        entry.active_doh_generation, entry.selection_generation, config::json_quote(&entry.created_at)
-    )).collect::<Vec<_>>();
+    let fallback_json = fallbacks
+        .values()
+        .filter(|entry| source.domains.contains(&entry.host))
+        .map(|entry| format!(
+            "{{\"hostname\":{},\"ipv4\":{},\"server_id\":{},\"active_doh_generation\":{},\"selection_generation\":{},\"created_at\":{}}}",
+            config::json_quote(&entry.host), config::json_quote(&entry.ipv4), config::json_quote(&entry.server_id),
+            entry.active_doh_generation, entry.selection_generation, config::json_quote(&entry.created_at)
+        ))
+        .collect::<Vec<_>>();
     let json = format!(
         "{{\n  \"version\": {RUNTIME_CACHE_VERSION},\n  \"base_verified\": [\n    {}\n  ],\n  \"smartdns_fallback\": [\n    {}\n  ]\n}}\n",
         base.join(",\n    "),
