@@ -1,35 +1,51 @@
-# CI and workflow instructions
+# Инструкции по CI и рабочему процессу
 
-## Default development workflow
+## Рабочий процесс разработки по умолчанию
 
-- CI should be change-aware and module-oriented by default.
-- Detect changed paths against the correct base commit and map them to affected modules and required dependants.
-- Run formatting, compilation, linting, unit tests, and integration tests for affected modules and required dependants only.
-- Changes to shared manifests, common Rust modules/crates, build scripts, toolchain files, or workflows must expand the validation set as appropriate.
-- Documentation-only changes should not trigger compilation or packaging unless a relevant documentation check exists.
-- Do not build the complete plugin ZIP during ordinary development CI.
+- Для каждого этапа разработки и проверки изменений запускай полный CI вручную через GitHub Actions. Не ограничивайся выборочными проверками только затронутых модулей.
+- Полный CI должен включать все предусмотренные проектом проверки: форматирование, компиляцию, lint, Rust unit/integration tests, Python-тесты и эмуляторы, shell-проверки, интеграционные и E2E-сценарии, а также проверки сборки и упаковки, если они входят в полный workflow.
+- Python-тесты и эмуляторы являются дополнительной частью тестовой инфраструктуры. Они не заменяют `cargo test`, Rust-тесты или другие предусмотренные проверки.
+- Запускай workflow через GitHub Actions и проверяй фактический результат каждого job и логи. Не считай workflow успешным только по факту его запуска.
+- После исправления любой ошибки повторно запускай полный CI. Этап считается завершённым только после успешного полного запуска на коммите с последними изменениями.
+- Не объявляй проверки пройденными, если соответствующий workflow не запускался или его успешный результат не подтверждён.
+- Изменения документации сами по себе не являются основанием пропускать полный CI, если они сделаны в рамках этапа, для которого пользователь ожидает полную проверку.
 
-## Full validation must remain available
+## Полная проверка и релизные сценарии
 
-- Keep the complete validation workflow and all commands/scripts needed by it.
-- Provide a manual `workflow_dispatch` option that forces the full CI suite regardless of the diff.
-- Release/tag or explicit package-release triggers must run the full release build, ZIP verification, checksum generation, and artifact publication.
-- Keep a clear full-suite path for pre-merge/integration validation.
-- If changed-file detection, base-revision detection, or path-to-module mapping fails or is uncertain, run the full relevant suite.
-- Temporary test exclusions must be tracked and restored at the agreed completion point.
+- Сохраняй полный workflow и все необходимые для него команды и скрипты.
+- Сохраняй возможность принудительного полного запуска через ручной триггер `workflow_dispatch`, независимо от diff.
+- Триггеры release/tag и явного выпуска пакета должны выполнять полный release build, проверку ZIP, генерацию checksum и публикацию артефактов.
+- Полный CI должен оставаться доступным для интеграционной проверки перед слиянием.
+- Если определение изменённых файлов, базовой ревизии или соответствия путей модулям завершилось ошибкой либо результат неоднозначен, запускай полный набор проверок.
+- Временные исключения тестов должны быть зафиксированы и восстановлены к согласованному моменту завершения работ.
 
-## Workflow change and validation checklist
+## Порядок работы с GitHub Actions
 
-Before changing CI:
-- Inspect every affected workflow and called script.
-- Inventory existing jobs, commands, artifacts, and dependencies so required checks are not lost.
-- Review the path-to-module mapping, including shared files and cross-module dependencies.
-- Keep routine module checks separate from full-suite/release packaging.
+1. Работай только в согласованной рабочей ветке. Не переноси изменения в main и не выполняй merge или deploy без явного разрешения пользователя.
+2. Внеси изменения и зафиксируй их отдельным коммитом.
+3. Вручную запусти полный CI workflow через GitHub Actions.
+4. Проверь итоговый статус workflow, каждый job, логи ошибок и созданные артефакты.
+5. Если проверка завершилась ошибкой, исправь причину, создай новый коммит и снова запусти полный CI.
+6. Продолжай цикл до успешного полного CI. Не завершай этап на основании частичного успеха или локально выглядящего корректным кода.
 
-After changing CI:
-- Exercise a representative selective run and a forced full run.
-- Validate release packaging separately.
-- Inspect actual Actions logs to confirm skipped jobs were intentionally skipped and ZIP creation did not run in routine CI.
-- Update this file when CI policy or full-workflow restoration controls change.
+## Python- и Rust-проверки
 
-The dynamic CI migration is complete only after both selective and forced-full paths have been exercised successfully.
+- Используй существующие Python-скрипты и тесты проекта там, где они предусмотрены: например, для эмуляторов, тестовых серверов, проверки протокольных сценариев и вспомогательной тестовой инфраструктуры.
+- Не подменяй Python-тестами Rust-проверки. Выполняй все Rust-тесты, которые предусмотрены полным CI.
+- E2E-проверки запускай штатными скриптами проекта и проверяй их фактические результаты в логах Actions.
+- Не удаляй, не отключай и не ослабляй тесты или проверки ради получения зелёного CI без отдельного согласования пользователя.
+
+## Контроль изменений CI
+
+Перед изменением CI:
+- Изучи все затронутые workflow и вызываемые ими скрипты.
+- Составь перечень существующих jobs, команд, артефактов и зависимостей, чтобы не потерять обязательные проверки.
+- Проверь соответствие путей модулям, включая общие файлы и межмодульные зависимости.
+- Не допускай, чтобы изменение CI незаметно исключало обязательные проверки.
+
+После изменения CI:
+- Проверь полный ручной запуск и отдельно релизную упаковку.
+- Изучи реальные логи Actions и убедись, что обязательные jobs действительно выполнялись.
+- Обновляй этот файл при изменении политики CI или способов запуска полного workflow.
+
+Изменение CI считается завершённым только после успешной проверки полного workflow и релизной упаковки, если она затрагивалась.
