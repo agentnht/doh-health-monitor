@@ -673,7 +673,11 @@ fn reset_webui_config_section(data_dir: &Path, request_body: &[u8]) -> Result<St
             config.quad_doh_timeout_seconds = defaults.quad_doh_timeout_seconds;
             config.quad_doh_bootstrap_resolvers = defaults.quad_doh_bootstrap_resolvers;
         }
-        _ => return Err("default section must be health, cache, bootstrap_resolvers or quad_doh".into()),
+        _ => {
+            return Err(
+                "default section must be health, cache, bootstrap_resolvers or quad_doh".into(),
+            );
+        }
     }
     let prepared = apply_source_files(config, &root)?;
     write_config_backup_and_replace(&root, &original, &prepared)?;
@@ -3521,7 +3525,6 @@ mod tests {
             vec!["9.9.9.9".parse::<std::net::IpAddr>().unwrap()]
         );
     }
-
 
     fn cookie_value(response: &HttpResponse) -> String {
         cookie_from(response).split_once('=').unwrap().1.to_string()
