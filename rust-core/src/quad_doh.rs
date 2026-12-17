@@ -5,11 +5,6 @@
 //! reads or calls the ActiveDoH selector or its resolver/cache state.
 
 use crate::bootstrap_resolver::BootstrapResolver;
-use crate::config::CacheConfig;
-use crate::dns_cache::{
-    cache_key, minimum_response_ttl, prepare_dns_response_for_cache_with_policy,
-};
-use crate::dns_cache_store::{CacheLimits, DnsCache};
 use crate::doh_client;
 use reqwest::Url;
 use reqwest::blocking::{Client, Response};
@@ -81,12 +76,6 @@ pub struct QuadDohRuntime {
     bootstrap: BootstrapResolver,
     bootstrap_cache: Mutex<HashMap<String, BootstrapCacheEntry>>,
     clients: Mutex<HashMap<IpAddr, Arc<Client>>>,
-    cache: DnsCache,
-    cache_limits: CacheLimits,
-    cache_min_ttl: u32,
-    cache_max_ttl: u32,
-    cache_negative_ttl: u32,
-    cache_stale_window: Duration,
     timeout: Duration,
     generation: u64,
     requests: AtomicU64,
@@ -101,7 +90,6 @@ impl QuadDohRuntime {
         url: &str,
         bootstrap_resolvers: Vec<SocketAddr>,
         timeout: Duration,
-        cache: &CacheConfig,
     ) -> Result<Self, String> {
         if timeout.is_zero() {
             return Err("Quad DoH timeout must be non-zero".into());
@@ -135,16 +123,6 @@ impl QuadDohRuntime {
             bootstrap,
             bootstrap_cache: Mutex::new(HashMap::new()),
             clients: Mutex::new(HashMap::new()),
-            cache: DnsCache::default(),
-            cache_limits: CacheLimits {
-                enabled: cache.enabled,
-                max_entries: cache.max_entries,
-                max_bytes: cache.max_bytes,
-            },
-            cache_min_ttl: cache.min_ttl_seconds.min(u32::MAX as u64) as u32,
-            cache_max_ttl: cache.max_ttl_seconds.min(u32::MAX as u64) as u32,
-            cache_negative_ttl: cache.negative_ttl_seconds.min(u32::MAX as u64) as u32,
-            cache_stale_window: Duration::from_secs(cache.stale_ttl_seconds),
             timeout,
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
             requests: AtomicU64::new(0),
@@ -180,10 +158,6 @@ impl QuadDohRuntime {
             self.successes.load(Ordering::Relaxed),
             self.failures.load(Ordering::Relaxed),
         )
-    }
-
-    pub fn cache_stats(&self) -> crate::dns_cache_store::CacheStats {
-        self.cache.stats()
     }
 
     pub fn is_available(&self) -> bool {
@@ -359,15 +333,6 @@ impl QuadDohRuntime {
                 Some(QuadDohError::InvalidQuery);
             return Err(QuadDohError::InvalidQuery);
         }
-        let request_id = u16::from_be_bytes([query[0], query[1]]);
-        let key = cache_key(query);
-        if let Some(key) = key.as_deref()
-            && let Some(cached) = self.cache.get(key, request_id, self.cache_stale_window)
-        {
-            self.successes.fetch_add(1, Ordering::Relaxed);
-            return Ok(cached);
-        }
-
         let started = Instant::now();
         let result = (|| {
             let addresses = self.resolve_bootstrap(shutdown)?;
@@ -407,23 +372,6 @@ impl QuadDohRuntime {
                     .last_error
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-                if let Some(key) = key {
-                    let mut cache_response = response.clone();
-                    if prepare_dns_response_for_cache_with_policy(
-                        &mut cache_response,
-                        self.cache_min_ttl,
-                        self.cache_max_ttl,
-                        self.cache_negative_ttl,
-                    ) && let Some(ttl) = minimum_response_ttl(&cache_response)
-                    {
-                        self.cache.store_with_ttl(
-                            &key,
-                            &cache_response,
-                            Duration::from_secs(ttl as u64),
-                            self.cache_limits,
-                        );
-                    }
-                }
                 self.successes.fetch_add(1, Ordering::Relaxed);
                 Ok(response)
             }
@@ -439,14 +387,6 @@ impl QuadDohRuntime {
                     .last_error
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.clone());
-                if let Some(key) = key
-                    && let Some(stale) =
-                        self.cache
-                            .get_stale(&key, request_id, self.cache_stale_window)
-                {
-                    self.successes.fetch_add(1, Ordering::Relaxed);
-                    return Ok(stale);
-                }
                 self.failures.fetch_add(1, Ordering::Relaxed);
                 Err(error)
             }
@@ -463,18 +403,6 @@ mod tests {
             0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 3, b'w', b'w', b'w', 7, b'e', b'x',
             b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1,
         ]
-    }
-
-    fn cache_config() -> CacheConfig {
-        CacheConfig {
-            enabled: true,
-            min_ttl_seconds: 1,
-            max_ttl_seconds: 300,
-            negative_ttl_seconds: 15,
-            stale_ttl_seconds: 30,
-            max_entries: 128,
-            max_bytes: 64 * 1024,
-        }
     }
 
     #[test]
@@ -570,7 +498,6 @@ mod tests {
                 "http://dns.quad9.net/dns-query",
                 bootstrap.clone(),
                 Duration::from_secs(2),
-                &cache_config()
             )
             .is_err()
         );
@@ -579,7 +506,6 @@ mod tests {
                 "https://user@dns.quad9.net/dns-query",
                 bootstrap,
                 Duration::from_secs(2),
-                &cache_config()
             )
             .is_err()
         );
@@ -592,14 +518,12 @@ mod tests {
             "https://dns.quad9.net/dns-query",
             bootstrap.clone(),
             Duration::from_secs(2),
-            &cache_config(),
         )
         .unwrap();
         let second = QuadDohRuntime::new(
             "https://dns.quad9.net/dns-query",
             bootstrap,
             Duration::from_secs(2),
-            &cache_config(),
         )
         .unwrap();
         assert_ne!(first.generation(), second.generation());
@@ -618,7 +542,6 @@ mod tests {
             "https://dns.quad9.net/dns-query",
             bootstrap,
             Duration::from_secs(2),
-            &cache_config(),
         )
         .unwrap();
         let mut malformed = query();
