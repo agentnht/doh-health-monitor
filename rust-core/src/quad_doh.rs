@@ -584,49 +584,200 @@ mod tests {
         );
     }
 
-    #[test]
-    fn pinned_quad_client_rejects_untrusted_tls_certificate() {
+    const TEST_CA_DER: &str = "MIIBnDCCAUGgAwIBAgIUYUpZlJUtBvSW6GIGMpFwlmCT5+YwCgYIKoZIzj0EAwIwGzEZMBcGA1UEAwwQUXVhZCBEb0ggVGVzdCBDQTAeFw0yNjEyMTcxMzMxMzFaFw0zNjEyMTQxMzMxMzFaMBsxGTAXBgNVBAMMEFF1YWQgRG9IIFRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAS1WbwQ4FydV7gPBjLLHS/5FTDgECA5OqcEH08smW3yFGoeGsXIoj8H8SrwLf3YkKKsettdjWjyMYerfOWGRzEpo2MwYTAdBgNVHQ4EFgQUCFDhYPIUdstCLFFPPM7ErTRKB08wHwYDVR0jBBgwFoAUCFDhYPIUdstCLFFPPM7ErTRKB08wDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwCgYIKoZIzj0EAwIDSQAwRgIhAJMmix1j25KN2nz3pVs0FebDYX0uDebgPUCGiyKdxWt5AiEA17xZXDBP4HoE8HRBh393X4KntkVBlNLPTqCuMNBP41Q=";
+    const TRUSTED_CERT_DER: &str = "MIIBvDCCAWKgAwIBAgIUFYrjvAQ9MzjBWuobKE54e56xTHAwCgYIKoZIzj0EAwIwGzEZMBcGA1UEAwwQUXVhZCBEb0ggVGVzdCBDQTAeFw0yNjEyMTcxMzMxMzFaFw0zNjEyMTQxMzMxMzFaMBMxETAPBgNVBAMMCGRvaC50ZXN0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5OMXnuNVi5LcQN7QNdeqG5c9+gJHPERATys96zN/kDl3weHEJB4dnWdwkMpkqL4wFOZ+Jr/jcbtee1Gh9feDjaOBizCBiDAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIDiDATBgNVHSUEDDAKBggrBgEFBQcDATATBgNVHREEDDAKgghkb2gudGVzdDAdBgNVHQ4EFgQU0lzlOwbaLr5pUjnMF0VXE48VtSUwHwYDVR0jBBgwFoAUCFDhYPIUdstCLFFPPM7ErTRKB08wCgYIKoZIzj0EAwIDSAAwRQIhAIXDmPmrugKx0F52jspbGDxffHyFKDzYQjVCI3R5BZsOAiBMgZpZei6U5mCb9LHqni9SSWKByYRS8v9SceMJCij5sg==";
+    const TRUSTED_KEY_DER: &str = "MHcCAQEEILWr53D5SZe83S7sZMHUZkV7RNnDF+AMNj5mRQ+KVx88oAoGCCqGSM49AwEHoUQDQgAE5OMXnuNVi5LcQN7QNdeqG5c9+gJHPERATys96zN/kDl3weHEJB4dnWdwkMpkqL4wFOZ+Jr/jcbtee1Gh9feDjQ==";
+    const WRONG_SAN_CERT_DER: &str = "MIIBwDCCAWagAwIBAgIUFYrjvAQ9MzjBWuobKE54xTHEwCgYIKoZIzj0EAwIwGzEZMBcGA1UEAwwQUXVhZCBEb0ggVGVzdCBDQTAeFw0yNjEyMTcxMzMxMzFaFw0zNjEyMTQxMzMxMzFaMBUxEzARBgNVBAMMCndyb25nLnRlc3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATLPXkhetCUOvXFLUjLdbckcl2jAQ5Wy8roLC8YpWNMrK/9/6n4KVFzvfp5aILk+VnPoLBvm+IwwpeE4/rcF4T3o4GNMIGKMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgOIMBMGA1UdJQQMMAoGCCsGAQUFBwMBMBUGA1UdEQQOMAyCCndyb25nLnRlc3QwHQYDVR0OBBYEFJ+SBvGDDoZZcV1ehKQ0OCqAfOkLMB8GA1UdIwQYMBaAFAhQ4WDyFHbLQixRTzzOxK00SgdPMAoGCCqGSM49BAMCA0gAMEUCIQD4RSSd6uXtAGKFRm2A3b40meiJu1mfazLONS8MsXFJMAIgJkb02D18BGxI9DI+UJEM3ePRVdhAG+KhoK6yYlXGyLc=";
+    const WRONG_SAN_KEY_DER: &str = "MHcCAQEEIJxOz70SmWQNfLDhJAZ1CBi9umE33FgmMIqvnh2918SZoAoGCCqGSM49AwEHoUQDQgAEyz15IXrQlDr1xS1Iy3W3JHJdowEOVsvK6CwvGKVjTKyv/f+p+ClRc736eWiC5PlZz6Cwb5viMMKXhOP63BeE9w==";
+    const UNTRUSTED_CERT_DER: &str = "MIIBvTCCAWOgAwIBAgIUL6RaIeLDA9JJ+Sz0TGtNvK3ftmgwCgYIKoZIzj0EAwIwHDEaMBgGA1UEAwwRVW50cnVzdGVkIFRlc3QgQ0EwHhcNMjYxMjE3MTMzMTU3WhcNMzYxMjE0MTMzMTU3WjATMREwDwYDVQQDDAhkb2gudGVzdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABAfVo4c6Aln2gikSVoIUDY6G0Dzd8xbACMM4h81v+ERw3q878d4JjLTUnMvtFlxB85//XEAOrrWhOiahn9BEywijgYswgYgwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCA4gwEwYDVR0lBAwwCgYIKwYBBQUHAwEwEwYDVR0RBAwwCoIIZG9oLnRlc3QwHQYDVR0OBBYEFChrpDKzqG2YeKuVvePvWP89E9a/MB8GA1UdIwQYMBaAFDaDCG8I8k6xGWbFRGXOScR+ZYBLMAoGCCqGSM49BAMCA0gAMEUCIQCvFHJSS9Gkrg+rOC0NIM0xZI+AvybZdlPs3H2C3Dz+YgIgMH+bZyitaD4g1vGxoG/LtaUMlfsXHpIQTAkUGVdOa48=";
+    const UNTRUSTED_KEY_DER: &str = "MHcCAQEEIGXAi00dWqfSvO2URL1Oy4u06cPHLWHRaR74p5z/5As/oAoGCCqGSM49AwEHoUQDQgAEB9WjhzoCWfaCKRJWghQNjobQPN3zFsAIwziHzW/4RHDerzvx3gmMtNScy+0WXEHzn/9cQA6utaE6JqGf0ETLCA==";
+
+    fn decode_fixture(value: &str) -> Vec<u8> {
         use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.decode(value).unwrap()
+    }
+
+    fn tls_test_server(
+        bind_ip: IpAddr,
+        certificate: &str,
+        private_key: &str,
+        client: &Client,
+        url: &str,
+        query: &[u8],
+    ) -> (Result<Response, reqwest::Error>, Option<String>, IpAddr) {
+        use std::io::Write;
         use std::net::TcpListener;
         use std::thread;
 
-        const CERT_BASE64: &str = "MIIBkzCCATmgAwIBAgIUUREjlLg+AOMn0ANoJCpPqHdAzxgwCgYIKoZIzj0EAwIwFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTIxMjEyMjYzMVoXDTM2MTIwOTEyMjYzMVowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEI1/l5vqnPx3ek/sjTSjOOfR1rjWmtaYZhpwmdy7hYCY+0SWKdMW33Eyc+8Tg4pDjbGMKwWEs+X88ihl4ODhgeqNpMGcwHQYDVR0OBBYEFG3rsDit+pYiFgR0ftyrKmyMQz8kMB8GA1UdIwQYMBaAFG3rsDit+pYiFgR0ftyrKmyMQz8kMA8GA1UdEwEB/wQFMAMBAf8wFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0gAMEUCIELG6I5kvfl4OEwZQYepw541CHprsIDYX82uEw4RPM7lAiEA6TT9QuuebeKGMdUFa64EBYYaZFO85wTMp5an5jGiu3E=";
-        const KEY_BASE64: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgxc+XlfHV9mewlffTPka9b2UaOirDT0z+5qi9Dd1VBSWhRANCAAQjX+Xm+qc/Hd6T+yNNKM459HWuNaa1phmGnCZ3LuFgJj7RJYp0xbfcTJz7xODikONsYwrBYSz5fzyKGXg4OGB6";
-        let certificate = base64::engine::general_purpose::STANDARD
-            .decode(CERT_BASE64)
-            .unwrap();
-        let private_key = base64::engine::general_purpose::STANDARD
-            .decode(KEY_BASE64)
-            .unwrap();
-        let server_config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![rustls::pki_types::CertificateDer::from(certificate)],
-                rustls::pki_types::PrivateKeyDer::Pkcs8(
-                    rustls::pki_types::PrivatePkcs8KeyDer::from(private_key),
-                ),
-            )
-            .unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = TcpListener::bind(SocketAddr::new(bind_ip, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
+        let certificate = decode_fixture(certificate);
+        let private_key = decode_fixture(private_key);
+        let response_body = valid_response(query);
         let server = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut connection = rustls::ServerConnection::new(Arc::new(server_config)).unwrap();
+            let (mut socket, peer) = listener.accept().unwrap();
+            let config = rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![rustls::pki_types::CertificateDer::from(certificate)],
+                    rustls::pki_types::PrivateKeyDer::Pkcs8(
+                        rustls::pki_types::PrivatePkcs8KeyDer::from(private_key),
+                    ),
+                )
+                .unwrap();
+            let mut connection = rustls::ServerConnection::new(Arc::new(config)).unwrap();
             while connection.is_handshaking() {
                 if connection.complete_io(&mut socket).is_err() {
+                    return (None, peer.ip());
+                }
+            }
+            let sni = connection.server_name().map(str::to_owned);
+            let headers = format!(
+                "HTTP/1.1 200 OK\\r\\nContent-Type: application/dns-message\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n",
+                response_body.len()
+            );
+            if connection.writer().write_all(headers.as_bytes()).is_err()
+                || connection.writer().write_all(&response_body).is_err()
+            {
+                return (sni, peer.ip());
+            }
+            while connection.wants_write() {
+                if connection.write_tls(&mut socket).is_err() {
                     break;
                 }
             }
+            (sni, peer.ip())
         });
 
-        let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
-        let url = format!("https://127.0.0.1:{port}/dns-query");
-        let runtime = QuadDohRuntime::new(&url, bootstrap, Duration::from_secs(2)).unwrap();
-        let client = runtime.client_for_ip("127.0.0.1".parse().unwrap()).unwrap();
-        assert!(client.get(url).send().is_err());
-        server.join().unwrap();
+        let response = client
+            .post(url)
+            .header(reqwest::header::ACCEPT, "application/dns-message")
+            .header(reqwest::header::CONTENT_TYPE, "application/dns-message")
+            .body(query.to_vec())
+            .send();
+        let (sni, peer) = server.join().unwrap();
+        (response, sni, peer)
     }
 
+    fn test_runtime(port: u16) -> QuadDohRuntime {
+        QuadDohRuntime::new(
+            &format!("https://doh.test:{port}/dns-query"),
+            vec!["9.9.9.9:53".parse().unwrap()],
+            Duration::from_secs(3),
+        )
+        .unwrap()
+    }
+
+    fn trusted_test_root() -> reqwest::Certificate {
+        reqwest::Certificate::from_der(&decode_fixture(TEST_CA_DER)).unwrap()
+    }
+
+    #[test]
+    fn trusted_certificate_for_hostname_succeeds_when_tcp_is_pinned_to_ip() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let runtime = test_runtime(port);
+        let pinned_ip = "127.0.0.1".parse::<IpAddr>().unwrap();
+        let client = runtime
+            .build_client_for_ip(pinned_ip, Some(trusted_test_root()))
+            .unwrap();
+        let query = query();
+        let (response, sni, peer) = tls_test_server(
+            pinned_ip,
+            TRUSTED_CERT_DER,
+            TRUSTED_KEY_DER,
+            &client,
+            &format!("https://doh.test:{port}/dns-query"),
+            &query,
+        );
+        assert_eq!(sni.as_deref(), Some("doh.test"));
+        assert_eq!(peer, pinned_ip);
+        let mut response = response.expect("trusted hostname certificate must pass TLS");
+        assert_eq!(
+            runtime.validate_http_response(&mut response, pinned_ip, &query),
+            Ok(valid_response(&query))
+        );
+    }
+
+    #[test]
+    fn trusted_certificate_with_wrong_san_is_rejected() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let runtime = test_runtime(port);
+        let pinned_ip = "127.0.0.1".parse::<IpAddr>().unwrap();
+        let client = runtime
+            .build_client_for_ip(pinned_ip, Some(trusted_test_root()))
+            .unwrap();
+        let (response, _, _) = tls_test_server(
+            pinned_ip,
+            WRONG_SAN_CERT_DER,
+            WRONG_SAN_KEY_DER,
+            &client,
+            &format!("https://doh.test:{port}/dns-query"),
+            &query(),
+        );
+        assert!(response.is_err(), "a trusted chain with the wrong SAN must fail");
+    }
+
+    #[test]
+    fn untrusted_certificate_is_rejected_even_when_san_matches() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let runtime = test_runtime(port);
+        let pinned_ip = "127.0.0.1".parse::<IpAddr>().unwrap();
+        let client = runtime
+            .build_client_for_ip(pinned_ip, Some(trusted_test_root()))
+            .unwrap();
+        let (response, _, _) = tls_test_server(
+            pinned_ip,
+            UNTRUSTED_CERT_DER,
+            UNTRUSTED_KEY_DER,
+            &client,
+            &format!("https://doh.test:{port}/dns-query"),
+            &query(),
+        );
+        assert!(response.is_err(), "an untrusted chain must fail");
+    }
+
+    #[test]
+    fn rejects_tls_peer_when_connected_ip_differs_from_expected_pin() {
+        use std::net::TcpListener;
+
+        let actual_ip = "127.0.0.2".parse::<IpAddr>().unwrap();
+        let pinned_ip = "127.0.0.1".parse::<IpAddr>().unwrap();
+        let listener = TcpListener::bind(SocketAddr::new(actual_ip, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let runtime = test_runtime(port);
+        let client = runtime
+            .build_client_for_ip(actual_ip, Some(trusted_test_root()))
+            .unwrap();
+        let query = query();
+        let (response, sni, peer) = tls_test_server(
+            actual_ip,
+            TRUSTED_CERT_DER,
+            TRUSTED_KEY_DER,
+            &client,
+            &format!("https://doh.test:{port}/dns-query"),
+            &query,
+        );
+        assert_eq!(sni.as_deref(), Some("doh.test"));
+        assert_eq!(peer, actual_ip);
+        let mut response = response.expect("hostname TLS identity should pass independently of IP pin");
+        assert_eq!(
+            runtime.validate_http_response(&mut response, pinned_ip, &query),
+            Err(QuadDohError::PeerMismatch)
+        );
+    }
     #[test]
     fn rejects_non_https_endpoint_and_userinfo() {
         let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
