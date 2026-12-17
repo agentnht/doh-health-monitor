@@ -178,6 +178,12 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 
 **Готово, когда:** домены вне SRC получают реальную A-запись через Quad DoH независимо от состояния ActiveDoH, а все проверки transport покрыты тестами.
 
+**Статус реализации: выполнено.** В rust-core/src/quad_doh.rs реализован отдельный транспорт с одним настраиваемым HTTPS URL (по умолчанию https://dns.quad9.net/dns-query), отдельными bootstrap resolver settings и кэшем только адресов hostname endpoint-а. HTTP-клиент закрепляется за разрешённым IP, сохраняет hostname для TLS SNI и проверки сертификата, не использует proxy и redirects. DNS wire query отправляется POST-ом; до возврата проверяются peer IP, HTTP 200, Content-Type, ограничение размера, transaction ID, вопрос и структура DNS-пакета. Ошибки транспорта дают SERVFAIL.
+
+DNS response cache находится только в Runtime, отдельно от ActiveDoH и Smart Hosts. Его ключ включает SRC generation и generation Quad DoH runtime, поэтому смена SRC или настроек/endpoint-а Quad не переиспользует прежние ответы; stale-ответы при ошибке upstream не выдаются. A-маршрут выбирается Runtime по SRC membership; Quad ветка не вызывает ActiveDoH selector и не подменяет A-запись сайта IP-адресом DoH endpoint-а. AAAA-маршрут не переводился на Quad DoH.
+
+**Проверка:** GitHub Actions run 50015663350 (https://github.com/agentnht/doh-health-monitor/actions/runs/50015663350) — success; Rust Core — 370 тестов, все прошли; Clippy, сборка и проверка полного plugin ZIP прошли; артефакт doh-health-monitor-v3.2.0-linux-amd64 опубликован.
+
 ### Этап 7. Проверить Xray и полный сетевой путь
 
 - Проверить перехват клиентских UDP/TCP запросов на порт 53 и передачу в DNS Runtime.
