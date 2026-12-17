@@ -1337,7 +1337,7 @@ with open(path, "w", encoding="utf-8") as stream:
     stream.write("\n")
 PY
 printf 'valid;https://valid.bootstrap-audit.invalid/dns-query\nsecondary;https://secondary.bootstrap-audit.invalid/dns-query\n' > "$STAGE7_DATA/doh-servers.txt"
-printf 'probe.bootstrap-audit.invalid;A;1;https://probe.bootstrap-audit.invalid/;200;1\n' > "$STAGE7_DATA/tst-domen.txt"
+printf 'probe.bootstrap-audit.invalid;A;1;https://probe.bootstrap-audit.invalid/;200;0\n' > "$STAGE7_DATA/tst-domen.txt"
 printf 'site.audit.test\n' > "$STAGE7_DATA/smart-hosts-src.txt"
 
 LUCX_PLUGIN_DATA="$STAGE7_DATA" LUCX_PLUGIN_SOCKET="$TMP/stage7-events.sock" \
