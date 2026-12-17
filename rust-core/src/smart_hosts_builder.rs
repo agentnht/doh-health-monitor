@@ -1558,7 +1558,6 @@ pub struct SrcUpdateResult {
 
 pub fn run_cycle<F>(
     data_dir: &Path,
-    mode: &str,
     manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
     initial_pool: ResolverPool,
     current_pool: F,
@@ -1567,7 +1566,7 @@ pub fn run_cycle<F>(
 where
     F: Fn() -> ResolverPool,
 {
-    let result = run_cycle_inner(data_dir, mode, manager, initial_pool, current_pool, stop);
+    let result = run_cycle_inner(data_dir, manager, initial_pool, current_pool, stop);
     match &result {
         Ok(cycle) => crate::logging::emit(
             "INFO",
@@ -1590,7 +1589,6 @@ where
 
 fn run_cycle_inner<F>(
     data_dir: &Path,
-    mode: &str,
     manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
     initial_pool: ResolverPool,
     current_pool: F,
