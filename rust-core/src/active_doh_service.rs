@@ -3193,6 +3193,22 @@ fn quad_doh_dns_response(
         .clone();
     let key = quad_runtime_cache_key(query, src_generation, runtime.generation());
     let request_id = u16::from_be_bytes([query[0], query[1]]);
+    // Quad coalescing has its own branch/generation namespace. It may share
+    // the resolver's bounded flight registry, but can never join an ActiveDoH
+    // request or a request from another SRC/Quad runtime generation.
+    let flight_key = key.as_ref().map(|key| format!("quad-flight:{key}"));
+    let _flight = match flight_key.as_deref() {
+        Some(flight_key) => {
+            let deadline = Instant::now() + settings.dns_query_timeout;
+            match resolver.acquire_dns_flight(flight_key, deadline, shutdown) {
+                Some(guard) => Some(guard),
+                None => return dns_server::servfail_response(query),
+            }
+        }
+        None => None,
+    };
+    // A previous same-key request may have populated the cache while this
+    // request waited for its branch-scoped flight.
     if settings.cache_limits.enabled
         && let Some(key) = key.as_deref()
         && let Some(mut cached) = resolver.quad_cache.get(key, request_id, Duration::ZERO)
