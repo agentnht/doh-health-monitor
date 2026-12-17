@@ -3505,6 +3505,24 @@ mod tests {
             .to_string()
     }
 
+    #[test]
+    fn webui_config_exposes_and_accepts_independent_quad_doh_settings() {
+        let config = crate::config::Config::default_config();
+        let view = editable_config_json(&config);
+        assert!(view.contains("\"quad_doh_url\""));
+        assert!(view.contains("\"quad_doh_bootstrap_resolvers\""));
+
+        let request = br#"{"quad_doh_url":"https://dns.quad9.net/dns-query","quad_doh_timeout_seconds":12,"quad_doh_bootstrap_resolvers":["9.9.9.9"]}"#;
+        let updated = merge_editable_config(&config.to_json_pretty(), request).unwrap();
+        assert_eq!(updated.quad_doh_url, "https://dns.quad9.net/dns-query");
+        assert_eq!(updated.quad_doh_timeout_seconds, 12);
+        assert_eq!(
+            updated.quad_doh_bootstrap_resolvers,
+            vec!["9.9.9.9".parse::<std::net::IpAddr>().unwrap()]
+        );
+    }
+
+
     fn cookie_value(response: &HttpResponse) -> String {
         cookie_from(response).split_once('=').unwrap().1.to_string()
     }
