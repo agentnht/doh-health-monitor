@@ -551,7 +551,7 @@ impl SmartHostsRuntime {
         let mut successes = 0u64;
         let mut failures = 0u64;
         let mut checked = BTreeSet::new();
-        let all_probes_failed = results.values().all(|verified| !verified);
+        let all_probes_failed = results.values().all(|verified| !*verified);
         for pair in &pairs {
             checked.insert(pair.clone());
             let verified_now = results.get(pair).copied().unwrap_or(false);
@@ -1311,8 +1311,7 @@ impl SmartHostsRuntime {
         }
 
         pair.consecutive_failures = pair.consecutive_failures.saturating_add(1);
-        let retire_pair = !pair.verified
-            || pair.consecutive_failures >= MAX_CONSECUTIVE_FAILURES;
+        let retire_pair = !pair.verified || pair.consecutive_failures >= MAX_CONSECUTIVE_FAILURES;
         pair.verified = !retire_pair;
         pair.next_probe_at = now.checked_add(retry_delay(pair.consecutive_failures));
         state.probe_failures = state.probe_failures.saturating_add(1);
@@ -3320,13 +3319,7 @@ mod tests {
             .insert("alpha.example".into(), Arc::clone(&operation));
 
         for failure_number in 1..=3 {
-            assert!(!manager.record_probe(
-                "alpha.example",
-                "1.1.1.1",
-                lease,
-                &operation,
-                false,
-            ));
+            assert!(!manager.record_probe("alpha.example", "1.1.1.1", lease, &operation, false,));
             let state = manager.state.lock().unwrap();
             let pair = &state.probe_states[&PairKey {
                 host: "alpha.example".into(),
