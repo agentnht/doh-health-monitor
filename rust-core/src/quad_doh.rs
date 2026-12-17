@@ -409,7 +409,7 @@ impl QuadDohRuntime {
             exchange_addresses_until(&addresses, transport_deadline, shutdown, |ip, remaining| {
                 let result = self.exchange(ip, query, remaining);
                 if matches!(
-                    result,
+                    &result,
                     Err(QuadDohError::Transport | QuadDohError::Timeout | QuadDohError::PeerMismatch)
                 ) {
                     self.clients
