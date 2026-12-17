@@ -431,20 +431,15 @@ pub fn serialize_smartdns_list(catalog: &BTreeMap<String, Vec<String>>) -> Vec<u
     output.into_bytes()
 }
 
-pub fn fingerprint(
-    specs: &[SourceSpec],
-    commits: &BTreeMap<String, String>,
+pub fn prewarm_fingerprint(
+    src_generation: &str,
+    mode: &str,
     resolver_ips: &BTreeMap<String, String>,
 ) -> String {
-    let mut ids = specs.iter().map(|spec| spec.id.clone()).collect::<Vec<_>>();
-    ids.sort();
-    let mut canonical = format!("verification-version={VERIFICATION_VERSION}\n");
-    for id in ids {
-        canonical.push_str(&format!(
-            "{id}={}\n",
-            commits.get(&id).map(String::as_str).unwrap_or("")
-        ));
-    }
+    let mut canonical = format!(
+        "verification-version={VERIFICATION_VERSION}\nsrc-generation={src_generation}\nmode={}\n",
+        normalize_mode(mode)
+    );
     for (id, ip) in resolver_ips {
         canonical.push_str(&format!("resolver:{id}={ip}\n"));
     }
@@ -1638,12 +1633,8 @@ where
         return Err("SRC generation changed before SmartDNS prewarm".into());
     }
 
-    let state = load_state(data_dir);
-    let fingerprint = fingerprint(
-        &default_sources(mode),
-        &state.source_commits,
-        &initial_pool.resolver_ips(),
-    );
+    let fingerprint =
+        prewarm_fingerprint(&source_hash, mode, &initial_pool.resolver_ips());
     let prewarm_state = load_prewarm_state(data_dir);
     let incomplete = manager.domains_without_candidates() > 0;
     if !needs_build(&prewarm_state, mode, false, incomplete, &fingerprint) {
@@ -2183,14 +2174,24 @@ mod tests {
     }
 
     #[test]
-    fn resolver_fingerprint_changes_when_warmed_endpoint_pin_changes() {
-        let specs = default_sources(MODE_MULTI_SOURCE);
-        let commits = BTreeMap::from([("a".into(), "deadbeef".into())]);
-        let first = BTreeMap::from([("resolver-a".into(), "1.1.1.1".into())]);
-        let second = BTreeMap::from([("resolver-a".into(), "8.8.8.8".into())]);
+    fn prewarm_fingerprint_tracks_src_generation_mode_and_resolver_pins() {
+        let first_resolvers = BTreeMap::from([("resolver-a".into(), "1.1.1.1".into())]);
+        let second_resolvers = BTreeMap::from([("resolver-a".into(), "8.8.8.8".into())]);
+        let baseline = prewarm_fingerprint("src-generation-a", MODE_MULTI_SOURCE, &first_resolvers);
         assert_ne!(
-            fingerprint(&specs, &commits, &first),
-            fingerprint(&specs, &commits, &second)
+            baseline,
+            prewarm_fingerprint("src-generation-b", MODE_MULTI_SOURCE, &first_resolvers),
+            "a newly published SRC generation must trigger a SmartDNS prewarm"
+        );
+        assert_ne!(
+            baseline,
+            prewarm_fingerprint("src-generation-a", MODE_RUSSIA_FANCY_LISTS, &first_resolvers),
+            "a source mode change must trigger a SmartDNS prewarm"
+        );
+        assert_ne!(
+            baseline,
+            prewarm_fingerprint("src-generation-a", MODE_MULTI_SOURCE, &second_resolvers),
+            "a changed ActiveDoH resolver pin must trigger a SmartDNS prewarm"
         );
     }
 
