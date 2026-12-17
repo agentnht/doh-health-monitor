@@ -3174,9 +3174,7 @@ fn quad_runtime_cache_key(
     if src_generation.is_empty() {
         return None;
     }
-    cache_key(query).map(|key| {
-        format!("quad:{src_generation}:{quad_runtime_generation}:{key}")
-    })
+    cache_key(query).map(|key| format!("quad:{src_generation}:{quad_runtime_generation}:{key}"))
 }
 
 fn quad_doh_dns_response(
@@ -3852,8 +3850,7 @@ mod tests {
         let key_a = quad_runtime_cache_key(&query, &generation_a, 1).unwrap();
         let key_b = quad_runtime_cache_key(&query, &generation_b, 1).unwrap();
 
-        let same_src_new_quad_runtime =
-            quad_runtime_cache_key(&query, &generation_a, 2).unwrap();
+        let same_src_new_quad_runtime = quad_runtime_cache_key(&query, &generation_a, 2).unwrap();
 
         assert!(key_a.starts_with("quad:"));
         assert_ne!(key_a, key_b, "SRC generation changes must isolate cache entries");
