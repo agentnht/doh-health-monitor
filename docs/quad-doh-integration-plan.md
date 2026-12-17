@@ -116,12 +116,18 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 | Builder state | Версии источников, поколения, timestamps и ошибки |
 
 - У SRC и SmartDNS list — независимые поколения и статусы.
-- SmartDNS list должен указывать поколение SRC, для которого он построен; Runtime может использовать list только при совпадении поколения с актуальным SRC. При несовпадении membership всё равно определяется SRC, а SmartDNS list считается отсутствующим/устаревшим и применяется предусмотренный SmartDNS fallback.
-- Запись и публикация должны быть атомарными; Runtime не читает частичные файлы.
-- После рестарта восстанавливаются последние успешные версии.
-- Ошибка SmartDNS list не откатывает SRC, и наоборот.
+- SRC хранится в immutable generation directory с `smart-hosts-src-current` pointer, который связывает membership hash и provenance hash.
+- SmartDNS list хранится в immutable generation directory; `smartdns-list-current` атомарно указывает на generation ID, SRC membership hash и list hash. Mutable `smartdns-list.txt` оставлен только как best-effort compatibility mirror.
+- Reader принимает прежний двухполевой SmartDNS pointer для миграции, но новые публикации используют immutable generations.
+- SmartDNS list может использоваться только при совпадении SRC membership hash и проверке list hash; stale/повреждённый list считается отсутствующим, membership продолжает определяться SRC.
+- Новый generation полностью записывается и проверяется до атомарной замены pointer. Сбой до pointer swap оставляет предыдущую успешную версию активной; незарегистрированная generation не видна Runtime.
+- Runtime cache хранится отдельно в typed `smart-hosts-runtime-cache.json`, атомарно сохраняет `base_verified` и identity-bound `smartdns_fallback`; при загрузке base entries повторно сопоставляются с текущими SRC/list hashes.
+- SRC updater сохраняет per-source last-known-good snapshots и собственный Builder checkpoint; SmartDNS Prewarmer имеет отдельный checkpoint. Ошибка SmartDNS list не откатывает SRC, и наоборот.
+- После рестарта SRC, SmartDNS list и typed Runtime cache восстанавливаются независимо; persisted IP остаётся кандидатом и не считается свежим Runtime proof без повторной проверки.
 
-**Готово, когда:** независимое восстановление и согласованность поколений покрыты тестами.
+**Статус: выполнено.** SRC и SmartDNS list публикуются через независимые immutable generations и атомарные current pointers; Runtime cache и Builder/Prewarmer checkpoints сохраняют отдельные назначения и проверяются при восстановлении.
+
+**Проверка:** полный GitHub Actions workflow [run 49941889295](https://github.com/agentnht/doh-health-monitor/actions/runs/49941889295) завершился успешно на commit `050cf56e6b08e1a947aa7a82b3759509f02e4899`. Rust Core: 353 теста прошли, включая восстановление прежнего SmartDNS list при незавершённой публикации; management broker: 6 тестов прошли; Telegram bot checks/integration и production build прошли; release build, ZIP validation и upload artifact прошли. DNS/HTTPS Runtime emulator harness остаётся временно исключённым из release script согласно интеграционному исключению ниже.
 
 ### Этап 5. Перестроить DNS Runtime по SRC membership
 
