@@ -630,7 +630,7 @@ mod tests {
             }
             let sni = connection.server_name().map(str::to_owned);
             let headers = format!(
-                "HTTP/1.1 200 OK\\r\\nContent-Type: application/dns-message\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 response_body.len()
             );
             if connection.writer().write_all(headers.as_bytes()).is_err()
