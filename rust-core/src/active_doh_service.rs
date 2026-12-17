@@ -1325,6 +1325,7 @@ impl ActiveDohService {
                     != self.persisted_config.quad_doh_timeout_seconds
                 || requested_config.quad_doh_bootstrap_resolvers
                     != self.persisted_config.quad_doh_bootstrap_resolvers
+                || requested_config.cache != self.persisted_config.cache
             {
                 let quad_doh = Arc::new(QuadDohRuntime::new(
                     &requested_config.quad_doh_url,
@@ -1353,17 +1354,25 @@ impl ActiveDohService {
 
         let (endpoints, targets) = build_runtime_inputs(&config, &doh_urls)?;
         Config::persist_snapshot(&data_dir, &persisted_config)?;
-        let quad_doh = Arc::new(QuadDohRuntime::new(
-            &requested_config.quad_doh_url,
-            requested_config.quad_doh_bootstrap_sockets(),
-            requested_config.quad_doh_timeout(),
-            &requested_config.cache,
-        )?);
-        *self
-            .resolver
-            .quad_doh
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = quad_doh;
+        if requested_config.quad_doh_url != self.persisted_config.quad_doh_url
+            || requested_config.quad_doh_timeout_seconds
+                != self.persisted_config.quad_doh_timeout_seconds
+            || requested_config.quad_doh_bootstrap_resolvers
+                != self.persisted_config.quad_doh_bootstrap_resolvers
+            || requested_config.cache != self.persisted_config.cache
+        {
+            let quad_doh = Arc::new(QuadDohRuntime::new(
+                &requested_config.quad_doh_url,
+                requested_config.quad_doh_bootstrap_sockets(),
+                requested_config.quad_doh_timeout(),
+                &requested_config.cache,
+            )?);
+            *self
+                .resolver
+                .quad_doh
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = quad_doh;
+        }
         let bootstrap_resolvers = config.bootstrap_sockets();
         let settings = ResolverSettings::from_config(&config);
         let _cache_scope_guard = self
