@@ -465,7 +465,7 @@ mod tests {
                     break;
                 }
                 request.extend_from_slice(&buffer[..read]);
-                let Some(header_end) = request.windows(4).position(|part| part == b"\\r\\n\\r\\n")
+                let Some(header_end) = request.windows(4).position(|part| part == b"\r\n\r\n")
                 else {
                     continue;
                 };
@@ -486,7 +486,7 @@ mod tests {
 
             let reason = if status == 200 { "OK" } else { "Service Unavailable" };
             let headers = format!(
-                "HTTP/1.1 {status} {reason}\\r\\nContent-Type: {content_type}\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n",
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
             stream.write_all(headers.as_bytes()).unwrap();
