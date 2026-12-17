@@ -409,7 +409,9 @@ impl QuadDohRuntime {
                 let result = self.exchange(ip, query, remaining);
                 if matches!(
                     &result,
-                    Err(QuadDohError::Transport | QuadDohError::Timeout | QuadDohError::PeerMismatch)
+                    Err(QuadDohError::Transport
+                        | QuadDohError::Timeout
+                        | QuadDohError::PeerMismatch)
                 ) {
                     self.clients
                         .lock()
@@ -879,11 +881,8 @@ mod tests {
         let shutdown = AtomicBool::new(false);
         let deadline = Instant::now() + Duration::from_secs(1);
         let mut budgets = Vec::new();
-        let response = exchange_addresses_until(
-            &addresses,
-            deadline,
-            &shutdown,
-            |_ip, remaining| {
+        let response =
+            exchange_addresses_until(&addresses, deadline, &shutdown, |_ip, remaining| {
                 budgets.push(remaining);
                 if budgets.len() == 1 {
                     thread::sleep(Duration::from_millis(100));
@@ -891,8 +890,7 @@ mod tests {
                 } else {
                     Ok(vec![1, 2, 3])
                 }
-            },
-        );
+            });
         assert_eq!(response, Ok(vec![1, 2, 3]));
         assert_eq!(budgets.len(), 2);
         assert!(
@@ -945,18 +943,17 @@ mod tests {
         let shutdown = AtomicBool::new(false);
         let deadline = Instant::now() + Duration::from_millis(40);
         let mut attempts = 0;
-        let result = exchange_addresses_until(
-            &addresses,
-            deadline,
-            &shutdown,
-            |_ip, _remaining| {
+        let result =
+            exchange_addresses_until(&addresses, deadline, &shutdown, |_ip, _remaining| {
                 attempts += 1;
                 thread::sleep(Duration::from_millis(60));
                 Ok(vec![4, 5, 6])
-            },
-        );
+            });
         assert_eq!(result, Err(QuadDohError::Timeout));
-        assert_eq!(attempts, 1, "an expired deadline must prevent another retry");
+        assert_eq!(
+            attempts, 1,
+            "an expired deadline must prevent another retry"
+        );
     }
 
     #[test]
