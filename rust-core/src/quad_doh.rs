@@ -519,6 +519,58 @@ mod tests {
     }
 
     #[test]
+    fn pinned_quad_client_rejects_untrusted_tls_certificate() {
+        use base64::Engine as _;
+        use std::net::TcpListener;
+        use std::thread;
+
+        const CERT_BASE64: &str = "MIIBkzCCATmgAwIBAgIUUREjlLg+AOMn0ANoJCpPqHdAzxgwCgYIKoZIzj0EAwIwFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTIxMjEyMjYzMVoXDTM2MTIwOTEyMjYzMVowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEI1/l5vqnPx3ek/sjTSjOOfR1rjWmtaYZhpwmdy7hYCY+0SWKdMW33Eyc+8Tg4pDjbGMKwWEs+X88ihl4ODhgeqNpMGcwHQYDVR0OBBYEFG3rsDit+pYiFgR0ftyrKmyMQz8kMB8GA1UdIwQYMBaAFG3rsDit+pYiFgR0ftyrKmyMQz8kMA8GA1UdEwEB/wQFMAMBAf8wFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0gAMEUCIELG6I5kvfl4OEwZQYepw541CHprsIDYX82uEw4RPM7lAiEA6TT9QuuebeKGMdUFa64EBYYaZFO85wTMp5an5jGiu3E=";
+        const KEY_BASE64: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgxc+XlfHV9mewlffTPka9b2UaOirDT0z+5qi9Dd1VBSWhRANCAAQjX+Xm+qc/Hd6T+yNNKM459HWuNaa1phmGnCZ3LuFgJj7RJYp0xbfcTJz7xODikONsYwrBYSz5fzyKGXg4OGB6";
+        let certificate = base64::engine::general_purpose::STANDARD
+            .decode(CERT_BASE64)
+            .unwrap();
+        let private_key = base64::engine::general_purpose::STANDARD
+            .decode(KEY_BASE64)
+            .unwrap();
+        let server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![rustls::pki_types::CertificateDer::from(certificate)],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(
+                    rustls::pki_types::PrivatePkcs8KeyDer::from(private_key),
+                ),
+            )
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut connection =
+                rustls::ServerConnection::new(Arc::new(server_config)).unwrap();
+            while connection.is_handshaking() {
+                if connection.complete_io(&mut socket).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
+        let url = format!("https://127.0.0.1:{port}/dns-query");
+        let runtime = QuadDohRuntime::new(
+            &url,
+            bootstrap,
+            Duration::from_secs(2),
+            &cache_config(),
+        )
+        .unwrap();
+        let client = runtime
+            .client_for_ip("127.0.0.1".parse().unwrap())
+            .unwrap();
+        assert!(client.get(url).send().is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
     fn rejects_non_https_endpoint_and_userinfo() {
         let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
         assert!(
