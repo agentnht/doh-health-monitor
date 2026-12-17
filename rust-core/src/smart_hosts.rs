@@ -2533,6 +2533,18 @@ mod tests {
             !manager.is_member("cache-only.example"),
             "a stale cache key must never create SRC membership"
         );
+        let identity = SmartDnsFallbackIdentity {
+            server_id: "resolver-a".into(),
+            active_doh_generation: 1,
+            selection_generation: 1,
+            ipv4: "8.8.8.8".into(),
+        };
+        assert!(!manager.store_fallback("cache-only.example", &identity));
+        assert!(
+            manager
+                .fallback_for("cache-only.example", Some(&identity))
+                .is_none()
+        );
         assert!(manager.suppresses_aaaa("alpha.example"));
         manager.reload(&dir, false).unwrap();
         assert!(
