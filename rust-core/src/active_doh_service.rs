@@ -3247,6 +3247,34 @@ fn quad_doh_dns_response(
     deadline: Instant,
     shutdown: Option<&AtomicBool>,
 ) -> Vec<u8> {
+    quad_doh_dns_response_with_transport(
+        resolver,
+        query,
+        src_generation,
+        settings,
+        deadline,
+        shutdown,
+        resolve_quad_query_interruptibly,
+    )
+}
+
+fn quad_doh_dns_response_with_transport<F>(
+    resolver: &SharedResolver,
+    query: &[u8],
+    src_generation: &str,
+    settings: &ResolverSettings,
+    deadline: Instant,
+    shutdown: Option<&AtomicBool>,
+    resolve: F,
+) -> Vec<u8>
+where
+    F: FnOnce(
+        Arc<QuadDohRuntime>,
+        &[u8],
+        Instant,
+        Option<&AtomicBool>,
+    ) -> Result<Vec<u8>, QuadDohError>,
+{
     // The cache scope follows both the SRC snapshot used for routing and the
     // exact Quad endpoint configuration/runtime used for the exchange.
     let runtime = resolver
@@ -3286,7 +3314,7 @@ fn quad_doh_dns_response(
         return cached;
     }
 
-    match resolve_quad_query_interruptibly(runtime, query, deadline, shutdown) {
+    match resolve(runtime, query, deadline, shutdown) {
         Ok(response) if Instant::now() < deadline => {
             if settings.cache_limits.enabled
                 && let Some(key) = key
@@ -4000,6 +4028,130 @@ mod tests {
             "changing the Quad DoH endpoint/runtime must invalidate prior answers"
         );
         assert!(quad_runtime_cache_key(&query, "", 1).is_none());
+    }
+
+    #[test]
+    fn concurrent_src_generation_change_isolates_inflight_quad_responses() {
+        let config = Config::default_config();
+        let urls = config
+            .upstreams
+            .iter()
+            .map(|upstream| {
+                (
+                    upstream.id.clone(),
+                    format!("https://{}.example/dns-query", upstream.id),
+                )
+            })
+            .collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let mut settings = service
+            .resolver
+            .settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        settings.cache_limits.enabled = true;
+        let query = smartdns_query("outside.example", 1, false);
+        let generation_a = "a".repeat(64);
+        let generation_b = "b".repeat(64);
+        let published_generation = Arc::new(Mutex::new(generation_a.clone()));
+        let runtime_generation = service
+            .resolver
+            .quad_doh
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .generation();
+
+        let make_answer = |address: [u8; 4]| {
+            let mut response = query.clone();
+            response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+            response[6..8].copy_from_slice(&1u16.to_be_bytes());
+            response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+            response.extend_from_slice(&30u32.to_be_bytes());
+            response.extend_from_slice(&4u16.to_be_bytes());
+            response.extend_from_slice(&address);
+            response
+        };
+        let old_answer = make_answer([203, 0, 113, 10]);
+        let new_answer = make_answer([203, 0, 113, 20]);
+
+        std::thread::scope(|scope| {
+            let (started_tx, started_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let old_resolver = &service.resolver;
+            let old_settings = settings.clone();
+            let old_generation = generation_a.clone();
+            let old_query = query.clone();
+            let old_answer_for_transport = old_answer.clone();
+            let old_request = scope.spawn(move || {
+                quad_doh_dns_response_with_transport(
+                    old_resolver,
+                    &old_query,
+                    &old_generation,
+                    &old_settings,
+                    Instant::now() + Duration::from_secs(3),
+                    None,
+                    move |_runtime, _query, _deadline, _shutdown| {
+                        started_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        Ok(old_answer_for_transport)
+                    },
+                )
+            });
+
+            started_rx
+                .recv_timeout(Duration::from_secs(1))
+                .expect("old SRC generation request must enter transport");
+
+            // Publish SRC generation B while the request holding generation A
+            // is still blocked inside its controlled transport.
+            *published_generation
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = generation_b.clone();
+            let request_generation_b = published_generation
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            assert_eq!(request_generation_b, generation_b);
+
+            let new_answer_for_transport = new_answer.clone();
+            let new_response = quad_doh_dns_response_with_transport(
+                &service.resolver,
+                &query,
+                &request_generation_b,
+                &settings,
+                Instant::now() + Duration::from_secs(3),
+                None,
+                move |_runtime, _query, _deadline, _shutdown| {
+                    Ok(new_answer_for_transport)
+                },
+            );
+            assert_eq!(&new_response[new_response.len() - 4..], &[203, 0, 113, 20]);
+
+            // Let the old-generation response arrive after B has already been
+            // published and cached. It may populate only A's unreachable key.
+            release_tx.send(()).unwrap();
+            let old_response = old_request.join().unwrap();
+            assert_eq!(&old_response[old_response.len() - 4..], &[203, 0, 113, 10]);
+
+            let key_a = quad_runtime_cache_key(&query, &generation_a, runtime_generation).unwrap();
+            let key_b =
+                quad_runtime_cache_key(&query, &generation_b, runtime_generation).unwrap();
+            assert_ne!(key_a, key_b);
+
+            let cached_a = service
+                .resolver
+                .quad_cache
+                .get(&key_a, 0x1234, Duration::ZERO)
+                .expect("old response remains scoped to its captured SRC generation");
+            let cached_b = service
+                .resolver
+                .quad_cache
+                .get(&key_b, 0x1234, Duration::ZERO)
+                .expect("new generation cache entry must remain available");
+            assert_eq!(&cached_a[cached_a.len() - 4..], &[203, 0, 113, 10]);
+            assert_eq!(&cached_b[cached_b.len() - 4..], &[203, 0, 113, 20]);
+        });
     }
 
     #[test]
