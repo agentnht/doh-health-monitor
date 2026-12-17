@@ -1,7 +1,8 @@
 //! Independent Quad DoH transport for DNS names outside the published SRC.
 //!
 //! This module owns its endpoint configuration, bootstrap resolver, bootstrap
-//! address cache, pinned HTTP clients, response cache and counters. It never
+//! address cache, pinned HTTP clients and transport counters. DNS answer caching
+//! belongs to the branch-aware DNS Runtime, not this transport. It never
 //! reads or calls the ActiveDoH selector or its resolver/cache state.
 
 use crate::bootstrap_resolver::BootstrapResolver;
