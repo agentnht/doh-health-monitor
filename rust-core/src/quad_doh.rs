@@ -649,7 +649,7 @@ mod tests {
                 }
                 let complete = request
                     .windows(4)
-                    .position(|part| part == b"\\r\\n\\r\\n")
+                    .position(|part| part == b"\r\n\r\n")
                     .is_some_and(|end| request.len() >= end + 4 + request_body_len);
                 if complete {
                     break;
