@@ -2479,21 +2479,7 @@ mod tests {
             resolved_at: now,
             config_generation: 1,
         };
-        let query = crate::bootstrap_resolver::build_query("ready.example", 1).unwrap();
-        let mut dns_response = query.clone();
-        dns_response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
-        dns_response[6..8].copy_from_slice(&1u16.to_be_bytes());
-        dns_response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
-        dns_response.extend_from_slice(&120u32.to_be_bytes());
-        dns_response.extend_from_slice(&4u16.to_be_bytes());
-        dns_response.extend_from_slice(&[93, 184, 216, 34]);
-
         assert_eq!(resolver_ipv4(&candidate).as_deref(), Some("8.8.8.8"));
-        assert_eq!(
-            crate::bootstrap_resolver::parse_response(&query, &dns_response, 1).unwrap(),
-            vec!["93.184.216.34".parse::<std::net::IpAddr>().unwrap()],
-            "test DNS fixture must contain the expected public A record"
-        );
         let stop = AtomicBool::new(false);
         let https_peer = std::sync::Mutex::new(None);
         let result = lookup_domain_via_resolver_with(
@@ -2501,8 +2487,15 @@ mod tests {
             &candidate,
             std::time::Instant::now(),
             &stop,
-            |_candidate, endpoint_ip, _query, _timeout| {
-                Some((dns_response.clone(), std::net::IpAddr::V4(endpoint_ip)))
+            |_candidate, endpoint_ip, query, _timeout| {
+                let mut response = query.to_vec();
+                response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+                response[6..8].copy_from_slice(&1u16.to_be_bytes());
+                response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+                response.extend_from_slice(&120u32.to_be_bytes());
+                response.extend_from_slice(&4u16.to_be_bytes());
+                response.extend_from_slice(&[93, 184, 216, 34]);
+                Some((response, std::net::IpAddr::V4(endpoint_ip)))
             },
             |_url, _domain, target_ip, _timeout| {
                 *https_peer.lock().unwrap() = Some(target_ip);
