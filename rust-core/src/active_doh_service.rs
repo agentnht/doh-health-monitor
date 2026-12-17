@@ -2744,20 +2744,16 @@ enum AQueryRoute {
 }
 
 fn route_a_query(
-    is_src_member: bool,
+    src_membership: Option<bool>,
     smartdns_enabled: bool,
     smart_hosts_enabled: bool,
 ) -> AQueryRoute {
-    if !is_src_member {
-        return AQueryRoute::QuadDoh;
-    }
-    if !smartdns_enabled {
-        return AQueryRoute::Unavailable;
-    }
-    if smart_hosts_enabled {
-        AQueryRoute::SmartHosts
-    } else {
-        AQueryRoute::SmartDns
+    match src_membership {
+        None => AQueryRoute::Unavailable,
+        Some(false) => AQueryRoute::QuadDoh,
+        Some(true) if !smartdns_enabled => AQueryRoute::Unavailable,
+        Some(true) if smart_hosts_enabled => AQueryRoute::SmartHosts,
+        Some(true) => AQueryRoute::SmartDns,
     }
 }
 
@@ -2842,7 +2838,7 @@ fn handle_dns_query_until(
         if let Some((host, qtype, qclass, _)) = question_info(query) {
             if qtype == 1 && qclass == 1 {
                 return match route_a_query(
-                    resolver.smart_hosts.is_member(&host),
+                    resolver.smart_hosts.src_membership(&host),
                     settings.smartdns_enabled,
                     settings.smart_hosts_enabled,
                 ) {
@@ -3637,11 +3633,30 @@ mod tests {
 
     #[test]
     fn a_query_routing_uses_src_membership_before_feature_toggles() {
-        assert_eq!(route_a_query(true, true, true), AQueryRoute::SmartHosts);
-        assert_eq!(route_a_query(true, true, false), AQueryRoute::SmartDns);
-        assert_eq!(route_a_query(true, false, true), AQueryRoute::Unavailable);
-        assert_eq!(route_a_query(false, true, true), AQueryRoute::QuadDoh);
-        assert_eq!(route_a_query(false, false, false), AQueryRoute::QuadDoh);
+        assert_eq!(
+            route_a_query(Some(true), true, true),
+            AQueryRoute::SmartHosts
+        );
+        assert_eq!(
+            route_a_query(Some(true), true, false),
+            AQueryRoute::SmartDns
+        );
+        assert_eq!(
+            route_a_query(Some(true), false, true),
+            AQueryRoute::Unavailable
+        );
+        assert_eq!(
+            route_a_query(Some(false), true, true),
+            AQueryRoute::QuadDoh
+        );
+        assert_eq!(
+            route_a_query(Some(false), false, false),
+            AQueryRoute::QuadDoh
+        );
+        assert_eq!(
+            route_a_query(None, true, true),
+            AQueryRoute::Unavailable
+        );
     }
 
     fn forwarding_candidate() -> Candidate {
