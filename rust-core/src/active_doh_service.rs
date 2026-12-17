@@ -3267,12 +3267,10 @@ fn quad_doh_dns_response(
     // request or a request from another SRC/Quad runtime generation.
     let flight_key = key.as_ref().map(|key| format!("quad-flight:{key}"));
     let _flight = match flight_key.as_deref() {
-        Some(flight_key) => {
-            match resolver.acquire_dns_flight(flight_key, deadline, shutdown) {
-                Some(guard) => Some(guard),
-                None => return dns_server::servfail_response(query),
-            }
-        }
+        Some(flight_key) => match resolver.acquire_dns_flight(flight_key, deadline, shutdown) {
+            Some(guard) => Some(guard),
+            None => return dns_server::servfail_response(query),
+        },
         None => None,
     };
     if Instant::now() >= deadline {
@@ -3955,8 +3953,8 @@ mod tests {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
-        let cache_key = quad_runtime_cache_key(&query, &src_generation, runtime.generation())
-            .unwrap();
+        let cache_key =
+            quad_runtime_cache_key(&query, &src_generation, runtime.generation()).unwrap();
         let flight_key = format!("quad-flight:{cache_key}");
         let _owner = service
             .resolver
