@@ -2908,8 +2908,9 @@ fn handle_dns_query_until(
         return smart_hosts_nodata_response(query);
     }
     if let Some((host, 1, 1, _)) = question_info(query).filter(|_| !diagnostic) {
+        let membership = resolver.smart_hosts.src_membership_with_generation(&host);
         return match route_a_query(
-            resolver.smart_hosts.src_membership(&host),
+            membership.as_ref().map(|(member, _)| *member),
             settings.smartdns_enabled,
             settings.smart_hosts_enabled,
         ) {
@@ -2918,7 +2919,13 @@ fn handle_dns_query_until(
                 smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled)
             }
             // Non-members use only the independent Quad DoH transport and its Runtime cache.
-            AQueryRoute::QuadDoh => quad_doh_dns_response(resolver, query, &settings, shutdown),
+            AQueryRoute::QuadDoh => {
+                let src_generation = membership
+                    .as_ref()
+                    .map(|(_, generation)| generation.as_str())
+                    .unwrap_or_default();
+                quad_doh_dns_response(resolver, query, src_generation, &settings, shutdown)
+            }
             AQueryRoute::Unavailable => dns_server::servfail_response(query),
         };
     }
@@ -3169,13 +3176,12 @@ fn quad_runtime_cache_key(query: &[u8], src_generation: &str) -> Option<String> 
 fn quad_doh_dns_response(
     resolver: &SharedResolver,
     query: &[u8],
+    src_generation: &str,
     settings: &ResolverSettings,
     shutdown: Option<&AtomicBool>,
 ) -> Vec<u8> {
-    // The branch is selected from the current SRC snapshot before entering this
-    // function. Scope cached answers to that exact immutable SRC generation.
-    let src_generation = resolver.smart_hosts.status().source_sha256;
-    let key = quad_runtime_cache_key(query, &src_generation);
+    // The branch and cache key use the same SRC snapshot identity.
+    let key = quad_runtime_cache_key(query, src_generation);
     let request_id = u16::from_be_bytes([query[0], query[1]]);
     if settings.cache_limits.enabled
         && let Some(key) = key.as_deref()
