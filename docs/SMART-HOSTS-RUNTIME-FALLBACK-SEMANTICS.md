@@ -15,7 +15,7 @@
 - Cache hit не заменяет проверку актуального SRC membership/generation. Старый fallback для домена, который больше не входит в SRC, не должен перехватывать Quad DoH маршрут.
 - ActiveDoH `DnsCache` — отдельный кэш обычного DNS forwarding path и не может обходить SRC branch selection.
 
-Таблица режимов ниже описывает legacy PR #46 Smart Hosts path. При интеграции Quad DoH её нельзя трактовать как разрешение возвращать SmartDNS fallback для любого non-member домена.
+Таблица режимов ниже описывает legacy PR #46 Smart Hosts path. Раздел 14 также фиксирует историческое Go as-built поведение; в частности, старые пункты о fallback для домена вне Source не являются целевым контрактом Rust и не должны переноситься в Quad DoH интеграцию. Для Rust действует правило выше: `base_verified` и `smartdns_fallback` разрешены только после подтверждения актуального SRC membership; non-member направляется в Quad DoH и никогда не получает SmartDNS fallback.
 
 ### Граница ответственности с Builder и AUTO-CACHE
 
