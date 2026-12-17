@@ -216,6 +216,30 @@ impl QuadDohRuntime {
         Ok(addresses)
     }
 
+    fn build_client_for_ip(
+        &self,
+        ip: IpAddr,
+        extra_root: Option<reqwest::Certificate>,
+    ) -> Result<Client, QuadDohError> {
+        let ip = ip.to_canonical();
+        let mut builder = Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(self.timeout)
+            .timeout(self.timeout)
+            .resolve_to_addrs(
+                &self.endpoint.host,
+                &[SocketAddr::new(ip, self.endpoint.port)],
+            )
+            .pool_idle_timeout(Some(Duration::from_secs(10)))
+            .pool_max_idle_per_host(1);
+        if let Some(root) = extra_root {
+            builder = builder.add_root_certificate(root);
+        }
+        builder.build().map_err(|_| QuadDohError::Transport)
+    }
+
     fn client_for_ip(&self, ip: IpAddr) -> Result<Arc<Client>, QuadDohError> {
         let ip = ip.to_canonical();
         let mut clients = self
@@ -228,21 +252,7 @@ impl QuadDohRuntime {
         if clients.len() >= MAX_HTTP_CLIENTS {
             clients.clear();
         }
-        let client = Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .connect_timeout(self.timeout)
-            .timeout(self.timeout)
-            .resolve_to_addrs(
-                &self.endpoint.host,
-                &[SocketAddr::new(ip, self.endpoint.port)],
-            )
-            .pool_idle_timeout(Some(Duration::from_secs(10)))
-            .pool_max_idle_per_host(1)
-            .build()
-            .map_err(|_| QuadDohError::Transport)?;
-        let client = Arc::new(client);
+        let client = Arc::new(self.build_client_for_ip(ip, None)?);
         clients.insert(ip, Arc::clone(&client));
         Ok(client)
     }
