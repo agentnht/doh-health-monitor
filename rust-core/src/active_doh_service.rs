@@ -2846,7 +2846,7 @@ fn handle_dns_query_until(
             }
             // Stage 6 replaces this fail-closed placeholder with the isolated
             // Quad DoH transport. Non-members must never enter ActiveDoH.
-            AQueryRoute::QuadDoh | AQueryRoute::Unavailable => dns_server::servfail_response(query)
+            AQueryRoute::QuadDoh | AQueryRoute::Unavailable => dns_server::servfail_response(query),
         };
     }
     if !diagnostic && settings.smartdns_enabled {
