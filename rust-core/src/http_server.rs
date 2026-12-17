@@ -274,6 +274,12 @@ fn editable_config_json(config: &crate::config::Config) -> String {
         .map(|address| json_quote(&address.to_string()))
         .collect::<Vec<_>>()
         .join(",");
+    let quad_doh_bootstrap_resolvers = config
+        .quad_doh_bootstrap_resolvers
+        .iter()
+        .map(|address| json_quote(&address.to_string()))
+        .collect::<Vec<_>>()
+        .join(",");
     let gemini = format!(
         "{{\"enabled\":{},\"required_for_group\":{},\"group_id\":{},\"model\":{},\"interval_seconds\":{},\"key_file\":{},\"prompt\":{},\"max_output_tokens\":{}}}",
         config.gemini_api.enabled,
@@ -290,6 +296,8 @@ fn editable_config_json(config: &crate::config::Config) -> String {
             "{{\"dns_listen_udp\":{},\"dns_listen_tcp\":{},\"http_listen\":{},",
             "\"reload_interval_seconds\":{},\"dns_query_timeout_seconds\":{},",
             "\"doh_timeout_seconds\":{},\"dns_max_concurrent\":{},",
+            "\"quad_doh_url\":{},\"quad_doh_timeout_seconds\":{},",
+            "\"quad_doh_bootstrap_resolvers\":[{}],",
             "\"health\":{},\"cache\":{},\"bootstrap_resolvers\":[{}],\"gemini_api\":{},",
             "\"smartdns_enabled\":{},\"smart_hosts_enabled\":{},\"smart_hosts_source_mode\":{},",
             "\"smart_hosts_source_poll_interval_minutes\":{},\"ipv6_enabled\":{}}}"
@@ -301,6 +309,9 @@ fn editable_config_json(config: &crate::config::Config) -> String {
         config.dns_query_timeout_seconds,
         config.doh_timeout_seconds,
         config.dns_max_concurrent,
+        json_quote(&config.quad_doh_url),
+        config.quad_doh_timeout_seconds,
+        quad_doh_bootstrap_resolvers,
         health,
         cache,
         bootstrap_resolvers,
@@ -441,6 +452,9 @@ fn merge_editable_config(
         "dns_query_timeout_seconds",
         "doh_timeout_seconds",
         "dns_max_concurrent",
+        "quad_doh_url",
+        "quad_doh_timeout_seconds",
+        "quad_doh_bootstrap_resolvers",
         "health",
         "cache",
         "bootstrap_resolvers",
@@ -654,7 +668,12 @@ fn reset_webui_config_section(data_dir: &Path, request_body: &[u8]) -> Result<St
         "health" => config.health = defaults.health,
         "cache" => config.cache = defaults.cache,
         "bootstrap_resolvers" => config.bootstrap_resolvers = defaults.bootstrap_resolvers,
-        _ => return Err("default section must be health, cache or bootstrap_resolvers".into()),
+        "quad_doh" => {
+            config.quad_doh_url = defaults.quad_doh_url;
+            config.quad_doh_timeout_seconds = defaults.quad_doh_timeout_seconds;
+            config.quad_doh_bootstrap_resolvers = defaults.quad_doh_bootstrap_resolvers;
+        }
+        _ => return Err("default section must be health, cache, bootstrap_resolvers or quad_doh".into()),
     }
     let prepared = apply_source_files(config, &root)?;
     write_config_backup_and_replace(&root, &original, &prepared)?;
