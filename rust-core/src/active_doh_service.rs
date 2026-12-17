@@ -4122,9 +4122,7 @@ mod tests {
                 &settings,
                 Instant::now() + Duration::from_secs(3),
                 None,
-                move |_runtime, _query, _deadline, _shutdown| {
-                    Ok(new_answer_for_transport)
-                },
+                move |_runtime, _query, _deadline, _shutdown| Ok(new_answer_for_transport),
             );
             assert_eq!(&new_response[new_response.len() - 4..], &[203, 0, 113, 20]);
 
@@ -4135,8 +4133,7 @@ mod tests {
             assert_eq!(&old_response[old_response.len() - 4..], &[203, 0, 113, 10]);
 
             let key_a = quad_runtime_cache_key(&query, &generation_a, runtime_generation).unwrap();
-            let key_b =
-                quad_runtime_cache_key(&query, &generation_b, runtime_generation).unwrap();
+            let key_b = quad_runtime_cache_key(&query, &generation_b, runtime_generation).unwrap();
             assert_ne!(key_a, key_b);
 
             let cached_a = service
