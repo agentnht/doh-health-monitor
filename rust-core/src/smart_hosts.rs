@@ -2657,6 +2657,79 @@ mod tests {
     }
 
     #[test]
+    fn immutable_smartdns_list_generation_preserves_previous_publication_until_pointer_swap() {
+        let dir = temporary_directory();
+        let first = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
+        let provenance =
+            BTreeMap::from([("alpha.example".to_owned(), vec!["source-a".to_owned()])]);
+        first
+            .publish_src_snapshot(&dir, b"alpha.example\n", &provenance)
+            .unwrap();
+        first.reload(&dir, true).unwrap();
+        let source_hash = first.source_hash();
+        first
+            .publish_smartdns_list(&dir, &source_hash, b"1.1.1.1 alpha.example\n")
+            .unwrap();
+        let previous_pointer = fs::read(dir.join(SMARTDNS_LIST_CURRENT_FILE)).unwrap();
+
+        // Simulate a crash after materializing a new immutable generation but
+        // before atomically switching the current pointer.
+        let (orphan_generation, _) = write_smartdns_list_generation(
+            &dir,
+            &source_hash,
+            b"8.8.8.8 alpha.example\n",
+        )
+        .unwrap();
+        assert!(
+            dir.join(SMARTDNS_LIST_GENERATIONS_DIR)
+                .join(orphan_generation)
+                .join("list.txt")
+                .is_file()
+        );
+        assert_eq!(
+            fs::read(dir.join(SMARTDNS_LIST_CURRENT_FILE)).unwrap(),
+            previous_pointer
+        );
+
+        let restored = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
+        restored.reload(&dir, true).unwrap();
+        assert_eq!(
+            restored.state.lock().unwrap().smartdns_list.domains["alpha.example"],
+            vec!["1.1.1.1"]
+        );
+
+        first
+            .publish_smartdns_list(&dir, &source_hash, b"8.8.8.8 alpha.example\n")
+            .unwrap();
+        let after_publish = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
+        after_publish.reload(&dir, true).unwrap();
+        assert_eq!(
+            after_publish.state.lock().unwrap().smartdns_list.domains["alpha.example"],
+            vec!["8.8.8.8"]
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_two_field_smartdns_pointer_remains_readable() {
+        let dir = temporary_directory();
+        let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
+        let provenance =
+            BTreeMap::from([("alpha.example".to_owned(), vec!["source-a".to_owned()])]);
+        manager
+            .publish_src_snapshot(&dir, b"alpha.example\n", &provenance)
+            .unwrap();
+        let source = read_src_snapshot(&dir).unwrap();
+        let list = b"1.1.1.1 alpha.example\n";
+        fs::write(dir.join(SMARTDNS_LIST_FILE), list).unwrap();
+        let pointer = format!("{}\n{}\n", source.hash, sha256_hex(list));
+        fs::write(dir.join(SMARTDNS_LIST_CURRENT_FILE), pointer).unwrap();
+        manager.reload(&dir, true).unwrap();
+        assert_eq!(manager.status().source_ipv4_candidates, 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn generation_based_src_rejects_unbound_legacy_smartdns_list() {
         let dir = temporary_directory();
         let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
