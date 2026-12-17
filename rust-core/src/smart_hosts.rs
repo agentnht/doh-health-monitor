@@ -21,6 +21,7 @@ const SRC_FILE: &str = "smart-hosts-src.txt"; // compatibility input
 const SMARTDNS_LIST_FILE: &str = "smartdns-list.txt"; // compatibility input
 const SRC_GENERATIONS_DIR: &str = "smart-hosts-src-generations";
 const SRC_CURRENT_FILE: &str = "smart-hosts-src-current";
+const SMARTDNS_LIST_GENERATIONS_DIR: &str = "smartdns-list-generations";
 const SMARTDNS_LIST_CURRENT_FILE: &str = "smartdns-list-current";
 const LEGACY_CACHE_FILE: &str = "smart-hosts-cache.txt";
 const RUNTIME_CACHE_FILE: &str = "smart-hosts-runtime-cache.json";
@@ -765,17 +766,27 @@ impl SmartHostsRuntime {
             return Err("SRC generation changed before SmartDNS list publication".into());
         }
         parse_smartdns_list(list, &source)?;
-        let list_hash = sha256_hex(list);
-        atomic_write(&data_dir.join(SMARTDNS_LIST_FILE), list, MAX_SOURCE_BYTES)?;
+        let (generation_id, list_hash) =
+            write_smartdns_list_generation(data_dir, expected_src_hash, list)?;
         if read_src_snapshot(data_dir)?.hash != expected_src_hash {
             return Err("SRC generation changed during SmartDNS list publication".into());
         }
-        let pointer = format!("{expected_src_hash}\n{list_hash}\n");
+        let pointer = format!("{generation_id}\n{expected_src_hash}\n{list_hash}\n");
         atomic_write(
             &data_dir.join(SMARTDNS_LIST_CURRENT_FILE),
             pointer.as_bytes(),
             256,
         )?;
+        // Compatibility mirror is deliberately non-authoritative. The
+        // immutable generation and pointer are already safely published.
+        if let Err(error) = atomic_write(&data_dir.join(SMARTDNS_LIST_FILE), list, MAX_SOURCE_BYTES) {
+            crate::logging::emit(
+                "WARN",
+                format_args!(
+                    "SmartDNS list compatibility mirror update failed; immutable generation remains active: {error}"
+                ),
+            );
+        }
         let enabled = self.status().enabled;
         self.reload_with_catalog_lock(data_dir, enabled)
     }
@@ -1508,25 +1519,70 @@ fn read_smartdns_list_snapshot(
             let text =
                 std::str::from_utf8(&pointer).map_err(|_| "SmartDNS list pointer is not UTF-8")?;
             let fields = text.lines().collect::<Vec<_>>();
-            if fields.len() != 2
-                || !valid_generation_id(fields[0])
-                || !valid_generation_id(fields[1])
-                || fields[0] != source.hash
-            {
-                return Ok(SmartDnsList::default());
-            }
-            let bytes =
-                match read_regular_file(&data_dir.join(SMARTDNS_LIST_FILE), MAX_SOURCE_BYTES) {
-                    Ok(bytes) => bytes,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match fields.as_slice() {
+                [generation_id, source_hash, list_hash] => {
+                    if !valid_generation_id(generation_id)
+                        || !valid_generation_id(source_hash)
+                        || !valid_generation_id(list_hash)
+                        || *source_hash != source.hash
+                    {
                         return Ok(SmartDnsList::default());
                     }
-                    Err(error) => return Err(format!("read SmartDNS list: {error}")),
-                };
-            if sha256_hex(&bytes) != fields[1] {
-                return Ok(SmartDnsList::default());
+                    let expected_generation =
+                        sha256_hex(format!("{source_hash}\n{list_hash}").as_bytes());
+                    if expected_generation != *generation_id {
+                        return Ok(SmartDnsList::default());
+                    }
+                    let generation_dir = data_dir
+                        .join(SMARTDNS_LIST_GENERATIONS_DIR)
+                        .join(generation_id);
+                    let directory_meta = match fs::symlink_metadata(&generation_dir) {
+                        Ok(meta) => meta,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            return Ok(SmartDnsList::default());
+                        }
+                        Err(error) => {
+                            return Err(format!("inspect SmartDNS list generation: {error}"));
+                        }
+                    };
+                    if directory_meta.file_type().is_symlink() || !directory_meta.is_dir() {
+                        return Ok(SmartDnsList::default());
+                    }
+                    let bytes = match read_regular_file(&generation_dir.join("list.txt"), MAX_SOURCE_BYTES) {
+                        Ok(bytes) => bytes,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            return Ok(SmartDnsList::default());
+                        }
+                        Err(error) => return Err(format!("read immutable SmartDNS list: {error}")),
+                    };
+                    if sha256_hex(&bytes) != *list_hash {
+                        return Ok(SmartDnsList::default());
+                    }
+                    parse_smartdns_list(&bytes, source)
+                }
+                // Compatibility with the previous two-field pointer. The
+                // mutable list file is trusted only when its hash still matches.
+                [source_hash, list_hash]
+                    if valid_generation_id(source_hash)
+                        && valid_generation_id(list_hash)
+                        && *source_hash == source.hash =>
+                {
+                    let bytes =
+                        match read_regular_file(&data_dir.join(SMARTDNS_LIST_FILE), MAX_SOURCE_BYTES)
+                        {
+                            Ok(bytes) => bytes,
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                return Ok(SmartDnsList::default());
+                            }
+                            Err(error) => return Err(format!("read legacy SmartDNS list: {error}")),
+                        };
+                    if sha256_hex(&bytes) != *list_hash {
+                        return Ok(SmartDnsList::default());
+                    }
+                    parse_smartdns_list(&bytes, source)
+                }
+                _ => Ok(SmartDnsList::default()),
             }
-            parse_smartdns_list(&bytes, source)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             // Once generation-based SRC is active, an unbound legacy list is
@@ -1639,6 +1695,68 @@ fn publish_src_generation(
         );
     }
     Ok(())
+}
+
+fn write_smartdns_list_generation(
+    data_dir: &Path,
+    source_hash: &str,
+    list: &[u8],
+) -> Result<(String, String), String> {
+    let root = data_dir.join(SMARTDNS_LIST_GENERATIONS_DIR);
+    match fs::symlink_metadata(&root) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err("SmartDNS list generations path must be a real directory".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&root)
+                .map_err(|error| format!("create SmartDNS list generations directory: {error}"))?;
+        }
+        Err(error) => return Err(format!("inspect SmartDNS list generations directory: {error}")),
+    }
+
+    let list_hash = sha256_hex(list);
+    let generation_id = sha256_hex(format!("{source_hash}\n{list_hash}").as_bytes());
+    let generation_dir = root.join(&generation_id);
+    if generation_dir.exists() {
+        let directory_meta = fs::symlink_metadata(&generation_dir)
+            .map_err(|error| format!("inspect existing SmartDNS list generation: {error}"))?;
+        if directory_meta.file_type().is_symlink() || !directory_meta.is_dir() {
+            return Err("existing SmartDNS list generation must be a real directory".into());
+        }
+        let existing = read_regular_file(&generation_dir.join("list.txt"), MAX_SOURCE_BYTES)
+            .map_err(|error| format!("verify existing SmartDNS list generation: {error}"))?;
+        if existing != list {
+            return Err("immutable SmartDNS list generation already exists with different contents".into());
+        }
+    } else {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temporary = root.join(format!(
+            ".{}.{}.{}.tmp",
+            generation_id,
+            std::process::id(),
+            sequence
+        ));
+        fs::create_dir(&temporary)
+            .map_err(|error| format!("create temporary SmartDNS list generation: {error}"))?;
+        let result = (|| {
+            atomic_write(&temporary.join("list.txt"), list, MAX_SOURCE_BYTES)?;
+            if let Ok(directory) = File::open(&temporary) {
+                directory.sync_all().map_err(|error| error.to_string())?;
+            }
+            fs::rename(&temporary, &generation_dir)
+                .map_err(|error| format!("publish immutable SmartDNS list generation: {error}"))?;
+            if let Ok(directory) = File::open(&root) {
+                directory.sync_all().map_err(|error| error.to_string())?;
+            }
+            Ok::<(), String>(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&temporary);
+            return result.map(|()| (generation_id, list_hash));
+        }
+    }
+    Ok((generation_id, list_hash))
 }
 
 fn parse_source(data: &[u8]) -> Result<SmartHostsSource, String> {
