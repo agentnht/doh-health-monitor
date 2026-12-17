@@ -69,9 +69,10 @@ def make_dns_response(query, parsed):
         authority_count = 1
     elif name != "negative-no-soa.audit.test" and qclass == 1 and qtype == 1:
         address = "1.1.1.1" if name == PROBE_NAME else DNS_A_RECORD
+        ttl = 1 if name == "stale.audit.test" else 60
         answer = (
             b"\xC0\x0C"
-            + struct.pack("!HHIH", 1, 1, 60, 4)
+            + struct.pack("!HHIH", 1, 1, ttl, 4)
             + socket.inet_aton(address)
         )
         answer_count = 1
