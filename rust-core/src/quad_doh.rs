@@ -328,6 +328,7 @@ impl QuadDohRuntime {
         self.validate_http_response(&mut response, ip, query)
     }
 
+    #[cfg(test)]
     pub fn resolve_query(
         &self,
         query: &[u8],
