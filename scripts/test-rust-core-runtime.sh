@@ -40,6 +40,9 @@ LOG="$TMP/daemon.log"
 mkdir -m 700 "$DATA"
 cp "$ROOT/defaults/config.json" "$DATA/config.json"
 printf 'smoke.test;192.0.2.123;\n' > "$DATA/local-hosts.txt"
+# Publish a valid non-empty SRC generation so all audit A names are known
+# non-members and must take the Quad DoH route (unknown membership fails closed).
+printf 'src-member.audit.test\n' > "$DATA/smart-hosts-src.txt"
 
 read -r DNS_PORT HTTP_PORT < <(python3 - <<'PY'
 import socket
