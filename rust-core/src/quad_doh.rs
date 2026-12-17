@@ -605,13 +605,14 @@ mod tests {
         private_key: &str,
         query: &[u8],
     ) -> (u16, std::thread::JoinHandle<(Option<String>, IpAddr)>) {
-        use std::io::Write;
+        use std::io::{Read, Write};
         use std::net::TcpListener;
 
         let listener = TcpListener::bind(SocketAddr::new(bind_ip, 0)).unwrap();
         let local_addr = listener.local_addr().unwrap();
         let port = local_addr.port();
         let local_ip = local_addr.ip();
+        let request_body_len = query.len();
         let certificate = decode_fixture(certificate);
         let private_key = decode_fixture(private_key);
         let response_body = valid_response(query);
@@ -633,6 +634,27 @@ mod tests {
                 }
             }
             let sni = connection.server_name().map(str::to_owned);
+            let mut request = Vec::new();
+            loop {
+                let mut buffer = [0u8; 4096];
+                match connection.reader().read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => request.extend_from_slice(&buffer[..count]),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if connection.complete_io(&mut socket).is_err() {
+                            return (sni, local_ip);
+                        }
+                    }
+                    Err(_) => return (sni, local_ip),
+                }
+                let complete = request
+                    .windows(4)
+                    .position(|part| part == b"\\r\\n\\r\\n")
+                    .is_some_and(|end| request.len() >= end + 4 + request_body_len);
+                if complete {
+                    break;
+                }
+            }
             let headers = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 response_body.len()
