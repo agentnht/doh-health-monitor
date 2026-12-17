@@ -84,15 +84,21 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 
 ### Этап 3. Отделить SmartDNS Prewarmer
 
-- Передавать отдельному SmartDNS Prewarmer готовое опубликованное SRC generation; он не загружает исходные списки, не владеет source checkpoints и не определяет membership. Он является частью SmartDNS/ActiveDoH, а не SRC updater.
+- SmartDNS Prewarmer работает отдельным worker-ом в lifecycle единой подсистемы SmartDNS/ActiveDoH; независимый SRC updater остаётся отдельным worker-ом daemon lifecycle.
+- Prewarmer получает опубликованный immutable SRC snapshot через Smart Hosts Runtime и использует его generation hash. Он не загружает исходные списки, не читает source checkpoints/source commits, не выбирает источники и не определяет membership.
+- Fingerprint Prewarmer строится только из SRC generation, набора проверенных ActiveDoH resolver IP и версии проверки. Изменение SRC generation или resolver pool инициирует повторный подогрев; source mode/checkpoints SRC updater не являются входом Prewarmer.
+- Состояние Prewarmer хранится отдельно в `smartdns-prewarmer-state.json` и содержит только fingerprint последнего подогрева и время. Legacy checkpoint допускается прочитать для одноразовой миграции, но новые циклы не зависят от SRC updater state.
 - Переиспользовать существующие DNS/HTTPS проверки и ограничения параллелизма.
 - Формировать полный SmartDNS list для поколения SRC, включая sentinel для доменов без кандидата.
-- Не публиковать результат, если поколение SRC успело измениться.
-- Запускать повторную обработку SmartDNS list независимо от суточного SRC updater: по собственному расписанию/политике повторных проверок, при изменении набора кандидатов ActiveDoH и при необходимости после изменения активного endpoint-а.
+- Не публиковать результат, если поколение SRC или набор ActiveDoH resolver-ов успели измениться.
+- Запускать повторную обработку SmartDNS list независимо от суточного SRC updater: по собственному расписанию/политике повторных проверок и при изменении набора кандидатов ActiveDoH.
 - Изменение набора кандидатов ActiveDoH может инициировать новый SmartDNS build, но не повторную загрузку SRC.
+- После пробуждения worker перечитывает актуальные настройки Smart Hosts; отключение Smart Hosts не останавливает SRC updater и не позволяет Prewarmer продолжать публикацию.
 - Ошибка или задержка SmartDNS Prewarmer/Publisher не откатывает и не блокирует уже опубликованный SRC.
 
-**Готово, когда:** сбой или задержка Prewarmer не меняет и не откатывает SRC.
+**Готово, когда:** Prewarmer работает только с опубликованным SRC generation, имеет независимый checkpoint/fingerprint, повторяет подогрев при смене SRC или ActiveDoH pool, а его сбой или задержка не меняет и не откатывает SRC.
+
+**Статус:** реализация внесена; полная CI-проверка текущего этапа ожидается.
 
 ### Этап 4. Разделить persistence, поколения и восстановление
 
@@ -210,7 +216,7 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 ### TLS identity и pinned HTTPS
 
 - DoH transport к `https://<doh-host>/dns-query`: доверенная цепочка и SAN сертификата соответствуют hostname DoH endpoint-а; неверный hostname, недоверенный/истёкший сертификат отклоняется.
-- Smart Hosts Prewarmer: после A-ответа от DoH кандидата HTTPS соединение закреплено за IP сайта, но SNI/hostname verification соответствуют запрошенному домену; сертификат только DoH endpoint-а не принимается вместо сертификата сайта.
+- Smart Hosts Prewarmer: после валидного A-ответа от DoH кандидата HTTPS соединение закреплено непосредственно за IPv4 самого DoH endpoint-а, который может быть возвращён клиенту; SNI/hostname verification и HTTP Host соответствуют запрошенному домену. Успешная HTTPS-проверка отдельной A-записи сайта не легитимизирует candidate IP.
 - Smart Hosts AUTO-CACHE повторно выполняет те же DNS + pinned HTTPS проверки и не принимает пару при несовпадении hostname/SAN.
 - ActiveDoH candidate: TLS сертификат самого DoH endpoint-а соответствует hostname его URL; дополнительно каждый required/optional HTTPS health-check target проверяется с SNI и сертификатом target hostname.
 - Проверить корректный сертификат при pinned IP, сертификат с SAN только для другого hostname, недоверенную цепочку и истёкший сертификат. Убедиться, что pinning не отключает hostname verification и не меняет SNI.
