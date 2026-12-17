@@ -397,13 +397,14 @@ SRC обновляется по собственному суточному ра
 
 При этом Quad DoH должен иметь независимые:
 
-- URL endpoint-а;
-- bootstrap resolver и кэш адресов endpoint-а;
-- HTTP transport и состояние доступности;
-- generation и cache namespace;
-- конфигурацию, метрики и диагностику.
+- один настраиваемый URL endpoint-а и один upstream;
+- bootstrap resolver и кэш только адресов endpoint-а;
+- pinned HTTP transport с обязательной TLS hostname verification;
+- собственную конфигурацию и runtime identity, не зависящие от ActiveDoH.
 
-Нельзя связывать его с ActiveDoH selector, его выбором кандидатов или его поколениями. Изменение активного SmartDNS endpoint-а не должно менять Quad DoH upstream.
+Сам transport не должен иметь DNS response cache или stale-on-error. Отдельный Quad DNS response cache принадлежит DNS Runtime: он изолирован от Smart Hosts и ActiveDoH `DnsCache`, а его ключ привязан к текущему SRC generation и Quad branch. Ошибка upstream/timeout/invalid response должна приводить к SERVFAIL, если нет действительного свежего Runtime cache hit. Метрики и диагностика добавляются на уровне Runtime в этапе 8.
+
+Нельзя связывать Quad DoH с ActiveDoH selector, его bootstrap, выбором кандидатов или его поколениями. Изменение активного SmartDNS endpoint-а не должно менять Quad DoH upstream.
 
 **Критерий завершения:** Quad DoH разрешает домены вне SRC независимо от состояния ActiveDoH.
 
