@@ -2834,29 +2834,22 @@ fn handle_dns_query_until(
     {
         return smart_hosts_nodata_response(query);
     }
-    if !diagnostic {
-        match question_info(query) {
-            Some((host, 1, 1, _)) => {
-                return match route_a_query(
-                    resolver.smart_hosts.src_membership(&host),
-                    settings.smartdns_enabled,
-                    settings.smart_hosts_enabled,
-                ) {
-                    AQueryRoute::SmartHosts => {
-                        smart_hosts_dns_response(resolver, query, &snapshot, true)
-                    }
-                    AQueryRoute::SmartDns => {
-                        smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled)
-                    }
-                    // Stage 6 replaces this fail-closed placeholder with the isolated
-                    // Quad DoH transport. Non-members must never enter ActiveDoH.
-                    AQueryRoute::QuadDoh | AQueryRoute::Unavailable => {
-                        dns_server::servfail_response(query)
-                    }
-                };
+    if let Some((host, 1, 1, _)) = question_info(query).filter(|_| !diagnostic) {
+        return match route_a_query(
+            resolver.smart_hosts.src_membership(&host),
+            settings.smartdns_enabled,
+            settings.smart_hosts_enabled,
+        ) {
+            AQueryRoute::SmartHosts => smart_hosts_dns_response(resolver, query, &snapshot, true),
+            AQueryRoute::SmartDns => {
+                smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled)
             }
-            _ => {}
-        }
+            // Stage 6 replaces this fail-closed placeholder with the isolated
+            // Quad DoH transport. Non-members must never enter ActiveDoH.
+            AQueryRoute::QuadDoh | AQueryRoute::Unavailable => {
+                dns_server::servfail_response(query)
+            }
+        };
     }
     if !diagnostic && settings.smartdns_enabled {
         return smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled);
