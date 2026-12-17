@@ -68,10 +68,14 @@ def make_response(
     answer = b""
     answer_count = 0
     if include_a and qtype == 1:
+        address = {
+            "secondary.bootstrap-audit.invalid": "1.0.0.1",
+            "quad.bootstrap-audit.invalid": "1.0.0.2",
+        }.get(name, "1.1.1.1")
         answer = (
             b"\xC0\x0C"
             + struct.pack("!HHIH", 1, 1, 60, 4)
-            + socket.inet_aton("1.1.1.1")
+            + socket.inet_aton(address)
         )
         answer_count = 1
     elif include_aaaa and qtype == 28 and name == "ipv6.bootstrap-audit.invalid":
