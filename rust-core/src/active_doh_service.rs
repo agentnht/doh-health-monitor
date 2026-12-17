@@ -552,6 +552,8 @@ struct SharedResolver {
     inflight_changed: Condvar,
     failure_cache: Mutex<HashMap<String, FailureCacheEntry>>,
     smart_hosts: Arc<SmartHostsRuntime>,
+    // Runtime-owned Quad branch cache; transport itself never caches DNS answers.
+    quad_cache: DnsCache,
     quad_doh: RwLock<Arc<QuadDohRuntime>>,
 }
 
@@ -1185,7 +1187,6 @@ impl ActiveDohService {
             &config.quad_doh_url,
             config.quad_doh_bootstrap_sockets(),
             config.quad_doh_timeout(),
-            &config.cache,
         )?);
         let dns_gate = DnsRequestGate::new(config.dns_max_concurrent);
         let resolver = Arc::new_cyclic(|weak: &Weak<SharedResolver>| {
@@ -1216,6 +1217,7 @@ impl ActiveDohService {
                 inflight_changed: Condvar::new(),
                 failure_cache: Mutex::new(HashMap::new()),
                 smart_hosts: SmartHostsRuntime::new(probe),
+                quad_cache: DnsCache::default(),
                 quad_doh: RwLock::new(Arc::clone(&quad_doh)),
             }
         });
@@ -1325,13 +1327,11 @@ impl ActiveDohService {
                     != self.persisted_config.quad_doh_timeout_seconds
                 || requested_config.quad_doh_bootstrap_resolvers
                     != self.persisted_config.quad_doh_bootstrap_resolvers
-                || requested_config.cache != self.persisted_config.cache
             {
                 let quad_doh = Arc::new(QuadDohRuntime::new(
                     &requested_config.quad_doh_url,
                     requested_config.quad_doh_bootstrap_sockets(),
                     requested_config.quad_doh_timeout(),
-                    &requested_config.cache,
                 )?);
                 *self
                     .resolver
@@ -1359,13 +1359,11 @@ impl ActiveDohService {
                 != self.persisted_config.quad_doh_timeout_seconds
             || requested_config.quad_doh_bootstrap_resolvers
                 != self.persisted_config.quad_doh_bootstrap_resolvers
-            || requested_config.cache != self.persisted_config.cache
         {
             let quad_doh = Arc::new(QuadDohRuntime::new(
                 &requested_config.quad_doh_url,
                 requested_config.quad_doh_bootstrap_sockets(),
                 requested_config.quad_doh_timeout(),
-                &requested_config.cache,
             )?);
             *self
                 .resolver
@@ -1516,7 +1514,7 @@ impl ActiveDohService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone();
             let (quad_requests, quad_successes, quad_failures) = quad_doh.counters();
-            let quad_cache = quad_doh.cache_stats();
+            let quad_cache = resolver.quad_cache.stats();
             let quad_last_error = quad_doh
                 .last_error()
                 .map(|error| json_quote(&format!("{error:?}")))
@@ -2919,9 +2917,8 @@ fn handle_dns_query_until(
             AQueryRoute::SmartDns => {
                 smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled)
             }
-            // Stage 6 replaces this fail-closed placeholder with the isolated
-            // Quad DoH transport. Non-members must never enter ActiveDoH.
-            AQueryRoute::QuadDoh => quad_doh_dns_response(resolver, query, shutdown),
+            // Non-members use only the independent Quad DoH transport and its Runtime cache.
+            AQueryRoute::QuadDoh => quad_doh_dns_response(resolver, query, &settings, shutdown),
             AQueryRoute::Unavailable => dns_server::servfail_response(query),
         };
     }
@@ -3162,18 +3159,61 @@ fn current_smartdns_fallback_identity(
     })
 }
 
+fn quad_runtime_cache_key(query: &[u8], src_generation: &str) -> Option<String> {
+    if src_generation.is_empty() {
+        return None;
+    }
+    cache_key(query).map(|key| format!("quad:{src_generation}:{key}"))
+}
+
 fn quad_doh_dns_response(
     resolver: &SharedResolver,
     query: &[u8],
+    settings: &ResolverSettings,
     shutdown: Option<&AtomicBool>,
 ) -> Vec<u8> {
+    // The branch is selected from the current SRC snapshot before entering this
+    // function. Scope cached answers to that exact immutable SRC generation.
+    let src_generation = resolver.smart_hosts.status().source_sha256;
+    let key = quad_runtime_cache_key(query, &src_generation);
+    let request_id = u16::from_be_bytes([query[0], query[1]]);
+    if settings.cache_limits.enabled
+        && let Some(key) = key.as_deref()
+        && let Some(mut cached) = resolver.quad_cache.get(key, request_id, Duration::ZERO)
+    {
+        restore_question_wire_case(&mut cached, query);
+        return cached;
+    }
+
     let runtime = resolver
         .quad_doh
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
     match runtime.resolve_query(query, shutdown) {
-        Ok(response) => response,
+        Ok(response) => {
+            if settings.cache_limits.enabled
+                && let Some(key) = key
+            {
+                let mut cache_response = response.clone();
+                if prepare_dns_response_for_cache_with_policy(
+                    &mut cache_response,
+                    settings.cache_min_ttl,
+                    settings.cache_max_ttl,
+                    settings.cache_negative_ttl,
+                ) && let Some(ttl) = minimum_response_ttl(&cache_response)
+                {
+                    resolver.quad_cache.store_with_ttl(
+                        &key,
+                        &cache_response,
+                        Duration::from_secs(ttl as u64),
+                        settings.cache_limits,
+                    );
+                }
+            }
+            response
+        }
+        // No stale-answer fallback: transport errors must become DNS errors.
         Err(_) => dns_server::servfail_response(query),
     }
 }
