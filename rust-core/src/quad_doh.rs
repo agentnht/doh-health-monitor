@@ -196,12 +196,15 @@ impl QuadDohRuntime {
         }
         let resolution = self
             .bootstrap
-            .resolve_detailed_until(&self.endpoint.host, shutdown)
+            .resolve_detailed_until_deadline(&self.endpoint.host, shutdown, deadline)
             .map_err(|error| match error {
                 crate::bootstrap_resolver::BootstrapError::Cancelled => QuadDohError::Cancelled,
                 crate::bootstrap_resolver::BootstrapError::Timeout => QuadDohError::Timeout,
                 _ => QuadDohError::Bootstrap,
             })?;
+        if Instant::now() >= deadline {
+            return Err(QuadDohError::Timeout);
+        }
         let addresses = resolution.addresses;
         if addresses.is_empty() {
             return Err(QuadDohError::Bootstrap);
