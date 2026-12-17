@@ -29,7 +29,6 @@ static NOT_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuadDohError {
-    InvalidEndpoint,
     InvalidQuery,
     Bootstrap,
     Transport,
@@ -158,6 +157,21 @@ impl QuadDohRuntime {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub fn endpoint_host(&self) -> &str {
+        &self.endpoint.host
+    }
+
+    pub fn timeout_seconds(&self) -> u64 {
+        self.timeout.as_secs()
+    }
+
+    pub fn bootstrap_cache_entries(&self) -> usize {
+        self.bootstrap_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
     }
 
     pub fn counters(&self) -> (u64, u64, u64) {
