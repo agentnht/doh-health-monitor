@@ -164,12 +164,17 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 
 Изоляция Quad DoH:
 
-- собственные URL, bootstrap resolver/cache, HTTP transport, состояние доступности, поколения/cache namespace, конфигурация, метрики и диагностика;
+- один настраиваемый URL и один DoH upstream;
+- собственный bootstrap resolver и кэш только адресов hostname самого endpoint-а;
+- собственный pinned HTTP transport с обязательной TLS-проверкой hostname;
 - не использовать внутренние механизмы SmartDNS/ActiveDoH (его selector, bootstrap, выбор кандидатов или состояние);
 - смена активного SmartDNS endpoint-а не должна менять Quad DoH;
-- Quad DoH должен продолжать работать при недоступном ActiveDoH.
+- Quad DoH должен продолжать работать при недоступном ActiveDoH;
+- сам transport не хранит DNS response cache и не возвращает stale-ответы при ошибке;
+- отдельный Quad DNS response cache принадлежит DNS Runtime, а не transport: ключ включает текущий SRC generation и ветку Quad; он не смешивается с Smart Hosts cache или ActiveDoH `DnsCache`;
+- timeout, upstream error и invalid response без действительного Runtime cache hit возвращают SERVFAIL.
 
-Переиспользовать можно только подходящие низкоуровневые механизмы DoH transport (POST DNS message, TLS/SNI, timeout, проверка HTTP/DNS-ответа, ограничения размера). Не переносить отдельный DNS listener, cache, upstream pool/failover, HTTP/3, stats/status API и прочую самостоятельную инфраструктуру, если она не требуется текущему Runtime.
+Переиспользовать можно только подходящие низкоуровневые механизмы DoH transport (POST DNS message, TLS/SNI, timeout, проверка HTTP/DNS-ответа, ограничения размера). Не переносить отдельный DNS listener, DNS response cache внутрь transport, upstream pool/failover, HTTP/3, отдельные stats/status API и прочую самостоятельную инфраструктуру, если она не требуется текущему Runtime. Метрики и эксплуатационная диагностика относятся к этапу 8.
 
 **Готово, когда:** домены вне SRC получают реальную A-запись через Quad DoH независимо от состояния ActiveDoH, а все проверки transport покрыты тестами.
 
