@@ -11,7 +11,7 @@ use crate::dns_cache::{
     validate_dns_sections,
 };
 use crate::dns_cache_store::{CacheLimits, DnsCache};
-use crate::doh_client::{self, DohError};
+use crate::doh_client;
 use reqwest::blocking::{Client, Response};
 use reqwest::Url;
 use std::collections::HashMap;
@@ -261,6 +261,7 @@ impl QuadDohRuntime {
         }
         let mut body = Vec::new();
         response
+            .by_ref()
             .take(MAX_RESPONSE_BYTES.saturating_add(1) as u64)
             .read_to_end(&mut body)
             .map_err(|_| QuadDohError::Transport)?;
@@ -310,7 +311,7 @@ impl QuadDohRuntime {
         if query.len() < 12
             || query.len() > MAX_RESPONSE_BYTES
             || query[2] & 0x80 != 0
-            || query[2] & 0x40 != 0
+            || query[3] & 0x40 != 0
             || question_info(query).is_none()
             || !validate_dns_sections(query)
         {
