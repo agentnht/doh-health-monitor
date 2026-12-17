@@ -381,12 +381,10 @@ impl QuadDohRuntime {
                 match self.exchange(ip, query, remaining) {
                     Ok(response) => return Ok(response),
                     Err(error) => {
-                        if matches!(
-                            error,
-                            QuadDohError::Transport
-                                | QuadDohError::Timeout
-                                | QuadDohError::PeerMismatch
-                        ) {
+                        if error == QuadDohError::Transport
+                            || error == QuadDohError::Timeout
+                            || error == QuadDohError::PeerMismatch
+                        {
                             self.clients
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner())
