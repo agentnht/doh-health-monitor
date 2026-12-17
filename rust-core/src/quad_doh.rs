@@ -825,6 +825,33 @@ mod tests {
         );
     }
     #[test]
+    fn bootstrap_resolution_obeys_the_dns_runtime_deadline() {
+        use std::net::UdpSocket;
+        use std::thread;
+
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let resolver = socket.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let mut packet = [0u8; 512];
+            socket.recv_from(&mut packet).unwrap();
+        });
+        let runtime = QuadDohRuntime::new(
+            "https://doh.test/dns-query",
+            vec![resolver],
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_millis(120);
+        let started = Instant::now();
+        assert_eq!(
+            runtime.resolve_query_until(&query(), None, deadline),
+            Err(QuadDohError::Timeout)
+        );
+        assert!(started.elapsed() < Duration::from_millis(300));
+        server.join().unwrap();
+    }
+    #[test]
     fn rejects_non_https_endpoint_and_userinfo() {
         let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
         assert!(
