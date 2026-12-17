@@ -98,7 +98,9 @@ SRC updater и Prewarmer имеют разные расписания, сост�
 
 **Готово, когда:** Prewarmer работает только с опубликованным SRC generation, имеет независимый checkpoint/fingerprint, повторяет подогрев при смене SRC или ActiveDoH pool, а его сбой или задержка не меняет и не откатывает SRC.
 
-**Статус:** реализация внесена; полная CI-проверка текущего этапа ожидается.
+**Статус: выполнено.** Prewarmer работает в lifecycle SmartDNS/ActiveDoH отдельным worker-ом, использует только опубликованный SRC generation и resolver pool fingerprint, имеет собственный checkpoint, не читает SRC updater checkpoints/source mode и перепроверяет актуальные настройки после пробуждения.
+
+**Проверка:** полный GitHub Actions workflow [run 49940231898](https://github.com/agentnht/doh-health-monitor/actions/runs/49940231898) завершился успешно на commit `d4f81322c8e6a182656de731a303b50bde75fdba`. Rust Core: 351 тест прошёл; management broker: 6 тестов прошли; Telegram bot checks/integration и production build прошли; release build, ZIP validation и upload artifact прошли. DNS/HTTPS Runtime emulator harness остаётся временно исключённым из release script согласно интеграционному исключению ниже.
 
 ### Этап 4. Разделить persistence, поколения и восстановление
 
