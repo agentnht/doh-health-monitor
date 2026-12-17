@@ -5476,7 +5476,11 @@ mod tests {
         ));
 
         let answer = service.dns_handler()(&query);
-        assert_eq!(answer[3] & 0x0f, 2, "unknown SRC membership must fail closed");
+        assert_eq!(
+            answer[3] & 0x0f,
+            2,
+            "unknown SRC membership must fail closed"
+        );
         assert_ne!(&answer[answer.len() - 4..], &[1, 1, 1, 1]);
     }
 
