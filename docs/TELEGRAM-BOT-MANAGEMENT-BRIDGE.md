@@ -357,8 +357,6 @@ Broker проверяет Linux SO_PEERCRED и допускает только �
 | settings.status | doh-health-monitor features status |
 | settings.smart_hosts.enable | doh-health-monitor features smart-hosts enable |
 | settings.smart_hosts.disable | doh-health-monitor features smart-hosts disable |
-| settings.smartdns.enable | doh-health-monitor features smartdns enable |
-| settings.smartdns.disable | doh-health-monitor features smartdns disable |
 
 Lifecycle helper запускается напрямую через std::process::Command с одним фиксированным аргументом; shell command string и пользовательские аргументы не формируются. Для settings broker запускает фиксированный Rust CLI бинарник с `LUCX_PLUGIN_DATA`, очищенным окружением и понижением UID/GID до runtime-пользователя плагина. Существующий CLI выполняет проверку конфигурации, блокировку, backup и атомарную запись; broker не реализует второй редактор config.json. Для status broker извлекает `smart_hosts_enabled` и подтверждение `dns_subsystem: active` из структурированного CLI JSON; SmartDNS не представлен отдельным feature flag. При ошибке клиент получает безопасное сообщение, stderr plugin CLI не передаётся.
 
