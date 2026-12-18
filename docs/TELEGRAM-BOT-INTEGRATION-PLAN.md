@@ -16,9 +16,9 @@
 - [x] Добавлены IPC/security tests; GitHub Actions прошёл fmt, check, test, clippy, Linux musl build, runtime preservation и package smoke tests.
 - [x] Создан отдельный crate `telegram-bot/` с long polling, private-chat фильтром и allowlist Telegram user ID.
 - [x] Реализован клиент broker по Unix socket для фиксированных команд управления lifecycle плагина.
-- [x] Broker расширен фиксированными операциями `settings.status`, `settings.smart_hosts.enable|disable` и `settings.smartdns.enable|disable`.
+- [x] Broker расширен фиксированными операциями `settings.status` и `settings.smart_hosts.enable|disable`.
 - [x] Настройки читаются/изменяются через существующий Rust CLI `features`, который использует общую блокировку, валидацию и резервное копирование `config.json`; broker запускает бинарник от UID/GID runtime-пользователя плагина, а не от root.
-- [x] Реализованы Telegram-команды `/settings`, `/smart_hosts_on`, `/smart_hosts_off`, `/smartdns_on`, `/smartdns_off` вместе с lifecycle-командами; разрешены только private chats и user ID из allowlist.
+- [x] Реализованы Telegram-команды `/settings`, `/smart_hosts_on`, `/smart_hosts_off` вместе с lifecycle-командами; разрешены только private chats и user ID из allowlist.
 - [x] Telegram bot crate прошёл fmt, check, 12 unit tests, Clippy и release build в bot-only CI.
 - [x] Telegram update offset продвигается только после обработки update; при ошибке обработчика update остаётся неподтверждённым для повторной доставки.
 - [x] Добавлен Python black-box harness: настоящий bot binary общается с локальным fake Telegram Bot API и временным Unix-socket broker; проверяются private-chat/allowlist, команды, IPC, ответы и update offset.
