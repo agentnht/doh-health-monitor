@@ -980,7 +980,7 @@ manage_smart_features() {
       return 1
     fi
     case "$choice" in
-      1) run_feature_cli status || printf '[WARN] Не удалось получить статус Smart Hosts / SmartDNS.\n' >&2 ;;
+      1) run_feature_cli status || printf '[WARN] Не удалось получить статус DNS-подсистемы / Smart Hosts.\n' >&2 ;;
       2) run_feature_cli smart-hosts enable || printf '[WARN] Не удалось включить Smart Hosts.\n' >&2 ;;
       3) run_feature_cli smart-hosts disable || printf '[WARN] Не удалось отключить Smart Hosts.\n' >&2 ;;
       0) return 0 ;;
