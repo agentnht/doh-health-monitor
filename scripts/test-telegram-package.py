@@ -64,6 +64,12 @@ def main() -> int:
               "systemd unit definitions are not embedded in plugin-management.sh")
         check("BindReadOnlyPaths=" in management_script,
               "bot config is not mounted read-only")
+        check("StateDirectory=doh-health-monitor-telegram-bot" in management_script,
+              "bot update offset is not stored in a persistent systemd state directory")
+        check("DOH_TELEGRAM_BOT_STATE_FILE=/var/lib/doh-health-monitor-telegram-bot/update-offset" in management_script,
+              "bot persistent update-state path is not configured")
+        check("UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy" in management_script,
+              "Telegram bot systemd unit does not clear ambient proxy variables")
         check('bot_config="$PLUGIN_ROOT_DIR/telegram-bot.env"' in management_script,
               "bot config is not stored as a single file in the plugin root")
         check("plugin_root_uid" in management_script and "plugin_root_mode" in management_script,
