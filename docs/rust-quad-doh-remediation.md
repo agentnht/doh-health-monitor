@@ -3,8 +3,8 @@
 **Назначение:** рабочий реестр решений, этапов, проверок и доказательств. Исходные формулировки и результаты аудита сохранены в docs/rust-quad-doh-audit-da6dcd4.md; этот документ не заменяет и не переписывает аудит.
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
-**Текущий проверенный HEAD ветки на момент актуализации:** `540739ce5757632af0b4018d837c6903a1c5b359`  
-**Статус:** этапы A и B закрыты. Для B полный CI [#2871, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/50276155534) успешен на HEAD `5d282285ce450faf05d12384edac9482295006c4`; C–F ещё не начаты.
+**Последняя сверка ветки:** `f34232d46cbc886d5c1a208a2c93393d08d14cb9` (18.12.2026).  
+**Статус:** этапы A, B и C закрыты по targeted tests и полному GitHub Actions CI. Этап D реализован частично и находится в работе: текущий полный CI [#2891](https://github.com/agentnht/doh-health-monitor/actions/runs/50385471883) завершился ошибкой на `rustfmt --edition 2024 --check rust-core/src/bin/management-broker.rs`; тесты Broker, его Clippy/build и последующие package/runtime/E2E шаги были пропущены. Этапы E–F не закрыты.
 
 ## 1. Зафиксированная очередность
 
@@ -78,10 +78,10 @@
 
 | Этап | Статус | Коммит | Полный CI | Примечание |
 |---|---|---|---|---|
-| A | Закрыт: push CI и ручной полный CI успешны | `90bfac4ce30e091f49899d133655f63ee4e79660` | [#2861 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50267283101) | 387 Rust Core tests; runtime emulator/smoke; Xray E2E; ZIP artifact SHA указан ниже |
+| A | Закрыт: push CI и ручной полный CI успешны | `90bfac4ce30e091f49899d133655f63ee4e79660` | [#2861 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50267283101); также [#2864 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50269823492) | 387 Rust Core tests; runtime emulator/smoke; Xray E2E; ZIP artifact SHA указан ниже |
 | B | Закрыт; полный CI success | `5d282285ce450faf05d12384edac9482295006c4` | [#2871, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/50276155534): success, 25/25 steps; ZIP artifact `17218507314`, SHA-256 `c81ecce25f88be373674a118e4a2569123d3191b0ab20e6cd07bbda153244ccc` | Quad bulkhead 8, circuit breaker 3 failures/5s, singleflight before transport admission, local-hosts before shared DNS gate, observable admission state |
-| C | Запланирован | — | — | Не начат |
-| D | Запланирован | — | — | Не начат |
+| C | Закрыт; failover и failure-cache regression прошли полный CI | `de6417a5a24ed5b0ef78af113ad41097c9012fb0` … `ae4151291c5468d119abd696bf0c88e65e26e1ee` | [#2875 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50376266369) и [#2879 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50382204782); оба workflow/job завершились success, все 25 шагов прошли | Общий deadline сохраняется при failover; второй адрес получает шанс после blackhole первого; добавлен короткий generation-scoped failure cache; проверены ZIP, Xray checker и DNS → SmartDNS/Quad DoH E2E |
+| D | В реализации; не закрыт | `176dde98`, `bc9fa07`, `d862883`, `bfd781c`, `e99d147`, `540739c` (и корректирующие коммиты) | [#2891 failure](https://github.com/agentnht/doh-health-monitor/actions/runs/50385471883): rustfmt failure; Broker tests/Clippy/build и последующие шаги skipped | Реализованы bounded concurrent connections, absolute request deadline, timeout/process-group kill и regression tests; требуется rustfmt, затем targeted tests и новый полный CI |
 | E | Запланирован | — | — | Не начат |
 | F | Запланирован | — | — | Не начат |
 | Исходный 7 | Ожидает A–F | — | — | Xray DNS → TCP → TLS/SNI |
@@ -171,4 +171,52 @@ Push-triggered full CI [#2865](https://github.com/agentnht/doh-health-monitor/ac
 
 В runtime emulator отдельно проверено восстановление circuit breaker после серий fault injection: после трёх ошибок circuit открывается, после cooldown допускает один half-open probe, успешный probe возвращает состояние closed. Тестовые паузы и успешные recovery probes добавлены в эмулятор; production threshold/cooldown не менялись.
 
-**Этап B закрыт. Следующий по очереди — этап C: распределение общего Quad DoH timeout budget между адресами.**
+**Этап B закрыт. Этап C также закрыт по полным CI #2875 и #2879. Следующий по очереди — этап D: отказоустойчивость Management Broker.**
+
+
+## 8. Этап C — общий timeout budget и failover Quad DoH
+
+Этап C реализован в серии коммитов после B:
+
+- `136c8739` — исправлен failover Quad DoH, когда первый адрес blackhole;
+- `025580be` и `de6417a5` — regression test и уточнение проверки общего deadline/fair failover budget;
+- `ec947c3` — короткий failure cache, ограниченный Quad runtime generation;
+- `7a4e030`, `b6afc11`, `ae415129` — форматирование и корректировки интеграционной проверки с учётом cached SERVFAIL.
+
+**Проверка полного процесса:**
+
+- [Run #2875](https://github.com/agentnht/doh-health-monitor/actions/runs/50376266369), commit `de6417a5a24ed5b0ef78af113ad41097c9012fb0`: completed / success; единственный job и все 25 шагов успешны.
+- [Run #2879](https://github.com/agentnht/doh-health-monitor/actions/runs/50382204782), commit `ae4151291c5468d119abd696bf0c88e65e26e1ee`: completed / success; единственный job и все 25 шагов успешны. Включая management broker checks, ZIP build/verification, Xray checker и DNS → SmartDNS/Quad DoH E2E.
+
+Run #2879 проверяет более позднее состояние C, включая failure-cache correction. Этап C закрыт; это не означает, что последующие изменения Broker автоматически проверены этими workflow.
+
+## 9. Этап D — Management Broker (текущий этап)
+
+В ветке уже присутствует реализация в серии коммитов:
+
+- `176dde98` — ограничение конкурентных Broker connections и deadline-aware process helpers;
+- `67d33bf`, `bc9fa07`, `b16217c` — исправления framing/byte literals и absolute request deadline с завершением process group при timeout;
+- `d862883` — конкурентное обслуживание клиентов с жёстким connection cap;
+- `bfd781c` — regression tests для deadline, process group и connection cap;
+- `1a9c4c6`, `9f0cece`, `e99d147`, `540739c` — корректировки slow-drip test, test-only imports, резервирование времени на response и исправление bounded stdout handling.
+
+Затронутые основные файлы: `rust-core/src/bin/management-broker.rs`; в общей серии также менялись `rust-core/src/active_doh_service.rs`, `rust-core/src/quad_doh.rs` и runtime test script.
+
+### 9.1 Последний полный CI на актуальном HEAD
+
+- Branch HEAD на момент сверки: `f34232d46cbc886d5c1a208a2c93393d08d14cb9`.
+- [GitHub Actions #2891](https://github.com/agentnht/doh-health-monitor/actions/runs/50385471883): completed / failure.
+- Успешно прошли Telegram formatting/check/tests/Clippy/build и подготовительные шаги.
+- Шаг **Check management broker formatting** завершился ошибкой: `rustfmt --edition 2024 --check rust-core/src/bin/management-broker.rs` обнаружил форматировочные различия в нескольких блоках файла.
+- Из-за fail-fast последующие шаги **Test management broker**, **Run management broker Clippy**, **Build management broker**, plugin ZIP, Xray checker, DNS E2E и artifact upload были skipped.
+- Следовательно, #2891 не подтверждает тесты Broker и не является успешным полным CI для этапа D.
+
+### 9.2 Что осталось для закрытия D
+
+1. Применить rustfmt к `rust-core/src/bin/management-broker.rs`; не менять поведение ради прохождения форматирования.
+2. Запустить и проверить Broker regression tests: idle/trickle client, request deadline, connection cap/concurrency, ограничение stdout, зависший subprocess и завершение всей process group, восстановление Broker после отказа.
+3. Проверить Clippy и build Broker.
+4. Запустить полный GitHub Actions workflow на новом commit и проверить каждый шаг, логи и ZIP artifact, включая runtime emulator/smoke и Xray DNS → SmartDNS/Quad DoH E2E.
+5. Отдельно проверить оставшиеся критерии D из раздела 2: структурированный машинный статус вместо зависимости от локализованного CLI текста и сужение `ReadWritePaths`, если это ещё не покрыто кодом/тестами. Наличие bounded connections/deadlines само по себе не закрывает весь D.
+
+**Статус D: в реализации, не закрыт.** До успешного полного CI на коммите с последними исправлениями этап остаётся открытым.
