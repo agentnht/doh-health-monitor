@@ -1094,7 +1094,7 @@ impl Config {
         group.upstreams = ordered;
         group.checks = checks;
         if !group.checks.iter().any(|check| check.required) {
-            return Err("SmartDNS requires at least one required health check".into());
+            return Err("ActiveDoH + SmartDNS requires at least one required health check".into());
         }
         self.groups = vec![group];
         self.validate()?;
