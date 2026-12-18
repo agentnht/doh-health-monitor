@@ -2857,6 +2857,32 @@ fn route_a_query(src_membership: Option<bool>, smart_hosts_enabled: bool) -> AQu
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DnsQueryRoute {
+    A(AQueryRoute),
+    SmartDnsAaaa,
+    ActiveDoh,
+}
+
+// SRC membership selects only the A-record branch. AAAA retains the unified
+// SmartDNS endpoint-answer contract, while every other query type stays on
+// the ordinary ActiveDoH forwarding/cache path.
+fn route_dns_query(
+    qtype: u16,
+    qclass: u16,
+    src_membership: Option<bool>,
+    smart_hosts_enabled: bool,
+) -> DnsQueryRoute {
+    if qclass != 1 {
+        return DnsQueryRoute::ActiveDoh;
+    }
+    match qtype {
+        1 => DnsQueryRoute::A(route_a_query(src_membership, smart_hosts_enabled)),
+        28 => DnsQueryRoute::SmartDnsAaaa,
+        _ => DnsQueryRoute::ActiveDoh,
+    }
+}
+
 fn handle_dns_query_counted_until(
     resolver: &Arc<SharedResolver>,
     query: &[u8],
@@ -2935,38 +2961,49 @@ fn handle_dns_query_until(
     {
         return smart_hosts_nodata_response(query);
     }
-    if let Some((host, 1, 1, _)) = question_info(query).filter(|_| !diagnostic) {
-        let membership = resolver.smart_hosts.src_membership_with_generation(&host);
-        return match route_a_query(
+    if !diagnostic
+        && let Some((host, qtype, qclass, _)) = question_info(query)
+    {
+        let membership = if qtype == 1 && qclass == 1 {
+            resolver.smart_hosts.src_membership_with_generation(&host)
+        } else {
+            None
+        };
+        match route_dns_query(
+            qtype,
+            qclass,
             membership.as_ref().map(|(member, _)| *member),
             settings.smart_hosts_enabled,
         ) {
-            AQueryRoute::SmartHosts => smart_hosts_dns_response(resolver, query, &snapshot),
-            AQueryRoute::SmartDns => {
-                smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled)
+            DnsQueryRoute::A(AQueryRoute::SmartHosts) => {
+                return smart_hosts_dns_response(resolver, query, &snapshot);
+            }
+            DnsQueryRoute::A(AQueryRoute::SmartDns) => {
+                return smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled);
             }
             // Non-members use only the independent Quad DoH transport and its Runtime cache.
-            AQueryRoute::QuadDoh => {
+            DnsQueryRoute::A(AQueryRoute::QuadDoh) => {
                 let src_generation = membership
                     .as_ref()
                     .map(|(_, generation)| generation.as_str())
                     .unwrap_or_default();
-                quad_doh_dns_response(
+                return quad_doh_dns_response(
                     resolver,
                     query,
                     src_generation,
                     &settings,
                     query_deadline,
                     shutdown,
-                )
+                );
             }
-            AQueryRoute::Unavailable => dns_server::servfail_response(query),
-        };
-    }
-    if !diagnostic
-        && question_info(query).is_some_and(|(_, qtype, qclass, _)| qtype == 28 && qclass == 1)
-    {
-        return smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled);
+            DnsQueryRoute::A(AQueryRoute::Unavailable) => {
+                return dns_server::servfail_response(query);
+            }
+            DnsQueryRoute::SmartDnsAaaa => {
+                return smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled);
+            }
+            DnsQueryRoute::ActiveDoh => {}
+        }
     }
     let key = if diagnostic { None } else { cache_key(query) };
     let cache_keys = key
@@ -3948,6 +3985,38 @@ mod tests {
         assert_eq!(route_a_query(Some(false), true), AQueryRoute::QuadDoh);
         assert_eq!(route_a_query(Some(false), false), AQueryRoute::QuadDoh);
         assert_eq!(route_a_query(None, true), AQueryRoute::Unavailable);
+    }
+
+    #[test]
+    fn dns_query_routing_matrix_keeps_src_membership_a_only() {
+        for membership in [Some(true), Some(false), None] {
+            for smart_hosts_enabled in [false, true] {
+                assert_eq!(
+                    route_dns_query(1, 1, membership, smart_hosts_enabled),
+                    DnsQueryRoute::A(route_a_query(membership, smart_hosts_enabled))
+                );
+                assert_eq!(
+                    route_dns_query(28, 1, membership, smart_hosts_enabled),
+                    DnsQueryRoute::SmartDnsAaaa
+                );
+                for qtype in [16, 64, 65] {
+                    assert_eq!(
+                        route_dns_query(qtype, 1, membership, smart_hosts_enabled),
+                        DnsQueryRoute::ActiveDoh,
+                        "qtype {qtype}, membership {membership:?}, Smart Hosts {smart_hosts_enabled}"
+                    );
+                }
+            }
+        }
+        // Non-IN classes are not accidentally diverted into the A/AAAA policies.
+        assert_eq!(
+            route_dns_query(1, 3, Some(false), false),
+            DnsQueryRoute::ActiveDoh
+        );
+        assert_eq!(
+            route_dns_query(28, 3, Some(true), true),
+            DnsQueryRoute::ActiveDoh
+        );
     }
 
     #[test]
@@ -6756,6 +6825,18 @@ mod tests {
         );
         assert_eq!(u16::from_be_bytes(aaaa[6..8].try_into().unwrap()), 0);
         assert_eq!(u16::from_be_bytes([aaaa[2], aaaa[3]]) & 0x000f, 0);
+
+        let active_with_ipv6 = SmartDnsAddress {
+            ipv6: Some("2606:4700:4700::1111".into()),
+            ..active.clone()
+        };
+        let aaaa = smart_dns_response(
+            &smartdns_query("alpha.example", 28, false),
+            Some(&active_with_ipv6),
+            true,
+        );
+        assert_eq!(u16::from_be_bytes(aaaa[6..8].try_into().unwrap()), 1);
+        assert_eq!(&aaaa[aaaa.len() - 16..], &"2606:4700:4700::1111".parse::<std::net::Ipv6Addr>().unwrap().octets());
         let unsupported =
             smart_dns_response(&smartdns_query("alpha.example", 16, false), None, true);
         assert_eq!(u16::from_be_bytes(unsupported[6..8].try_into().unwrap()), 0);
@@ -6837,6 +6918,15 @@ mod tests {
     fn smartdns_servfails_without_verified_address_and_nodatas_when_ipv6_is_disabled() {
         let a = smart_dns_response(&smartdns_query("alpha.example", 1, false), None, true);
         assert_eq!(u16::from_be_bytes([a[2], a[3]]) & 0x000f, 2);
+        let aaaa_without_endpoint = smart_dns_response(
+            &smartdns_query("alpha.example", 28, false),
+            None,
+            true,
+        );
+        assert_eq!(
+            u16::from_be_bytes([aaaa_without_endpoint[2], aaaa_without_endpoint[3]]) & 0x000f,
+            2
+        );
         let aaaa = smart_dns_response(&smartdns_query("alpha.example", 28, false), None, false);
         assert_eq!(u16::from_be_bytes([aaaa[2], aaaa[3]]) & 0x000f, 0);
         assert_eq!(u16::from_be_bytes(aaaa[6..8].try_into().unwrap()), 0);
