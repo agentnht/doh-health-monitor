@@ -90,9 +90,8 @@ DOH_TELEGRAM_BOT_TEST_BINARY=telegram-bot/target/release/doh-health-monitor-tele
 | /plugin_start | запуск плагина через LucX-UI Plugin Manager |
 | /plugin_stop | остановка плагина через LucX-UI Plugin Manager |
 | /plugin_restart | перезапуск плагина через LucX-UI Plugin Manager |
-| /settings | статус Smart Hosts и SmartDNS |
+| /settings | состояние основной DNS-подсистемы и Smart Hosts |
 | /smart_hosts_on, /smart_hosts_off | включить/выключить Smart Hosts |
-| /smartdns_on, /smartdns_off | включить/выключить SmartDNS |
 | /help | справка |
 
 ## Хранение секрета и границы привилегий
