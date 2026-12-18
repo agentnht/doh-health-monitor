@@ -703,7 +703,7 @@ mod process_lifecycle_tests {
 
     #[test]
     fn feature_status_json_exposes_stable_boolean_contract() {
-        let mut config = config::Config::default();
+        let mut config = config::Config::default_config();
         config.smart_hosts_enabled = true;
         let status = feature_status_json(&config);
         assert_eq!(status["ok"], true);
