@@ -267,30 +267,27 @@ fn run_features(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         [command, output_format]
-            if command.eq_ignore_ascii_case("status") && output_format == "--json" => {
+            if command.eq_ignore_ascii_case("status") && output_format == "--json" =>
+        {
             let config = http_server::read_managed_feature_config(&data_dir)?;
             println!("{}", feature_status_json(&config));
             Ok(())
         }
-        [feature, action]
-            if matches!(
-                feature.to_ascii_lowercase().as_str(),
-                "smart-hosts"
-            ) =>
-        {
+        [feature, action] if matches!(feature.to_ascii_lowercase().as_str(), "smart-hosts") => {
             let enabled = match action.to_ascii_lowercase().as_str() {
                 "enable" => true,
                 "disable" => false,
                 _ => return Err("action must be enable or disable".into()),
             };
             let feature = feature.to_ascii_lowercase();
-            let (changed, config) = http_server::update_managed_feature_config(
-                &data_dir,
-                &feature,
-                enabled,
-            )?;
+            let (changed, config) =
+                http_server::update_managed_feature_config(&data_dir, &feature, enabled)?;
             let label = "Smart Hosts";
-            let state = if enabled { "включён" } else { "отключён" };
+            let state = if enabled {
+                "включён"
+            } else {
+                "отключён"
+            };
             if changed {
                 println!(
                     "[OK] {label} {state}: config.json сохранён; резервная копия — config.json.bak."
@@ -304,10 +301,7 @@ fn run_features(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
-        _ => Err(
-            "usage: features status [--json] | features smart-hosts enable|disable"
-                .into(),
-        ),
+        _ => Err("usage: features status [--json] | features smart-hosts enable|disable".into()),
     }
 }
 
