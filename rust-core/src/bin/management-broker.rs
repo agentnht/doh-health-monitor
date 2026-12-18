@@ -232,8 +232,7 @@ fn run_command_with_deadline(
                 .take(max_stdout_bytes.saturating_add(1) as u64)
                 .read_to_end(&mut output);
             let _ = sender.send(result.map(|_| output));
-        })
-    {
+        }) {
         Ok(reader) => reader,
         Err(_) => {
             kill_process_group(&mut child);
@@ -540,22 +539,25 @@ fn process_connection(
         let command_deadline = deadline
             .checked_sub(Duration::from_millis(100))
             .unwrap_or(deadline);
-        let (status, stdout) =
-            match run_command_with_deadline(command, command_deadline, MAX_COMMAND_OUTPUT_BYTES) {
-                Ok(output) => output,
-                Err(error) => {
-                    write_response_until(
-                        &mut stream,
-                        &serde_json::json!({
-                            "ok": false,
-                            "request_id": request.request_id,
-                            "error": "plugin management operation timed out or exceeded its output limit"
-                        }),
-                        deadline,
-                    )?;
-                    return Err(error);
-                }
-            };
+        let (status, stdout) = match run_command_with_deadline(
+            command,
+            command_deadline,
+            MAX_COMMAND_OUTPUT_BYTES,
+        ) {
+            Ok(output) => output,
+            Err(error) => {
+                write_response_until(
+                    &mut stream,
+                    &serde_json::json!({
+                        "ok": false,
+                        "request_id": request.request_id,
+                        "error": "plugin management operation timed out or exceeded its output limit"
+                    }),
+                    deadline,
+                )?;
+                return Err(error);
+            }
+        };
         if !status.success() {
             write_response_until(
                 &mut stream,
@@ -1016,9 +1018,10 @@ mod tests {
             std::process::id()
         ));
         let mut command = Command::new("/bin/sh");
-        command
-            .arg("-c")
-            .arg(format!("sleep 30 & echo $! > '{}' ; wait", pid_file.display()));
+        command.arg("-c").arg(format!(
+            "sleep 30 & echo $! > '{}' ; wait",
+            pid_file.display()
+        ));
         // SAFETY: isolate the test child and its descendants in a dedicated group.
         unsafe {
             command.pre_exec(|| {
@@ -1047,7 +1050,10 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         let _ = fs::remove_file(pid_file);
-        assert!(!child_alive, "descendant survived broker process-group kill");
+        assert!(
+            !child_alive,
+            "descendant survived broker process-group kill"
+        );
     }
 
     #[test]
@@ -1063,12 +1069,8 @@ mod tests {
                 Ok(())
             });
         }
-        let error = run_command_with_deadline(
-            command,
-            Instant::now() + Duration::from_secs(2),
-            64,
-        )
-        .unwrap_err();
+        let error = run_command_with_deadline(command, Instant::now() + Duration::from_secs(2), 64)
+            .unwrap_err();
         assert!(error.contains("output limit"), "{error}");
     }
 
