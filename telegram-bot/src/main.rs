@@ -501,7 +501,7 @@ fn handle_message(
 }
 
 fn load_persisted_offset(path: &Path) -> Result<Option<u64>, String> {
-    let mut file = match OpenOptions::new()
+    let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
@@ -592,13 +592,6 @@ where
         }
     }
     Ok(())
-}
-
-fn process_updates<F>(updates: &[Value], offset: &mut Option<u64>, handle: F) -> Result<(), String>
-where
-    F: FnMut(u64, &Value) -> Result<(), String>,
-{
-    process_updates_with_persist(updates, offset, handle, |_| Ok(()))
 }
 
 fn run() -> Result<(), String> {
@@ -933,10 +926,15 @@ mod tests {
         let mut offset = None;
         let mut handled = Vec::new();
 
-        process_updates(&updates, &mut offset, |update_id, _| {
-            handled.push(update_id);
-            Ok(())
-        })
+        process_updates_with_persist(
+            &updates,
+            &mut offset,
+            |update_id, _| {
+                handled.push(update_id);
+                Ok(())
+            },
+            |_| Ok(()),
+        )
         .unwrap();
 
         assert_eq!(handled, vec![7]);
