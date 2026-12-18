@@ -1,6 +1,6 @@
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -12,6 +12,7 @@ use std::time::Duration;
 const TELEGRAM_LONG_POLL_SECONDS: u64 = 25;
 const DEFAULT_STATE_FILE: &str = "/var/lib/doh-health-monitor-telegram-bot/update-offset";
 const MAX_MESSAGE_AGE_SECONDS: i64 = 24 * 60 * 60;
+const CONFIRMATION_TTL_SECONDS: u64 = 60;
 const TELEGRAM_TIMEOUT: Duration = Duration::from_secs(35);
 const BROKER_TIMEOUT: Duration = Duration::from_secs(8);
 const TELEGRAM_API_BASE_URL: &str = "https://api.telegram.org";
@@ -346,6 +347,41 @@ fn help_text() -> &'static str {
     "DoH Health Monitor\n/status — состояние плагина\n/plugin_start — запустить плагин\n/plugin_stop — остановить плагин\n/plugin_restart — перезапустить плагин\n/settings — состояние DNS-подсистемы и Smart Hosts\n/smart_hosts_on — включить Smart Hosts\n/smart_hosts_off — выключить Smart Hosts\n/help — справка"
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PendingConfirmation {
+    command: BotCommand,
+    user_id: u64,
+    expires_at: u64,
+}
+
+fn confirmation_target(command: BotCommand) -> Option<BotCommand> {
+    match command {
+        BotCommand::ConfirmPluginStop => Some(BotCommand::PluginStop),
+        BotCommand::ConfirmPluginRestart => Some(BotCommand::PluginRestart),
+        BotCommand::ConfirmSmartHostsDisable => Some(BotCommand::SmartHostsDisable),
+        _ => None,
+    }
+}
+
+fn consume_confirmation(
+    pending: &mut HashMap<i64, PendingConfirmation>,
+    chat_id: i64,
+    user_id: u64,
+    command: BotCommand,
+    now_unix: u64,
+) -> bool {
+    let Some(expected) = confirmation_target(command) else {
+        return false;
+    };
+    matches!(
+        pending.remove(&chat_id),
+        Some(value)
+            if value.command == expected
+                && value.user_id == user_id
+                && now_unix <= value.expires_at
+    )
+}
+
 fn message_is_stale(message: &Value, now_unix: i64) -> bool {
     let Some(message_date) = message.get("date").and_then(Value::as_i64) else {
         return false;
@@ -358,6 +394,7 @@ fn handle_message(
     config: &Config,
     update_id: u64,
     message: &Value,
+    pending_confirmations: &mut HashMap<i64, PendingConfirmation>,
 ) -> Result<(), String> {
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -373,16 +410,47 @@ fn handle_message(
     let Some(text) = message.get("text").and_then(Value::as_str) else {
         return Ok(());
     };
+    let user_id = message.pointer("/from/id").and_then(Value::as_u64).unwrap_or_default();
     let reply = match BotCommand::parse(text) {
         Some(BotCommand::Help) => help_text().to_string(),
-        Some(BotCommand::PluginStop) => {
-            "Подтвердите остановку плагина командой /confirm_plugin_stop.".into()
+        Some(command @ (BotCommand::PluginStop | BotCommand::PluginRestart | BotCommand::SmartHostsDisable)) => {
+            pending_confirmations.insert(
+                chat_id,
+                PendingConfirmation {
+                    command,
+                    user_id,
+                    expires_at: (now_unix.max(0) as u64).saturating_add(CONFIRMATION_TTL_SECONDS),
+                },
+            );
+            match command {
+                BotCommand::PluginStop => "Подтверждение остановки действительно 60 секунд. Отправьте /confirm_plugin_stop.".into(),
+                BotCommand::PluginRestart => "Подтверждение перезапуска действительно 60 секунд. Отправьте /confirm_plugin_restart.".into(),
+                BotCommand::SmartHostsDisable => "Подтверждение отключения Smart Hosts действительно 60 секунд. Отправьте /confirm_smart_hosts_off.".into(),
+                _ => unreachable!(),
+            }
         }
-        Some(BotCommand::PluginRestart) => {
-            "Подтвердите перезапуск плагина командой /confirm_plugin_restart.".into()
-        }
-        Some(BotCommand::SmartHostsDisable) => {
-            "Подтвердите отключение Smart Hosts командой /confirm_smart_hosts_off.".into()
+        Some(command @ (BotCommand::ConfirmPluginStop | BotCommand::ConfirmPluginRestart | BotCommand::ConfirmSmartHostsDisable)) => {
+            if !consume_confirmation(
+                pending_confirmations,
+                chat_id,
+                user_id,
+                command,
+                now_unix.max(0) as u64,
+            ) {
+                "Подтверждение отсутствует, истекло или не соответствует команде. Повторите исходную команду.".into()
+            } else {
+                let Some(broker_command) = command.broker_command() else {
+                    return Err("Confirmed Telegram command has no broker mapping".into());
+                };
+                match broker_call(
+                    &config.broker_socket,
+                    broker_command,
+                    &format!("tg-{update_id}"),
+                ) {
+                    Ok(response) => format_broker_result(command, &response),
+                    Err(error) => format!("Ошибка: {error}"),
+                }
+            }
         }
         Some(command) => {
             let Some(broker_command) = command.broker_command() else {
@@ -532,6 +600,7 @@ fn run() -> Result<(), String> {
 
     let state_path = Path::new(&config.state_file);
     let mut offset = load_persisted_offset(state_path)?;
+    let mut pending_confirmations = HashMap::new();
     loop {
         let mut request = json!({
             "timeout": TELEGRAM_LONG_POLL_SECONDS,
@@ -562,7 +631,9 @@ fn run() -> Result<(), String> {
         if process_updates_with_persist(
             updates,
             &mut offset,
-            |update_id, message| handle_message(&client, &config, update_id, message),
+            |update_id, message| {
+                handle_message(&client, &config, update_id, message, &mut pending_confirmations)
+            },
             |next_offset| persist_offset(state_path, next_offset),
         )
         .is_err()
@@ -866,6 +937,56 @@ mod tests {
         assert_eq!(offset, Some(11));
         assert_eq!(load_persisted_offset(&path).unwrap(), Some(11));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn confirmations_are_bound_to_user_chat_command_and_expiry() {
+        let mut pending = HashMap::from([(
+            100_i64,
+            PendingConfirmation {
+                command: BotCommand::PluginStop,
+                user_id: 7,
+                expires_at: 160,
+            },
+        )]);
+        assert!(!consume_confirmation(
+            &mut pending,
+            100,
+            8,
+            BotCommand::ConfirmPluginStop,
+            120
+        ));
+        assert!(!consume_confirmation(
+            &mut pending,
+            100,
+            7,
+            BotCommand::ConfirmPluginRestart,
+            120
+        ));
+        assert!(!consume_confirmation(
+            &mut pending,
+            100,
+            7,
+            BotCommand::ConfirmPluginStop,
+            161
+        ));
+
+        pending.insert(
+            100,
+            PendingConfirmation {
+                command: BotCommand::PluginStop,
+                user_id: 7,
+                expires_at: 160,
+            },
+        );
+        assert!(consume_confirmation(
+            &mut pending,
+            100,
+            7,
+            BotCommand::ConfirmPluginStop,
+            160
+        ));
+        assert!(!pending.contains_key(&100));
     }
 
     #[test]
