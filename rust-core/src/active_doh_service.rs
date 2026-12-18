@@ -3421,7 +3421,7 @@ fn smart_hosts_dns_response(
     resolver: &SharedResolver,
     query: &[u8],
     _snapshot: &ResolverSnapshot,
- ) -> Vec<u8> {
+) -> Vec<u8> {
     let Some((host, qtype, qclass, _)) = question_info(query) else {
         return dns_server::servfail_response(query);
     };
