@@ -1071,7 +1071,7 @@ mod tests {
 
     #[test]
     fn pending_confirmations_do_not_survive_a_bot_restart() {
-        let pending_before_restart = HashMap::from([
+        let pending_before_restart = HashMap::from([(
             (100_i64, BotCommand::PluginStop),
             PendingConfirmation {
                 command: BotCommand::PluginStop,
