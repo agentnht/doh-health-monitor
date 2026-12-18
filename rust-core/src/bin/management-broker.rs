@@ -937,6 +937,7 @@ mod tests {
                     plugin_uid: allowed_uid,
                     plugin_gid: unsafe { libc::getegid() },
                 },
+                Instant::now() + Duration::from_secs(2),
             )
         });
         client
@@ -954,6 +955,109 @@ mod tests {
         assert_eq!(response["result"]["state"], "running");
         worker.join().unwrap().unwrap();
         fs::remove_file(script).unwrap();
+    }
+
+    #[test]
+    fn connection_gate_enforces_a_hard_worker_limit_and_releases_slots() {
+        let gate = Arc::new(ConnectionGate::default());
+        let mut permits = (0..MAX_CONNECTIONS)
+            .map(|_| gate.try_acquire().expect("connection slot is available"))
+            .collect::<Vec<_>>();
+        assert!(gate.try_acquire().is_none());
+        drop(permits.pop());
+        assert!(gate.try_acquire().is_some());
+        drop(permits);
+    }
+
+    #[test]
+    fn request_read_uses_one_absolute_deadline_under_slow_drip() {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let deadline = Instant::now() + Duration::from_millis(180);
+        let reader = thread::spawn(move || read_request_line(&mut server, deadline));
+        let writer = thread::spawn(move || {
+            let request = br#"{"version":1,"request_id":"slow","command":"plugin.status"}"#;
+            for byte in request.iter().chain(std::iter::once(&b'\\n')) {
+                if client.write_all(&[*byte]).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(45));
+            }
+        });
+        let started = Instant::now();
+        let result = reader.join().unwrap();
+        assert!(
+            result.unwrap_err().contains("deadline"),
+            "slow-drip request must expire at the original deadline"
+        );
+        assert!(started.elapsed() < Duration::from_millis(600));
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn timed_out_child_process_group_is_killed() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let pid_file = std::env::temp_dir().join(format!(
+            "management-broker-child-{}-{nonce}.pid",
+            std::process::id()
+        ));
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(format!("sleep 30 & echo $! > '{}' ; wait", pid_file.display()));
+        // SAFETY: isolate the test child and its descendants in a dedicated group.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let deadline = Instant::now() + Duration::from_millis(250);
+        let error = run_command_with_deadline(command, deadline, 1024).unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+
+        let child_pid = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse::<libc::pid_t>()
+            .unwrap();
+        let mut child_alive = true;
+        for _ in 0..50 {
+            // SAFETY: signal zero only checks whether this recorded process exists.
+            if unsafe { libc::kill(child_pid, 0) } != 0 {
+                child_alive = false;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let _ = fs::remove_file(pid_file);
+        assert!(!child_alive, "descendant survived broker process-group kill");
+    }
+
+    #[test]
+    fn child_output_is_bounded_before_it_is_collected() {
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg("printf '%0100000d' 0");
+        // SAFETY: isolate the test child in a dedicated process group.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let error = run_command_with_deadline(
+            command,
+            Instant::now() + Duration::from_secs(2),
+            64,
+        )
+        .unwrap_err();
+        assert!(error.contains("output limit"), "{error}");
     }
 
     #[test]
@@ -977,6 +1081,7 @@ mod tests {
                     plugin_uid: denied_uid,
                     plugin_gid: unsafe { libc::getegid() },
                 },
+                Instant::now() + Duration::from_secs(2),
             )
         });
         let mut reader = BufReader::new(client);
