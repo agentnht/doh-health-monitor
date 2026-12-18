@@ -26,14 +26,14 @@ UPDATES = [
     {"update_id": 3, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/status"}},
     {"update_id": 4, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/plugin_start"}},
     {"update_id": 5, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/plugin_stop"}},
-    {"update_id": 6, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/plugin_restart"}},
-    {"update_id": 7, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/settings"}},
-    {"update_id": 8, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smart_hosts_on"}},
-    {"update_id": 9, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smart_hosts_off"}},
-    {"update_id": 12, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/not_a_command"}},
-    {"update_id": 13, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/confirm_plugin_stop"}},
-    {"update_id": 14, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/confirm_plugin_restart"}},
-    {"update_id": 15, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/confirm_smart_hosts_off"}},
+    {"update_id": 6, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/confirm_plugin_stop"}},
+    {"update_id": 7, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/plugin_restart"}},
+    {"update_id": 8, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/confirm_plugin_restart"}},
+    {"update_id": 9, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/settings"}},
+    {"update_id": 10, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smart_hosts_on"}},
+    {"update_id": 11, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smart_hosts_off"}},
+    {"update_id": 12, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/confirm_smart_hosts_off"}},
+    {"update_id": 13, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/not_a_command"}},
 ]
 EXPECTED_BROKER_COMMANDS = [
     "plugin.status", "plugin.start", "settings.status",
@@ -205,7 +205,7 @@ class BotBlackBoxTests(unittest.TestCase):
     def test_real_bot_authorization_command_mapping_and_replies(self):
         self.assertTrue(self._wait_for(lambda: len(FakeTelegramHandler.replies) >= 11), self._process_error())
         self.assertTrue(
-            self._wait_for(lambda: any(offset is not None and offset >= 16
+            self._wait_for(lambda: any(offset is not None and offset >= 14
                                        for offset in FakeTelegramHandler.poll_offsets)),
             "bot did not acknowledge the processed update batch",
         )
@@ -216,7 +216,7 @@ class BotBlackBoxTests(unittest.TestCase):
         self.assertTrue(all(request["version"] == 1 for request in self.broker_commands))
         self.assertEqual(
             [request["request_id"] for request in self.broker_commands],
-            [f"tg-{update_id}" for update_id in (3, 4, 7, 8, 13, 14, 15)],
+            [f"tg-{update_id}" for update_id in (3, 4, 6, 8, 9, 10, 12)],
         )
         replies = FakeTelegramHandler.replies
         self.assertEqual(len(replies), 11)
@@ -231,7 +231,7 @@ class BotBlackBoxTests(unittest.TestCase):
         self.assertIn("Неизвестная команда. Отправьте /help.", texts)
         self.assertGreaterEqual(
             max(offset for offset in FakeTelegramHandler.poll_offsets if offset is not None),
-            16,
+            14,
         )
 
 
