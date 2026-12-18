@@ -488,4 +488,4 @@ DNS response cache находится только в Runtime, отдельно 
 - artifact опубликован: [doh-health-monitor-v3.2.0-linux-amd64](https://github.com/agentnht/doh-health-monitor/actions/runs/50266054659/artifacts/17213870134);
 - SHA-256 artifact: `7a6274f5c1eabfa8b8f5da5105570850e46728d2897cc67c07b463ef030679dc`.
 
-Реализация этапа A завершена. До окончательного закрытия этапа требуется ручной повторный запуск полного workflow на финальном коммите, включающем обновлённые документы. Следующий кодовый этап — **B: изоляция Quad DoH (bulkhead/circuit breaker)**.
+**Этап A закрыт по полному процессу AGENTS.md.** Ручной полный workflow на итоговом документальном коммите завершился успешно: [run #2861, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/50267283101), HEAD `1cffaa02130fa1553014d9cb95274a63c92c6bbc`, conclusion `success`. Все шаги job прошли, включая сборку/проверку ZIP, runtime emulator/smoke, Xray checker, DNS → SmartDNS/Quad DoH E2E и upload artifact. Артефакт ID `17213073699`, SHA-256 `e9010846abc79705d250dbf1d8d9dc352f025b1b372d3d0d8e5e09fe43b82249`. Следующий кодовый этап — **B: изоляция Quad DoH (bulkhead/circuit breaker)**.

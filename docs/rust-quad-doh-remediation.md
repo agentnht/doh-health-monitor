@@ -4,7 +4,7 @@
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
 **Базовый commit для этого плана:** 950f969d6c0c63faaa33c6c518f7f756d98a4a87  
-**Статус:** этап A реализован; полный push CI #2861 успешен. Ручной повторный запуск полного workflow на финальном документальном коммите ожидает завершения. Этапы B–F ещё не начаты.
+**Статус:** этап A полностью закрыт: push CI и ручной полный CI на итоговом документальном HEAD успешны. Этапы B–F ещё не начаты.
 
 ## 1. Зафиксированная очередность
 
@@ -78,7 +78,7 @@
 
 | Этап | Статус | Коммит | Полный CI | Примечание |
 |---|---|---|---|---|
-| A | Реализован; ожидает ручного rerun на финальном docs commit | `90bfac4ce30e091f49899d133655f63ee4e79660` | [#2861 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50266054659) | 387 Rust Core tests; seeds/LKG/raw fallback/ETag/token; artifact SHA указан ниже |
+| A | Закрыт: push CI и ручной полный CI успешны | `90bfac4ce30e091f49899d133655f63ee4e79660` | [#2861 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50267283101) | 387 Rust Core tests; runtime emulator/smoke; Xray E2E; ZIP artifact SHA указан ниже |
 | B | Запланирован | — | — | Не начат |
 | C | Запланирован | — | — | Не начат |
 | D | Запланирован | — | — | Не начат |
@@ -135,4 +135,4 @@
 - ZIP artifact ID: `17213870134`, size 4,825,751 bytes.
 - Artifact SHA-256: `7a6274f5c1eabfa8b8f5da5105570850e46728d2897cc67c07b463ef030679dc`.
 
-**Остаток закрытия A:** после обновления этого отчёта и основного плана вручную повторить единственный job полного workflow на новом HEAD и проверить итоговый conclusion, все steps, logs и artifact. До этого этап A считается реализованным и прошедшим push CI, но не закрытым по полному процессу AGENTS.md.
+**Закрытие этапа A:** выполнено. Ручной полный workflow [#2861, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/50267283101) на финальном HEAD `1cffaa02130fa1553014d9cb95274a63c92c6bbc` завершился `success`; единственный job и все шаги завершились успешно, включая ZIP build/verification, Xray integration checker, Xray DNS → SmartDNS/Quad DoH E2E и artifact upload. Финальный artifact ID `17213073699`, размер 4,825,752 bytes, SHA-256 `e9010846abc79705d250dbf1d8d9dc352f025b1b372d3d0d8e5e09fe43b82249`. Полный CI также подтвердил Rust Core 387/387, Management Broker 6/6, Telegram suites 12/12 и 13/13, runtime black-box audit emulator и runtime smoke.
