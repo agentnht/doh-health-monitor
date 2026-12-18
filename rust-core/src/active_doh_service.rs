@@ -100,7 +100,6 @@ struct ResolverSettings {
     cache_max_ttl: u32,
     cache_negative_ttl: u32,
     local_hosts: BTreeMap<String, crate::config_sources::LocalHost>,
-    smartdns_enabled: bool,
     smart_hosts_enabled: bool,
     ipv6_enabled: bool,
     dns_listen_udp: String,
@@ -128,7 +127,6 @@ impl ResolverSettings {
             cache_max_ttl: config.cache.max_ttl_seconds.min(u32::MAX as u64) as u32,
             cache_negative_ttl: config.cache.negative_ttl_seconds.min(u32::MAX as u64) as u32,
             local_hosts: config.local_hosts.clone(),
-            smartdns_enabled: config.smartdns_enabled,
             smart_hosts_enabled: config.smart_hosts_enabled,
             ipv6_enabled: config.ipv6_enabled,
             dns_listen_udp: config.dns_listen_udp.to_string(),
@@ -1040,7 +1038,6 @@ fn same_active_doh_generation_inputs(
         && left.cache == right.cache
         && left.local_hosts == right.local_hosts
         && left.groups == right.groups
-        && left.smartdns_enabled == right.smartdns_enabled
         && left.ipv6_enabled == right.ipv6_enabled
 }
 
@@ -1694,7 +1691,7 @@ impl ActiveDohService {
             &self.endpoints,
             &self.bootstrap_resolvers,
             &self.targets,
-            ProbePlan::new(self.config.smartdns_enabled, self.config.ipv6_enabled),
+            ProbePlan::new(true, self.config.ipv6_enabled),
             &[],
             DEFAULT_LOOKUP_TIMEOUT,
             DEFAULT_PROBE_TIMEOUT,
@@ -2181,10 +2178,7 @@ impl ActiveDohService {
             || {
                 let before = {
                     let current = service.borrow();
-                    (
-                        current.config.smart_hosts_enabled,
-                        current.config.smartdns_enabled,
-                    )
+                    current.config.smart_hosts_enabled
                 };
                 let reload_result = service.borrow_mut().reload_from_disk();
                 match reload_result {
@@ -2201,19 +2195,14 @@ impl ActiveDohService {
                                     current.config.local_hosts.len()
                                 ),
                             );
-                            for (name, was, now) in [
-                                ("SMART_HOSTS", before.0, current.config.smart_hosts_enabled),
-                                ("SMARTDNS", before.1, current.config.smartdns_enabled),
-                            ] {
-                                if was != now {
-                                    crate::logging::emit(
-                                        "INFO",
-                                        format_args!(
-                                            "{name} {}",
-                                            if now { "enabled" } else { "disabled" }
-                                        ),
-                                    );
-                                }
+                            if before != current.config.smart_hosts_enabled {
+                                crate::logging::emit(
+                                    "INFO",
+                                    format_args!(
+                                        "SMART_HOSTS {}",
+                                        if current.config.smart_hosts_enabled { "enabled" } else { "disabled" }
+                                    ),
+                                );
                             }
                         }
                         *service
@@ -2869,13 +2858,11 @@ enum AQueryRoute {
 
 fn route_a_query(
     src_membership: Option<bool>,
-    smartdns_enabled: bool,
     smart_hosts_enabled: bool,
 ) -> AQueryRoute {
     match src_membership {
         None => AQueryRoute::Unavailable,
         Some(false) => AQueryRoute::QuadDoh,
-        Some(true) if !smartdns_enabled => AQueryRoute::Unavailable,
         Some(true) if smart_hosts_enabled => AQueryRoute::SmartHosts,
         Some(true) => AQueryRoute::SmartDns,
     }
@@ -2963,10 +2950,9 @@ fn handle_dns_query_until(
         let membership = resolver.smart_hosts.src_membership_with_generation(&host);
         return match route_a_query(
             membership.as_ref().map(|(member, _)| *member),
-            settings.smartdns_enabled,
             settings.smart_hosts_enabled,
         ) {
-            AQueryRoute::SmartHosts => smart_hosts_dns_response(resolver, query, &snapshot, true),
+            AQueryRoute::SmartHosts => smart_hosts_dns_response(resolver, query, &snapshot),
             AQueryRoute::SmartDns => {
                 smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled)
             }
@@ -2988,7 +2974,7 @@ fn handle_dns_query_until(
             AQueryRoute::Unavailable => dns_server::servfail_response(query),
         };
     }
-    if !diagnostic && settings.smartdns_enabled {
+    if !diagnostic {
         return smart_dns_response(query, snapshot.smartdns.as_ref(), settings.ipv6_enabled);
     }
     let key = if diagnostic { None } else { cache_key(query) };
@@ -3443,8 +3429,7 @@ fn smart_hosts_dns_response(
     resolver: &SharedResolver,
     query: &[u8],
     _snapshot: &ResolverSnapshot,
-    smartdns_enabled: bool,
-) -> Vec<u8> {
+ ) -> Vec<u8> {
     let Some((host, qtype, qclass, _)) = question_info(query) else {
         return dns_server::servfail_response(query);
     };
@@ -3461,11 +3446,7 @@ fn smart_hosts_dns_response(
         initial_snapshot.config_generation,
         initial_snapshot.selection_generation,
     );
-    let initial_identity = if smartdns_enabled {
-        current_smartdns_fallback_identity(&initial_snapshot)
-    } else {
-        None
-    };
+    let initial_identity = current_smartdns_fallback_identity(&initial_snapshot);
     let fallback_hit = resolver
         .smart_hosts
         .fallback_for(&host, initial_identity.as_ref())
@@ -3509,11 +3490,7 @@ fn smart_hosts_dns_response(
         .snapshot
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let identity = if smartdns_enabled {
-        current_smartdns_fallback_identity(&current_snapshot)
-    } else {
-        None
-    };
+    let identity = current_smartdns_fallback_identity(&current_snapshot);
     let Some(identity) = identity else {
         resolver.smart_hosts.fallback_for(&host, None);
         return dns_server::servfail_response(query);
@@ -3731,12 +3708,9 @@ fn smartdns_status_json(
     now: SystemTime,
 ) -> String {
     let inactive = format!(
-        "{{\"enabled\":{},\"ipv6_enabled\":{},\"active\":false,\"last_known_good\":false,\"answer_ttl_seconds\":{}}}",
-        settings.smartdns_enabled, settings.ipv6_enabled, SMARTDNS_ANSWER_TTL_SECONDS,
+        "{{\"enabled\":true,\"ipv6_enabled\":{},\"active\":false,\"last_known_good\":false,\"answer_ttl_seconds\":{}}}",
+        settings.ipv6_enabled, SMARTDNS_ANSWER_TTL_SECONDS,
     );
-    if !settings.smartdns_enabled {
-        return inactive;
-    }
     let Some(address) = address.filter(|active| {
         !active.last_known_good
             || now
@@ -4148,7 +4122,6 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         settings.cache_limits.enabled = true;
-        settings.smartdns_enabled = true;
         settings.smart_hosts_enabled = true;
         let query = smartdns_query("outside.example", 1, false);
         let runtime_generation = service
@@ -4175,7 +4148,6 @@ mod tests {
             .unwrap();
         let route_a = route_a_query(
             Some(member_a),
-            settings.smartdns_enabled,
             settings.smart_hosts_enabled,
         );
         assert!(!member_a);
@@ -4240,7 +4212,6 @@ mod tests {
                 .unwrap();
             let route_b = route_a_query(
                 Some(member_b),
-                settings.smartdns_enabled,
                 settings.smart_hosts_enabled,
             );
             assert!(!member_b);
@@ -4281,7 +4252,6 @@ mod tests {
                 .unwrap();
             let route_c = route_a_query(
                 Some(member_c),
-                settings.smartdns_enabled,
                 settings.smart_hosts_enabled,
             );
             assert!(member_c);
@@ -6922,7 +6892,6 @@ mod tests {
             last_known_good: true,
         };
         let mut settings = ResolverSettings::from_config(&Config::default_config());
-        settings.smartdns_enabled = true;
         settings.ipv6_enabled = true;
         let status = smartdns_status_json(&settings, Some(&active), now);
         assert!(status.contains("\"active\":true"));
