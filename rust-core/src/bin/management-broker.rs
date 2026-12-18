@@ -281,7 +281,9 @@ fn run_command_with_deadline(
                 }
             }
         }
-        if let (Some(exit_status), Some(bytes)) = (status, output.take()) {
+        if status.is_some() && output.is_some() {
+            let exit_status = status.take().expect("checked child exit status");
+            let bytes = output.take().expect("checked bounded child output");
             let _ = reader.join();
             return Ok((exit_status, bytes));
         }
