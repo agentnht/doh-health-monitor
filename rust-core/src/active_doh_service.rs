@@ -3304,16 +3304,10 @@ where
         return cached;
     }
 
-    // The transport has its own non-blocking bulkhead and circuit breaker.
-    // At most eight Quad requests can occupy shared DNS workers; overload and
-    // an open circuit fail immediately without queueing behind the transport.
-    let Some(admission) = runtime.try_acquire_request() else {
-        return dns_server::servfail_response(query);
-    };
-    let (bulkhead, mut circuit) = admission.into_parts();
-
     // Quad coalescing has its own branch/generation namespace, separate from
-    // ActiveDoH. The bulkhead also bounds requests waiting on this flight.
+    // ActiveDoH. Acquire the flight before transport admission so identical
+    // followers do not consume scarce Quad permits while waiting for one
+    // upstream exchange to finish.
     let flight_key = key.as_ref().map(|key| format!("quad-flight:{key}"));
     let _flight = match flight_key.as_deref() {
         Some(flight_key) => match resolver.acquire_dns_flight(flight_key, deadline, shutdown) {
@@ -3334,6 +3328,14 @@ where
         restore_question_wire_case(&mut cached, query);
         return cached;
     }
+
+    // Only the flight leader consumes a transport permit. Unique requests
+    // still fail immediately at saturation; coalesced followers wait under
+    // the original DNS deadline without occupying Quad transport capacity.
+    let Some(admission) = runtime.try_acquire_request() else {
+        return dns_server::servfail_response(query);
+    };
+    let (bulkhead, mut circuit) = admission.into_parts();
 
     let result = resolve(Arc::clone(&runtime), query, deadline, shutdown, bulkhead);
     match &result {

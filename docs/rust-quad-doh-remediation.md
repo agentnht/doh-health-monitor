@@ -144,6 +144,7 @@
 
 - отдельный atomic bulkhead с пределом 8 in-flight запросов и быстрым отказом при saturation;
 - bulkhead permit владеет ссылкой на свой runtime и не зависит от lifetime DNS caller; для detached blocking worker permit передаётся внутрь worker и освобождается только при его фактическом завершении;
+- branch/generation-scoped singleflight предшествует bulkhead admission, поэтому coalesced followers не расходуют transport permits, а только flight leader получает transport permit;
 - circuit breaker привязан к Quad runtime generation: threshold 3 последовательные ошибки, cooldown 5 секунд, один half-open probe; успешный probe закрывает circuit;
 - результаты старых in-flight запросов не меняют состояние breaker после смены его epoch;
 - local-hosts lookup перемещён перед общим upstream dns_gate, чтобы локальные ответы не зависели от занятости upstream slots;
@@ -157,3 +158,8 @@
 ### 7.1 Первый полный CI и исправление форматирования
 
 Push-triggered full CI [#2865](https://github.com/agentnht/doh-health-monitor/actions/runs/50271519850) и [#2866](https://github.com/agentnht/doh-health-monitor/actions/runs/50272124319) остановились на проверке форматирования Rust-файлов. Логи обоих запусков показали только rustfmt diffs в новых блоках; compile/test/runtime шаги ещё не выполнялись. После первого запуска исправлены основные переносы, после второго — лишние пустые строки в конце quad_doh.rs. Тесты и проверки не удалялись и не ослаблялись. Обязателен повторный полный workflow на новом HEAD.
+
+
+### 7.2 Исправление E2E: singleflight и bulkhead
+
+Первый повтор полного CI подтвердил все 392 Rust-теста, сборку ZIP и DNS checker, но runtime emulator выявил конфликт: 32 одинаковых параллельных DNS-запроса конкурировали за 8 bulkhead permits до coalescing, из-за чего часть followers получала SERVFAIL. Исправлен порядок: сначала branch/generation-scoped singleflight и повторная проверка cache, затем bulkhead/circuit admission только для leader. Уникальные запросы при saturation по-прежнему получают немедленный SERVFAIL; coalesced followers ждут общего результата в пределах исходного DNS deadline. Тесты не ослаблялись. Требуется повтор полного CI.

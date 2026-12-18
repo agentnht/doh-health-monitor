@@ -500,6 +500,7 @@ DNS response cache находится только в Runtime, отдельно 
 - Quad DoH получает отдельный non-blocking bulkhead на 8 запросов. Очереди ожидания нет: при насыщении запрос немедленно получает SERVFAIL, не занимая worker дополнительным ожиданием.
 - Bulkhead привязан к конкретному экземпляру Quad runtime. При reload/смене generation admission state создаётся заново; состояние Quad не смешивается с SRC или ActiveDoH.
 - Bulkhead permit удерживается detached transport worker до фактического завершения blocking reqwest запроса, даже если DNS caller уже вышел по deadline/cancel. Это не позволяет коротким timeout-ам освобождать admission раньше живого сетевого worker.
+- Quad singleflight выполняется до bulkhead admission: одинаковые followers не расходуют транспортные permits, ожидая один upstream exchange; уникальные лидеры по-прежнему немедленно отклоняются при saturation.
 - Circuit breaker: 3 последовательные транспортные ошибки открывают circuit на 5 секунд; после cooldown разрешается один half-open probe. Успех закрывает breaker и сбрасывает streak; ошибка снова открывает circuit. Отмена/некорректный локальный запрос не считается upstream failure.
 - local-hosts обрабатывается до общего DNS upstream gate. Поэтому даже при заполненном upstream gate локальные записи продолжают отвечать.
 - В status.quad_doh добавляются bulkhead_limit, bulkhead_active, bulkhead_rejected, а также circuit_breaker.state, consecutive_failures и retry_in_ms.
