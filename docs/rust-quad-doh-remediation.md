@@ -3,7 +3,7 @@
 **Назначение:** рабочий реестр решений, этапов, проверок и доказательств. Исходные формулировки и результаты аудита сохранены в docs/rust-quad-doh-audit-da6dcd4.md; этот документ не заменяет и не переписывает аудит.
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
-**Последняя сверка ветки:** `45496c5a2b9a6819f0a820308bae2faab6cd57c8` (19.12.2026).  
+**Последняя сверка ветки:** `b862dd46c858596fdbf7f21921c28b9fc375cd37` (19.12.2026; docs-only follow-up after code CI on `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`).  
 **Статус:** этапы A, B, C и D (D0 + D1) закрыты. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`. Этапы E–F и исходные 7–9 остаются открыты.
 
 ## 1. Зафиксированная очередность
@@ -13,8 +13,8 @@
 | 1 | A | 4.1 | Seed SRC, резервная загрузка raw, ETag, token, политика отсутствия SRC |
 | 2 | B | 4.2 | Quad bulkhead, circuit breaker, failure cache, защита local-hosts/SmartDNS |
 | 3 | C | 4.3 | Справедливое распределение общего timeout budget между адресами Quad |
-| 4 | D0 | 4.5, 4.8 | Удаление legacy SmartDNS toggle; сохранение Smart Hosts toggle; миграция старой конфигурации |
-| 5 | D1 | 4.4, 4.10/L1 | Broker concurrency/deadline/process timeout; структурированный статус после D0 |
+| 4 | D0 | 4.5, 4.8 | Удаление legacy SmartDNS toggle; сохранение Smart Hosts toggle; миграция старой конфигурации — **закрыт** |
+| 5 | D1 | 4.4, 4.10/L1 | Broker concurrency/deadline/process timeout; структурированный статус после D0 — **закрыт** |
 | 6 | E | 4.6–4.7, 4.10/L6 | Telegram update idempotency/confirmation; Cargo.lock и --locked; proxy policy |
 | 7 | F | 4.5 | Удаление legacy SmartDNS-off semantics; проверка A/AAAA и non-A поведения |
 | 8 | Исходный этап 7 | — | Xray и полный DNS → TCP → TLS путь с SNI |
