@@ -53,6 +53,22 @@ jobs:
         run: bash -n scripts/plugin-management.sh scripts/telegram-bot-cleanup.sh scripts/build-rust-core-release.sh scripts/install-musl-tools.sh scripts/test-telegram-bot-venv.sh
       - name: Check Telegram bot formatting
         run: cargo fmt --manifest-path telegram-bot/Cargo.toml -- --check
+      - name: Ensure --locked rejects a missing Telegram lockfile
+        run: |
+          temp_dir="$(mktemp -d)"
+          trap 'rm -rf "$temp_dir"' EXIT
+          cp telegram-bot/Cargo.toml "$temp_dir/Cargo.toml"
+          mkdir "$temp_dir/src"
+          cp telegram-bot/src/main.rs "$temp_dir/src/main.rs"
+          if output="$(cargo check --manifest-path "$temp_dir/Cargo.toml" --locked 2>&1)"; then
+            echo "cargo check --locked unexpectedly succeeded without Cargo.lock"
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          if ! grep -qi "lock file" <<<"$output"; then
+            echo "cargo check failed for a reason other than the missing lockfile"
+            exit 1
+          fi
       - name: Check Telegram bot
         run: cargo check --manifest-path telegram-bot/Cargo.toml --locked --all-targets
       - name: Test Telegram bot
