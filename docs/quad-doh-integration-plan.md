@@ -267,7 +267,7 @@ DNS response cache находится только в Runtime, отдельно 
 
 **Обязательные проверки:** restart с pending update; старый update; повторный update; crash-window вокруг выполнения команды; повторное подтверждение/просроченное подтверждение/чужой пользователь; две параллельные команды; сборка с --locked на чистом checkout; отсутствие lockfile должно завершать CI ошибкой.
 
-**Готово, когда:** перезапуск не воспроизводит устаревшие команды, критичные действия подтверждаются, а production build воспроизводим по lockfile.
+**Готово, когда:** перезапуск не воспроизводит устаревшие команды, критичные действия подтверждаются, а production build воспроизводим по lockfile.\n\n**Этап E закрыт:** полный CI [#50405617891](https://github.com/agentnht/doh-health-monitor/actions/runs/50405617891) успешно прошёл на commit `2a0745dcf9c6c817efdfc90293c4947e9051c484`, включая unit/black-box Telegram tests, missing-lockfile guard, package validation и runtime DNS → SmartDNS/Quad DoH E2E. Артефакт `doh-health-monitor-v3.2.0.zip`, SHA-256 `aeb000dd38b12dce19fedc6510402a133ffc8348e403665e45064c88674293a7`. Следующий этап по утверждённой очередности — F.
 
 ### Remediation-этап F. Семантика основной DNS-подсистемы и согласованность A/AAAA (аудит 4.5)
 
