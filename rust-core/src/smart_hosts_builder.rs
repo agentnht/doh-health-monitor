@@ -531,10 +531,16 @@ pub fn ensure_seed_src(
             ..SourceState::default()
         },
     );
+    state.source_commits.remove(&spec.id);
     state.domain_sources = domains
         .iter()
         .map(|domain| (domain.clone(), vec![spec.id.clone()]))
         .collect();
+    // A seed must trigger an immediate upstream refresh even if an old or
+    // partially written checkpoint claims that a recent cycle already ran.
+    state.last_src_update_epoch_seconds = 0;
+    state.last_src_update_mode = normalize_mode(mode);
+    state.last_src_update_error.clear();
     save_state(data_dir, &state)
         .map_err(|error| format!("persist embedded SRC seed state: {error}"))?;
     let provenance = domains
@@ -2367,6 +2373,35 @@ mod tests {
     }
 
     #[test]
+    fn first_boot_seed_is_published_as_lkg_and_forces_immediate_refresh() {
+        let root = std::env::temp_dir().join(format!("src-seed-publish-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let probe: std::sync::Arc<crate::smart_hosts::PairProbe> =
+            std::sync::Arc::new(|_, _, _| false);
+        let manager = std::sync::Arc::new(crate::smart_hosts::SmartHostsRuntime::new(probe));
+        assert!(ensure_seed_src(&root, MODE_MULTI_SOURCE, &manager).unwrap());
+        assert!(!manager.source_hash().is_empty());
+        let domains = manager.source_domains_snapshot();
+        assert!(domains.len() >= 100);
+        assert!(domains.contains(&"chatgpt.com".to_owned()));
+        let state = load_state(&root);
+        assert_eq!(state.last_src_update_epoch_seconds, 0);
+        assert_eq!(state.last_src_update_mode, MODE_MULTI_SOURCE);
+        assert!(state.last_src_update_error.is_empty());
+        assert!(!state.source_files["astracat-base-hosts"].content_hash.is_empty());
+        let seed_path = source_snapshot_path(&root, "astracat-base-hosts").unwrap();
+        let seed_snapshot = read_regular_file(&seed_path, MAX_SOURCE_FILE_BYTES).unwrap();
+        assert!(snapshot_matches(
+            &seed_snapshot,
+            &state.source_files["astracat-base-hosts"].content_hash,
+            "hosts"
+        ));
+        assert!(!ensure_seed_src(&root, MODE_MULTI_SOURCE, &manager).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn embedded_src_seeds_are_valid_for_both_supported_modes() {
         let multi = include_bytes!("seed-src-multi-source-hosts.txt");
         let russia = include_bytes!("seed-src-russiafancylists-hosts.txt");
@@ -3136,6 +3171,7 @@ mod tests {
                     file_path: "hosts.txt".into(),
                     last_commit_sha: "abc123".into(),
                     content_hash: "0123".into(),
+                    etag: "\"checkpoint-etag\"".into(),
                     last_successful_fetch: "2026-12-10T00:00:00Z".into(),
                     last_checked_at: "2026-12-10T00:01:00Z".into(),
                     last_error: String::new(),
