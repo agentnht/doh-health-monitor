@@ -1210,6 +1210,14 @@ mod tests {
         );
     }
     #[test]
+    fn legacy_smartdns_switch_is_ignored_and_not_serialized() {
+        let config = Config::from_json(&config(r#""smartdns_enabled":false"#)).unwrap();
+        let serialized = config.to_json_pretty();
+        assert!(!serialized.contains("smartdns_enabled"));
+        assert_eq!(Config::from_json(&serialized).unwrap(), config);
+    }
+
+    #[test]
     fn validates_loopback_listeners_and_numeric_ranges() {
         assert!(Config::from_json(&config(r#""dns_listen_udp":"0.0.0.0:53""#)).is_err());
         assert!(
