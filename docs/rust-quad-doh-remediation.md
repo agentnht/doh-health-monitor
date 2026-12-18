@@ -79,7 +79,7 @@
 | Этап | Статус | Коммит | Полный CI | Примечание |
 |---|---|---|---|---|
 | A | Закрыт: push CI и ручной полный CI успешны | `90bfac4ce30e091f49899d133655f63ee4e79660` | [#2861 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50267283101) | 387 Rust Core tests; runtime emulator/smoke; Xray E2E; ZIP artifact SHA указан ниже |
-| B | В реализации; rustfmt исправлен после первого CI | `406ef936f00308318b21285b009ae0eabc8e43e0` | [#2865 failed: rustfmt only](https://github.com/agentnht/doh-health-monitor/actions/runs/50271519850); rerun ожидает | Quad bulkhead 8, circuit breaker 3 failures/5s, local-hosts до общего gate, статус admission state |
+| B | В реализации; rustfmt исправлен после двух CI проверок | `322f058acad469796633d91d6eeea994b85a2c28` | [#2865](https://github.com/agentnht/doh-health-monitor/actions/runs/50271519850) и [#2866](https://github.com/agentnht/doh-health-monitor/actions/runs/50272124319) остановились только на rustfmt; rerun ожидает | Quad bulkhead 8, circuit breaker 3 failures/5s, local-hosts до общего gate, статус admission state |
 | C | Запланирован | — | — | Не начат |
 | D | Запланирован | — | — | Не начат |
 | E | Запланирован | — | — | Не начат |
@@ -156,4 +156,4 @@
 
 ### 7.1 Первый полный CI и исправление форматирования
 
-Push-triggered full CI [#2865](https://github.com/agentnht/doh-health-monitor/actions/runs/50271519850) остановился на проверке форматирования Rust-файлов. Лог показал только rustfmt diffs в новых блоках; compile/test/runtime шаги ещё не выполнялись. Форматирование исправлено отдельным коммитом; тесты и проверки не удалялись и не ослаблялись. Обязателен повторный полный workflow на новом HEAD.
+Push-triggered full CI [#2865](https://github.com/agentnht/doh-health-monitor/actions/runs/50271519850) и [#2866](https://github.com/agentnht/doh-health-monitor/actions/runs/50272124319) остановились на проверке форматирования Rust-файлов. Логи обоих запусков показали только rustfmt diffs в новых блоках; compile/test/runtime шаги ещё не выполнялись. После первого запуска исправлены основные переносы, после второго — лишние пустые строки в конце quad_doh.rs. Тесты и проверки не удалялись и не ослаблялись. Обязателен повторный полный workflow на новом HEAD.
