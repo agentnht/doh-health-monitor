@@ -221,13 +221,13 @@ ActiveDoH продолжает выбирать глобальный DoH Upstrea
 
 **Готовность Builder**
 
-Включение обоих переключателей не отменяет readiness gate Builder. Создание Source начинается только после актуального ActiveDoH selection, завершённого совпадающего probe cycle и наличия хотя бы одного допущенного UpstreamRuntime с подтверждённым публичным IPv4 DoH endpoint-а. Пока пул не готов, Builder не публикует sentinel-only Source; действующий SmartDNS может обслуживать клиентские запросы по обычным правилам fallback.
+Включение Smart Hosts не отменяет readiness gate Builder. Создание Source начинается только после актуального ActiveDoH selection, завершённого совпадающего probe cycle и наличия хотя бы одного допущенного UpstreamRuntime с подтверждённым публичным IPv4 DoH endpoint-а. Пока пул не готов, Builder не публикует sentinel-only Source; действующий SmartDNS может обслуживать клиентские запросы по обычным правилам fallback.
 
 **Порядок ответа клиенту по целевому контракту**
 
 1. Ручной local-hosts IPv4 override.
 2. Свежий base_verified для запрошенного домена: клиент получает фактический IPv4 DoH-соединения из соответствующей Source-пары.
-3. Если базовый результат не готов в пределах 750 мс либо домена нет в Source, используется текущий глобальный IPv4 активного SmartDNS endpoint-а.
+3. Если базовый результат не готов в пределах 750 мс либо для SRC-member нет пригодного базового кандидата, используется текущий глобальный IPv4 активного SmartDNS endpoint-а. Non-member домены обслуживаются Quad DoH.
 4. Если нет ни базового адреса, ни действующего SmartDNS endpoint IPv4, возвращается SERVFAIL.
 
 Таким образом, Smart Hosts имеет приоритет как более точное per-domain соответствие, а SmartDNS является глобальным резервным ответом. При fallback клиент получает IP **глобально выбранного** DoH endpoint-а, а не A-запись запрошенного сайта.
@@ -241,9 +241,9 @@ DNS handler при base miss получает/проверяет typed per-domai
 **Зависимости и границы**
 
 - Требуется ActiveDoH: без действующего выбора SmartDNS fallback недоступен, а Builder/Runtime не может обновить базовые пары.
-- SmartDNS нужен только для глобального fallback. Сам Smart Hosts base_verified может существовать и обслуживаться независимо от SmartDNS.
+- Основная ActiveDoH + SmartDNS подсистема обслуживает глобальный SRC-member ответ и предоставляет endpoint IPv4 для per-domain fallback. Smart Hosts base_verified остаётся более точным ответом.
 - SmartDNS не заменяет и не перезаписывает base_verified. Появившаяся или восстановленная базовая пара снова имеет приоритет.
-- Если отключить SmartDNS, Smart Hosts продолжит работать по базовым парам; при отсутствии базового результата целевое поведение — SERVFAIL.
+- Legacy `smartdns_enabled` не отключает основную подсистему и не меняет этот порядок.
 - Если отключить Smart Hosts, остаётся только SmartDNS-глобальный ответ.
 
 Подробности: [главный Runtime-контракт и сочетания переключателей](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#1-главный-контракт), [порядок cache и замещения](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#6-приоритет-и-замещение-cache-записей), [идентичность SmartDNS fallback](SMART-HOSTS-RUNTIME-FALLBACK-SEMANTICS.md#7-идентичность-и-актуальность-smartdns-fallback).
