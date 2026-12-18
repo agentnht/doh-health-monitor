@@ -321,8 +321,12 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
     match command {
         BotCommand::PluginStatus => format!("Состояние плагина: {state}"),
         BotCommand::PluginStart => "Команда запуска плагина выполнена.".into(),
-        BotCommand::PluginStop | BotCommand::ConfirmPluginStop => "Команда остановки плагина выполнена.".into(),
-        BotCommand::PluginRestart | BotCommand::ConfirmPluginRestart => "Команда перезапуска плагина выполнена.".into(),
+        BotCommand::PluginStop | BotCommand::ConfirmPluginStop => {
+            "Команда остановки плагина выполнена.".into()
+        }
+        BotCommand::PluginRestart | BotCommand::ConfirmPluginRestart => {
+            "Команда перезапуска плагина выполнена.".into()
+        }
         BotCommand::Settings => {
             let smart_hosts = result.get("smart_hosts_enabled").and_then(Value::as_bool);
             match smart_hosts {
@@ -338,7 +342,9 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
             }
         }
         BotCommand::SmartHostsEnable => "Smart Hosts включён.".into(),
-        BotCommand::SmartHostsDisable | BotCommand::ConfirmSmartHostsDisable => "Smart Hosts выключен.".into(),
+        BotCommand::SmartHostsDisable | BotCommand::ConfirmSmartHostsDisable => {
+            "Smart Hosts выключен.".into()
+        }
         BotCommand::Help => help_text().into(),
     }
 }
@@ -410,10 +416,17 @@ fn handle_message(
     let Some(text) = message.get("text").and_then(Value::as_str) else {
         return Ok(());
     };
-    let user_id = message.pointer("/from/id").and_then(Value::as_u64).unwrap_or_default();
+    let user_id = message
+        .pointer("/from/id")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
     let reply = match BotCommand::parse(text) {
         Some(BotCommand::Help) => help_text().to_string(),
-        Some(command @ (BotCommand::PluginStop | BotCommand::PluginRestart | BotCommand::SmartHostsDisable)) => {
+        Some(
+            command @ (BotCommand::PluginStop
+            | BotCommand::PluginRestart
+            | BotCommand::SmartHostsDisable),
+        ) => {
             pending_confirmations.insert(
                 chat_id,
                 PendingConfirmation {
@@ -429,7 +442,11 @@ fn handle_message(
                 _ => unreachable!(),
             }
         }
-        Some(command @ (BotCommand::ConfirmPluginStop | BotCommand::ConfirmPluginRestart | BotCommand::ConfirmSmartHostsDisable)) => {
+        Some(
+            command @ (BotCommand::ConfirmPluginStop
+            | BotCommand::ConfirmPluginRestart
+            | BotCommand::ConfirmSmartHostsDisable),
+        ) => {
             if !consume_confirmation(
                 pending_confirmations,
                 chat_id,
@@ -515,7 +532,10 @@ fn persist_offset(path: &Path, offset: u64) -> Result<(), String> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .ok_or_else(|| "Telegram update state path has no parent".to_string())?;
-    let temporary = parent.join(format!(".telegram-update-offset-{}.tmp", std::process::id()));
+    let temporary = parent.join(format!(
+        ".telegram-update-offset-{}.tmp",
+        std::process::id()
+    ));
     let result = (|| {
         let mut file = OpenOptions::new()
             .write(true)
@@ -574,11 +594,7 @@ where
     Ok(())
 }
 
-fn process_updates<F>(
-    updates: &[Value],
-    offset: &mut Option<u64>,
-    handle: F,
-) -> Result<(), String>
+fn process_updates<F>(updates: &[Value], offset: &mut Option<u64>, handle: F) -> Result<(), String>
 where
     F: FnMut(u64, &Value) -> Result<(), String>,
 {
@@ -632,13 +648,21 @@ fn run() -> Result<(), String> {
             updates,
             &mut offset,
             |update_id, message| {
-                handle_message(&client, &config, update_id, message, &mut pending_confirmations)
+                handle_message(
+                    &client,
+                    &config,
+                    update_id,
+                    message,
+                    &mut pending_confirmations,
+                )
             },
             |next_offset| persist_offset(state_path, next_offset),
         )
         .is_err()
         {
-            eprintln!("telegram-bot: update handler failed after durable acknowledgement; refusing replay to avoid duplicate side effects");
+            eprintln!(
+                "telegram-bot: update handler failed after durable acknowledgement; refusing replay to avoid duplicate side effects"
+            );
             std::thread::sleep(Duration::from_secs(3));
         }
     }
@@ -805,9 +829,18 @@ mod tests {
             BotCommand::parse("/plugin_restart"),
             Some(BotCommand::PluginRestart)
         );
-        assert_eq!(BotCommand::parse("/confirm_plugin_stop"), Some(BotCommand::ConfirmPluginStop));
-        assert_eq!(BotCommand::parse("/confirm_plugin_restart"), Some(BotCommand::ConfirmPluginRestart));
-        assert_eq!(BotCommand::parse("/confirm_smart_hosts_off"), Some(BotCommand::ConfirmSmartHostsDisable));
+        assert_eq!(
+            BotCommand::parse("/confirm_plugin_stop"),
+            Some(BotCommand::ConfirmPluginStop)
+        );
+        assert_eq!(
+            BotCommand::parse("/confirm_plugin_restart"),
+            Some(BotCommand::ConfirmPluginRestart)
+        );
+        assert_eq!(
+            BotCommand::parse("/confirm_smart_hosts_off"),
+            Some(BotCommand::ConfirmSmartHostsDisable)
+        );
         assert_eq!(BotCommand::parse("/settings"), Some(BotCommand::Settings));
         assert_eq!(
             BotCommand::parse("/smart_hosts_on"),
@@ -835,9 +868,18 @@ mod tests {
         );
         assert_eq!(BotCommand::PluginStop.broker_command(), None);
         assert_eq!(BotCommand::PluginRestart.broker_command(), None);
-        assert_eq!(BotCommand::ConfirmPluginStop.broker_command(), Some("plugin.stop"));
-        assert_eq!(BotCommand::ConfirmPluginRestart.broker_command(), Some("plugin.restart"));
-        assert_eq!(BotCommand::ConfirmSmartHostsDisable.broker_command(), Some("settings.smart_hosts.disable"));
+        assert_eq!(
+            BotCommand::ConfirmPluginStop.broker_command(),
+            Some("plugin.stop")
+        );
+        assert_eq!(
+            BotCommand::ConfirmPluginRestart.broker_command(),
+            Some("plugin.restart")
+        );
+        assert_eq!(
+            BotCommand::ConfirmSmartHostsDisable.broker_command(),
+            Some("settings.smart_hosts.disable")
+        );
         assert_eq!(
             BotCommand::Settings.broker_command(),
             Some("settings.status")
