@@ -405,7 +405,7 @@ fn handle_message(
     config: &Config,
     update_id: u64,
     message: &Value,
-    pending_confirmations: &mut HashMap<i64, PendingConfirmation>,
+    pending_confirmations: &mut HashMap<(i64, BotCommand), PendingConfirmation>,
 ) -> Result<(), String> {
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1071,7 +1071,7 @@ mod tests {
 
     #[test]
     fn pending_confirmations_do_not_survive_a_bot_restart() {
-        let mut pending_before_restart = HashMap::from([(
+        let pending_before_restart = HashMap::from([
             (100_i64, BotCommand::PluginStop),
             PendingConfirmation {
                 command: BotCommand::PluginStop,
