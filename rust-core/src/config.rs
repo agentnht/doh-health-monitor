@@ -1331,8 +1331,8 @@ mod tests {
         assert_eq!(urls["new"], "https://new.example/dns-query");
     }
     #[test]
-    fn applies_source_checks_hosts_and_requires_smartdns_required_check() {
-        let mut base = Config::from_json(BASE).unwrap();
+    fn applies_source_checks_hosts_and_requires_required_health_check() {
+        let base = Config::from_json(BASE).unwrap();
         let providers = vec![DoHProvider {
             id: "one".into(),
             url: "https://one.example/dns-query".into(),
