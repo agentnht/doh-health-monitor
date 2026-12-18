@@ -25,8 +25,6 @@ enum Operation {
     SettingsStatus,
     SmartHostsEnable,
     SmartHostsDisable,
-    SmartDnsEnable,
-    SmartDnsDisable,
 }
 
 impl Operation {
@@ -39,8 +37,6 @@ impl Operation {
             "settings.status" => Some(Self::SettingsStatus),
             "settings.smart_hosts.enable" => Some(Self::SmartHostsEnable),
             "settings.smart_hosts.disable" => Some(Self::SmartHostsDisable),
-            "settings.smartdns.enable" => Some(Self::SmartDnsEnable),
-            "settings.smartdns.disable" => Some(Self::SmartDnsDisable),
             _ => None,
         }
     }
@@ -60,8 +56,6 @@ impl Operation {
             Self::SettingsStatus => Some(("status", "--json")),
             Self::SmartHostsEnable => Some(("smart-hosts", "enable")),
             Self::SmartHostsDisable => Some(("smart-hosts", "disable")),
-            Self::SmartDnsEnable => Some(("smartdns", "enable")),
-            Self::SmartDnsDisable => Some(("smartdns", "disable")),
             _ => None,
         }
     }
@@ -398,13 +392,14 @@ fn parse_feature_status(stdout: &str) -> Result<serde_json::Value, String> {
         .get("smart_hosts_enabled")
         .and_then(serde_json::Value::as_bool)
         .ok_or_else(|| "plugin returned invalid Smart Hosts status".to_string())?;
-    let smartdns_enabled = status
-        .get("smartdns_enabled")
-        .and_then(serde_json::Value::as_bool)
-        .ok_or_else(|| "plugin returned invalid SmartDNS status".to_string())?;
+    let dns_subsystem = status
+        .get("dns_subsystem")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| *value == "active")
+        .ok_or_else(|| "plugin returned invalid DNS subsystem status".to_string())?;
     Ok(serde_json::json!({
         "smart_hosts_enabled": smart_hosts_enabled,
-        "smartdns_enabled": smartdns_enabled
+        "dns_subsystem": dns_subsystem
     }))
 }
 
@@ -865,8 +860,6 @@ mod tests {
             ("settings.status", None),
             ("settings.smart_hosts.enable", None),
             ("settings.smart_hosts.disable", None),
-            ("settings.smartdns.enable", None),
-            ("settings.smartdns.disable", None),
         ] {
             let request = parse_request(&format!(
                 r#"{{"version":1,"request_id":"test-1","command":"{command}"}}"#
@@ -883,19 +876,19 @@ mod tests {
 
     #[test]
     fn settings_status_parser_accepts_structured_boolean_flags() {
-        let status = r#"{"ok":true,"smart_hosts_enabled":true,"smartdns_enabled":false}"#;
+        let status = r#"{"ok":true,"smart_hosts_enabled":true,"dns_subsystem":"active"}"#;
         let parsed = parse_feature_status(status).unwrap();
         assert_eq!(parsed["smart_hosts_enabled"], true);
-        assert_eq!(parsed["smartdns_enabled"], false);
+        assert_eq!(parsed["dns_subsystem"], "active");
     }
 
     #[test]
     fn settings_status_parser_rejects_invalid_or_incomplete_json() {
         for status in [
             "no status",
-            r#"{"ok":false,"smart_hosts_enabled":true,"smartdns_enabled":false}"#,
-            r#"{"ok":true,"smart_hosts_enabled":"ВКЛЮЧЕНО","smartdns_enabled":false}"#,
-            r#"{"ok":true,"smart_hosts_enabled":true}"#,
+            r#"{"ok":false,"smart_hosts_enabled":true,"dns_subsystem":"active"}"#,
+            r#"{"ok":true,"smart_hosts_enabled":"ВКЛЮЧЕНО","dns_subsystem":"active"}"#,
+            r#"{"ok":true,"smart_hosts_enabled":true,"dns_subsystem":"disabled"}"#,
         ] {
             assert!(parse_feature_status(status).is_err(), "accepted: {status}");
         }
