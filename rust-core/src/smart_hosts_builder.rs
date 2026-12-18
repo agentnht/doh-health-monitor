@@ -490,7 +490,14 @@ pub fn ensure_seed_src(
     manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
 ) -> Result<bool, String> {
     if !manager.source_hash().is_empty() { return Ok(false); }
-    let spec = default_sources(mode).into_iter().next().ok_or("SRC seed has no configured source")?;
+    let seed_source_id = if normalize_mode(mode) == MODE_RUSSIA_FANCY_LISTS {
+        "russiafancylists-smart-hosts"
+    } else {
+        "astracat-base-hosts"
+    };
+    let spec = default_sources(mode).into_iter()
+        .find(|source| source.id == seed_source_id)
+        .ok_or("SRC seed source is not configured for the selected mode")?;
     let seed = if normalize_mode(mode) == MODE_RUSSIA_FANCY_LISTS {
         include_bytes!("seed-src-russiafancylists-hosts.txt").as_slice()
     } else { include_bytes!("seed-src-multi-source-hosts.txt").as_slice() };
@@ -2027,6 +2034,103 @@ mod tests {
             &stop,
         );
         assert_eq!(result.unwrap_err(), "Builder source refresh cancelled");
+    }
+
+    #[test]
+    fn src_refresh_falls_back_to_raw_default_branch_when_github_api_is_unavailable() {
+        let root = std::env::temp_dir().join(format!("src-raw-fallback-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let spec = default_sources(MODE_MULTI_SOURCE).into_iter()
+            .find(|source| source.id == "astracat-base-hosts").unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut calls = Vec::new();
+        let body = b"127.0.0.1 alpha.example\n".to_vec();
+        let result = refresh_source_with(&root, &spec, &SourceState::default(),
+            Duration::from_secs(2), &stop,
+            |host, path, headers, _| {
+                calls.push((host.to_owned(), path.to_owned(), headers.iter()
+                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect::<Vec<_>>()));
+                if host == "api.github.com" { Ok((403, Vec::new(), None)) }
+                else { Ok((200, body.clone(), Some("\"seed-etag\"".into())) }
+            }).unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].1.contains("/ASTRACAT2022/host-DNS/main/base_hosts.txt"));
+        assert!(calls[1].2.is_empty());
+        assert_eq!(result.state.last_commit_sha, "");
+        assert_eq!(result.state.etag, "\"seed-etag\"");
+        assert!(result.fetched);
+        assert_eq!(parse_imported_domains(&result.content, "hosts").unwrap(), vec!["alpha.example"]);
+        let saved = load_state(&root);
+        let mut saved = saved;
+        saved.source_files.insert(spec.id.clone(), result.state.clone());
+        save_state(&root, &saved).unwrap();
+        assert_eq!(load_state(&root).source_files[&spec.id].etag, "\"seed-etag\"");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn src_refresh_uses_etag_and_accepts_not_modified_only_with_valid_lkg() {
+        let root = std::env::temp_dir().join(format!("src-etag-304-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let spec = default_sources(MODE_MULTI_SOURCE).into_iter()
+            .find(|source| source.id == "astracat-base-hosts").unwrap();
+        let body = b"127.0.0.1 alpha.example\n";
+        let snapshot = source_snapshot_path(&root, &spec.id).unwrap();
+        atomic_write(&snapshot, body, MAX_SOURCE_FILE_BYTES).unwrap();
+        let previous = SourceState {
+            source_id: spec.id.clone(), repository: spec.repository.clone(),
+            file_path: spec.path.clone(), content_hash: content_hash(body),
+            etag: "\"v1\"".into(), ..SourceState::default()
+        };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut raw_headers = Vec::new();
+        let result = refresh_source_with(&root, &spec, &previous, Duration::from_secs(2), &stop,
+            |host, _path, headers, _| {
+                if host == "api.github.com" { return Ok((403, Vec::new(), None)); }
+                raw_headers = headers.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
+                Ok((304, Vec::new(), None))
+            }).unwrap();
+        assert_eq!(raw_headers, vec![("If-None-Match".into(), "\"v1\"".into())]);
+        assert!(!result.fetched);
+        assert_eq!(result.content, body);
+        assert_eq!(result.state.content_hash, previous.content_hash);
+        assert_eq!(result.state.etag, previous.etag);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn src_refresh_uses_immutable_commit_and_optional_private_github_token() {
+        let root = std::env::temp_dir().join(format!("src-api-token-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let token_path = root.join("github-token.txt");
+        fs::write(&token_path, "ghp_012345678901234567890123456789012345").unwrap();
+        fs::set_permissions(&token_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let spec = default_sources(MODE_MULTI_SOURCE).into_iter()
+            .find(|source| source.id == "astracat-base-hosts").unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut api_authorization = String::new();
+        let mut raw_path = String::new();
+        let result = refresh_source_with(&root, &spec, &SourceState::default(),
+            Duration::from_secs(2), &stop,
+            |host, path, headers, _| {
+                if host == "api.github.com" {
+                    assert!(path.contains("base_hosts.txt"));
+                    api_authorization = headers.iter().find(|(name, _)| *name == "Authorization")
+                        .map(|(_, value)| (*value).to_owned()).unwrap_or_default();
+                    Ok((200, br#"[{"sha":"abc123"}]"#.to_vec(), None))
+                } else {
+                    raw_path = path.to_owned();
+                    Ok((200, b"127.0.0.1 alpha.example\n".to_vec(), Some("\"commit-etag\"".into())))
+                }
+            }).unwrap();
+        assert_eq!(api_authorization, "Bearer ghp_012345678901234567890123456789012345");
+        assert!(raw_path.contains("/ASTRACAT2022/host-DNS/abc123/base_hosts.txt"));
+        assert_eq!(result.state.last_commit_sha, "abc123");
+        assert_eq!(result.state.etag, "\"commit-etag\"");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
