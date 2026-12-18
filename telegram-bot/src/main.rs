@@ -493,12 +493,15 @@ where
             continue;
         }
 
-        if let Some(message) = update.get("message") {
-            handle(update_id, message)?;
-        }
+        // Persist the acknowledgement before invoking side effects. Telegram's
+        // getUpdates API cannot transact a broker command and offset commit; this
+        // chooses at-most-once execution over replaying destructive commands.
         let next_offset = update_id.saturating_add(1);
         persist(next_offset)?;
         offset.replace(next_offset);
+        if let Some(message) = update.get("message") {
+            handle(update_id, message)?;
+        }
     }
     Ok(())
 }
@@ -777,25 +780,35 @@ mod tests {
     }
 
     #[test]
-    fn failed_update_is_not_acknowledged_and_is_retried() {
+    fn update_is_durably_acknowledged_before_handler_to_prevent_replay() {
         let updates = vec![
             json!({"update_id": 41, "message": {"text": "/status"}}),
             json!({"update_id": 42, "message": {"text": "/plugin_restart"}}),
         ];
         let mut offset = Some(41);
         let mut handled = Vec::new();
+        let mut persisted = Vec::new();
 
-        let result = process_updates(&updates, &mut offset, |update_id, _| {
-            handled.push(update_id);
-            if update_id == 42 {
-                return Err("temporary processing failure".into());
-            }
-            Ok(())
-        });
+        let result = process_updates_with_persist(
+            &updates,
+            &mut offset,
+            |update_id, _| {
+                handled.push(update_id);
+                if update_id == 42 {
+                    return Err("temporary processing failure".into());
+                }
+                Ok(())
+            },
+            |next| {
+                persisted.push(next);
+                Ok(())
+            },
+        );
 
         assert!(result.is_err());
         assert_eq!(handled, vec![41, 42]);
-        assert_eq!(offset, Some(42));
+        assert_eq!(persisted, vec![42, 43]);
+        assert_eq!(offset, Some(43));
     }
 
     #[test]
