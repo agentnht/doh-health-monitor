@@ -17,7 +17,7 @@ const TELEGRAM_TIMEOUT: Duration = Duration::from_secs(35);
 const BROKER_TIMEOUT: Duration = Duration::from_secs(8);
 const TELEGRAM_API_BASE_URL: &str = "https://api.telegram.org";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum BotCommand {
     Help,
     PluginStatus,
@@ -370,7 +370,7 @@ fn confirmation_target(command: BotCommand) -> Option<BotCommand> {
 }
 
 fn consume_confirmation(
-    pending: &mut HashMap<i64, PendingConfirmation>,
+    pending: &mut HashMap<(i64, BotCommand), PendingConfirmation>,
     chat_id: i64,
     user_id: u64,
     command: BotCommand,
@@ -379,13 +379,18 @@ fn consume_confirmation(
     let Some(expected) = confirmation_target(command) else {
         return false;
     };
-    matches!(
-        pending.remove(&chat_id),
-        Some(value)
-            if value.command == expected
-                && value.user_id == user_id
-                && now_unix <= value.expires_at
-    )
+    let key = (chat_id, expected);
+    match pending.get(&key).copied() {
+        Some(value) if value.user_id == user_id && now_unix <= value.expires_at => {
+            pending.remove(&key);
+            true
+        }
+        Some(value) if now_unix > value.expires_at => {
+            pending.remove(&key);
+            false
+        }
+        _ => false,
+    }
 }
 
 fn message_is_stale(message: &Value, now_unix: i64) -> bool {
@@ -428,7 +433,7 @@ fn handle_message(
             | BotCommand::SmartHostsDisable),
         ) => {
             pending_confirmations.insert(
-                chat_id,
+                (chat_id, command),
                 PendingConfirmation {
                     command,
                     user_id,
@@ -981,14 +986,34 @@ mod tests {
 
     #[test]
     fn confirmations_are_bound_to_user_chat_command_and_expiry() {
-        let mut pending = HashMap::from([(
-            100_i64,
-            PendingConfirmation {
-                command: BotCommand::PluginStop,
-                user_id: 7,
-                expires_at: 160,
-            },
-        )]);
+        let mut pending = HashMap::from([
+            (
+                (100_i64, BotCommand::PluginStop),
+                PendingConfirmation {
+                    command: BotCommand::PluginStop,
+                    user_id: 7,
+                    expires_at: 160,
+                },
+            ),
+            (
+                (100_i64, BotCommand::PluginRestart),
+                PendingConfirmation {
+                    command: BotCommand::PluginRestart,
+                    user_id: 7,
+                    expires_at: 160,
+                },
+            ),
+            (
+                (101_i64, BotCommand::SmartHostsDisable),
+                PendingConfirmation {
+                    command: BotCommand::SmartHostsDisable,
+                    user_id: 8,
+                    expires_at: 160,
+                },
+            ),
+        ]);
+
+        // A wrong user or chat cannot consume another confirmation.
         assert!(!consume_confirmation(
             &mut pending,
             100,
@@ -998,27 +1023,21 @@ mod tests {
         ));
         assert!(!consume_confirmation(
             &mut pending,
-            100,
+            999,
             7,
-            BotCommand::ConfirmPluginRestart,
+            BotCommand::ConfirmPluginStop,
             120
         ));
+        assert_eq!(pending.len(), 3);
+
+        // A confirmation for one command cannot authorize a different command.
         assert!(!consume_confirmation(
             &mut pending,
             100,
             7,
-            BotCommand::ConfirmPluginStop,
-            161
+            BotCommand::ConfirmSmartHostsDisable,
+            120
         ));
-
-        pending.insert(
-            100,
-            PendingConfirmation {
-                command: BotCommand::PluginStop,
-                user_id: 7,
-                expires_at: 160,
-            },
-        );
         assert!(consume_confirmation(
             &mut pending,
             100,
@@ -1026,7 +1045,52 @@ mod tests {
             BotCommand::ConfirmPluginStop,
             160
         ));
-        assert!(!pending.contains_key(&100));
+        assert!(consume_confirmation(
+            &mut pending,
+            100,
+            7,
+            BotCommand::ConfirmPluginRestart,
+            160
+        ));
+        assert!(!consume_confirmation(
+            &mut pending,
+            100,
+            7,
+            BotCommand::ConfirmPluginStop,
+            160
+        ));
+        assert!(!consume_confirmation(
+            &mut pending,
+            101,
+            8,
+            BotCommand::ConfirmSmartHostsDisable,
+            161
+        ));
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn pending_confirmations_do_not_survive_a_bot_restart() {
+        let mut pending_before_restart = HashMap::from([(
+            (100_i64, BotCommand::PluginStop),
+            PendingConfirmation {
+                command: BotCommand::PluginStop,
+                user_id: 7,
+                expires_at: 160,
+            },
+        )]);
+        assert_eq!(pending_before_restart.len(), 1);
+
+        // Pending confirmations are intentionally in-memory only.
+        let mut pending_after_restart = HashMap::new();
+        assert!(!consume_confirmation(
+            &mut pending_after_restart,
+            100,
+            7,
+            BotCommand::ConfirmPluginStop,
+            120
+        ));
+        assert_eq!(pending_before_restart.len(), 1);
     }
 
     #[test]
