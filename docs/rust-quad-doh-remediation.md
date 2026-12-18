@@ -3,7 +3,7 @@
 **Назначение:** рабочий реестр решений, этапов, проверок и доказательств. Исходные формулировки и результаты аудита сохранены в docs/rust-quad-doh-audit-da6dcd4.md; этот документ не заменяет и не переписывает аудит.
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
-**Последняя проверенная ревизия кода:** `2a0745dcf9c6c817efdfc90293c4947e9051c484` (19.12.2026; полный CI #50405617891 успешно прошёл).  
+**Последняя проверенная ревизия до F:** `2a0745dcf9c6c817efdfc90293c4947e9051c484` (полный CI #50405617891); текущая рабочая ревизия F: `ae5f7d7968878f1ec068874315607cc8fcf67f60` (ожидает полного CI).  
 **Статус:** этапы A, B, C, D (D0 + D1) и E закрыты. F и исходные 7–9 открыты. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`.
 
 ## 1. Зафиксированная очередность
@@ -15,7 +15,7 @@
 | 3 | C | 4.3 | Справедливое распределение общего timeout budget между адресами Quad |
 | 4 | D0 | 4.5, 4.8 | Удаление legacy SmartDNS toggle; сохранение Smart Hosts toggle; миграция старой конфигурации — **закрыт** |
 | 5 | D1 | 4.4, 4.10/L1 | Broker concurrency/deadline/process timeout; структурированный статус после D0 — **закрыт** |
-| 6 | E | 4.6–4.7, 4.10/L6 | Telegram update idempotency/confirmation; Cargo.lock и --locked; proxy policy |
+| 6 | E | 4.6–4.7, 4.10/L6 | Telegram update idempotency/confirmation; Cargo.lock и --locked; proxy policy | Закрыт полным CI #50405617891 |
 | 7 | F | 4.5 | Удаление legacy SmartDNS-off semantics; проверка A/AAAA и non-A поведения |
 | 8 | Исходный этап 7 | — | Xray и полный DNS → TCP → TLS путь с SNI |
 | 9 | Исходный этап 8 | 4.8 | Независимые статусы, метрики и эксплуатационная документация |
@@ -258,4 +258,18 @@ Run #2879 проверяет более позднее состояние C, в�
 - HTTP client использует reqwest::ClientBuilder::no_proxy(). systemd дополнительно очищает HTTP_PROXY, HTTPS_PROXY, ALL_PROXY и lowercase-варианты. Telegram API соединяется напрямую; ambient proxy variables не влияют на сетевой путь.
 - Black-box integration harness проверяет порядок подтверждений, точные broker commands/request IDs, сохранение offset, restart процесса и принудительную повторную доставку прежнего batch без повторных broker side effects. Unit tests покрывают persistence, replay skip, stale message и привязку подтверждения к user/chat/command/expiry.
 
-**Ограничение проверки:** до завершения полного CI этот раздел фиксирует реализацию и ожидаемые проверки, но не объявляет этап E закрытым. Любая ошибка форматирования, компиляции, unit/integration test, package test или runtime/release build требует исправления и нового полного workflow.
+**Подтверждение закрытия:** полный GitHub Actions workflow [#50405617891](https://github.com/agentnht/doh-health-monitor/actions/runs/50405617891) успешно прошёл на кодовом commit `2a0745dcf9c6c817efdfc90293c4947e9051c484`; artifact `doh-health-monitor-v3.2.0-linux-amd64` загружен. Проверены Telegram unit/black-box tests, lockfile guard, package validation, Broker и runtime DNS → SmartDNS/Quad DoH E2E.
+
+
+## 11. Этап F — семантика A/AAAA и non-A (в работе)
+
+Проверка на HEAD `67ec10f30d165595dbf02182d1fbede9b9e13cb7` подтвердила, что базовое поведение уже реализовано в D0/D; повторная реализация не требуется. В рамках F добавлена явная классификация DNS-маршрута в `active_doh_service.rs` и regression matrix:
+
+- A: SRC member → Smart Hosts при включённом `smart_hosts_enabled`, иначе SmartDNS; SRC non-member → независимый Quad DoH; неизвестное membership → SERVFAIL.
+- AAAA: не зависит от SRC membership и не направляется в Quad. Сохраняет SmartDNS endpoint-answer path: IPv6 активного endpoint-а при `ipv6_enabled=true`; NODATA при выключенном IPv6; SERVFAIL при включённом IPv6, но отсутствии активного endpoint-а/IPv6-адреса. При включённом Smart Hosts сохраняется отдельное suppression AAAA для доменов его списка.
+- HTTPS (65), SVCB (64), TXT (16) и прочие non-A/non-AAAA: обычный ActiveDoH forwarding/cache path независимо от SRC membership и Smart Hosts toggle; не Quad и не SmartDNS synthetic answer.
+- Legacy `smartdns_enabled` проверяется для всех комбинаций true/false × Smart Hosts true/false; поле игнорируется и не попадает в новую сериализацию.
+
+**Добавленные regression tests:** `dns_query_routing_matrix_keeps_src_membership_a_only` покрывает SRC member/non-member/unknown × Smart Hosts on/off × A/AAAA/TXT/SVCB/HTTPS и non-IN class; AAAA response tests проверяют активный IPv6 endpoint, IPv6 disabled и отсутствие активного endpoint-а; config test проверяет оба legacy flag значения.
+
+**Оставшиеся обязательные подтверждения перед закрытием F:** полный `cargo fmt --check`, `cargo test --locked`, Clippy, полный GitHub Actions workflow и runtime emulator suite на актуальном HEAD. Runtime/Xray smoke уже проверяет сохранение AAAA вне Quad и NODATA при IPv6 disabled; результаты нового полного прогона должны подтвердить этот HEAD. Этап F пока открыт до успешного CI/runtime и проверки отсутствия расхождений в управляющих интерфейсах.
