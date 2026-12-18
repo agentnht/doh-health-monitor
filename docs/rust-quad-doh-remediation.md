@@ -3,8 +3,8 @@
 **Назначение:** рабочий реестр решений, этапов, проверок и доказательств. Исходные формулировки и результаты аудита сохранены в docs/rust-quad-doh-audit-da6dcd4.md; этот документ не заменяет и не переписывает аудит.
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
-**Последняя сверка ветки:** `b862dd46c858596fdbf7f21921c28b9fc375cd37` (19.12.2026; docs-only follow-up after code CI on `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`).  
-**Статус:** этапы A, B, C и D (D0 + D1) закрыты. Этап E реализован в коде и ожидает полного CI; F и исходные 7–9 открыты. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`.
+**Последняя проверенная ревизия кода:** `2a0745dcf9c6c817efdfc90293c4947e9051c484` (19.12.2026; полный CI #50405617891 успешно прошёл).  
+**Статус:** этапы A, B, C, D (D0 + D1) и E закрыты. F и исходные 7–9 открыты. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`.
 
 ## 1. Зафиксированная очередность
 
@@ -32,7 +32,7 @@
 | 1–3 | A, B, C | Без изменений | Остаются закрытыми по ранее подтверждённым CI |
 | 4 | D0 | Удаление legacy `smartdns_enabled`; сохранение `smart_hosts_enabled`; совместимость старых config; проверка неизменности существующего Quad DoH и SRC lifecycle | Нет отдельного SmartDNS toggle ни в runtime, ни в интерфейсах; legacy false не отключает основную подсистему |
 | 5 | D1 (остаток D) | Management Broker concurrency/deadline/process group + L1 structured status по новой модели | JSON-контракт отражает только реальные состояния; тесты и полный CI успешны |
-| 6 | E | Telegram idempotency/confirmation, Cargo.lock/--locked, proxy policy | Без изменений |
+| 6 | E | Telegram idempotency/confirmation, Cargo.lock/--locked, proxy policy | Закрыт полным CI #50405617891 |
 | 7 | F | Семантика A/AAAA и устранение старого поведения SmartDNS-off | Проверено по матрице; отдельного SmartDNS-off больше нет |
 | 8–10 | Исходные 7–9 | Xray DNS→TCP→TLS/SNI; статусы/метрики/docs; управляющий слой | Сохранить исходную зависимость и порядок |
 
@@ -243,12 +243,12 @@ Run #2879 проверяет более позднее состояние C, в�
 
 ### 9.3 Статус D и следующий этап
 
-**D0 и D1 закрыты.** Остаточных пунктов этапа D нет. Этап E реализован в коде; его закрытие зависит от успешного полного CI на актуальном HEAD. Затем F и исходные этапы 7–9.
+**D0, D1 и E закрыты.** Остаточных пунктов этапов D и E нет. Следующий по утверждённому порядку — F, затем исходные этапы 7–9.
 
 
 ## 10. Этап E — Telegram idempotency, confirmation и воспроизводимая сборка
 
-На ветке реализованы следующие изменения; этап остаётся открытым до подтверждения полного workflow:
+На ветке реализованы следующие изменения; этап закрыт после успешного полного workflow:
 
 - telegram-bot/Cargo.lock создан Cargo и добавлен в репозиторий. CI и release/package script используют --locked для check/test/clippy/build Telegram bot, включая integration-test и musl release target.
 - Telegram offset загружается из постоянного файла /var/lib/doh-health-monitor-telegram-bot/update-offset. Файл обновляется через временный файл, fsync и атомарный rename; права файла — 0600, symlink запрещён. systemd создаёт отдельный StateDirectory с mode 0700.
