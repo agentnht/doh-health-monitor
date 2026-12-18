@@ -1319,8 +1319,16 @@ mod tests {
         let mut base = base;
         base.upstreams[0].name = "Preserved label".into();
         base.upstreams[0].bootstrap_ips = vec!["1.1.1.1".parse().unwrap()];
+        let required_check = HealthCheck {
+            domain: "required.example".into(),
+            qtypes: vec![1],
+            required: true,
+            http_url: None,
+            expected_status: vec![],
+            verify_oidc: false,
+        };
         let (applied, urls) = base
-            .apply_sources(&providers, vec![], BTreeMap::new())
+            .apply_sources(&providers, vec![required_check], BTreeMap::new())
             .unwrap();
         assert_eq!(applied.groups[0].upstreams, vec!["new", "one"]);
         assert_eq!(applied.upstreams[1].name, "Preserved label");
