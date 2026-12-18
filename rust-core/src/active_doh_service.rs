@@ -549,7 +549,8 @@ impl QuadFailureCache {
     fn insert(&self, key: &str, now: Instant) {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         entries.retain(|_, expires| *expires > now);
-        if entries.len() >= MAX_QUAD_FAILURE_CACHE_ENTRIES && !entries.contains_key(key)
+        if entries.len() >= MAX_QUAD_FAILURE_CACHE_ENTRIES
+            && !entries.contains_key(key)
             && let Some(oldest_key) = entries
                 .iter()
                 .min_by_key(|(_, expires)| **expires)
