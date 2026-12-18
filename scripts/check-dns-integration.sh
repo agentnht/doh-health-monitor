@@ -100,7 +100,7 @@ else
   warning "Не удалось получить DNS mode и active DoH server из Status API"
 fi
 
-# Optional DNS features are reported from aggregate status fields only.
+# Mandatory ActiveDoH + SmartDNS and optional Smart Hosts are reported from aggregate status fields only.
 if jq -e '.smartdns | type == "object"' "$status_file" >/dev/null 2>&1; then
   smartdns_enabled="$(jq -r '.smartdns.enabled // false' "$status_file")"
   smartdns_ipv6_enabled="$(jq -r '.smartdns.ipv6_enabled // false' "$status_file")"
