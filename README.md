@@ -11,6 +11,7 @@
 ## Состав проекта
 
 - rust-core/ — основной daemon: DNS/DoH, ActiveDoH, SmartDNS, Smart Hosts, HTTP API и встроенный WebUI.
+- ActiveDoH + SmartDNS — единая обязательная DNS-подсистема; Smart Hosts — опциональный SRC consumer (`smart_hosts_enabled`); Quad DoH — независимая A-ветка для non-member доменов; SRC updater работает независимо.
 - webui/ — исходники интерфейса, встраиваемые в Rust executable.
 - telegram-bot/ — отдельный Telegram-бот для административных команд.
 - rust-core/src/bin/management-broker.rs — host-level broker, который принимает ограниченные команды от бота через Unix socket.
