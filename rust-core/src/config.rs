@@ -1214,7 +1214,7 @@ mod tests {
         for legacy_value in ["true", "false"] {
             for smart_hosts_enabled in ["true", "false"] {
                 let input = format!(
-                    r#"{{"smartdns_enabled":{legacy_value},"smart_hosts_enabled":{smart_hosts_enabled}}}"#
+                    r#""smartdns_enabled":{legacy_value},"smart_hosts_enabled":{smart_hosts_enabled}"#
                 );
                 let config = Config::from_json(&config(&input)).unwrap();
                 assert_eq!(config.smart_hosts_enabled, smart_hosts_enabled == "true");
