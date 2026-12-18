@@ -485,7 +485,7 @@ grep -Fq 'BOOTSTRAP_DNS_EMULATOR_READY' "$TMP/bootstrap-dns.log" && grep -Fq 'BO
 }
 
 # All non-SRC A queries in this runtime audit must use the independent Quad
-# DoH branch. Keep ActiveDoH only for SmartDNS endpoint discovery/health checks.
+# DoH branch. ActiveDoH also retains the existing forwarding path for non-A types.
 sudo -n env DOH_HTTPS_PID_FILE="$TMP/runtime-quad-doh-https.pid" \
     DOH_HTTPS_VALID_HOST="quad.bootstrap-audit.invalid" \
     DOH_HTTPS_SITE_HOST="site.audit.test" \
