@@ -1043,7 +1043,6 @@ config["dns_listen_tcp"] = f"[::1]:{dns_port}"
 config["http_listen"] = f"127.0.0.1:{http_port}"
 config["bootstrap_resolvers"] = ["::1"]
 config["ipv6_enabled"] = True
-config["smartdns_enabled"] = False
 config["smart_hosts_enabled"] = False
 config["doh_timeout_seconds"] = 3
 config["dns_query_timeout_seconds"] = 4
