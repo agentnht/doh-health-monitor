@@ -2389,7 +2389,11 @@ mod tests {
         assert_eq!(state.last_src_update_epoch_seconds, 0);
         assert_eq!(state.last_src_update_mode, MODE_MULTI_SOURCE);
         assert!(state.last_src_update_error.is_empty());
-        assert!(!state.source_files["astracat-base-hosts"].content_hash.is_empty());
+        assert!(
+            !state.source_files["astracat-base-hosts"]
+                .content_hash
+                .is_empty()
+        );
         let seed_path = source_snapshot_path(&root, "astracat-base-hosts").unwrap();
         let seed_snapshot = read_regular_file(&seed_path, MAX_SOURCE_FILE_BYTES).unwrap();
         assert!(snapshot_matches(
