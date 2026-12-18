@@ -191,7 +191,7 @@ fn main() {
         }
         Some("--help") | Some("-h") => {
             println!(
-                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor web          Start a temporary Web UI process\n  doh-health-monitor check [--timeout 15s] [--plugin-service NAME] [--plugin-status-url URL] [--plugin-port PORT]\n  doh-health-monitor features status [--json] | smart-hosts|smartdns enable|disable\n  doh-health-monitor healthcheck\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
+                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor web          Start a temporary Web UI process\n  doh-health-monitor check [--timeout 15s] [--plugin-service NAME] [--plugin-status-url URL] [--plugin-port PORT]\n  doh-health-monitor features status [--json] | smart-hosts enable|disable\n  doh-health-monitor healthcheck\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
                 env!("CARGO_PKG_VERSION"),
             );
         }
@@ -228,7 +228,7 @@ fn feature_status_json(config: &config::Config) -> serde_json::Value {
     serde_json::json!({
         "ok": true,
         "smart_hosts_enabled": config.smart_hosts_enabled,
-        "smartdns_enabled": config.smartdns_enabled
+        "dns_subsystem": "active"
     })
 }
 
@@ -248,10 +248,6 @@ fn run_features(args: &[String]) -> Result<(), String> {
             println!(
                 "  Smart Hosts: {}",
                 feature_state(config.smart_hosts_enabled)
-            );
-            println!(
-                "  SmartDNS:    {}",
-                feature_state(config.smartdns_enabled)
             );
 
             match read_status_api_token(&data_dir) {
@@ -279,7 +275,7 @@ fn run_features(args: &[String]) -> Result<(), String> {
         [feature, action]
             if matches!(
                 feature.to_ascii_lowercase().as_str(),
-                "smart-hosts" | "smartdns"
+                "smart-hosts"
             ) =>
         {
             let enabled = match action.to_ascii_lowercase().as_str() {
@@ -293,11 +289,7 @@ fn run_features(args: &[String]) -> Result<(), String> {
                 &feature,
                 enabled,
             )?;
-            let label = if feature == "smart-hosts" {
-                "Smart Hosts"
-            } else {
-                "SmartDNS"
-            };
+            let label = "Smart Hosts";
             let state = if enabled { "включён" } else { "отключён" };
             if changed {
                 println!(
@@ -313,7 +305,7 @@ fn run_features(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(
-            "usage: features status [--json] | features smart-hosts enable|disable | features smartdns enable|disable"
+            "usage: features status [--json] | features smart-hosts enable|disable"
                 .into(),
         ),
     }
@@ -720,11 +712,10 @@ mod process_lifecycle_tests {
     fn feature_status_json_exposes_stable_boolean_contract() {
         let mut config = config::Config::default();
         config.smart_hosts_enabled = true;
-        config.smartdns_enabled = false;
         let status = feature_status_json(&config);
         assert_eq!(status["ok"], true);
         assert_eq!(status["smart_hosts_enabled"], true);
-        assert_eq!(status["smartdns_enabled"], false);
+        assert_eq!(status["dns_subsystem"], "active");
     }
 
     #[test]
