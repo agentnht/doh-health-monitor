@@ -448,7 +448,7 @@ DNS response cache находится только в Runtime, отдельно 
 
 ### Этап A — устойчивость SRC
 
-<badge>Выполнена реализация; CI push успешен, ручной повторный запуск ожидает финального документа</badge>
+**Статус:** реализация выполнена; push-triggered CI успешен. Ручной повторный запуск ожидает финального документального коммита.
 
 **Кодовый commit:** `90bfac4ce30e091f49899d133655f63ee4e79660`  
 **Полный CI:** [run #2861](https://github.com/agentnht/doh-health-monitor/actions/runs/50266054659) — completed / success.
