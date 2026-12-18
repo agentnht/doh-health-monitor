@@ -1211,10 +1211,18 @@ mod tests {
     }
     #[test]
     fn legacy_smartdns_switch_is_ignored_and_not_serialized() {
-        let config = Config::from_json(&config(r#""smartdns_enabled":false"#)).unwrap();
-        let serialized = config.to_json_pretty();
-        assert!(!serialized.contains("smartdns_enabled"));
-        assert_eq!(Config::from_json(&serialized).unwrap(), config);
+        for legacy_value in ["true", "false"] {
+            for smart_hosts_enabled in ["true", "false"] {
+                let input = format!(
+                    r#"{{"smartdns_enabled":{legacy_value},"smart_hosts_enabled":{smart_hosts_enabled}}}"#
+                );
+                let config = Config::from_json(&config(&input)).unwrap();
+                assert_eq!(config.smart_hosts_enabled, smart_hosts_enabled == "true");
+                let serialized = config.to_json_pretty();
+                assert!(!serialized.contains("smartdns_enabled"));
+                assert_eq!(Config::from_json(&serialized).unwrap(), config);
+            }
+        }
     }
 
     #[test]
