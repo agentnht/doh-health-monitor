@@ -1,0 +1,34 @@
+name: Bootstrap Telegram Cargo lockfile
+
+on:
+  push:
+    branches: [experiment/rust-quad-doh-integration]
+    paths:
+      - ".github/workflows/telegram-lockfile-bootstrap.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  generate-lockfile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: experiment/rust-quad-doh-integration
+          persist-credentials: true
+      - name: Install stable Rust
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          rustup toolchain install stable --profile minimal
+      - name: Generate and commit Telegram lockfile
+        run: |
+          cargo generate-lockfile --manifest-path telegram-bot/Cargo.toml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add telegram-bot/Cargo.lock
+          git commit -m "Add Telegram bot Cargo lockfile"
+          git push origin experiment/rust-quad-doh-integration
