@@ -62,6 +62,7 @@ class FakeTelegramHandler(http.server.BaseHTTPRequestHandler):
                 if not handler.updates_sent or handler.replay_updates:
                     result = UPDATES
                     handler.updates_sent = True
+                    handler.replay_updates = False
                 else:
                     result = []
         elif self.path == f"/bot{TOKEN}/sendMessage":
