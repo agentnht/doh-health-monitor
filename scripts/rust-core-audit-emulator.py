@@ -389,6 +389,18 @@ def query_dns_once(name, identifier):
         response, _ = udp.recvfrom(4096)
     return query, response
 
+def recover_quad_circuit(label, identifier):
+    # Three consecutive upstream failures open the default five-second
+    # circuit. Wait for one half-open probe, then prove a healthy exchange
+    # closes it before the next independent fault-injection case.
+    time.sleep(5.1)
+    query, response = query_dns_once(f"circuit-recovery-{label}.audit.test", identifier)
+    assert response[:2] == query[:2], (label, query.hex(), response.hex())
+    assert response[2] & 0x80 and (response[3] & 0x0F) == 0, (
+        f"Quad circuit did not recover after cooldown ({label}): " + response.hex()
+    )
+    assert_a_answer(response)
+
 bad_query, bad_response = query_dns_once("bad-response.audit.test", 0xD001)
 assert bad_response[:2] == bad_query[:2], (bad_query.hex(), bad_response.hex())
 assert bad_response[2] & 0x80 and (bad_response[3] & 0x0F) == 2, bad_response.hex()
@@ -404,6 +416,7 @@ assert malformed_response[:2] == malformed_query[:2], (malformed_query.hex(), ma
 assert malformed_response[2] & 0x80 and (malformed_response[3] & 0x0F) == 2, (
     "malformed upstream answer was forwarded instead of rejected: " + malformed_response.hex()
 )
+recover_quad_circuit("after-malformed-dns", 0xD020)
 
 # 11. An otherwise complete A RR must still reject the invalid five-byte RDATA.
 bad_rdata_query, bad_rdata_response = query_dns_once("malformed-rdata.audit.test", 0xD004)
@@ -437,9 +450,10 @@ for name, identifier in (
     assert invalid_response[2] & 0x80 and (invalid_response[3] & 0x0F) == 2, (
         f"malformed EDNS data for {name} was forwarded: " + invalid_response.hex()
     )
+recover_quad_circuit("after-malformed-edns", 0xD021)
 
 # 14. HTTP-level DoH failures must never be forwarded as successful DNS.
-for name, identifier in (
+http_faults = (
     ("http-404.audit.test", 0xD00B),
     ("http-503.audit.test", 0xD00C),
     ("http-content-type.audit.test", 0xD00D),
@@ -447,13 +461,16 @@ for name, identifier in (
     ("http-oversize-body.audit.test", 0xD00F),
     ("slow-headers.audit.test", 0xD010),
     ("slow-body.audit.test", 0xD011),
-):
+)
+for index, (name, identifier) in enumerate(http_faults, start=1):
     http_query, http_response = query_dns_once(name, identifier)
     assert http_response[:2] == http_query[:2], (name, http_query.hex(), http_response.hex())
     assert http_response[2] & 0x80 and (http_response[3] & 0x0F) == 2, (
         f"HTTP fault {name} was not converted to DNS SERVFAIL: " + http_response.hex()
     )
     assert struct.unpack_from("!H", http_response, 6)[0] == 0, http_response.hex()
+    if index in (3, 6):
+        recover_quad_circuit(f"after-http-fault-{index}", 0xD030 + index)
 
 
 # 15. TCP resets after the complete request and during the HTTP response
