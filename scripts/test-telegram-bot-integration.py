@@ -44,6 +44,7 @@ EXPECTED_BROKER_COMMANDS = [
 
 class FakeTelegramHandler(http.server.BaseHTTPRequestHandler):
     updates_sent = False
+    replay_updates = False
     replies: list[dict] = []
     poll_offsets: list[int | None] = []
     lock = threading.Lock()
@@ -58,7 +59,7 @@ class FakeTelegramHandler(http.server.BaseHTTPRequestHandler):
             handler = type(self)
             with handler.lock:
                 handler.poll_offsets.append(payload.get("offset"))
-                if not handler.updates_sent:
+                if not handler.updates_sent or handler.replay_updates:
                     result = UPDATES
                     handler.updates_sent = True
                 else:
@@ -92,6 +93,7 @@ class BotBlackBoxTests(unittest.TestCase):
 
     def setUp(self):
         FakeTelegramHandler.updates_sent = False
+        FakeTelegramHandler.replay_updates = False
         FakeTelegramHandler.replies = []
         FakeTelegramHandler.poll_offsets = []
         self.temp = tempfile.TemporaryDirectory(prefix="doh-telegram-integration-")
@@ -121,6 +123,9 @@ class BotBlackBoxTests(unittest.TestCase):
         env = os.environ.copy()
         env["DOH_TELEGRAM_BOT_CONFIG"] = str(self.config_path)
         env["DOH_MANAGEMENT_SOCKET"] = str(self.socket_path)
+        self.bot_env = env
+        self.state_path = self.root / "update-offset"
+        env["DOH_TELEGRAM_BOT_STATE_FILE"] = str(self.state_path)
         env["DOH_TELEGRAM_TEST_API_BASE_URL"] = f"http://127.0.0.1:{self.http.server_address[1]}"
         self.process = subprocess.Popen(
             [str(self.binary)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
@@ -233,5 +238,29 @@ class BotBlackBoxTests(unittest.TestCase):
             max(offset for offset in FakeTelegramHandler.poll_offsets if offset is not None),
             14,
         )
+        self.assertEqual(self.state_path.read_text(encoding="utf-8").strip(), "14")
+
+        # Restart the real bot and force Telegram to redeliver the old batch.
+        # The durable offset must prevent every broker side effect from running again.
+        self.process.terminate()
+        self.process.wait(timeout=3)
+        previous_poll_count = len(FakeTelegramHandler.poll_offsets)
+        previous_reply_count = len(FakeTelegramHandler.replies)
+        previous_command_count = len(self.broker_commands)
+        FakeTelegramHandler.replay_updates = True
+        self.process = subprocess.Popen(
+            [str(self.binary)],
+            env=self.bot_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.assertTrue(
+            self._wait_for(lambda: len(FakeTelegramHandler.poll_offsets) > previous_poll_count),
+            self._process_error(),
+        )
+        time.sleep(0.25)
+        self.assertEqual(len(FakeTelegramHandler.replies), previous_reply_count)
+        self.assertEqual(len(self.broker_commands), previous_command_count)
 
 
