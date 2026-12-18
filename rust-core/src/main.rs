@@ -473,7 +473,11 @@ fn run_daemon() -> Result<(), String> {
     let mut service = ActiveDohService::load(data_path)?;
     let config = service.config().clone();
     let src_manager = service.smart_hosts_runtime();
-    crate::smart_hosts_builder::ensure_seed_src(data_path, &config.smart_hosts_source_mode, &src_manager)?;
+    crate::smart_hosts_builder::ensure_seed_src(
+        data_path,
+        &config.smart_hosts_source_mode,
+        &src_manager,
+    )?;
     crate::logging::emit(
         "INFO",
         format_args!(
