@@ -469,10 +469,8 @@ fn merge_editable_config(
         }
         // Go uses *bool for these fields so an omitted or null value must not
         // silently disable an existing feature.
-        if matches!(
-            key.as_str(),
-            "smart_hosts_enabled" | "ipv6_enabled"
-        ) && matches!(value, Json::Null)
+        if matches!(key.as_str(), "smart_hosts_enabled" | "ipv6_enabled")
+            && matches!(value, Json::Null)
         {
             continue;
         }
@@ -578,15 +576,12 @@ pub(crate) fn update_managed_feature_config(
     let current = match feature {
         "smart-hosts" => config.smart_hosts_enabled,
         _ => {
-            return Err(format!(
-                "unknown feature {feature:?} (use smart-hosts)"
-            ));
+            return Err(format!("unknown feature {feature:?} (use smart-hosts)"));
         }
     };
     if current == enabled {
         return Ok((false, config));
     }
-
 
     match feature {
         "smart-hosts" => config.smart_hosts_enabled = enabled,
