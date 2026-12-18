@@ -3943,25 +3943,12 @@ mod tests {
     static TEMP_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
     #[test]
-    fn a_query_routing_uses_src_membership_before_feature_toggles() {
-        assert_eq!(
-            route_a_query(Some(true), true, true),
-            AQueryRoute::SmartHosts
-        );
-        assert_eq!(
-            route_a_query(Some(true), true, false),
-            AQueryRoute::SmartDns
-        );
-        assert_eq!(
-            route_a_query(Some(true), false, true),
-            AQueryRoute::Unavailable
-        );
-        assert_eq!(route_a_query(Some(false), true, true), AQueryRoute::QuadDoh);
-        assert_eq!(
-            route_a_query(Some(false), false, false),
-            AQueryRoute::QuadDoh
-        );
-        assert_eq!(route_a_query(None, true, true), AQueryRoute::Unavailable);
+    fn a_query_routing_uses_src_membership_and_only_smart_hosts_toggle() {
+        assert_eq!(route_a_query(Some(true), true), AQueryRoute::SmartHosts);
+        assert_eq!(route_a_query(Some(true), false), AQueryRoute::SmartDns);
+        assert_eq!(route_a_query(Some(false), true), AQueryRoute::QuadDoh);
+        assert_eq!(route_a_query(Some(false), false), AQueryRoute::QuadDoh);
+        assert_eq!(route_a_query(None, true), AQueryRoute::Unavailable);
     }
 
     #[test]
