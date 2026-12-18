@@ -611,14 +611,8 @@ mod tests {
             BotCommand::parse("/smart_hosts_off"),
             Some(BotCommand::SmartHostsDisable)
         );
-        assert_eq!(
-            BotCommand::parse("/smartdns_on"),
-            Some(BotCommand::SmartDnsEnable)
-        );
-        assert_eq!(
-            BotCommand::parse("/smartdns_off"),
-            Some(BotCommand::SmartDnsDisable)
-        );
+        assert_eq!(BotCommand::parse("/smartdns_on"), None);
+        assert_eq!(BotCommand::parse("/smartdns_off"), None);
         assert_eq!(BotCommand::parse("/plugin_start extra"), None);
         assert_eq!(BotCommand::parse("plugin_start"), None);
     }
@@ -649,14 +643,6 @@ mod tests {
         assert_eq!(
             BotCommand::SmartHostsDisable.broker_command(),
             Some("settings.smart_hosts.disable")
-        );
-        assert_eq!(
-            BotCommand::SmartDnsEnable.broker_command(),
-            Some("settings.smartdns.enable")
-        );
-        assert_eq!(
-            BotCommand::SmartDnsDisable.broker_command(),
-            Some("settings.smartdns.disable")
         );
         assert_eq!(BotCommand::Help.broker_command(), None);
     }
