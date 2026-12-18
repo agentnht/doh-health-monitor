@@ -5,11 +5,16 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const MAX_REQUEST_BYTES: usize = 4096;
-const IO_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_COMMAND_OUTPUT_BYTES: usize = 16 * 1024;
+const MAX_CONNECTIONS: usize = 16;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Operation {
@@ -74,6 +79,219 @@ struct BrokerConfig {
     plugin_data_dir: PathBuf,
     plugin_uid: u32,
     plugin_gid: u32,
+}
+
+#[derive(Default)]
+struct ConnectionGate {
+    active: AtomicUsize,
+}
+
+struct ConnectionPermit {
+    gate: Arc<ConnectionGate>,
+}
+
+impl ConnectionGate {
+    fn try_acquire(self: &Arc<Self>) -> Option<ConnectionPermit> {
+        let mut active = self.active.load(Ordering::Acquire);
+        loop {
+            if active >= MAX_CONNECTIONS {
+                return None;
+            }
+            match self.active.compare_exchange_weak(
+                active,
+                active + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(ConnectionPermit {
+                        gate: Arc::clone(self),
+                    });
+                }
+                Err(current) => active = current,
+            }
+        }
+    }
+}
+
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        self.gate.active.fetch_sub(1, Ordering::Release);
+    }
+}
+
+fn read_request_line(stream: &mut UnixStream, deadline: Instant) -> Result<Vec<u8>, String> {
+    let mut line = Vec::with_capacity(256);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("broker request deadline exceeded".into());
+        }
+        stream
+            .set_read_timeout(Some(remaining))
+            .map_err(|error| format!("set socket read deadline: {error}"))?;
+        let mut byte = [0u8; 1];
+        match stream.read(&mut byte) {
+            Ok(0) => return Err("client closed before completing the request".into()),
+            Ok(_) if byte[0] == b'\\n' => {
+                if line.len() + 1 > MAX_REQUEST_BYTES {
+                    return Err("request is too large".into());
+                }
+                return Ok(line);
+            }
+            Ok(_) => {
+                if line.len() + 2 > MAX_REQUEST_BYTES {
+                    return Err("request is too large".into());
+                }
+                line.push(byte[0]);
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err("broker request deadline exceeded".into());
+            }
+            Err(error) => return Err(format!("read broker request: {error}")),
+        }
+    }
+}
+
+fn write_response_until(
+    stream: &mut UnixStream,
+    value: &serde_json::Value,
+    deadline: Instant,
+) -> Result<(), String> {
+    let mut bytes =
+        serde_json::to_vec(value).map_err(|_| "could not encode broker response".to_string())?;
+    bytes.push(b'\\n');
+    let mut written = 0usize;
+    while written < bytes.len() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("broker response deadline exceeded".into());
+        }
+        stream
+            .set_write_timeout(Some(remaining))
+            .map_err(|error| format!("set socket write deadline: {error}"))?;
+        match stream.write(&bytes[written..]) {
+            Ok(0) => return Err("client closed while receiving broker response".into()),
+            Ok(count) => written += count,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err("broker response deadline exceeded".into());
+            }
+            Err(error) => return Err(format!("write broker response: {error}")),
+        }
+    }
+    Ok(())
+}
+
+fn kill_process_group(child: &mut Child) {
+    let process_group = child.id() as libc::pid_t;
+    // SAFETY: the command is placed in a new process group before exec; a
+    // negative pid targets only that child process group.
+    let result = unsafe { libc::kill(-process_group, libc::SIGKILL) };
+    if result != 0 {
+        let _ = child.kill();
+    }
+}
+
+fn run_command_with_deadline(
+    mut command: Command,
+    deadline: Instant,
+    max_stdout_bytes: usize,
+) -> Result<(ExitStatus, Vec<u8>), String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command
+        .spawn()
+        .map_err(|_| "could not execute the fixed plugin operation".to_string())?;
+    let Some(mut stdout) = child.stdout.take() else {
+        kill_process_group(&mut child);
+        let _ = child.wait();
+        return Err("plugin operation did not provide a stdout pipe".into());
+    };
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let reader = match thread::Builder::new()
+        .name("management-broker-output".into())
+        .spawn(move || {
+            let mut output = Vec::new();
+            let result = stdout
+                .by_ref()
+                .take(max_stdout_bytes.saturating_add(1) as u64)
+                .read_to_end(&mut output);
+            let _ = sender.send(result.map(|_| output));
+        })
+    {
+        Ok(reader) => reader,
+        Err(_) => {
+            kill_process_group(&mut child);
+            let _ = child.wait();
+            return Err("could not start bounded plugin output reader".into());
+        }
+    };
+
+    let mut output = None;
+    let mut status = None;
+    loop {
+        if output.is_none() {
+            match receiver.try_recv() {
+                Ok(Ok(bytes)) if bytes.len() <= max_stdout_bytes => output = Some(bytes),
+                Ok(Ok(_)) => {
+                    kill_process_group(&mut child);
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return Err("plugin operation exceeded the output limit".into());
+                }
+                Ok(Err(_)) => {
+                    kill_process_group(&mut child);
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return Err("could not read bounded plugin output".into());
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    kill_process_group(&mut child);
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return Err("plugin output reader terminated unexpectedly".into());
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(Some(exit_status)) => status = Some(exit_status),
+                Ok(None) => {}
+                Err(_) => {
+                    kill_process_group(&mut child);
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return Err("could not collect plugin operation status".into());
+                }
+            }
+        }
+        if let (Some(exit_status), Some(bytes)) = (status, output.take()) {
+            let _ = reader.join();
+            return Ok((exit_status, bytes));
+        }
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            kill_process_group(&mut child);
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err("plugin operation timed out".into());
+        }
+        thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
 }
 
 fn parse_request(line: &str) -> Result<Request, String> {
