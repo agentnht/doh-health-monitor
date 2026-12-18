@@ -1291,6 +1291,7 @@ RuntimeDirectoryMode=0700
 StateDirectory=doh-health-monitor-telegram-bot
 StateDirectoryMode=0700
 Environment=DOH_TELEGRAM_BOT_STATE_FILE=/var/lib/doh-health-monitor-telegram-bot/update-offset
+UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
 BindReadOnlyPaths=$(systemd_quote "$bot_config:/run/doh-health-monitor-telegram-bot/bot.env")
 Environment=$(systemd_quote "DOH_TELEGRAM_BOT_CONFIG=/run/doh-health-monitor-telegram-bot/bot.env")
 Environment=DOH_MANAGEMENT_SOCKET=/run/doh-health-monitor/management.sock
