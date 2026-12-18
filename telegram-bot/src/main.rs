@@ -308,7 +308,7 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
             let smart_hosts = result.get("smart_hosts_enabled").and_then(Value::as_bool);
             match smart_hosts {
                 Some(hosts) => format!(
-                    "Основная DNS-подсистема ActiveDoH + SmartDNS: активна\\nSmart Hosts: {}",
+                    "Основная DNS-подсистема ActiveDoH + SmartDNS: активна\nSmart Hosts: {}",
                     if hosts { "включён" } else { "выключен" }
                 ),
                 None => "Broker вернул неполный статус настроек.".into(),
