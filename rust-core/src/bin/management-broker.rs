@@ -976,7 +976,7 @@ mod tests {
         let reader = thread::spawn(move || read_request_line(&mut server, deadline));
         let writer = thread::spawn(move || {
             let request = br#"{"version":1,"request_id":"slow","command":"plugin.status"}"#;
-            for byte in request.iter().chain(std::iter::once(&b'\\n')) {
+            for byte in request.iter().chain(std::iter::once(&b'\n')) {
                 if client.write_all(&[*byte]).is_err() {
                     break;
                 }
