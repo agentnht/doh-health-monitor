@@ -3636,7 +3636,7 @@ mod tests {
     }
 
     #[test]
-    fn smartdns_feature_operation_is_rejected_and_keeps_config_unchanged() {
+    fn smartdns_feature_operation_is_rejected_as_independent_toggle() {
         let data_dir = fresh_config_data_dir();
         let config_path = data_dir.join("config.json");
         let original = std::fs::read(&config_path).unwrap();
