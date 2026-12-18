@@ -13,6 +13,7 @@
 | 1 | A | 4.1 | Seed SRC, резервная загрузка raw, ETag, token, политика отсутствия SRC |
 | 2 | B | 4.2 | Quad bulkhead, circuit breaker, failure cache, защита local-hosts/SmartDNS |
 | 3 | C | 4.3 | Справедливое распределение общего timeout budget между адресами Quad |
+| 4 | D0 | 4.5, 4.8 | Удаление legacy SmartDNS toggle; сохранение Smart Hosts toggle; миграция старой конфигурации |
 | 5 | D1 | 4.4, 4.10/L1 | Broker concurrency/deadline/process timeout; структурированный статус после D0 |
 | 6 | E | 4.6–4.7, 4.10/L6 | Telegram update idempotency/confirmation; Cargo.lock и --locked; proxy policy |
 | 7 | F | 4.5 | Удаление legacy SmartDNS-off semantics; проверка A/AAAA и non-A поведения |
