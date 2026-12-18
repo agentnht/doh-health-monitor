@@ -54,23 +54,23 @@ jobs:
       - name: Check Telegram bot formatting
         run: cargo fmt --manifest-path telegram-bot/Cargo.toml -- --check
       - name: Check Telegram bot
-        run: cargo check --manifest-path telegram-bot/Cargo.toml --all-targets
+        run: cargo check --manifest-path telegram-bot/Cargo.toml --locked --all-targets
       - name: Test Telegram bot
-        run: cargo test --manifest-path telegram-bot/Cargo.toml
+        run: cargo test --manifest-path telegram-bot/Cargo.toml --locked
       - name: Run Clippy
-        run: cargo clippy --manifest-path telegram-bot/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path telegram-bot/Cargo.toml --locked --all-targets -- -D warnings
       - name: Run Python test harness syntax checks
         run: python3 -m py_compile scripts/test-telegram-bot-integration.py scripts/test-telegram-package.py
       - name: Test Telegram bot with integration-test feature
-        run: cargo test --manifest-path telegram-bot/Cargo.toml --features integration-test
+        run: cargo test --manifest-path telegram-bot/Cargo.toml --locked --features integration-test
       - name: Build isolated Telegram bot test binary
-        run: cargo build --manifest-path telegram-bot/Cargo.toml --features integration-test --release
+        run: cargo build --manifest-path telegram-bot/Cargo.toml --locked --features integration-test --release
       - name: Run black-box Telegram bot integration tests
         env:
           DOH_TELEGRAM_BOT_TEST_BINARY: ${{ github.workspace }}/telegram-bot/target/release/doh-health-monitor-telegram-bot
         run: bash scripts/test-telegram-bot-venv.sh
       - name: Build production Telegram bot
-        run: cargo build --manifest-path telegram-bot/Cargo.toml --release
+        run: cargo build --manifest-path telegram-bot/Cargo.toml --locked --release
       - name: Check management broker formatting
         run: rustfmt --edition 2024 --check rust-core/src/bin/management-broker.rs
       - name: Test management broker
