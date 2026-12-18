@@ -57,7 +57,7 @@ impl Operation {
 
     fn feature_arguments(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::SettingsStatus => Some(("status", "")),
+            Self::SettingsStatus => Some(("status", "--json")),
             Self::SmartHostsEnable => Some(("smart-hosts", "enable")),
             Self::SmartHostsDisable => Some(("smart-hosts", "disable")),
             Self::SmartDnsEnable => Some(("smartdns", "enable")),
@@ -389,24 +389,22 @@ fn reject_overloaded_connection(mut stream: UnixStream) {
 }
 
 fn parse_feature_status(stdout: &str) -> Result<serde_json::Value, String> {
-    fn enabled(stdout: &str, label: &str) -> Result<bool, String> {
-        let value = stdout
-            .lines()
-            .find_map(|line| {
-                let remainder = line.trim_start().strip_prefix(label)?;
-                let remainder = remainder.trim_start().strip_prefix(':')?;
-                Some(remainder.trim())
-            })
-            .ok_or_else(|| format!("plugin did not report {label} state"))?;
-        match value {
-            "ВКЛЮЧЕНО" => Ok(true),
-            "ОТКЛЮЧЕНО" => Ok(false),
-            _ => Err(format!("plugin returned an unknown {label} state")),
-        }
+    let status: serde_json::Value = serde_json::from_str(stdout)
+        .map_err(|_| "plugin returned invalid feature status JSON".to_string())?;
+    if status.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err("plugin did not confirm feature status".into());
     }
+    let smart_hosts_enabled = status
+        .get("smart_hosts_enabled")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| "plugin returned invalid Smart Hosts status".to_string())?;
+    let smartdns_enabled = status
+        .get("smartdns_enabled")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| "plugin returned invalid SmartDNS status".to_string())?;
     Ok(serde_json::json!({
-        "smart_hosts_enabled": enabled(stdout, "Smart Hosts")?,
-        "smartdns_enabled": enabled(stdout, "SmartDNS")?
+        "smart_hosts_enabled": smart_hosts_enabled,
+        "smartdns_enabled": smartdns_enabled
     }))
 }
 
@@ -884,13 +882,23 @@ mod tests {
     }
 
     #[test]
-    fn settings_status_parser_returns_only_typed_feature_flags() {
-        let status =
-            "Конфигурация config.json:\n  Smart Hosts: ВКЛЮЧЕНО\n  SmartDNS:    ОТКЛЮЧЕНО\n";
+    fn settings_status_parser_accepts_structured_boolean_flags() {
+        let status = r#"{"ok":true,"smart_hosts_enabled":true,"smartdns_enabled":false}"#;
         let parsed = parse_feature_status(status).unwrap();
         assert_eq!(parsed["smart_hosts_enabled"], true);
         assert_eq!(parsed["smartdns_enabled"], false);
-        assert!(parse_feature_status("no status").is_err());
+    }
+
+    #[test]
+    fn settings_status_parser_rejects_invalid_or_incomplete_json() {
+        for status in [
+            "no status",
+            r#"{"ok":false,"smart_hosts_enabled":true,"smartdns_enabled":false}"#,
+            r#"{"ok":true,"smart_hosts_enabled":"ВКЛЮЧЕНО","smartdns_enabled":false}"#,
+            r#"{"ok":true,"smart_hosts_enabled":true}"#,
+        ] {
+            assert!(parse_feature_status(status).is_err(), "accepted: {status}");
+        }
     }
 
     #[test]
