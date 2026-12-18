@@ -165,7 +165,10 @@ impl QuadCircuitBreaker {
             CircuitMode::Closed => ("closed", 0),
             CircuitMode::Open { retry_at } => (
                 "open",
-                retry_at.saturating_duration_since(now).as_millis().min(u64::MAX as u128) as u64,
+                retry_at
+                    .saturating_duration_since(now)
+                    .as_millis()
+                    .min(u64::MAX as u128) as u64,
             ),
             CircuitMode::HalfOpen => ("half_open", 0),
         };
@@ -267,7 +270,11 @@ impl QuadBulkhead {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => return Some(QuadBulkheadPermit { bulkhead: Arc::clone(self) }),
+                Ok(_) => {
+                    return Some(QuadBulkheadPermit {
+                        bulkhead: Arc::clone(self),
+                    });
+                }
                 Err(current) => active = current,
             }
         }
@@ -387,10 +394,7 @@ impl QuadDohRuntime {
     pub(crate) fn try_acquire_request(&self) -> Option<QuadDohRequestPermit<'_>> {
         let circuit = self.circuit_breaker.try_acquire(Instant::now())?;
         let bulkhead = self.bulkhead.try_acquire()?;
-        Some(QuadDohRequestPermit {
-            bulkhead,
-            circuit,
-        })
+        Some(QuadDohRequestPermit { bulkhead, circuit })
     }
 
     pub(crate) fn bulkhead_status(&self) -> QuadBulkheadStatus {
@@ -1261,7 +1265,11 @@ mod tests {
         )
         .unwrap();
         let mut permits = (0..QUAD_MAX_IN_FLIGHT)
-            .map(|_| runtime.try_acquire_request().expect("capacity is available"))
+            .map(|_| {
+                runtime
+                    .try_acquire_request()
+                    .expect("capacity is available")
+            })
             .collect::<Vec<_>>();
         let status = runtime.bulkhead_status();
         assert_eq!(status.active, QUAD_MAX_IN_FLIGHT);
@@ -1278,15 +1286,23 @@ mod tests {
         let breaker = QuadCircuitBreaker::new(3, Duration::from_secs(5));
         let start = Instant::now();
         for _ in 0..3 {
-            let mut permit = breaker.try_acquire(start).expect("closed circuit admits requests");
+            let mut permit = breaker
+                .try_acquire(start)
+                .expect("closed circuit admits requests");
             permit.finish(false, true, start);
         }
         assert_eq!(breaker.status(start).mode, "open");
         assert_eq!(breaker.status(start).consecutive_failures, 3);
-        assert!(breaker.try_acquire(start + Duration::from_secs(4)).is_none());
+        assert!(
+            breaker
+                .try_acquire(start + Duration::from_secs(4))
+                .is_none()
+        );
 
         let probe_time = start + Duration::from_secs(5);
-        let mut probe = breaker.try_acquire(probe_time).expect("cooldown enables one probe");
+        let mut probe = breaker
+            .try_acquire(probe_time)
+            .expect("cooldown enables one probe");
         assert_eq!(breaker.status(probe_time).mode, "half_open");
         assert!(breaker.try_acquire(probe_time).is_none());
         probe.finish(true, false, probe_time);
@@ -1300,7 +1316,11 @@ mod tests {
         let breaker = QuadCircuitBreaker::new(3, Duration::from_secs(5));
         let now = Instant::now();
         let mut in_flight = (0..4)
-            .map(|_| breaker.try_acquire(now).expect("closed circuit admits requests"))
+            .map(|_| {
+                breaker
+                    .try_acquire(now)
+                    .expect("closed circuit admits requests")
+            })
             .collect::<Vec<_>>();
         for permit in in_flight.iter_mut().take(3) {
             permit.finish(false, true, now);
@@ -1321,8 +1341,16 @@ mod tests {
         drop(probe);
         assert_eq!(breaker.status(probe_time).mode, "open");
         let after_drop = Instant::now();
-        assert!(breaker.try_acquire(after_drop + Duration::from_secs(4)).is_none());
-        assert!(breaker.try_acquire(after_drop + Duration::from_secs(5)).is_some());
+        assert!(
+            breaker
+                .try_acquire(after_drop + Duration::from_secs(4))
+                .is_none()
+        );
+        assert!(
+            breaker
+                .try_acquire(after_drop + Duration::from_secs(5))
+                .is_some()
+        );
     }
 
 

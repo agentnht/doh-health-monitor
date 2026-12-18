@@ -79,7 +79,7 @@
 | Этап | Статус | Коммит | Полный CI | Примечание |
 |---|---|---|---|---|
 | A | Закрыт: push CI и ручной полный CI успешны | `90bfac4ce30e091f49899d133655f63ee4e79660` | [#2861 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50267283101) | 387 Rust Core tests; runtime emulator/smoke; Xray E2E; ZIP artifact SHA указан ниже |
-| B | В реализации; targeted tests добавлены | — | CI ожидает коммита | Quad bulkhead 8, circuit breaker 3 failures/5s, local-hosts до общего gate, статус admission state |
+| B | В реализации; rustfmt исправлен после первого CI | `406ef936f00308318b21285b009ae0eabc8e43e0` | [#2865 failed: rustfmt only](https://github.com/agentnht/doh-health-monitor/actions/runs/50271519850); rerun ожидает | Quad bulkhead 8, circuit breaker 3 failures/5s, local-hosts до общего gate, статус admission state |
 | C | Запланирован | — | — | Не начат |
 | D | Запланирован | — | — | Не начат |
 | E | Запланирован | — | — | Не начат |
@@ -152,3 +152,8 @@
 Негативный cache пока не добавляется: текущий branch-scoped singleflight объединяет одновременные одинаковые запросы, а circuit breaker даёт глобальную защиту при массовом upstream outage. Это решение должно пройти targeted load tests; если последовательные одинаковые запросы после ошибки создают лишний upstream retry, будет добавлен cache с коротким TTL и ключом, включающим SRC и Quad runtime generations.
 
 **Проверки в этом коммите:** bulkhead saturation/release, отдельность от общего DNS gate, breaker open/half-open/close, защита от stale completion, recovery после неудачного half-open probe и local-hosts при насыщенном upstream gate. Полный CI и нагрузочная проверка ожидают завершения.
+
+
+### 7.1 Первый полный CI и исправление форматирования
+
+Push-triggered full CI [#2865](https://github.com/agentnht/doh-health-monitor/actions/runs/50271519850) остановился на проверке форматирования Rust-файлов. Лог показал только rustfmt diffs в новых блоках; compile/test/runtime шаги ещё не выполнялись. Форматирование исправлено отдельным коммитом; тесты и проверки не удалялись и не ослаблялись. Обязателен повторный полный workflow на новом HEAD.

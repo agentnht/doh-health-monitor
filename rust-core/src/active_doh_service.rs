@@ -185,15 +185,12 @@ impl DnsRequestGate {
         Some(DnsRequestPermit { gate: self })
     }
 
+    #[cfg(test)]
     fn active(&self) -> usize {
         *self
             .active
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn limit(&self) -> usize {
-        self.limit
     }
 }
 
@@ -4193,7 +4190,9 @@ mod tests {
                 &settings,
                 Instant::now() + Duration::from_secs(3),
                 None,
-                move |_runtime, _query, _deadline, _shutdown, _bulkhead| Ok(new_answer_for_transport),
+                move |_runtime, _query, _deadline, _shutdown, _bulkhead| {
+                    Ok(new_answer_for_transport)
+                },
             );
             assert_eq!(&new_response[new_response.len() - 4..], &[203, 0, 113, 20]);
 
@@ -6299,14 +6298,13 @@ mod tests {
     #[test]
     fn quad_bulkhead_is_separate_from_the_shared_dns_request_gate() {
         let service = failure_test_service();
-        let runtime = service
-            .resolver
-            .quad_doh
-            .read()
-            .unwrap()
-            .clone();
+        let runtime = service.resolver.quad_doh.read().unwrap().clone();
         let permits = (0..8)
-            .map(|_| runtime.try_acquire_request().expect("Quad capacity is available"))
+            .map(|_| {
+                runtime
+                    .try_acquire_request()
+                    .expect("Quad capacity is available")
+            })
             .collect::<Vec<_>>();
         assert!(runtime.try_acquire_request().is_none());
         assert_eq!(runtime.bulkhead_status().active, 8);
