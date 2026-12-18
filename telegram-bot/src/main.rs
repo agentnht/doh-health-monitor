@@ -344,7 +344,7 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
 }
 
 fn help_text() -> &'static str {
-    "DoH Health Monitor\n/status — состояние плагина\n/plugin_start — запустить плагин\n/plugin_stop — остановить плагин\n/plugin_restart — перезапустить плагин\n/settings — состояние DNS-подсистемы и Smart Hosts\n/smart_hosts_on — включить Smart Hosts\n/smart_hosts_off — выключить Smart Hosts\n/help — справка"
+    "DoH Health Monitor\n/status — состояние плагина\n/plugin_start — запустить плагин\n/plugin_stop — запросить остановку плагина\n/confirm_plugin_stop — подтвердить остановку\n/plugin_restart — запросить перезапуск плагина\n/confirm_plugin_restart — подтвердить перезапуск\n/settings — состояние DNS-подсистемы и Smart Hosts\n/smart_hosts_on — включить Smart Hosts\n/smart_hosts_off — запросить отключение Smart Hosts\n/confirm_smart_hosts_off — подтвердить отключение Smart Hosts\n/help — справка"
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -638,7 +638,7 @@ fn run() -> Result<(), String> {
         )
         .is_err()
         {
-            eprintln!("telegram-bot: update processing failed; retrying without acknowledging it");
+            eprintln!("telegram-bot: update handler failed after durable acknowledgement; refusing replay to avoid duplicate side effects");
             std::thread::sleep(Duration::from_secs(3));
         }
     }
