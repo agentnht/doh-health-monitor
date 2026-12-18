@@ -34,6 +34,7 @@ UPDATES = [
     {"update_id": 11, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smart_hosts_off"}},
     {"update_id": 12, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/confirm_smart_hosts_off"}},
     {"update_id": 13, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/not_a_command"}},
+    {"update_id": 14, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "date": 1, "text": "/plugin_restart"}},
 ]
 EXPECTED_BROKER_COMMANDS = [
     "plugin.status", "plugin.start", "settings.status",
@@ -237,9 +238,9 @@ class BotBlackBoxTests(unittest.TestCase):
         self.assertIn("Неизвестная команда. Отправьте /help.", texts)
         self.assertGreaterEqual(
             max(offset for offset in FakeTelegramHandler.poll_offsets if offset is not None),
-            14,
+            15,
         )
-        self.assertEqual(self.state_path.read_text(encoding="utf-8").strip(), "14")
+        self.assertEqual(self.state_path.read_text(encoding="utf-8").strip(), "15")
 
         # Restart the real bot and force Telegram to redeliver the old batch.
         # The durable offset must prevent every broker side effect from running again.
