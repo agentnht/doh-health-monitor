@@ -471,8 +471,13 @@ for name, identifier in (
     assert struct.unpack_from("!H", reset_response, 6)[0] == 0, reset_response.hex()
 
 
-# 16. Quad DoH must never serve stale data. After a one-second answer expires,
-# upstream failures become SERVFAIL on every request rather than stale A records.
+# 16. Quad DoH must never serve stale data. The preceding transport-fault
+# cases intentionally open the runtime-wide circuit breaker. Wait for its
+# configured five-second cooldown so this section starts with a fresh probe
+# rather than accidentally testing the open-circuit fast-fail path.
+time.sleep(5.1)
+# After a one-second answer expires, upstream failures become SERVFAIL on
+# every request rather than stale A records.
 stale_first_query, stale_first_response = query_dns_once("stale.audit.test", 0xD005)
 assert stale_first_response[:2] == stale_first_query[:2]
 assert stale_first_response[2] & 0x80 and (stale_first_response[3] & 0x0F) == 0
