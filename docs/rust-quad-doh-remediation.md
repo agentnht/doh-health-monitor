@@ -13,14 +13,29 @@
 | 1 | A | 4.1 | Seed SRC, резервная загрузка raw, ETag, token, политика отсутствия SRC |
 | 2 | B | 4.2 | Quad bulkhead, circuit breaker, failure cache, защита local-hosts/SmartDNS |
 | 3 | C | 4.3 | Справедливое распределение общего timeout budget между адресами Quad |
-| 4 | D | 4.4, 4.10/L1 | Broker concurrency/deadline/process timeout; структурированный статус |
-| 5 | E | 4.6–4.7, 4.10/L6 | Telegram update idempotency/confirmation; Cargo.lock и --locked; proxy policy |
-| 6 | F | 4.5 | Предупреждение при отключении SmartDNS; A/AAAA и не-A semantics |
-| 7 | Исходный этап 7 | — | Xray и полный DNS → TCP → TLS путь с SNI |
-| 8 | Исходный этап 8 | 4.8 | Независимые статусы, метрики и эксплуатационная документация |
-| 9 | Исходный этап 9 | 4.8 | Скрипты, Web, Telegram, удаление активной логики «режим 1» |
+| 5 | D1 | 4.4, 4.10/L1 | Broker concurrency/deadline/process timeout; структурированный статус после D0 |
+| 6 | E | 4.6–4.7, 4.10/L6 | Telegram update idempotency/confirmation; Cargo.lock и --locked; proxy policy |
+| 7 | F | 4.5 | Удаление legacy SmartDNS-off semantics; проверка A/AAAA и non-A поведения |
+| 8 | Исходный этап 7 | — | Xray и полный DNS → TCP → TLS путь с SNI |
+| 9 | Исходный этап 8 | 4.8 | Независимые статусы, метрики и эксплуатационная документация |
+| 10 | Исходный этап 9 | 4.8 | Скрипты, Web, Telegram, удаление активной логики «режим 1» |
 
 Исходные номера этапов 7–9 оставлены как исторические идентификаторы целей плана; фактическая очередность теперь явно задаётся этой таблицей.
+
+## 1.1. Корректировка порядка: архитектурное выравнивание перед завершением D
+
+По результатам сверки с целевой моделью из `docs/quad-doh-integration-plan.md` добавляется корректирующий этап **D0** между закрытыми A–C и закрытием D. Он не переоткрывает A–C и не переставляет исходные этапы 7–9; он уточняет контракт конфигурации и управления, от которого зависит L1.
+
+| Очерёдность | Этап | Область | Критерий |
+|---|---|---|---|
+| 1–3 | A, B, C | Без изменений | Остаются закрытыми по ранее подтверждённым CI |
+| 4 | D0 | Удаление legacy `smartdns_enabled`; сохранение `smart_hosts_enabled`; совместимость старых config; проверка неизменности существующего Quad DoH и SRC lifecycle | Нет отдельного SmartDNS toggle ни в runtime, ни в интерфейсах; legacy false не отключает основную подсистему |
+| 5 | D1 (остаток D) | Management Broker concurrency/deadline/process group + L1 structured status по новой модели | JSON-контракт отражает только реальные состояния; тесты и полный CI успешны |
+| 6 | E | Telegram idempotency/confirmation, Cargo.lock/--locked, proxy policy | Без изменений |
+| 7 | F | Семантика A/AAAA и устранение старого поведения SmartDNS-off | Проверено по матрице; отдельного SmartDNS-off больше нет |
+| 8–10 | Исходные 7–9 | Xray DNS→TCP→TLS/SNI; статусы/метрики/docs; управляющий слой | Сохранить исходную зависимость и порядок |
+
+Smart Hosts остаётся отключаемым через `smart_hosts_enabled`. ActiveDoH + SmartDNS — единая обязательная подсистема без отдельного флага. Quad DoH уже реализован: этап D0 только проверяет сохранность текущего транспорта, его настройки, deadline, TLS identity, bulkhead/circuit breaker и маршрутизацию; повторная реализация не допускается. SRC updater остаётся независимым от Smart Hosts.
 
 ## 2. Связь аудита с этапами
 
@@ -30,10 +45,10 @@
 | 4.2 Quad блокирует общий DNS worker pool | B | Blackhole/шторм Quad не задерживает local-hosts и SmartDNS; concurrency ограничена; breaker восстанавливается |
 | 4.3 Blackhole первого адреса не даёт попробовать второй | C | Второй адрес пробуется в рамках того же абсолютного deadline; ни один retry не получает новый budget |
 | 4.4 Broker последовательно ждёт клиентов и subprocess | D | Idle/trickle/hung subprocess не блокируют broker; есть общий deadline и bounded concurrency |
-| 4.5 SmartDNS off приводит к SERVFAIL для SRC members; A/AAAA различаются | F | Последствия выключения подтверждаются; матрица A/AAAA имеет согласованную документированную семантику |
+| 4.5 Legacy SmartDNS off приводит к SERVFAIL для SRC members; A/AAAA различаются | D0 + F | Legacy flag не влияет на runtime; матрица A/AAAA имеет согласованную документированную семантику |
 | 4.6 Telegram повторно исполняет старые updates; нет подтверждения | E | Restart/replay/crash-window тесты; подтверждение опасных операций |
 | 4.7 Нет Cargo.lock и --locked для бота | E | Lockfile в репозитории; CI и release build используют --locked |
-| 4.8 Управляющий слой не отражает модель | Исходные 8–9 | Quad/SRC/SmartDNS statuses согласованы; действующий «режим 1» и самостоятельный ActiveDoH удалены |
+| 4.8 Управляющий слой не отражает модель | D0 + исходные 8–9 | Quad/SRC/Smart Hosts statuses согласованы; legacy SmartDNS toggle и самостоятельный ActiveDoH удалены |
 | 4.9 CI и AGENTS расходятся | Сквозная проверка; этапы A–F и CI-план | Полный ручной workflow и package path подтверждены; modular CI/release separation остаются отдельной работой, если сохраняется требование плана |
 | 4.10/L1 Broker парсит локализованный CLI текст | D | Машинный статус имеет структурированный контракт, не зависящий от локали |
 | 4.10/L2 Quad cache hit проходит через общий flight registry | C/B | Проверить на профиле/тестах; оптимизировать только при доказанной пользе и без нарушения coalescing |
@@ -81,7 +96,7 @@
 | A | Закрыт: push CI и ручной полный CI успешны | `90bfac4ce30e091f49899d133655f63ee4e79660` | [#2861 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50267283101); также [#2864 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50269823492) | 387 Rust Core tests; runtime emulator/smoke; Xray E2E; ZIP artifact SHA указан ниже |
 | B | Закрыт; полный CI success | `5d282285ce450faf05d12384edac9482295006c4` | [#2871, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/50276155534): success, 25/25 steps; ZIP artifact `17218507314`, SHA-256 `c81ecce25f88be373674a118e4a2569123d3191b0ab20e6cd07bbda153244ccc` | Quad bulkhead 8, circuit breaker 3 failures/5s, singleflight before transport admission, local-hosts before shared DNS gate, observable admission state |
 | C | Закрыт; failover и failure-cache regression прошли полный CI | `de6417a5a24ed5b0ef78af113ad41097c9012fb0` … `ae4151291c5468d119abd696bf0c88e65e26e1ee` | [#2875 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50376266369) и [#2879 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50382204782); оба workflow/job завершились success, все 25 шагов прошли | Общий deadline сохраняется при failover; второй адрес получает шанс после blackhole первого; добавлен короткий generation-scoped failure cache; проверены ZIP, Xray checker и DNS → SmartDNS/Quad DoH E2E |
-| D | Частично закрыт; остался L1 | `176dde98`, `bc9fa07`, `d862883`, `bfd781c`, `e99d147`, `540739c`, `c6af7f5`, `45496c5` | [#2894 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50387281682): 23/23 steps success | Broker formatting, regression tests, Clippy, build, plugin ZIP, Xray checker и DNS E2E прошли. Осталось заменить парсинг локализованного статуса на структурированный контракт (4.10/L1).
+| D0 + D | D0 запланирован; D частично закрыт, остался L1 | `176dde98`, `bc9fa07`, `d862883`, `bfd781c`, `e99d147`, `540739c`, `c6af7f5`, `45496c5` | [#2894 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50387281682): 23/23 steps success | Broker formatting, regression tests, Clippy, build, plugin ZIP, Xray checker и DNS E2E прошли. Осталось заменить парсинг локализованного статуса на структурированный контракт (4.10/L1).
 | E | Запланирован | — | — | Не начат |
 | F | Запланирован | — | — | Не начат |
 | Исходный 7 | Ожидает A–F | — | — | Xray DNS → TCP → TLS/SNI |
