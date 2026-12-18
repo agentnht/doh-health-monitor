@@ -30,15 +30,12 @@ UPDATES = [
     {"update_id": 7, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/settings"}},
     {"update_id": 8, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smart_hosts_on"}},
     {"update_id": 9, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smart_hosts_off"}},
-    {"update_id": 10, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smartdns_on"}},
-    {"update_id": 11, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smartdns_off"}},
     {"update_id": 12, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/not_a_command"}},
 ]
 EXPECTED_BROKER_COMMANDS = [
     "plugin.status", "plugin.start", "plugin.stop", "plugin.restart",
     "settings.status", "settings.smart_hosts.enable",
-    "settings.smart_hosts.disable", "settings.smartdns.enable",
-    "settings.smartdns.disable",
+    "settings.smart_hosts.disable",
 ]
 
 
@@ -192,7 +189,7 @@ class BotBlackBoxTests(unittest.TestCase):
                     command = request["command"]
                     result = {"state": "running"}
                     if command == "settings.status":
-                        result = {"smart_hosts_enabled": True, "smartdns_enabled": False}
+                        result = {"smart_hosts_enabled": True, "dns_subsystem": "active"}
                     response = {
                         "ok": True,
                         "request_id": request["request_id"],
@@ -203,7 +200,7 @@ class BotBlackBoxTests(unittest.TestCase):
             server.close()
 
     def test_real_bot_authorization_command_mapping_and_replies(self):
-        self.assertTrue(self._wait_for(lambda: len(FakeTelegramHandler.replies) >= 10), self._process_error())
+        self.assertTrue(self._wait_for(lambda: len(FakeTelegramHandler.replies) >= 8), self._process_error())
         self.assertTrue(
             self._wait_for(lambda: any(offset is not None and offset >= 13
                                        for offset in FakeTelegramHandler.poll_offsets)),
@@ -216,16 +213,15 @@ class BotBlackBoxTests(unittest.TestCase):
         self.assertTrue(all(request["version"] == 1 for request in self.broker_commands))
         self.assertEqual(
             [request["request_id"] for request in self.broker_commands],
-            [f"tg-{update_id}" for update_id in range(3, 12)],
+            [f"tg-{update_id}" for update_id in range(3, 10)],
         )
         replies = FakeTelegramHandler.replies
-        self.assertEqual(len(replies), 10)
+        self.assertEqual(len(replies), 8)
         self.assertTrue(all(reply["chat_id"] == ALLOWED_USER for reply in replies))
         texts = [reply["text"] for reply in replies]
         self.assertIn("Состояние плагина: running", texts)
         self.assertIn("Команда запуска плагина выполнена.", texts)
-        self.assertIn("Настройки:\nSmart Hosts: включён\nSmartDNS: выключен", texts)
-        self.assertIn("SmartDNS включён.", texts)
+        self.assertIn("Основная DNS-подсистема ActiveDoH + SmartDNS: активна\nSmart Hosts: включён", texts)
         self.assertIn("Неизвестная команда. Отправьте /help.", texts)
         self.assertGreaterEqual(
             max(offset for offset in FakeTelegramHandler.poll_offsets if offset is not None),
