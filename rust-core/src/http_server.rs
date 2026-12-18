@@ -3636,7 +3636,7 @@ mod tests {
     }
 
     #[test]
-    fn enabling_smartdns_requires_a_required_health_check_and_keeps_config_unchanged() {
+    fn smartdns_feature_operation_is_rejected_and_keeps_config_unchanged() {
         let data_dir = fresh_config_data_dir();
         let config_path = data_dir.join("config.json");
         let original = std::fs::read(&config_path).unwrap();
@@ -3647,7 +3647,7 @@ mod tests {
         .unwrap();
 
         let error = update_managed_feature_config(&data_dir, "smartdns", true).unwrap_err();
-        assert!(error.contains("requires at least one required health check"));
+        assert!(error.contains("unknown feature"));
         assert_eq!(std::fs::read(&config_path).unwrap(), original);
         assert!(!data_dir.join("config.json.bak").exists());
 
