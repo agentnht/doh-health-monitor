@@ -2062,18 +2062,13 @@ impl ActiveDohService {
 
         let selected = cycle.selection.as_ref();
         let smartdns = selected.and_then(|selection| {
-            self.config
-                .smartdns_enabled
-                .then(|| {
-                    build_smartdns_address(
-                        &selection.candidate,
-                        selection.generation,
-                        self.config.ipv6_enabled,
-                        previous_snapshot.smartdns.as_ref(),
-                        now,
-                    )
-                })
-                .flatten()
+            build_smartdns_address(
+                &selection.candidate,
+                selection.generation,
+                self.config.ipv6_enabled,
+                previous_snapshot.smartdns.as_ref(),
+                now,
+            )
         });
         if shutdown.load(Ordering::Acquire) {
             return Ok(cycle);
@@ -2176,10 +2171,7 @@ impl ActiveDohService {
             wake_or_stop,
             reload_interval,
             || {
-                let before = {
-                    let current = service.borrow();
-                    current.config.smart_hosts_enabled
-                };
+                let before = service.borrow().config.smart_hosts_enabled;
                 let reload_result = service.borrow_mut().reload_from_disk();
                 match reload_result {
                     Ok(changed) => {
