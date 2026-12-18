@@ -11,6 +11,7 @@ use std::time::Duration;
 
 const TELEGRAM_LONG_POLL_SECONDS: u64 = 25;
 const DEFAULT_STATE_FILE: &str = "/var/lib/doh-health-monitor-telegram-bot/update-offset";
+const MAX_MESSAGE_AGE_SECONDS: i64 = 24 * 60 * 60;
 const TELEGRAM_TIMEOUT: Duration = Duration::from_secs(35);
 const BROKER_TIMEOUT: Duration = Duration::from_secs(8);
 const TELEGRAM_API_BASE_URL: &str = "https://api.telegram.org";
@@ -345,12 +346,27 @@ fn help_text() -> &'static str {
     "DoH Health Monitor\n/status — состояние плагина\n/plugin_start — запустить плагин\n/plugin_stop — остановить плагин\n/plugin_restart — перезапустить плагин\n/settings — состояние DNS-подсистемы и Smart Hosts\n/smart_hosts_on — включить Smart Hosts\n/smart_hosts_off — выключить Smart Hosts\n/help — справка"
 }
 
+fn message_is_stale(message: &Value, now_unix: i64) -> bool {
+    let Some(message_date) = message.get("date").and_then(Value::as_i64) else {
+        return false;
+    };
+    now_unix.saturating_sub(message_date) > MAX_MESSAGE_AGE_SECONDS
+}
+
 fn handle_message(
     client: &Client,
     config: &Config,
     update_id: u64,
     message: &Value,
 ) -> Result<(), String> {
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    if message_is_stale(message, now_unix) {
+        eprintln!("telegram-bot: ignoring stale message update_id={update_id}");
+        return Ok(());
+    }
     let Some(chat_id) = authorized_private_chat_id(message, &config.allowed_user_ids) else {
         return Ok(());
     };
@@ -799,6 +815,58 @@ mod tests {
 
         assert_eq!(handled, vec![7]);
         assert_eq!(offset, Some(9));
+    }
+
+    #[test]
+    fn persisted_offset_survives_restart_and_replayed_updates_are_skipped() {
+        use std::fs;
+
+        let path = std::env::temp_dir().join(format!(
+            "doh-telegram-offset-{}-{}.state",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        persist_offset(&path, 10).unwrap();
+        let mut offset = load_persisted_offset(&path).unwrap();
+        assert_eq!(offset, Some(10));
+
+        let updates = vec![
+            json!({"update_id": 9, "message": {"text": "/plugin_restart"}}),
+            json!({"update_id": 10, "message": {"text": "/status"}}),
+        ];
+        let mut handled = Vec::new();
+        process_updates_with_persist(
+            &updates,
+            &mut offset,
+            |update_id, _| {
+                handled.push(update_id);
+                Ok(())
+            },
+            |next| persist_offset(&path, next),
+        )
+        .unwrap();
+
+        assert_eq!(handled, vec![10]);
+        assert_eq!(offset, Some(11));
+        assert_eq!(load_persisted_offset(&path).unwrap(), Some(11));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn stale_messages_are_rejected_but_missing_dates_remain_compatible() {
+        let now = 2_000_000_000_i64;
+        assert!(message_is_stale(
+            &json!({"date": now - MAX_MESSAGE_AGE_SECONDS - 1}),
+            now
+        ));
+        assert!(!message_is_stale(
+            &json!({"date": now - MAX_MESSAGE_AGE_SECONDS}),
+            now
+        ));
+        assert!(!message_is_stale(&json!({"text": "/status"}), now));
     }
 
     #[test]
