@@ -211,12 +211,22 @@ Run #2879 проверяет более позднее состояние C, в�
 - Из-за fail-fast последующие шаги **Test management broker**, **Run management broker Clippy**, **Build management broker**, plugin ZIP, Xray checker, DNS E2E и artifact upload были skipped.
 - Следовательно, #2891 не подтверждает тесты Broker и не является успешным полным CI для этапа D.
 
-### 9.2 Что осталось для закрытия D
+### 9.2 Актуализация после #2891
 
-1. Применить rustfmt к `rust-core/src/bin/management-broker.rs`; не менять поведение ради прохождения форматирования.
+Форматировочные различия, обнаруженные #2891, исправлены без изменения логики:
+
+- commit `c6af7f5af3c0ffb01222a9f7815bae7abee612dd` — `Format management broker for full CI`;
+- изменён только `rust-core/src/bin/management-broker.rs`;
+- правки соответствуют diff, выданному `rustfmt --edition 2024 --check` в логах #2891.
+
+Проверено, что branch HEAD указывает на этот commit. Однако для него пока не найден новый workflow run. Доступный GitHub-инструментарий позволяет читать workflow runs и перезапускать завершившиеся jobs, но не предоставляет запуск `workflow_dispatch`; перезапуск job #2891 проверил бы старый SHA `f34232d`, а не исправленный файл. Поэтому не выдаю старый запуск за проверку нового коммита.
+
+### 9.3 Что осталось для закрытия D
+
+1. Подтвердить rustfmt на новом HEAD в полном workflow (форматировочный diff исправлен, но новый CI ещё не выполнялся).
 2. Запустить и проверить Broker regression tests: idle/trickle client, request deadline, connection cap/concurrency, ограничение stdout, зависший subprocess и завершение всей process group, восстановление Broker после отказа.
 3. Проверить Clippy и build Broker.
-4. Запустить полный GitHub Actions workflow на новом commit и проверить каждый шаг, логи и ZIP artifact, включая runtime emulator/smoke и Xray DNS → SmartDNS/Quad DoH E2E.
-5. Отдельно проверить оставшиеся критерии D из раздела 2: структурированный машинный статус вместо зависимости от локализованного CLI текста и сужение `ReadWritePaths`, если это ещё не покрыто кодом/тестами. Наличие bounded connections/deadlines само по себе не закрывает весь D.
+4. Запустить полный GitHub Actions workflow на `c6af7f5af3c0ffb01222a9f7815bae7abee612dd` и проверить каждый шаг, логи и ZIP artifact, включая runtime emulator/smoke и Xray DNS → SmartDNS/Quad DoH E2E.
+5. Отдельно проверить оставшиеся критерии D из раздела 2: структурированный машинный статус вместо зависимости от локализованного CLI текста и сужение `ReadWritePaths`, если это ещё не покрыто кодом/тестами.
 
-**Статус D: в реализации, не закрыт.** До успешного полного CI на коммите с последними исправлениями этап остаётся открытым.
+**Статус D: в реализации, не закрыт.** Форматировочная ошибка исправлена, но тесты Broker, Clippy, build, полный CI и оставшиеся аудит-критерии пока не подтверждены на новом HEAD.
