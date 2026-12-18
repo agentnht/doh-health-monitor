@@ -207,6 +207,9 @@ fn run_command_with_deadline(
     deadline: Instant,
     max_stdout_bytes: usize,
 ) -> Result<(ExitStatus, Vec<u8>), String> {
+    if Instant::now() >= deadline {
+        return Err("plugin operation timed out".into());
+    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -444,8 +447,11 @@ fn run_feature_operation(
     if !action.is_empty() {
         command.arg(action);
     }
+    let command_deadline = deadline
+        .checked_sub(Duration::from_millis(100))
+        .unwrap_or(deadline);
     let (status, stdout) =
-        run_command_with_deadline(command, deadline, MAX_COMMAND_OUTPUT_BYTES)?;
+        run_command_with_deadline(command, command_deadline, MAX_COMMAND_OUTPUT_BYTES)?;
     if !status.success() {
         return Err("plugin settings operation failed validation or could not be saved".into());
     }
@@ -529,8 +535,11 @@ fn process_connection(
                 Ok(())
             });
         }
+        let command_deadline = deadline
+            .checked_sub(Duration::from_millis(100))
+            .unwrap_or(deadline);
         let (status, stdout) =
-            match run_command_with_deadline(command, deadline, MAX_COMMAND_OUTPUT_BYTES) {
+            match run_command_with_deadline(command, command_deadline, MAX_COMMAND_OUTPUT_BYTES) {
                 Ok(output) => output,
                 Err(error) => {
                     write_response_until(
