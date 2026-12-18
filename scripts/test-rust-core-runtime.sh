@@ -603,9 +603,9 @@ for spec in "nxdomain.audit.test:1" "nodata.audit.test:1" "negative-no-soa.audit
     }
 done
 STALE_FORWARDS="$(grep -Ec 'POST host=quad.bootstrap-audit.invalid qname=stale.audit.test qtype=1 status=(200|503)' "$TMP/runtime-quad-doh-https.log" || true)"
-[[ "$STALE_FORWARDS" == "3" ]] || {
+[[ "$STALE_FORWARDS" == "2" ]] || {
     cat "$TMP/runtime-quad-doh-https.log" >&2
-    echo "Quad DoH must not serve stale DNS data; expected one initial success and two failed upstream attempts (forwarded=$STALE_FORWARDS)" >&2
+    echo "Quad DoH must not serve stale DNS data; expected one initial success and one failed upstream attempt followed by short-lived cached SERVFAILs (forwarded=$STALE_FORWARDS)" >&2
     exit 1
 }
 COALESCED_FORWARDS="$(grep -Fc 'POST host=quad.bootstrap-audit.invalid qname=coalesce.audit.test qtype=1 status=200' "$TMP/runtime-quad-doh-https.log" || true)"
