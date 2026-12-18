@@ -85,7 +85,7 @@ where
     F: FnMut(IpAddr, Duration) -> Result<Vec<u8>, QuadDohError>,
 {
     let mut last_error = QuadDohError::Transport;
-    for ip in addresses {
+    for (index, ip) in addresses.iter().enumerate() {
         if shutdown.load(Ordering::Acquire) {
             return Err(QuadDohError::Cancelled);
         }
@@ -93,7 +93,17 @@ where
         if remaining.is_zero() {
             return Err(QuadDohError::Timeout);
         }
-        match exchange(*ip, remaining) {
+        // Divide the still-available shared budget among the addresses that
+        // have not yet been attempted. A silent first peer must not consume
+        // the entire deadline and prevent trying a healthy secondary address.
+        let attempts_left = u32::try_from(addresses.len() - index)
+            .unwrap_or(u32::MAX)
+            .max(1);
+        let attempt_budget = remaining / attempts_left;
+        if attempt_budget.is_zero() {
+            return Err(QuadDohError::Timeout);
+        }
+        match exchange(*ip, attempt_budget) {
             Ok(response) if Instant::now() < deadline => return Ok(response),
             Ok(_) => return Err(QuadDohError::Timeout),
             Err(error) => {
@@ -1136,6 +1146,36 @@ mod tests {
             budgets[1] + Duration::from_millis(80) < budgets[0],
             "a retry must receive only the remaining shared transport budget"
         );
+    }
+
+    #[test]
+    fn blackholed_first_quad_address_does_not_consume_the_shared_deadline() {
+        use std::thread;
+
+        let addresses = vec![
+            "9.9.9.9".parse::<IpAddr>().unwrap(),
+            "149.112.112.112".parse::<IpAddr>().unwrap(),
+        ];
+        let shutdown = AtomicBool::new(false);
+        let deadline = Instant::now() + Duration::from_millis(400);
+        let mut attempts = Vec::new();
+        let response = exchange_addresses_until(&addresses, deadline, &shutdown, |ip, budget| {
+            attempts.push(ip);
+            if ip == addresses[0] {
+                assert!(
+                    budget <= Duration::from_millis(250),
+                    "the first address must receive only its share of the deadline"
+                );
+                thread::sleep(budget);
+                Err(QuadDohError::Timeout)
+            } else {
+                assert!(!budget.is_zero());
+                Ok(vec![7, 8, 9])
+            }
+        });
+
+        assert_eq!(attempts, addresses, "the secondary address must be attempted");
+        assert_eq!(response, Ok(vec![7, 8, 9]));
     }
 
     #[test]
