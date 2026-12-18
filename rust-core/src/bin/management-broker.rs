@@ -676,6 +676,12 @@ mod tests {
     fn socket_peer_with_unapproved_uid_is_rejected_before_command_execution() {
         let (mut client, server) = UnixStream::pair().unwrap();
         let denied_uid = unsafe { libc::geteuid() }.wrapping_add(1);
+        // Queue the request before the server checks SO_PEERCRED and closes
+        // unauthorized peers; otherwise the test races into a BrokenPipe.
+        client
+            .write_all(br#"{"version":1,"request_id":"r2","command":"plugin.status"}"#)
+            .unwrap();
+        client.write_all(b"\n").unwrap();
         let worker = std::thread::spawn(move || {
             process_connection(
                 server,
@@ -689,10 +695,6 @@ mod tests {
                 },
             )
         });
-        client
-            .write_all(br#"{"version":1,"request_id":"r2","command":"plugin.status"}"#)
-            .unwrap();
-        client.write_all(b"\n").unwrap();
         let mut reader = BufReader::new(client);
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
