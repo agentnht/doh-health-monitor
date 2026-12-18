@@ -4010,7 +4010,10 @@ mod tests {
             DnsQueryRoute::ActiveDoh
         );
         for qtype in [16, 28, 64, 65] {
-            assert_eq!(route_dns_query(qtype, 3, Some(true), true), DnsQueryRoute::ActiveDoh);
+            assert_eq!(
+                route_dns_query(qtype, 3, Some(true), true),
+                DnsQueryRoute::ActiveDoh
+            );
         }
     }
 

@@ -1269,7 +1269,7 @@ STAGE7_DATA="$TMP/stage7-data"
 STAGE7_LOG="$TMP/stage7-daemon.log"
 mkdir -m 700 "$STAGE7_DATA"
 cp "$ROOT/defaults/config.json" "$STAGE7_DATA/config.json"
-read -r STAGE7_DNS_PORT STAGE7_HTTP_PORT XRAY_PORT < <(python3 - <<'PY'
+read -r STAGE7_DNS_PORT STAGE7_HTTP_PORT XRAY_PORT XRAY_SOCKS_PORT < <(python3 - <<'PY'
 import socket
 
 for _ in range(100):
@@ -1278,6 +1278,7 @@ for _ in range(100):
     http = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     xray_tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     xray_udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    socks_tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         dns_tcp.bind(("127.0.0.1", 0))
         dns_port = dns_tcp.getsockname()[1]
@@ -1286,7 +1287,9 @@ for _ in range(100):
         xray_tcp.bind(("127.0.0.1", 0))
         xray_port = xray_tcp.getsockname()[1]
         xray_udp.bind(("127.0.0.1", xray_port))
-        print(dns_port, http.getsockname()[1], xray_port)
+        socks_tcp.bind(("127.0.0.1", 0))
+        socks_port = socks_tcp.getsockname()[1]
+        print(dns_port, http.getsockname()[1], xray_port, socks_port)
         break
     except OSError:
         pass
@@ -1296,6 +1299,7 @@ for _ in range(100):
         http.close()
         xray_tcp.close()
         xray_udp.close()
+        socks_tcp.close()
 else:
     raise SystemExit("could not reserve Stage 7 DNS, HTTP and Xray ports")
 PY
@@ -1398,11 +1402,11 @@ XRAY_BIN="$XRAY_DIR/xray"
 [[ -x "$XRAY_BIN" ]] || { echo "Pinned Xray binary was not found in release archive" >&2; exit 1; }
 
 XRAY_CONFIG="$TMP/xray-dns-config.json"
-python3 - "$XRAY_CONFIG" "$XRAY_PORT" "$STAGE7_DNS_PORT" <<'PY'
+python3 - "$XRAY_CONFIG" "$XRAY_PORT" "$STAGE7_DNS_PORT" "$XRAY_SOCKS_PORT" <<'PY'
 import json
 import sys
 
-path, xray_port, dns_port = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+path, xray_port, dns_port, socks_port = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 config = {
     "log": {"loglevel": "warning"},
     "inbounds": [{
@@ -1415,6 +1419,11 @@ config = {
             "port": 53,
             "followRedirect": False,
         },
+    }, {
+        "listen": "127.0.0.1",
+        "port": socks_port,
+        "protocol": "socks",
+        "settings": {"auth": "noauth", "udp": False},
     }],
     "outbounds": [
         {"tag": "direct", "protocol": "freedom", "settings": {}},
@@ -1545,19 +1554,34 @@ for transport, query in (("UDP", query_udp), ("TCP", query_tcp)):
     assert non_member == ["203.0.113.42"], (transport, non_member)
     assert "1.0.0.2" not in non_member, (transport, non_member)
 
-    # This Stage 7 fixture has the mandatory SmartDNS subsystem and IPv6 disabled. Preserve
-    # its existing AAAA/NODATA behavior for both SRC members and non-members;
-    # neither query may be diverted into the A-only Quad DoH transport.
-    member_aaaa = query("site.audit.test", 0xA720 + suffix, qtype=28)
-    non_member_aaaa = query("quad-only.audit.test", 0xA730 + suffix, qtype=28)
-    assert member_aaaa == [], (transport, member_aaaa)
-    assert non_member_aaaa == [], (transport, non_member_aaaa)
+    # These IN query types are deliberately disabled for clients and must
+    # receive local NOERROR/NODATA for both membership classes.
+    for qtype in (16, 28, 64, 65):
+        member_disabled = query("site.audit.test", 0xA720 + suffix + qtype, qtype=qtype)
+        non_member_disabled = query("quad-only.audit.test", 0xA730 + suffix + qtype, qtype=qtype)
+        assert member_disabled == [], (transport, qtype, member_disabled)
+        assert non_member_disabled == [], (transport, qtype, non_member_disabled)
     print(
         f"Xray DNS/{transport}: SRC member -> SmartDNS {member[0]}; "
-        f"non-member -> Quad DoH {non_member[0]}; AAAA -> unchanged SmartDNS NODATA"
+        f"non-member -> Quad DoH {non_member[0]}; AAAA/TXT/SVCB/HTTPS -> local NODATA"
     )
 
 PY
+
+# Route the client HTTPS connection through Xray's SOCKS inbound. --resolve pins
+# the TCP peer to the DNS-selected SmartDNS IP while the URL keeps the original
+# hostname for TLS SNI, certificate SAN verification, and HTTP Host.
+for endpoint_ip in 1.1.1.1 1.0.0.1; do
+    curl --silent --show-error --fail --connect-timeout 3 --max-time 8 \
+        --proxy "socks5://127.0.0.1:$XRAY_SOCKS_PORT" \
+        --resolve "site.audit.test:443:$endpoint_ip" \
+        --cacert "$TMP/audit-ca.crt" "https://site.audit.test/" \
+        -o "$TMP/xray-tls-$endpoint_ip.out" || {
+            echo "Xray-routed TLS/SNI validation failed for SmartDNS endpoint $endpoint_ip" >&2
+            exit 1
+        }
+    grep -Fq "SNI host=site.audit.test" "$TMP/doh-https.log" "$TMP/secondary-doh-https.log"
+done
 
 for endpoint_ip in 1.1.1.1 1.0.0.1; do
     printf 'GET / HTTP/1.1\r\nHost: site.audit.test\r\nConnection: close\r\n\r\n' | \
@@ -1605,6 +1629,6 @@ for name in site.audit.test quad-only.audit.test; do
     fi
 done
 
-echo "Xray end-to-end passed: UDP/TCP port-53 interception, SRC A routing, unchanged ActiveDoH AAAA routing, SmartDNS endpoint TLS/SNI on multiple IPs, isolated Quad DoH for non-members."
+echo "Xray end-to-end passed: UDP/TCP port-53 interception, SRC A routing, local NODATA for AAAA/TXT/SVCB/HTTPS, Xray SOCKS-routed TCP/TLS with original SNI and SAN verification, isolated Quad DoH for non-members."
 
 echo "Rust runtime smoke passed: DNS/HTTP stress, DoH validation, bootstrap fallback, TLS verification, IPv6 AAAA bootstrap and pinned HTTPS, prompt SIGTERM cancellation, and Xray DNS/SmartDNS/Quad end-to-end."
