@@ -3,8 +3,8 @@
 **Назначение:** рабочий реестр решений, этапов, проверок и доказательств. Исходные формулировки и результаты аудита сохранены в docs/rust-quad-doh-audit-da6dcd4.md; этот документ не заменяет и не переписывает аудит.
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
-**Последняя сверка ветки:** `f34232d46cbc886d5c1a208a2c93393d08d14cb9` (18.12.2026).  
-**Статус:** этапы A, B и C закрыты по targeted tests и полному GitHub Actions CI. Этап D реализован частично и находится в работе: текущий полный CI [#2891](https://github.com/agentnht/doh-health-monitor/actions/runs/50385471883) завершился ошибкой на `rustfmt --edition 2024 --check rust-core/src/bin/management-broker.rs`; тесты Broker, его Clippy/build и последующие package/runtime/E2E шаги были пропущены. Этапы E–F не закрыты.
+**Последняя сверка ветки:** `45496c5a2b9a6819f0a820308bae2faab6cd57c8` (19.12.2026).  
+**Статус:** этапы A, B и C закрыты по targeted tests и полному GitHub Actions CI. По этапу D устранены concurrency/deadline/process-group риски 4.4 и полный CI #2894 прошёл; этап D остаётся частично открытым до устранения 4.10/L1 (структурированный машинный статус). Отдельно остаётся низкоприоритетное hardening-замечание 4.10/L3 по `ReadWritePaths` cleanup unit. Этапы E–F не закрыты.
 
 ## 1. Зафиксированная очередность
 
@@ -81,7 +81,7 @@
 | A | Закрыт: push CI и ручной полный CI успешны | `90bfac4ce30e091f49899d133655f63ee4e79660` | [#2861 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50267283101); также [#2864 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50269823492) | 387 Rust Core tests; runtime emulator/smoke; Xray E2E; ZIP artifact SHA указан ниже |
 | B | Закрыт; полный CI success | `5d282285ce450faf05d12384edac9482295006c4` | [#2871, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/50276155534): success, 25/25 steps; ZIP artifact `17218507314`, SHA-256 `c81ecce25f88be373674a118e4a2569123d3191b0ab20e6cd07bbda153244ccc` | Quad bulkhead 8, circuit breaker 3 failures/5s, singleflight before transport admission, local-hosts before shared DNS gate, observable admission state |
 | C | Закрыт; failover и failure-cache regression прошли полный CI | `de6417a5a24ed5b0ef78af113ad41097c9012fb0` … `ae4151291c5468d119abd696bf0c88e65e26e1ee` | [#2875 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50376266369) и [#2879 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50382204782); оба workflow/job завершились success, все 25 шагов прошли | Общий deadline сохраняется при failover; второй адрес получает шанс после blackhole первого; добавлен короткий generation-scoped failure cache; проверены ZIP, Xray checker и DNS → SmartDNS/Quad DoH E2E |
-| D | В реализации; не закрыт | `176dde98`, `bc9fa07`, `d862883`, `bfd781c`, `e99d147`, `540739c` (и корректирующие коммиты) | [#2891 failure](https://github.com/agentnht/doh-health-monitor/actions/runs/50385471883): rustfmt failure; Broker tests/Clippy/build и последующие шаги skipped | Реализованы bounded concurrent connections, absolute request deadline, timeout/process-group kill и regression tests; требуется rustfmt, затем targeted tests и новый полный CI |
+| D | Частично закрыт; остался L1 | `176dde98`, `bc9fa07`, `d862883`, `bfd781c`, `e99d147`, `540739c`, `c6af7f5`, `45496c5` | [#2894 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50387281682): 23/23 steps success | Broker formatting, regression tests, Clippy, build, plugin ZIP, Xray checker и DNS E2E прошли. Осталось заменить парсинг локализованного статуса на структурированный контракт (4.10/L1).
 | E | Запланирован | — | — | Не начат |
 | F | Запланирован | — | — | Не начат |
 | Исходный 7 | Ожидает A–F | — | — | Xray DNS → TCP → TLS/SNI |
@@ -202,31 +202,27 @@ Run #2879 проверяет более позднее состояние C, в�
 
 Затронутые основные файлы: `rust-core/src/bin/management-broker.rs`; в общей серии также менялись `rust-core/src/active_doh_service.rs`, `rust-core/src/quad_doh.rs` и runtime test script.
 
-### 9.1 Последний полный CI на актуальном HEAD
+### 9.1 Полный CI после исправления форматирования
 
-- Branch HEAD на момент сверки: `f34232d46cbc886d5c1a208a2c93393d08d14cb9`.
-- [GitHub Actions #2891](https://github.com/agentnht/doh-health-monitor/actions/runs/50385471883): completed / failure.
-- Успешно прошли Telegram formatting/check/tests/Clippy/build и подготовительные шаги.
-- Шаг **Check management broker formatting** завершился ошибкой: `rustfmt --edition 2024 --check rust-core/src/bin/management-broker.rs` обнаружил форматировочные различия в нескольких блоках файла.
-- Из-за fail-fast последующие шаги **Test management broker**, **Run management broker Clippy**, **Build management broker**, plugin ZIP, Xray checker, DNS E2E и artifact upload были skipped.
-- Следовательно, #2891 не подтверждает тесты Broker и не является успешным полным CI для этапа D.
+- Исправление форматирования: commit `c6af7f5af3c0ffb01222a9f7815bae7abee612dd`, файл `rust-core/src/bin/management-broker.rs`.
+- Актуальный branch HEAD: `45496c5a2b9a6819f0a820308bae2faab6cd57c8` (включает форматировочное исправление и обновление этого отчёта).
+- [GitHub Actions #2894](https://github.com/agentnht/doh-health-monitor/actions/runs/50387281682): completed / success; job `telegram-bot` success, все 23 рабочих шага успешны.
+- Успешно прошли **Check management broker formatting**, **Test management broker**, **Run management broker Clippy**, **Build management broker**, полный plugin ZIP build/verification, Xray DNS integration checker, DNS → SmartDNS/Quad DoH E2E и upload artifact.
+- Artifact `doh-health-monitor-v3.2.0-linux-amd64`, ID `17267357249`, размер 4,866,634 bytes, SHA-256 `72ff7741608ea8b680003bfc98c8adb8f76a2b96c4d57e5184a806e9b313d2ec`.
+- Старый [#2891](https://github.com/agentnht/doh-health-monitor/actions/runs/50385471883) остаётся исторической неудачной попыткой до форматировочного исправления; его skipped steps более не являются текущим состоянием проверки.
 
-### 9.2 Актуализация после #2891
+### 9.2 Что подтверждено и что осталось
 
-Форматировочные различия, обнаруженные #2891, исправлены без изменения логики:
+Полный CI #2894 подтвердил реализацию пункта 4.4: broker обслуживает клиентов конкурентно с жёстким лимитом соединений, использует абсолютный request deadline, ограничивает stdout дочернего процесса и завершает process group при timeout. Соответствующие regression tests, Clippy и build прошли.
 
-- commit `c6af7f5af3c0ffb01222a9f7815bae7abee612dd` — `Format management broker for full CI`;
-- изменён только `rust-core/src/bin/management-broker.rs`;
-- правки соответствуют diff, выданному `rustfmt --edition 2024 --check` в логах #2891.
+При этом проверка исходного кода выявила, что 4.10/L1 ещё не устранён: `parse_feature_status()` в `rust-core/src/bin/management-broker.rs` всё ещё разбирает русские строки `ВКЛЮЧЕНО`/`ОТКЛЮЧЕНО`. Это зависит от локали/формулировок CLI и не соответствует критерию структурированного контракта.
 
-Проверено, что branch HEAD указывает на этот commit. Однако для него пока не найден новый workflow run. Доступный GitHub-инструментарий позволяет читать workflow runs и перезапускать завершившиеся jobs, но не предоставляет запуск `workflow_dispatch`; перезапуск job #2891 проверил бы старый SHA `f34232d`, а не исправленный файл. Поэтому не выдаю старый запуск за проверку нового коммита.
+Отдельно 4.10/L3 остаётся вне критерия закрытия D по основной таблице этапов, но требует hardening: cleanup unit в `scripts/plugin-management.sh` по-прежнему объявляет `ReadWritePaths=/var/lib/doh-health-monitor /etc /usr/local/libexec/doh-health-monitor /run /run/lock`. Запись во весь `/etc` шире необходимого; следует сузить до конкретного systemd-каталога и подтвердить установочным/systemd-тестом.
 
 ### 9.3 Что осталось для закрытия D
 
-1. Подтвердить rustfmt на новом HEAD в полном workflow (форматировочный diff исправлен, но новый CI ещё не выполнялся).
-2. Запустить и проверить Broker regression tests: idle/trickle client, request deadline, connection cap/concurrency, ограничение stdout, зависший subprocess и завершение всей process group, восстановление Broker после отказа.
-3. Проверить Clippy и build Broker.
-4. Запустить полный GitHub Actions workflow на `c6af7f5af3c0ffb01222a9f7815bae7abee612dd` и проверить каждый шаг, логи и ZIP artifact, включая runtime emulator/smoke и Xray DNS → SmartDNS/Quad DoH E2E.
-5. Отдельно проверить оставшиеся критерии D из раздела 2: структурированный машинный статус вместо зависимости от локализованного CLI текста и сужение `ReadWritePaths`, если это ещё не покрыто кодом/тестами.
+1. Реализовать структурированный JSON-контракт статуса настроек от CLI до Broker; убрать зависимость от локализованных строк и добавить regression tests для валидного/невалидного JSON.
+2. Запустить полный CI на новом commit после L1 и проверить все шаги и artifact.
+3. Отдельно устранить L3: сузить cleanup unit `ReadWritePaths` до `/etc/systemd/system` (если скрипт не пишет в другие части /etc), добавить проверку сгенерированного unit и повторить полный CI.
 
-**Статус D: в реализации, не закрыт.** Форматировочная ошибка исправлена, но тесты Broker, Clippy, build, полный CI и оставшиеся аудит-критерии пока не подтверждены на новом HEAD.
+**Статус D: частично закрыт.** Риск 4.4 и полный CI подтверждены; L1 блокирует формальное закрытие D. L3 остаётся отдельной hardening-задачей.
