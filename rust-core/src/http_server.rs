@@ -316,7 +316,6 @@ fn editable_config_json(config: &crate::config::Config) -> String {
         cache,
         bootstrap_resolvers,
         gemini,
-        config.smartdns_enabled,
         config.smart_hosts_enabled,
         json_quote(&config.smart_hosts_source_mode),
         config.smart_hosts_source_poll_interval_minutes,
@@ -459,7 +458,6 @@ fn merge_editable_config(
         "cache",
         "bootstrap_resolvers",
         "gemini_api",
-        "smartdns_enabled",
         "smart_hosts_enabled",
         "smart_hosts_source_mode",
         "smart_hosts_source_poll_interval_minutes",
@@ -473,7 +471,7 @@ fn merge_editable_config(
         // silently disable an existing feature.
         if matches!(
             key.as_str(),
-            "smartdns_enabled" | "smart_hosts_enabled" | "ipv6_enabled"
+            "smart_hosts_enabled" | "ipv6_enabled"
         ) && matches!(value, Json::Null)
         {
             continue;
@@ -579,10 +577,9 @@ pub(crate) fn update_managed_feature_config(
 
     let current = match feature {
         "smart-hosts" => config.smart_hosts_enabled,
-        "smartdns" => config.smartdns_enabled,
         _ => {
             return Err(format!(
-                "unknown feature {feature:?} (use smart-hosts or smartdns)"
+                "unknown feature {feature:?} (use smart-hosts)"
             ));
         }
     };
@@ -590,17 +587,9 @@ pub(crate) fn update_managed_feature_config(
         return Ok((false, config));
     }
 
-    if feature == "smartdns" && enabled {
-        let sources = crate::config_sources::read_sources(&root)
-            .map_err(|error| format!("cannot validate SmartDNS health checks: {error}"))?;
-        if !sources.checks.iter().any(|check| check.required) {
-            return Err("SmartDNS requires at least one required health check".into());
-        }
-    }
 
     match feature {
         "smart-hosts" => config.smart_hosts_enabled = enabled,
-        "smartdns" => config.smartdns_enabled = enabled,
         _ => unreachable!(),
     }
     let validated = crate::config::Config::from_json(&config.to_json_pretty())
@@ -4433,7 +4422,6 @@ mod tests {
         let mut config = crate::config::Config::load_directory_unpersisted(&data_dir)
             .unwrap()
             .0;
-        config.smartdns_enabled = true;
         crate::config::Config::persist_snapshot(&data_dir, &config).unwrap();
         let checks_path = data_dir.join("tst-domen.txt");
         let checks_original = std::fs::read(&checks_path).unwrap();
