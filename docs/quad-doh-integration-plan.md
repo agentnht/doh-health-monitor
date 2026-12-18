@@ -493,7 +493,7 @@ DNS response cache находится только в Runtime, отдельно 
 
 ### Этап B — изоляция Quad DoH и защита DNS Runtime
 
-**Статус:** реализация в работе; targeted regression tests добавлены. Первые два полных CI остановились только на rustfmt check; оба набора форматирования исправлены, полный CI перезапускается.
+**Статус:** этап B реализован и закрыт по полному CI. [full CI #2871, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/50276155534) завершился успешно на HEAD `5d282285ce450faf05d12384edac9482295006c4`; все 25 шагов единственного job прошли, включая 392 Rust-теста, сборку/проверку plugin ZIP, Xray DNS checker и полный runtime DNS → SmartDNS/Quad DoH E2E. ZIP artifact ID `17218507314`, SHA-256 `c81ecce25f88be373674a118e4a2569123d3191b0ab20e6cd07bbda153244ccc`.
 
 Решения реализации:
 
@@ -504,7 +504,7 @@ DNS response cache находится только в Runtime, отдельно 
 - Circuit breaker: 3 последовательные транспортные ошибки открывают circuit на 5 секунд; после cooldown разрешается один half-open probe. Успех закрывает breaker и сбрасывает streak; ошибка снова открывает circuit. Отмена/некорректный локальный запрос не считается upstream failure.
 - local-hosts обрабатывается до общего DNS upstream gate. Поэтому даже при заполненном upstream gate локальные записи продолжают отвечать.
 - В status.quad_doh добавляются bulkhead_limit, bulkhead_active, bulkhead_rejected, а также circuit_breaker.state, consecutive_failures и retry_in_ms.
-- Отдельный Quad failure cache на этом шаге не вводится: branch-scoped singleflight уже схлопывает одновременные одинаковые запросы, а circuit breaker ограничивает повторные upstream failures. Это решение будет проверено нагрузочными тестами; при обнаружении последовательного retry-storm добавим только короткий generation-scoped cache.
+- Отдельный Quad failure cache на этом шаге не вводится: branch-scoped singleflight схлопывает одновременные одинаковые запросы, а circuit breaker ограничивает повторные upstream failures. Решение проверено runtime emulator: 32 одинаковых параллельных запроса объединяются в один DoH exchange; серии upstream faults открывают circuit после трёх ошибок, а после cooldown успешный half-open probe восстанавливает транспорт. Дополнительный generation-scoped failure cache по результатам этих проверок не требуется.
 
 Targeted tests:
 - bulkhead saturation/release и независимость от общего DNS gate;
@@ -512,3 +512,11 @@ Targeted tests:
 - устаревшие in-flight completions не закрывают уже открытый breaker;
 - незавершённый half-open probe возвращает circuit в open;
 - local-hosts отвечает при насыщенном общем upstream gate.
+
+
+**Результаты этапа B:**
+- 392/392 Rust tests passed; Clippy и formatting checks passed.
+- Bulkhead saturation/release, независимость от общего DNS gate, local-hosts при насыщении, circuit open/half-open/recovery и защита от stale completion проверены.
+- Runtime emulator подтвердил 32 coalesced запросов → ровно один upstream DoH exchange; 96-key cache churn и последующие проверки; Quad DoH не отдаёт stale answer после истечения TTL.
+- Полный Xray DNS → SmartDNS/Quad DoH runtime E2E и упаковка ZIP прошли.
+- [full CI #2871, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/50276155534) повторён вручную на уровне единственного workflow job (attempt 2); все 25 шагов успешны.

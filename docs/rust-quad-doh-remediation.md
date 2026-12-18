@@ -4,7 +4,7 @@
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
 **Базовый commit для этого плана:** 950f969d6c0c63faaa33c6c518f7f756d98a4a87  
-**Статус:** этап A закрыт: ручной полный CI и полный CI на актуальном HEAD успешны. Этап B в реализации; C–F ещё не начаты.
+**Статус:** этапы A и B закрыты. Для B полный CI [#2871, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/50276155534) успешен на HEAD `5d282285ce450faf05d12384edac9482295006c4`; C–F ещё не начаты.
 
 ## 1. Зафиксированная очередность
 
@@ -79,7 +79,7 @@
 | Этап | Статус | Коммит | Полный CI | Примечание |
 |---|---|---|---|---|
 | A | Закрыт: push CI и ручной полный CI успешны | `90bfac4ce30e091f49899d133655f63ee4e79660` | [#2861 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50267283101) | 387 Rust Core tests; runtime emulator/smoke; Xray E2E; ZIP artifact SHA указан ниже |
-| B | В реализации; rustfmt исправлен после двух CI проверок | `322f058acad469796633d91d6eeea994b85a2c28` | [#2865](https://github.com/agentnht/doh-health-monitor/actions/runs/50271519850) и [#2866](https://github.com/agentnht/doh-health-monitor/actions/runs/50272124319) остановились только на rustfmt; rerun ожидает | Quad bulkhead 8, circuit breaker 3 failures/5s, local-hosts до общего gate, статус admission state |
+| B | Закрыт; полный CI success | `5d282285ce450faf05d12384edac9482295006c4` | [#2871, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/50276155534): success, 25/25 steps; ZIP artifact `17218507314`, SHA-256 `c81ecce25f88be373674a118e4a2569123d3191b0ab20e6cd07bbda153244ccc` | Quad bulkhead 8, circuit breaker 3 failures/5s, singleflight before transport admission, local-hosts before shared DNS gate, observable admission state |
 | C | Запланирован | — | — | Не начат |
 | D | Запланирован | — | — | Не начат |
 | E | Запланирован | — | — | Не начат |
@@ -162,4 +162,13 @@ Push-triggered full CI [#2865](https://github.com/agentnht/doh-health-monitor/ac
 
 ### 7.2 Исправление E2E: singleflight и bulkhead
 
-Первый повтор полного CI подтвердил все 392 Rust-теста, сборку ZIP и DNS checker, но runtime emulator выявил конфликт: 32 одинаковых параллельных DNS-запроса конкурировали за 8 bulkhead permits до coalescing, из-за чего часть followers получала SERVFAIL. Исправлен порядок: сначала branch/generation-scoped singleflight и повторная проверка cache, затем bulkhead/circuit admission только для leader. Уникальные запросы при saturation по-прежнему получают немедленный SERVFAIL; coalesced followers ждут общего результата в пределах исходного DNS deadline. Тесты не ослаблялись. Требуется повтор полного CI.
+Первый повтор полного CI подтвердил все 392 Rust-теста, сборку ZIP и DNS checker, но runtime emulator выявил конфликт: 32 одинаковых параллельных DNS-запроса конкурировали за 8 bulkhead permits до coalescing, из-за чего часть followers получала SERVFAIL. Исправлен порядок: сначала branch/generation-scoped singleflight и повторная проверка cache, затем bulkhead/circuit admission только для leader. Уникальные запросы при saturation по-прежнему получают немедленный SERVFAIL; coalesced followers ждут общего результата в пределах исходного DNS deadline. Тесты не ослаблялись.
+
+
+### 7.3 Полный CI и закрытие этапа B
+
+Полный workflow [#2871, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/50276155534) успешно завершился на HEAD `5d282285ce450faf05d12384edac9482295006c4`: job `telegram-bot` success, 25/25 steps success, ошибок нет. Проверены форматирование, Telegram/broker checks, 392 Rust tests, Clippy, release build, ZIP verification, Xray DNS integration checker, runtime black-box emulator и DNS → SmartDNS/Quad DoH E2E. Artifact ID `17218507314`, размер 4,828,853 bytes, SHA-256 `c81ecce25f88be373674a118e4a2569123d3191b0ab20e6cd07bbda153244ccc`. Успешный job был вручную rerun (attempt 2), повторно прошёл все шаги.
+
+В runtime emulator отдельно проверено восстановление circuit breaker после серий fault injection: после трёх ошибок circuit открывается, после cooldown допускает один half-open probe, успешный probe возвращает состояние closed. Тестовые паузы и успешные recovery probes добавлены в эмулятор; production threshold/cooldown не менялись.
+
+**Этап B закрыт. Следующий по очереди — этап C: распределение общего Quad DoH timeout budget между адресами.**
