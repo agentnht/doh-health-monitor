@@ -1128,13 +1128,17 @@ mod tests {
             "1.1.1.1".parse::<IpAddr>().unwrap(),
         ];
         let shutdown = AtomicBool::new(false);
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(1);
+        let total_budget = deadline.saturating_duration_since(started);
         let mut budgets = Vec::new();
+        let mut elapsed_before_second = Duration::ZERO;
         let response =
             exchange_addresses_until(&addresses, deadline, &shutdown, |_ip, remaining| {
                 budgets.push(remaining);
                 if budgets.len() == 1 {
                     thread::sleep(Duration::from_millis(100));
+                    elapsed_before_second = started.elapsed();
                     Err(QuadDohError::Transport)
                 } else {
                     Ok(vec![1, 2, 3])
@@ -1142,8 +1146,9 @@ mod tests {
             });
         assert_eq!(response, Ok(vec![1, 2, 3]));
         assert_eq!(budgets.len(), 2);
+        assert!(budgets[1] > budgets[0]);
         assert!(
-            budgets[1] + Duration::from_millis(80) < budgets[0],
+            budgets[1] + elapsed_before_second <= total_budget,
             "a retry must receive only the remaining shared transport budget"
         );
     }
