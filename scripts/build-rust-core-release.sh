@@ -27,17 +27,17 @@ cargo fmt --manifest-path rust-core/Cargo.toml -- --check
 cargo test --manifest-path rust-core/Cargo.toml --locked
 cargo clippy --manifest-path rust-core/Cargo.toml --locked -- -D warnings
 cargo fmt --manifest-path telegram-bot/Cargo.toml -- --check
-cargo test --manifest-path telegram-bot/Cargo.toml
-cargo clippy --manifest-path telegram-bot/Cargo.toml -- -D warnings
-cargo test --manifest-path telegram-bot/Cargo.toml --features integration-test
-cargo build --manifest-path telegram-bot/Cargo.toml --features integration-test --release
+cargo test --manifest-path telegram-bot/Cargo.toml --locked
+cargo clippy --manifest-path telegram-bot/Cargo.toml --locked -- -D warnings
+cargo test --manifest-path telegram-bot/Cargo.toml --locked --features integration-test
+cargo build --manifest-path telegram-bot/Cargo.toml --locked --features integration-test --release
 
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64"
 export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-musl-gcc}"
 export CFLAGS_x86_64_unknown_linux_musl="${CFLAGS_x86_64_unknown_linux_musl:--march=x86-64 -mtune=generic}"
 cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl --bin doh-health-monitor
 cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl --bin doh-health-monitor-management-broker
-cargo build --manifest-path telegram-bot/Cargo.toml --release --target x86_64-unknown-linux-musl
+cargo build --manifest-path telegram-bot/Cargo.toml --locked --release --target x86_64-unknown-linux-musl
 
 BIN="$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor"
 BROKER_BIN="$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor-management-broker"
