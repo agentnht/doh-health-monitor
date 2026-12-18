@@ -252,14 +252,12 @@ DNS handler при base miss получает/проверяет typed per-domai
 
 ##### 2.7.5. Сводная таблица сочетаний
 
-| Базовый ActiveDoH | SmartDNS | Smart Hosts | Ответ клиенту на A-запрос без совпавшего ручного local-hosts |
-|---|---|---|---|
-| Обязателен | OFF | OFF | A-ответ запрошенного домена от выбранного DoH endpoint-а; QNAME forwarding |
-| Обязателен | ON | OFF | IPv4 самого глобально выбранного DoH endpoint-а; QNAME игнорируется |
-| Обязателен | OFF | ON | **Текущий код:** base_verified IPv4 для домена; при любом miss/failure — SERVFAIL. Неявный QNAME-specific ActiveDoH fallback отключён |
-| Обязателен | ON | ON | **Текущий код:** base_verified IPv4 для домена, затем валидный typed per-domain `smartdns_fallback` с глобальным SmartDNS IPv4, иначе SERVFAIL |
+| Основная ActiveDoH + SmartDNS подсистема | Smart Hosts | Ответ клиенту на A-запрос SRC member без ручного local-hosts |
+|---|---|---|
+| Всегда включена | OFF | IPv4 текущего активного SmartDNS endpoint-а; Smart Hosts cache не используется |
+| Всегда включена | ON | base_verified IPv4 для домена; при miss/failure — валидный typed per-domain `smartdns_fallback` с IPv4 текущего активного endpoint-а; если endpoint недоступен — SERVFAIL |
 
-Таблица описывает только клиентский A path. Она не включает диагностические Web UI DNS-запросы: они используют специальный обход Smart Hosts Runtime cache. Строка Smart Hosts OFF подчиняется глобальному SmartDNS контракту. Для Smart Hosts ON приоритет имеет Runtime Fallback Semantics: base_verified → валидный typed `smartdns_fallback` только при SmartDNS ON → SERVFAIL. При Smart Hosts OFF Smart Hosts fallback не используется; неявный QNAME-specific forwarding не используется.
+Для SRC non-member DNS Runtime использует отдельную Quad DoH ветку независимо от Smart Hosts. Таблица описывает только SRC-member A path. Диагностические Web UI DNS-запросы используют специальный обход Smart Hosts Runtime cache. Legacy `smartdns_enabled` не является runtime state и не меняет ни одну ветку.
 
 ##### 2.7.6. Что не зависит друг от друга, а что обязательно связано
 
