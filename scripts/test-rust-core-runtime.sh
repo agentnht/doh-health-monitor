@@ -1480,12 +1480,14 @@ done
     exit 1
 }
 
-python3 - "$XRAY_PORT" <<'PY'
+python3 - "$XRAY_PORT" "$TMP/stage7-member-ip.txt" <<'PY'
 import socket
 import struct
 import sys
 
 port = int(sys.argv[1])
+selected_ip_path = sys.argv[2]
+selected_member_ip = None
 
 
 def make_query(name, identifier, qtype=1):
@@ -1550,6 +1552,7 @@ for transport, query in (("UDP", query_udp), ("TCP", query_tcp)):
     suffix = 0 if transport == "UDP" else 1
     member = query("site.audit.test", 0xA700 + suffix)
     assert len(member) == 1 and member[0] in {"1.1.1.1", "1.0.0.1"}, (transport, member)
+    selected_member_ip = member[0]
     non_member = query("quad-only.audit.test", 0xA710 + suffix)
     assert non_member == ["203.0.113.42"], (transport, non_member)
     assert "1.0.0.2" not in non_member, (transport, non_member)
@@ -1566,22 +1569,23 @@ for transport, query in (("UDP", query_udp), ("TCP", query_tcp)):
         f"non-member -> Quad DoH {non_member[0]}; AAAA/TXT/SVCB/HTTPS -> local NODATA"
     )
 
+with open(selected_ip_path, "w", encoding="ascii") as stream:
+    stream.write(selected_member_ip + "\\n")
 PY
 
 # Route the client HTTPS connection through Xray's SOCKS inbound. --resolve pins
-# the TCP peer to the DNS-selected SmartDNS IP while the URL keeps the original
-# hostname for TLS SNI, certificate SAN verification, and HTTP Host.
-for endpoint_ip in 1.1.1.1 1.0.0.1; do
-    curl --silent --show-error --fail --connect-timeout 3 --max-time 8 \
-        --proxy "socks5://127.0.0.1:$XRAY_SOCKS_PORT" \
-        --resolve "site.audit.test:443:$endpoint_ip" \
-        --cacert "$TMP/audit-ca.crt" "https://site.audit.test/" \
-        -o "$TMP/xray-tls-$endpoint_ip.out" || {
-            echo "Xray-routed TLS/SNI validation failed for SmartDNS endpoint $endpoint_ip" >&2
-            exit 1
-        }
-    grep -Fq "SNI host=site.audit.test" "$TMP/doh-https.log" "$TMP/secondary-doh-https.log"
-done
+# the TCP peer to the IP actually returned by the Xray DNS query above, while the
+# URL keeps the original hostname for TLS SNI, SAN verification, and HTTP Host.
+STAGE7_MEMBER_IP="$(cat "$TMP/stage7-member-ip.txt")"
+curl --silent --show-error --fail --connect-timeout 3 --max-time 8 \
+    --proxy "socks5://127.0.0.1:$XRAY_SOCKS_PORT" \
+    --resolve "site.audit.test:443:$STAGE7_MEMBER_IP" \
+    --cacert "$TMP/audit-ca.crt" "https://site.audit.test/" \
+    -o "$TMP/xray-tls-$STAGE7_MEMBER_IP.out" || {
+        echo "Xray-routed TLS/SNI validation failed for DNS-selected SmartDNS endpoint $STAGE7_MEMBER_IP" >&2
+        exit 1
+    }
+grep -Fq "SNI host=site.audit.test" "$TMP/doh-https.log" "$TMP/secondary-doh-https.log"
 
 for endpoint_ip in 1.1.1.1 1.0.0.1; do
     printf 'GET / HTTP/1.1\r\nHost: site.audit.test\r\nConnection: close\r\n\r\n' | \
