@@ -2052,7 +2052,7 @@ mod tests {
                 calls.push((host.to_owned(), path.to_owned(), headers.iter()
                     .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect::<Vec<_>>()));
                 if host == "api.github.com" { Ok((403, Vec::new(), None)) }
-                else { Ok((200, body.clone(), Some("\"seed-etag\"".into())) }
+                else { Ok((200, body.clone(), Some("\"seed-etag\"".into()))) }
             }).unwrap();
         assert_eq!(calls.len(), 2);
         assert!(calls[1].1.contains("/ASTRACAT2022/host-DNS/main/base_hosts.txt"));
@@ -2131,6 +2131,19 @@ mod tests {
         assert_eq!(result.state.last_commit_sha, "abc123");
         assert_eq!(result.state.etag, "\"commit-etag\"");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn embedded_src_seeds_are_valid_for_both_supported_modes() {
+        let multi = include_bytes!("seed-src-multi-source-hosts.txt");
+        let russia = include_bytes!("seed-src-russiafancylists-hosts.txt");
+        let multi_domains = parse_imported_domains(multi, "hosts").unwrap();
+        let russia_domains = parse_imported_domains(russia, "hosts").unwrap();
+        assert!(multi_domains.len() >= 100);
+        assert!(russia_domains.len() >= 300);
+        assert!(multi_domains.contains(&"chatgpt.com".to_owned()));
+        assert!(russia_domains.contains(&"adobe.com".to_owned()));
+        assert_eq!(default_sources(MODE_MULTI_SOURCE).iter().find(|source| source.id == "astracat-base-hosts").unwrap().default_branch, "main");
     }
 
     #[test]
