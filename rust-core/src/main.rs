@@ -498,14 +498,13 @@ fn run_daemon() -> Result<(), String> {
     crate::logging::emit(
         "INFO",
         format_args!(
-            "CONFIG loaded upstreams={} groups={} dns_udp={} dns_tcp={} http={} smart_hosts={} smartdns={} gemini_api={}",
+            "CONFIG loaded upstreams={} groups={} dns_udp={} dns_tcp={} http={} smart_hosts={} gemini_api={}",
             config.upstreams.len(),
             config.groups.len(),
             config.dns_listen_udp,
             config.dns_listen_tcp,
             config.http_listen,
             config.smart_hosts_enabled,
-            config.smartdns_enabled,
             config.gemini_api.enabled
         ),
     );
