@@ -482,7 +482,7 @@ fn process_connection(
             return Err(error);
         }
     };
-    if line.last() == Some(&b'\\r') {
+    if line.last() == Some(&b'\r') {
         line.pop();
     }
     let line = match std::str::from_utf8(&line) {
