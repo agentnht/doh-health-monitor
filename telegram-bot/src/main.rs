@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const TELEGRAM_LONG_POLL_SECONDS: u64 = 25;
+const DEFAULT_STATE_FILE: &str = "/var/lib/doh-health-monitor-telegram-bot/update-offset";
 const TELEGRAM_TIMEOUT: Duration = Duration::from_secs(35);
 const BROKER_TIMEOUT: Duration = Duration::from_secs(8);
 const TELEGRAM_API_BASE_URL: &str = "https://api.telegram.org";
@@ -194,6 +195,7 @@ struct Config {
     allowed_user_ids: HashSet<u64>,
     broker_socket: String,
     api_base_url: String,
+    state_file: String,
 }
 
 impl Config {
@@ -204,6 +206,11 @@ impl Config {
 
         let broker_socket = env::var("DOH_MANAGEMENT_SOCKET")
             .unwrap_or_else(|_| "/run/doh-health-monitor/management.sock".to_string());
+        let state_file = env::var("DOH_TELEGRAM_BOT_STATE_FILE")
+            .unwrap_or_else(|_| DEFAULT_STATE_FILE.to_string());
+        if !Path::new(&state_file).is_absolute() {
+            return Err("DOH_TELEGRAM_BOT_STATE_FILE must be an absolute path".into());
+        }
         if !broker_socket.starts_with('/') {
             return Err("DOH_MANAGEMENT_SOCKET must be an absolute path".into());
         }
@@ -224,6 +231,7 @@ impl Config {
             allowed_user_ids,
             broker_socket,
             api_base_url,
+            state_file,
         })
     }
 }
@@ -371,28 +379,103 @@ fn handle_message(
     Ok(())
 }
 
-fn process_updates<F>(
+fn load_persisted_offset(path: &Path) -> Result<Option<u64>, String> {
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Could not safely open Telegram update state".into()),
+    };
+    let metadata = file
+        .metadata()
+        .map_err(|_| "Could not inspect Telegram update state".to_string())?;
+    if !metadata.file_type().is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err("Telegram update state must be a private regular file".into());
+    }
+    let mut contents = String::new();
+    file.take(32)
+        .read_to_string(&mut contents)
+        .map_err(|_| "Could not read Telegram update state".to_string())?;
+    let value = contents
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| "Telegram update state is malformed".to_string())?;
+    Ok(Some(value))
+}
+
+fn persist_offset(path: &Path, offset: u64) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| "Telegram update state path has no parent".to_string())?;
+    let temporary = parent.join(format!(".telegram-update-offset-{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&temporary)
+            .map_err(|_| "Could not create temporary Telegram update state".to_string())?;
+        writeln!(file, "{offset}")
+            .map_err(|_| "Could not write Telegram update state".to_string())?;
+        file.sync_all()
+            .map_err(|_| "Could not sync Telegram update state".to_string())?;
+        drop(file);
+        std::fs::rename(&temporary, path)
+            .map_err(|_| "Could not atomically publish Telegram update state".to_string())?;
+        std::fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|_| "Could not sync Telegram update state directory".to_string())?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn process_updates_with_persist<F, P>(
     updates: &[Value],
     offset: &mut Option<u64>,
     mut handle: F,
+    mut persist: P,
 ) -> Result<(), String>
 where
     F: FnMut(u64, &Value) -> Result<(), String>,
+    P: FnMut(u64) -> Result<(), String>,
 {
     for update in updates {
         let Some(update_id) = update.get("update_id").and_then(Value::as_u64) else {
             eprintln!("telegram-bot: ignoring update without a valid update_id");
             continue;
         };
+        if offset.is_some_and(|next| update_id < next) {
+            continue;
+        }
 
         if let Some(message) = update.get("message") {
-            // Advance the Telegram offset only after this update was handled.
-            // If handling fails, the next getUpdates call retries this update.
             handle(update_id, message)?;
         }
-        offset.replace(update_id.saturating_add(1));
+        let next_offset = update_id.saturating_add(1);
+        persist(next_offset)?;
+        offset.replace(next_offset);
     }
     Ok(())
+}
+
+fn process_updates<F>(
+    updates: &[Value],
+    offset: &mut Option<u64>,
+    handle: F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, &Value) -> Result<(), String>,
+{
+    process_updates_with_persist(updates, offset, handle, |_| Ok(()))
 }
 
 fn run() -> Result<(), String> {
@@ -408,7 +491,8 @@ fn run() -> Result<(), String> {
         config.allowed_user_ids.len()
     );
 
-    let mut offset: Option<u64> = None;
+    let state_path = Path::new(&config.state_file);
+    let mut offset = load_persisted_offset(state_path)?;
     loop {
         let mut request = json!({
             "timeout": TELEGRAM_LONG_POLL_SECONDS,
@@ -436,9 +520,12 @@ fn run() -> Result<(), String> {
             std::thread::sleep(Duration::from_secs(3));
             continue;
         };
-        if process_updates(updates, &mut offset, |update_id, message| {
-            handle_message(&client, &config, update_id, message)
-        })
+        if process_updates_with_persist(
+            updates,
+            &mut offset,
+            |update_id, message| handle_message(&client, &config, update_id, message),
+            |next_offset| persist_offset(state_path, next_offset),
+        )
         .is_err()
         {
             eprintln!("telegram-bot: update processing failed; retrying without acknowledging it");
