@@ -786,13 +786,18 @@ pub fn send_pinned_https_get(
 
 /// Cancellation-aware pinned HTTPS GET used by ActiveDoH shutdown-sensitive probes.
 pub fn send_pinned_https_get_cancellable(
-    url: &str,
-    expected_host: &str,
-    bootstrap_ip: IpAddr,
-    timeout: Duration,
-    max_response_bytes: usize,
-    shutdown: &AtomicBool,
+    url: &str, expected_host: &str, bootstrap_ip: IpAddr, timeout: Duration,
+    max_response_bytes: usize, shutdown: &AtomicBool,
 ) -> Result<(u16, Vec<u8>), DohError> {
+    send_pinned_https_get_with_headers_cancellable(url, expected_host, bootstrap_ip, timeout, &[], max_response_bytes, shutdown)
+        .map(|(status, body, _)| (status, body))
+}
+
+/// Conditional pinned HTTPS GET for SRC imports; TLS identity and peer pinning remain enforced.
+pub fn send_pinned_https_get_with_headers_cancellable(
+    url: &str, expected_host: &str, bootstrap_ip: IpAddr, timeout: Duration,
+    headers: &[(&str, &str)], max_response_bytes: usize, shutdown: &AtomicBool,
+) -> Result<(u16, Vec<u8>, Option<String>), DohError> {
     if timeout.is_zero() || max_response_bytes == 0 {
         return Err(DohError::InvalidEndpoint);
     }
@@ -802,17 +807,14 @@ pub fn send_pinned_https_get_cancellable(
     let client = async_dns_client(&endpoint, bootstrap_ip)?;
     let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
     run_async_cancellable(shutdown, async move {
-        let mut response = client
-            .get(url)
-            .timeout(timeout)
-            .header(reqwest::header::USER_AGENT, &user_agent)
-            .send()
-            .await
-            .map_err(|_| DohError::Transport)?;
+        let mut request = client.get(url).timeout(timeout).header(reqwest::header::USER_AGENT, &user_agent);
+        for (name, value) in headers { request = request.header(*name, *value); }
+        let mut response = request.send().await.map_err(|_| DohError::Transport)?;
         validate_remote_peer(response.remote_addr(), bootstrap_ip)?;
         let status = response.status().as_u16();
+        let etag = response.headers().get(reqwest::header::ETAG).and_then(|value| value.to_str().ok()).map(str::to_owned);
         let body = read_async_limited_body(&mut response, max_response_bytes).await?;
-        Ok((status, body))
+        Ok((status, body, etag))
     })
 }
 

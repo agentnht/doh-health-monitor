@@ -44,6 +44,7 @@ pub struct SourceSpec {
     pub repository: String,
     pub path: String,
     pub format: String,
+    pub default_branch: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,6 +54,7 @@ pub struct SourceState {
     pub file_path: String,
     pub last_commit_sha: String,
     pub content_hash: String,
+    pub etag: String,
     pub last_successful_fetch: String,
     pub last_checked_at: String,
     pub last_error: String,
@@ -115,11 +117,9 @@ pub fn normalize_poll_interval(minutes: u64) -> u64 {
 }
 
 pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
-    let make = |id: &str, repository: &str, path: &str, format: &str| SourceSpec {
-        id: id.into(),
-        repository: repository.into(),
-        path: path.into(),
-        format: format.into(),
+    let make = |id: &str, repository: &str, path: &str, format: &str, default_branch: &str| SourceSpec {
+        id: id.into(), repository: repository.into(), path: path.into(),
+        format: format.into(), default_branch: default_branch.into(),
     };
     if normalize_mode(mode) == MODE_RUSSIA_FANCY_LISTS {
         return vec![make(
@@ -127,6 +127,7 @@ pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
             "Noktomezo/RussiaFancyLists",
             "lists/hosts/smart.hosts",
             "hosts",
+            "main",
         )];
     }
     vec![
@@ -135,48 +136,56 @@ pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
             "dartraiden/no-russia-hosts",
             "hosts.txt",
             "hosts",
+            "master",
         ),
         make(
             "astracat-base-hosts",
             "ASTRACAT2022/host-DNS",
             "base_hosts.txt",
             "hosts",
+            "main",
         ),
         make(
             "immalware-hosts",
             "ImMALWARE/dns.malw.link",
             "hosts",
             "hosts",
+            "master",
         ),
         make(
             "immalware-domain-groups",
             "ImMALWARE/dns.malw.link",
             "hosts-generator/input_domains.json",
             "json",
+            "master",
         ),
         make(
             "immalware-domains",
             "ImMALWARE/dns.malw.link",
             "lists/domains.txt",
             "domains",
+            "master",
         ),
         make(
             "immalware-root-domains",
             "ImMALWARE/dns.malw.link",
             "lists/domains_with_subdomains.txt",
             "domains",
+            "master",
         ),
         make(
             "geohidedns-hosts",
             "Internet-Helper/GeoHideDNS",
             "hosts/hosts",
             "hosts",
+            "main",
         ),
         make(
             "geohidedns-domains",
             "Internet-Helper/GeoHideDNS",
             "lists/domains.txt",
             "domains",
+            "main",
         ),
     ]
 }
@@ -476,6 +485,36 @@ pub fn source_snapshot_path(data_dir: &Path, source_id: &str) -> Result<PathBuf,
     Ok(data_dir.join(SOURCES_DIR).join(format!("{source_id}.txt")))
 }
 
+pub fn ensure_seed_src(
+    data_dir: &Path, mode: &str,
+    manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
+) -> Result<bool, String> {
+    if !manager.source_hash().is_empty() { return Ok(false); }
+    let spec = default_sources(mode).into_iter().next().ok_or("SRC seed has no configured source")?;
+    let seed = if normalize_mode(mode) == MODE_RUSSIA_FANCY_LISTS {
+        include_bytes!("seed-src-russiafancylists-hosts.txt").as_slice()
+    } else { include_bytes!("seed-src-multi-source-hosts.txt").as_slice() };
+    let domains = parse_imported_domains(seed, &spec.format).map_err(|error| format!("embedded SRC seed is invalid: {error}"))?;
+    let raw_src = serialize_src(&domains);
+    if raw_src.is_empty() || raw_src.len() > MAX_SOURCE_FILE_BYTES { return Err("embedded SRC seed has an invalid size".into()); }
+    let mut state = load_state(data_dir);
+    let source_path = source_snapshot_path(data_dir, &spec.id)?;
+    atomic_write(&source_path, seed, MAX_SOURCE_FILE_BYTES).map_err(|error| format!("persist embedded SRC seed: {error}"))?;
+    state.source_files.insert(spec.id.clone(), SourceState {
+        source_id: spec.id.clone(), repository: spec.repository.clone(), file_path: spec.path.clone(),
+        content_hash: content_hash(seed), ..SourceState::default()
+    });
+    state.domain_sources = domains.iter().map(|domain| (domain.clone(), vec![spec.id.clone()])).collect();
+    save_state(data_dir, &state).map_err(|error| format!("persist embedded SRC seed state: {error}"))?;
+    let provenance = domains.iter().map(|domain| (domain.clone(), vec![spec.id.clone()])).collect::<BTreeMap<_, _>>();
+    manager.publish_src_snapshot(data_dir, &raw_src, &provenance)?;
+    crate::logging::emit("WARN", format_args!(
+        "SRC_UPDATER published embedded first-boot seed mode={} source={} domains={} network_refresh_pending=true",
+        normalize_mode(mode), spec.id, domains.len()
+    ));
+    Ok(true)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrewarmState {
     pub last_build_fingerprint: String,
@@ -722,6 +761,7 @@ fn parse_source_state(value: Json) -> Result<SourceState, String> {
         file_path: take_optional_string(item.remove("file_path"))?,
         last_commit_sha: take_optional_string(item.remove("last_commit_sha"))?,
         content_hash: take_optional_string(item.remove("content_hash"))?,
+        etag: take_optional_string(item.remove("etag"))?,
         last_successful_fetch: take_optional_string(item.remove("last_successful_fetch"))?,
         last_checked_at: take_optional_string(item.remove("last_checked_at"))?,
         last_error: take_optional_string(item.remove("last_error"))?,
@@ -747,6 +787,7 @@ pub fn save_state(data_dir: &Path, state: &BuilderState) -> Result<(), String> {
             ("file_path", &source.file_path),
             ("last_commit_sha", &source.last_commit_sha),
             ("content_hash", &source.content_hash),
+            ("etag", &source.etag),
             ("last_successful_fetch", &source.last_successful_fetch),
             ("last_checked_at", &source.last_checked_at),
             ("last_error", &source.last_error),
@@ -936,225 +977,151 @@ fn public_bootstrap_ips(resolved: Vec<IpAddr>) -> Vec<IpAddr> {
     ips
 }
 
-fn github_get(
-    hostname: &str,
-    path_and_query: &str,
-    bootstrap_resolvers: &[std::net::SocketAddr],
-    timeout: Duration,
-    shutdown: &std::sync::atomic::AtomicBool,
-) -> Result<(u16, Vec<u8>), String> {
-    if shutdown.load(std::sync::atomic::Ordering::Acquire) {
-        return Err("Builder source fetch cancelled".into());
-    }
+fn github_get_with_headers(
+    hostname: &str, path_and_query: &str, headers: &[(&str, &str)],
+    bootstrap_resolvers: &[std::net::SocketAddr], timeout: Duration,
+    max_response_bytes: usize, shutdown: &std::sync::atomic::AtomicBool,
+) -> Result<(u16, Vec<u8>, Option<String>), String> {
+    if shutdown.load(std::sync::atomic::Ordering::Acquire) { return Err("Builder source fetch cancelled".into()); }
     let resolver = BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
         .map_err(|error| format!("bootstrap resolver: {error:?}"))?;
-    let resolution = resolver
-        .resolve_detailed_until(hostname, shutdown)
-        .map_err(|error| {
-            if error == crate::bootstrap_resolver::BootstrapError::Cancelled {
-                "Builder source fetch cancelled".to_string()
-            } else {
-                format!("resolve {hostname}: {error:?}")
-            }
-        })?;
-    let mut ips = public_bootstrap_ips(resolution.addresses);
-    if ips.is_empty() {
-        return Err(format!("no public bootstrap IP for {hostname}"));
-    }
-    ips.sort();
+    let resolution = resolver.resolve_detailed_until(hostname, shutdown).map_err(|error| {
+        if error == crate::bootstrap_resolver::BootstrapError::Cancelled { "Builder source fetch cancelled".to_string() }
+        else { format!("resolve {hostname}: {error:?}") }
+    })?;
+    let ips = public_bootstrap_ips(resolution.addresses);
+    if ips.is_empty() { return Err(format!("no public bootstrap IP for {hostname}")); }
     let url = format!("https://{hostname}{path_and_query}");
     let mut last_error = String::new();
     for ip in ips {
-        if shutdown.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("Builder source fetch cancelled".into());
-        }
-        match doh_client::send_pinned_https_get_cancellable(
-            &url,
-            hostname,
-            ip,
-            timeout,
-            doh_client::MAX_HTTPS_RESPONSE,
-            shutdown,
-        ) {
-            Ok(response) => return Ok(response),
-            Err(doh_client::DohError::Cancelled) => {
-                return Err("Builder source fetch cancelled".into());
-            }
+        if shutdown.load(std::sync::atomic::Ordering::Acquire) { return Err("Builder source fetch cancelled".into()); }
+        match doh_client::send_pinned_https_get_with_headers_cancellable(&url, hostname, ip, timeout, headers, max_response_bytes, shutdown) {
+            Ok((status, body, etag)) => return Ok((status, body, etag)),
+            Err(doh_client::DohError::Cancelled) => return Err("Builder source fetch cancelled".into()),
             Err(error) => last_error = format!("{error:?}"),
         }
     }
-    Err(format!(
-        "pinned HTTPS request to {hostname} failed: {last_error}"
-    ))
+    Err(format!("pinned HTTPS request to {hostname} failed: {last_error}"))
 }
 
-fn github_get_limited(
-    hostname: &str,
-    path_and_query: &str,
-    bootstrap_resolvers: &[std::net::SocketAddr],
-    timeout: Duration,
-    max_response_bytes: usize,
-    shutdown: &std::sync::atomic::AtomicBool,
-) -> Result<(u16, Vec<u8>), String> {
-    if shutdown.load(std::sync::atomic::Ordering::Acquire) {
-        return Err("Builder source fetch cancelled".into());
+fn read_optional_github_token(data_dir: &Path) -> Option<String> {
+    let path = data_dir.join("github-token.txt");
+    let bytes = read_regular_file(&path, 4096).ok()?;
+    let token = std::str::from_utf8(&bytes).ok()?.trim();
+    if token.len() < 20 || token.len() > 4096 || !token.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) { return None; }
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if metadata.permissions().mode() & 0o077 != 0 {
+        crate::logging::emit("WARN", format_args!("SRC_UPDATER github-token.txt permissions are too broad; token ignored"));
+        return None;
     }
-    let resolver = BootstrapResolver::new(bootstrap_resolvers.to_vec(), timeout)
-        .map_err(|error| format!("bootstrap resolver: {error:?}"))?;
-    let resolution = resolver
-        .resolve_detailed_until(hostname, shutdown)
-        .map_err(|error| {
-            if error == crate::bootstrap_resolver::BootstrapError::Cancelled {
-                "Builder source fetch cancelled".to_string()
-            } else {
-                format!("resolve {hostname}: {error:?}")
-            }
-        })?;
-    let ips = public_bootstrap_ips(resolution.addresses);
-    if ips.is_empty() {
-        return Err(format!("no public bootstrap IP for {hostname}"));
-    }
-    let url = format!("https://{hostname}{path_and_query}");
-    let mut last_error = String::new();
-    for ip in ips {
-        if shutdown.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("Builder source fetch cancelled".into());
-        }
-        match doh_client::send_pinned_https_get_cancellable(
-            &url,
-            hostname,
-            ip,
-            timeout,
-            max_response_bytes,
-            shutdown,
-        ) {
-            Ok(response) => return Ok(response),
-            Err(doh_client::DohError::Cancelled) => {
-                return Err("Builder source fetch cancelled".into());
-            }
-            Err(error) => last_error = format!("{error:?}"),
-        }
-    }
-    Err(format!(
-        "pinned HTTPS request to {hostname} failed: {last_error}"
-    ))
+    Some(token.to_owned())
 }
 
 pub fn refresh_source(
-    data_dir: &Path,
-    spec: &SourceSpec,
-    previous: &SourceState,
-    bootstrap_resolvers: &[std::net::SocketAddr],
-    timeout: Duration,
+    data_dir: &Path, spec: &SourceSpec, previous: &SourceState,
+    bootstrap_resolvers: &[std::net::SocketAddr], timeout: Duration,
     shutdown: &std::sync::atomic::AtomicBool,
 ) -> Result<SourceSnapshot, String> {
-    if shutdown.load(std::sync::atomic::Ordering::Acquire) {
-        return Err("Builder source refresh cancelled".into());
-    }
-    if timeout.is_zero() {
-        return Err("Builder HTTP timeout must be positive".into());
-    }
-    let api_path = format!(
-        "/repos/{}/commits?path={}&per_page=1",
-        spec.repository,
-        percent_encode(&spec.path),
-    );
-    let (status, commit_body) = github_get(
-        "api.github.com",
-        &api_path,
-        bootstrap_resolvers,
-        timeout.min(HTTP_TIMEOUT),
-        shutdown,
-    )?;
-    if status != 200 {
-        return Err(format!("GitHub commit lookup returned HTTP {status}"));
-    }
-    if commit_body.len() > (1 << 20) {
-        return Err("GitHub commit response exceeds 1 MiB".into());
-    }
-    let commits = config::parse_json_value(
-        std::str::from_utf8(&commit_body).map_err(|_| "GitHub commit response is not UTF-8")?,
-    )?;
-    let Json::Array(commits) = commits else {
-        return Err("GitHub commit response is not an array".into());
-    };
-    let commit = commits
-        .first()
-        .and_then(|value| match value {
-            Json::Object(object) => match object.get("sha") {
-                Some(Json::String(sha)) => Some(sha.clone()),
-                _ => None,
-            },
-            _ => None,
-        })
-        .filter(|sha| !sha.trim().is_empty())
-        .ok_or("GitHub commit lookup returned no usable commit")?;
+    refresh_source_with(data_dir, spec, previous, timeout, shutdown, |host, path, headers, limit| {
+        github_get_with_headers(host, path, headers, bootstrap_resolvers, timeout.min(HTTP_TIMEOUT), limit, shutdown)
+    })
+}
 
+fn refresh_source_with<F>(
+    data_dir: &Path, spec: &SourceSpec, previous: &SourceState,
+    timeout: Duration, shutdown: &std::sync::atomic::AtomicBool, mut get: F,
+) -> Result<SourceSnapshot, String>
+where F: FnMut(&str, &str, &[(&str, &str)], usize) -> Result<(u16, Vec<u8>, Option<String>), String> {
+    if shutdown.load(std::sync::atomic::Ordering::Acquire) { return Err("Builder source refresh cancelled".into()); }
+    if timeout.is_zero() { return Err("Builder HTTP timeout must be positive".into()); }
+    let token = read_optional_github_token(data_dir);
+    let authorization = token.as_ref().map(|token| format!("Bearer {token}"));
+    let api_headers = authorization.as_deref().map(|value| vec![("Authorization", value)]).unwrap_or_default();
+    let api_path = format!("/repos/{}/commits?path={}&per_page=1", spec.repository, percent_encode(&spec.path));
+    let api_result = get("api.github.com", &api_path, &api_headers, 1 << 20);
+    let commit = match api_result {
+        Ok((200, body, _)) if body.len() <= (1 << 20) => {
+            let parsed = std::str::from_utf8(&body).ok().and_then(|text| config::parse_json_value(text).ok());
+            match parsed {
+                Some(Json::Array(commits)) => commits.first().and_then(|value| match value {
+                    Json::Object(object) => match object.get("sha") {
+                        Some(Json::String(sha)) if !sha.trim().is_empty() => Some(sha.clone()),
+                        _ => None,
+                    }, _ => None,
+                }), _ => None,
+            }
+        }
+        Ok((status, _, _)) => {
+            crate::logging::emit("WARN", format_args!("SRC_UPDATER GitHub API unavailable repository={} status={status}; falling back to raw branch", spec.repository));
+            None
+        }
+        Err(error) if error == "Builder source fetch cancelled" => return Err(error),
+        Err(error) => {
+            crate::logging::emit("WARN", format_args!("SRC_UPDATER GitHub API unavailable repository={} error={error}; falling back to raw branch", spec.repository));
+            None
+        }
+    };
+    if commit.is_none() {
+        crate::logging::emit("WARN", format_args!("SRC_UPDATER using raw branch fallback repository={} branch={}", spec.repository, spec.default_branch));
+    }
     let snapshot_path = source_snapshot_path(data_dir, &spec.id)?;
     let cached = read_regular_file(&snapshot_path, MAX_SOURCE_FILE_BYTES).ok();
-    if commit == previous.last_commit_sha
-        && let Some(cached) = cached
-            .as_ref()
-            .filter(|bytes| snapshot_matches(bytes, &previous.content_hash, &spec.format))
-    {
+    let cached_valid = cached.as_ref().is_some_and(|bytes| snapshot_matches(bytes, &previous.content_hash, &spec.format));
+    if let Some(commit) = commit.as_ref() && commit == &previous.last_commit_sha && cached_valid {
         return Ok(SourceSnapshot {
             spec: spec.clone(),
             state: SourceState {
-                source_id: spec.id.clone(),
-                repository: spec.repository.clone(),
-                file_path: spec.path.clone(),
-                last_commit_sha: commit,
-                content_hash: previous.content_hash.clone(),
+                source_id: spec.id.clone(), repository: spec.repository.clone(), file_path: spec.path.clone(),
+                last_commit_sha: commit.clone(), content_hash: previous.content_hash.clone(), etag: previous.etag.clone(),
                 last_successful_fetch: previous.last_successful_fetch.clone(),
-                last_checked_at: rfc3339_utc(SystemTime::now()),
-                last_error: String::new(),
+                last_checked_at: rfc3339_utc(SystemTime::now()), last_error: String::new(),
             },
-            content: cached.clone(),
-            fetched: false,
+            content: cached.expect("validated cached source"), fetched: false,
         });
     }
-
-    let raw_path = format!("/{}/{}/{}", spec.repository, commit, spec.path);
-    let (raw_status, content) = github_get_limited(
-        "raw.githubusercontent.com",
-        &raw_path,
-        bootstrap_resolvers,
-        timeout.min(HTTP_TIMEOUT),
-        MAX_SOURCE_FILE_BYTES,
-        shutdown,
-    )?;
-    if raw_status != 200 {
-        return Err(format!("GitHub source download returned HTTP {raw_status}"));
+    let version = commit.as_deref().unwrap_or(&spec.default_branch);
+    let raw_path = format!("/{}/{}/{}", spec.repository, version, spec.path);
+    let mut raw_headers = Vec::new();
+    let etag_matches_url = if commit.is_some() {
+        previous.last_commit_sha == commit.as_deref().unwrap_or_default()
+    } else { previous.last_commit_sha.is_empty() };
+    if cached_valid && etag_matches_url && !previous.etag.is_empty() { raw_headers.push(("If-None-Match", previous.etag.as_str())); }
+    let mut response = get("raw.githubusercontent.com", &raw_path, &raw_headers, MAX_SOURCE_FILE_BYTES)?;
+    if response.0 == 304 {
+        if cached_valid {
+            return Ok(SourceSnapshot {
+                spec: spec.clone(),
+                state: SourceState {
+                    source_id: spec.id.clone(), repository: spec.repository.clone(), file_path: spec.path.clone(),
+                    last_commit_sha: commit.unwrap_or_default(), content_hash: previous.content_hash.clone(),
+                    etag: response.2.unwrap_or_else(|| previous.etag.clone()),
+                    last_successful_fetch: previous.last_successful_fetch.clone(),
+                    last_checked_at: rfc3339_utc(SystemTime::now()), last_error: String::new(),
+                },
+                content: cached.expect("validated cached source"), fetched: false,
+            });
+        }
+        response = get("raw.githubusercontent.com", &raw_path, &[], MAX_SOURCE_FILE_BYTES)?;
     }
-    if content.is_empty() || content.len() > MAX_SOURCE_FILE_BYTES {
-        return Err(format!(
-            "source size must be 1..{MAX_SOURCE_FILE_BYTES} bytes"
-        ));
-    }
-    if shutdown.load(std::sync::atomic::Ordering::Acquire) {
-        return Err("Builder source refresh cancelled".into());
-    }
-    parse_imported_domains(&content, &spec.format)
-        .map_err(|_| "source format validation failed")?;
-    atomic_write(&snapshot_path, &content, MAX_SOURCE_FILE_BYTES)
-        .map_err(|error| format!("persist source snapshot: {error}"))?;
+    let (raw_status, content, etag) = response;
+    if raw_status != 200 { return Err(format!("GitHub source download returned HTTP {raw_status}")); }
+    if content.is_empty() || content.len() > MAX_SOURCE_FILE_BYTES { return Err(format!("source size must be 1..{MAX_SOURCE_FILE_BYTES} bytes")); }
+    if shutdown.load(std::sync::atomic::Ordering::Acquire) { return Err("Builder source refresh cancelled".into()); }
+    parse_imported_domains(&content, &spec.format).map_err(|_| "source format validation failed")?;
+    atomic_write(&snapshot_path, &content, MAX_SOURCE_FILE_BYTES).map_err(|error| format!("persist source snapshot: {error}"))?;
     let now = rfc3339_utc(SystemTime::now());
     Ok(SourceSnapshot {
         spec: spec.clone(),
         state: SourceState {
-            source_id: spec.id.clone(),
-            repository: spec.repository.clone(),
-            file_path: spec.path.clone(),
-            last_commit_sha: commit,
-            content_hash: content_hash(&content),
-            last_successful_fetch: now.clone(),
-            last_checked_at: now,
-            last_error: String::new(),
+            source_id: spec.id.clone(), repository: spec.repository.clone(), file_path: spec.path.clone(),
+            last_commit_sha: commit.unwrap_or_default(), content_hash: content_hash(&content),
+            etag: etag.unwrap_or_default(), last_successful_fetch: now.clone(),
+            last_checked_at: now, last_error: String::new(),
         },
-        content,
-        fetched: true,
+        content, fetched: true,
     })
 }
+
 
 #[derive(Clone, Debug, Default)]
 pub struct ResolverPool {
@@ -2049,6 +2016,7 @@ mod tests {
             repository: "owner/repository".into(),
             path: "domains.txt".into(),
             format: "domains".into(),
+            default_branch: "main".into(),
         };
         let result = refresh_source(
             Path::new("/nonexistent"),
