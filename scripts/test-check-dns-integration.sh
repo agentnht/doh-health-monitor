@@ -145,11 +145,11 @@ grep -Fq "Текущий DNS mode не распознан: resolver" "$OUTPUT"
 export MOCK_STATUS_JSON="$TMP_DIR/status-mode1.json"
 
 cat >"$TMP_DIR/status-smart-hosts-off.json" <<'JSON'
-{"dns_mode":"endpoint_ip","smartdns":{"enabled":false,"ipv6_enabled":false},"smart_hosts":{"enabled":false}}
+{"dns_mode":"endpoint_ip","smartdns":{"enabled":true,"active":true,"ipv4":"1.1.1.1","ipv6_enabled":false},"smart_hosts":{"enabled":false}}
 JSON
 export MOCK_STATUS_JSON="$TMP_DIR/status-smart-hosts-off.json"
-expect_pass "disabled optional DNS features are reported without failing the checker"
-grep -Fq "SmartDNS: выключен" "$OUTPUT"
+expect_pass "mandatory SmartDNS and disabled optional Smart Hosts are reported without failing the checker"
+grep -Fq "SmartDNS: включён" "$OUTPUT"
 grep -Fq "Smart Hosts: выключен" "$OUTPUT"
 export MOCK_STATUS_JSON="$TMP_DIR/status-mode1.json"
 
