@@ -1174,7 +1174,10 @@ mod tests {
             }
         });
 
-        assert_eq!(attempts, addresses, "the secondary address must be attempted");
+        assert_eq!(
+            attempts, addresses,
+            "the secondary address must be attempted"
+        );
         assert_eq!(response, Ok(vec![7, 8, 9]));
     }
 
