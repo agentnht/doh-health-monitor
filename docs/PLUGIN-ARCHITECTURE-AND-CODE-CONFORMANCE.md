@@ -474,7 +474,7 @@ smartdns_fallback
 | Builder: readiness gate, источники, DoH lookup, RemoteAddr, target HTTPS probe, Source publication | Builder spec и терминология | smart_hosts_builder.go, smart_hosts_builder_test.go |
 | AUTO-CACHE: потребление Source, проверки базовых пар, cache, freshness, backoff и cache-only refresh | AUTO-CACHE Runtime spec и терминология; Builder spec для смысла Source candidate | smart_hosts.go, smart_hosts_builder.go (Runtime probe adapter), smart_hosts_test.go |
 | Runtime response policy: base_verified, SmartDNS fallback identity и SERVFAIL | Runtime Fallback Semantics для приоритета и identity; общий архитектурный контракт для происхождения и семантики глобального IP | main.go, active_doh_dns.go, smartdns.go, smart_hosts.go |
-| Клиентский DNS path, local-hosts, Smart Hosts и SmartDNS routing | Runtime Fallback Semantics для Smart Hosts ON; общий архитектурный контракт для Smart Hosts OFF / SmartDNS ON | main.go, active_doh_dns.go, smartdns.go |
+| Клиентский DNS path, local-hosts, Smart Hosts и SmartDNS routing | Runtime Fallback Semantics для Smart Hosts ON; общий архитектурный контракт обязательной ActiveDoH + SmartDNS подсистемы | main.go, active_doh_dns.go, smartdns.go |
 | Административные файлы, API и Web UI | PLUGIN-MANAGEMENT-UI.md | webui_admin.go, webui.go, webui/app.js, webui/index.html |
 
 ### 5.1. Связанные тесты
