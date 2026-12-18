@@ -4,7 +4,7 @@
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
 **Базовый commit для этого плана:** 950f969d6c0c63faaa33c6c518f7f756d98a4a87  
-**Статус:** remediation A–F запланированы; реализация исправлений ещё не начата этим документальным изменением.
+**Статус:** этап A реализован; полный push CI #2861 успешен. Ручной повторный запуск полного workflow на финальном документальном коммите ожидает завершения. Этапы B–F ещё не начаты.
 
 ## 1. Зафиксированная очередность
 
@@ -78,7 +78,7 @@
 
 | Этап | Статус | Коммит | Полный CI | Примечание |
 |---|---|---|---|---|
-| A | Запланирован | — | — | Не начат |
+| A | Реализован; ожидает ручного rerun на финальном docs commit | `90bfac4ce30e091f49899d133655f63ee4e79660` | [#2861 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50266054659) | 387 Rust Core tests; seeds/LKG/raw fallback/ETag/token; artifact SHA указан ниже |
 | B | Запланирован | — | — | Не начат |
 | C | Запланирован | — | — | Не начат |
 | D | Запланирован | — | — | Не начат |
@@ -89,3 +89,50 @@
 | Исходный 9 | Ожидает A–F и 8 | — | — | Scripts/Web/Telegram |
 
 Этап может быть отмечен завершённым только после targeted tests, полного GitHub Actions workflow на коммите с последними изменениями, проверки каждого job/step, логов и артефактов. При ошибке — исправление, новый commit и новый полный CI.
+
+
+## 6. Реализация этапа A — устойчивость SRC
+
+### 6.1 Решение по отсутствующему SRC
+
+Выбрана политика **embedded seed + per-source LKG**. На первом запуске DNS Runtime не должен получать пустое SRC только потому, что GitHub API недоступен. Поэтому seed публикуется до запуска DNS listeners. Fail-open на Quad при отсутствии SRC не вводился: начальный membership определяется встроенным каталогом, а обновление источника выполняется независимо и сразу после seed publication.
+
+### 6.2 Seed-каталоги
+
+| Режим | Seed source ID | Источник snapshot | Доменов после нормализации |
+|---|---|---|---:|
+| multi-source | `astracat-base-hosts` | ASTRACAT2022/host-DNS, `main/base_hosts.txt` | 179 |
+| russiafancylists | `russiafancylists-smart-hosts` | Noktomezo/RussiaFancyLists, `main/lists/hosts/smart.hosts` | 591 |
+
+Сами seed-файлы находятся в `rust-core/src/seed-src-multi-source-hosts.txt` и `rust-core/src/seed-src-russiafancylists-hosts.txt`. На первом запуске исходное содержимое сохраняется в обычный source snapshot; hash и parsed membership проходят тот же код нормализации и публикации SRC generation. Это также делает seed резервной per-source LKG при недоступности сети.
+
+### 6.3 Сетевая загрузка
+
+1. Сначала выполняется GitHub API commit lookup.
+2. Если API недоступен/ограничен/возвращает непригодный ответ, используется raw.githubusercontent.com с default branch, указанной в SourceSpec.
+3. При успешном API lookup и неизменившемся commit используется проверенный локальный snapshot.
+4. Для повторного raw branch fetch используется ETag, если validator относится к тому же URL.
+5. `304` не создаёт новый snapshot и не считается успехом без проверенного локального LKG; в этом случае выполняется unconditional fetch.
+6. Полученный body ограничивается по размеру, проверяется parser-ом и только затем атомарно сохраняется. Последний валидный snapshot остаётся доступен при ошибке нового fetch.
+
+Необязательный token: файл `github-token.txt` в plugin data directory, права `0600`. Небезопасный по правам файл игнорируется. Token используется только для API request.
+
+### 6.4 Тесты этапа A
+
+- `src_refresh_falls_back_to_raw_default_branch_when_github_api_is_unavailable`
+- `src_refresh_uses_etag_and_accepts_not_modified_only_with_valid_lkg`
+- `src_refresh_uses_immutable_commit_and_optional_private_github_token`
+- `embedded_src_seeds_are_valid_for_both_supported_modes`
+- `first_boot_seed_is_published_as_lkg_and_forces_immediate_refresh`
+- `checkpoint_state_round_trips_go_json_fields` — дополнительно проверяет ETag; отсутствующее поле ETag в старых checkpoint остаётся допустимым.
+
+### 6.5 CI и артефакт
+
+- Code commit: `90bfac4ce30e091f49899d133655f63ee4e79660`.
+- Push-triggered full CI run: [#2861](https://github.com/agentnht/doh-health-monitor/actions/runs/50266054659), conclusion `success`.
+- Rust Core 387/387, Management Broker 6/6; Telegram suites 12/12 и 13/13.
+- Runtime emulator и runtime smoke прошли; Xray checker и DNS → SmartDNS/Quad DoH E2E прошли.
+- ZIP artifact ID: `17213870134`, size 4,825,751 bytes.
+- Artifact SHA-256: `7a6274f5c1eabfa8b8f5da5105570850e46728d2897cc67c07b463ef030679dc`.
+
+**Остаток закрытия A:** после обновления этого отчёта и основного плана вручную повторить единственный job полного workflow на новом HEAD и проверить итоговый conclusion, все steps, logs и artifact. До этого этап A считается реализованным и прошедшим push CI, но не закрытым по полному процессу AGENTS.md.

@@ -442,3 +442,50 @@ DNS response cache находится только в Runtime, отдельно 
 
 Прослеживаемость замечаний аудита и текущее состояние проверки ведутся отдельно в docs/rust-quad-doh-remediation.md. Первоначальный файл аудита сохраняется как неизменённая запись исходных находок; уточнения и результаты последующих проверок вносятся в remediation report.
 
+
+
+## 9. Статус исполнения remediation
+
+### Этап A — устойчивость SRC
+
+<badge>Выполнена реализация; CI push успешен, ручной повторный запуск ожидает финального документа</badge>
+
+**Кодовый commit:** `90bfac4ce30e091f49899d133655f63ee4e79660`  
+**Полный CI:** [run #2861](https://github.com/agentnht/doh-health-monitor/actions/runs/50266054659) — completed / success.
+
+Реализовано:
+
+- В бинарник встроены два проверенных seed-каталога: `multi-source` из ASTRACAT host-DNS (179 доменов) и `russiafancylists` из RussiaFancyLists (591 домен).
+- При отсутствии опубликованного SRC seed сохраняется как snapshot и per-source LKG, затем публикуется как immutable SRC generation до запуска DNS listeners.
+- Seed привязан к реальному source ID соответствующего режима: `astracat-base-hosts` либо `russiafancylists-smart-hosts`.
+- Публикация seed сбрасывает checkpoint последнего SRC-цикла, очищает старую ошибку и заставляет updater немедленно начать сетевое обновление.
+- GitHub API commit lookup больше не является обязательным условием загрузки: при ошибке API используется raw URL с заранее зафиксированной default branch соответствующего репозитория.
+- ETag сохраняется в per-source checkpoint; `If-None-Match` применяется только для совпадающего URL. Ответ `304` принимается только при наличии локального snapshot с валидными hash и форматом; при отсутствии пригодного LKG выполняется безусловная повторная загрузка.
+- Необязательный GitHub token читается из `github-token.txt` в data directory только при правах `0600`; он передаётся только GitHub API, не raw endpoint.
+- Выбранная политика отсутствующего SRC: встроенный seed + per-source LKG, без fail-open переключения на Quad. Seed не заменяет последующие обновления.
+
+Регрессионные проверки:
+
+- API 403 → raw branch fallback;
+- ETag и `304 Not Modified` при валидном LKG;
+- immutable commit path и optional token;
+- парсинг обоих seed-каталогов;
+- публикация seed, сохранение его как LKG и принудительный немедленный refresh;
+- round-trip checkpoint с ETag при обратной совместимости с checkpoint без этого поля.
+
+Дополнительно полный CI выявил гонку в тесте unauthorized Management Broker peer: клиент мог записать запрос уже после того, как сервер закрыл сокет, получая случайный `BrokenPipe`. Тест исправлен детерминированно: запрос ставится в socket buffer до старта обработчика; проверки авторизации и ожидаемого отказа сохранены.
+
+**Подтверждённый результат run #2861:**
+
+- Rust Core: 387 passed, 0 failed;
+- Management Broker: 6 passed, 0 failed;
+- Telegram test suites: 12 passed и 13 passed;
+- runtime black-box audit emulator: passed (1610 malformed DNS datagrams, concurrency/saturation, cache churn, soak и recovery);
+- runtime smoke: passed;
+- Xray DNS integration checker: passed;
+- Xray DNS → SmartDNS/Quad DoH end-to-end: passed;
+- полный plugin ZIP build и verification: passed;
+- artifact опубликован: [doh-health-monitor-v3.2.0-linux-amd64](https://github.com/agentnht/doh-health-monitor/actions/runs/50266054659/artifacts/17213870134);
+- SHA-256 artifact: `7a6274f5c1eabfa8b8f5da5105570850e46728d2897cc67c07b463ef030679dc`.
+
+Реализация этапа A завершена. До окончательного закрытия этапа требуется ручной повторный запуск полного workflow на финальном коммите, включающем обновлённые документы. Следующий кодовый этап — **B: изоляция Quad DoH (bulkhead/circuit breaker)**.
