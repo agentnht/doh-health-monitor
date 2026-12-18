@@ -399,6 +399,8 @@ fn run() -> Result<(), String> {
     let config = Config::from_env()?;
     let client = Client::builder()
         .timeout(TELEGRAM_TIMEOUT)
+        // Telegram bot traffic must not inherit ambient HTTP(S)_PROXY settings.
+        .no_proxy()
         .build()
         .map_err(|_| "Could not initialize HTTP client".to_string())?;
     eprintln!(
