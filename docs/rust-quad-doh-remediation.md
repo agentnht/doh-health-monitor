@@ -4,7 +4,7 @@
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
 **Последняя сверка ветки:** `45496c5a2b9a6819f0a820308bae2faab6cd57c8` (19.12.2026).  
-**Статус:** этапы A, B и C закрыты по targeted tests и полному GitHub Actions CI. Этап D0 (выравнивание архитектурной модели) реализуется; этап D1 (остаток Management Broker/L1) зависит от D0. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 и CI #2894 сохранены. 4.10/L3 (`ReadWritePaths`) исправлено в коде ранее, но требует подтверждения полным CI на актуальном HEAD. Этапы E–F не закрыты.
+**Статус:** этапы A, B, C и D (D0 + D1) закрыты. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`. Этапы E–F и исходные 7–9 остаются открыты.
 
 ## 1. Зафиксированная очередность
 
@@ -227,18 +227,20 @@ Run #2879 проверяет более позднее состояние C, в�
 - Artifact `doh-health-monitor-v3.2.0-linux-amd64`, ID `17267357249`, размер 4,866,634 bytes, SHA-256 `72ff7741608ea8b680003bfc98c8adb8f76a2b96c4d57e5184a806e9b313d2ec`.
 - Старый [#2891](https://github.com/agentnht/doh-health-monitor/actions/runs/50385471883) остаётся исторической неудачной попыткой до форматировочного исправления; его skipped steps более не являются текущим состоянием проверки.
 
-### 9.2 Что подтверждено и что осталось
+### 9.2 Что подтверждено
 
-Полный CI #2894 подтвердил реализацию пункта 4.4: broker обслуживает клиентов конкурентно с жёстким лимитом соединений, использует абсолютный request deadline, ограничивает stdout дочернего процесса и завершает process group при timeout.
+Полный CI #50399559279 подтвердил все критерии D0/D1 на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`:
 
-После #2894 аудит L1 был переведён на структурированный JSON. В рамках D0 контракт обновлён под целевую архитектуру: CLI отдаёт `smart_hosts_enabled` и постоянное `dns_subsystem: "active"`; Broker проверяет типы и допустимое значение. Самостоятельного `smartdns_enabled` в этом контракте нет. Эти изменения ожидают полного CI на актуальном HEAD.
+- Broker concurrency, абсолютный request deadline, ограничение stdout и завершение process group при timeout (4.4).
+- Структурированный JSON status contract: `smart_hosts_enabled` и постоянное `dns_subsystem: "active"`; Broker проверяет типы и значение. Независимого `smartdns_enabled` нет (L1).
+- Legacy config с `smartdns_enabled: false` загружается, значение игнорируется, новая сериализация поле не содержит.
+- Smart Hosts остаётся переключаемым; ActiveDoH + SmartDNS — обязательная единая подсистема.
+- Quad DoH transport и независимый SRC updater сохранены; runtime DNS → SmartDNS/Quad DoH E2E успешен.
+- Cleanup unit ограничен `/etc/systemd/system`; package test подтверждает отсутствие широкого `/etc` (L3).
+- Полная сборка ZIP и upload artifact успешны.
 
-Замечание 4.10/L3 уже исправлено в `scripts/plugin-management.sh`: cleanup unit ограничен `/etc/systemd/system`, а `scripts/test-telegram-package.py` проверяет отсутствие широкого `/etc`. Подтверждение на актуальном HEAD также ожидает полного CI.
+**CI artifact:** `doh-health-monitor-v3.2.0-linux-amd64`, SHA-256 `58034c30437d1e835661a588907524dc2e4c8494b10e670d651000c67bb9b1f6`.
 
-### 9.3 Что осталось для закрытия D
+### 9.3 Статус D и следующий этап
 
-1. Завершить D0: проверить миграцию legacy config с `smartdns_enabled: false`, отсутствие этого поля в новой сериализации и неизменность Smart Hosts, SRC updater и существующего Quad DoH.
-2. Подтвердить D1/L1: JSON status contract, Broker parser tests, Telegram status и отсутствие отдельного SmartDNS управления во всех интерфейсах.
-3. Проверить полный CI, runtime DNS → SmartDNS/Quad DoH E2E, ZIP artifact и все шаги на одном актуальном HEAD.
-
-**Статус D0/D1: в работе; D нельзя закрыть до успешного полного CI на последнем коммите.** L3 сужен в коде и тесте, но CI-подтверждение на новом HEAD ещё не получено.
+**D0 и D1 закрыты.** Остаточных пунктов этапа D нет. Следующий по утверждённому порядку — этап E: Telegram idempotency/confirmation, Cargo.lock/--locked и proxy policy. Затем F и исходные этапы 7–9.
