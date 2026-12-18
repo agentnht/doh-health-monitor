@@ -309,7 +309,11 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
             match smart_hosts {
                 Some(hosts) => format!(
                     "Основная DNS-подсистема ActiveDoH + SmartDNS: активна\nSmart Hosts: {}",
-                    if hosts { "включён" } else { "выключен" }
+                    if hosts {
+                        "включён"
+                    } else {
+                        "выключен"
+                    }
                 ),
                 None => "Broker вернул неполный статус настроек.".into(),
             }
