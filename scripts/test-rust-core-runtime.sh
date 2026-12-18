@@ -110,7 +110,6 @@ config["bootstrap_resolvers"] = ["::1", "127.0.0.1"]
 config["quad_doh_url"] = "https://quad.bootstrap-audit.invalid/dns-query"
 config["quad_doh_timeout_seconds"] = 3
 config["quad_doh_bootstrap_resolvers"] = ["::1", "127.0.0.1"]
-config["smartdns_enabled"] = False
 config["smart_hosts_enabled"] = False
 config["gemini_api"]["enabled"] = False
 with open(path, "w", encoding="utf-8") as stream:
@@ -682,8 +681,8 @@ grep -Fq 'TLS_HANDSHAKE_RESET' "$TMP/runtime-quad-doh-https.log" || {
     echo "DoH TLS handshake TCP reset was not exercised" >&2
     exit 1
 }
-# Restore the deliberately check-free fixture used by the feature-toggle
-# validation below; the DoH probe fixture above is only for this integration test.
+# Restore the deliberately check-free fixture used to verify that the retired
+# SmartDNS toggle CLI commands are rejected; the DoH probe fixture above is only for this integration test.
 printf 'smoke.test;A;0;;;0\n' > "$DATA/tst-domen.txt"
 NO_TOKEN_CODE="$(curl --connect-timeout 1 --max-time 2 -sS -o /dev/null -w '%{http_code}' \
     "http://127.0.0.1:$HTTP_PORT/status" 2>/dev/null || true)"
@@ -760,12 +759,14 @@ grep -q 'Конфигурация config.json:' <<<"$FEATURE_STATUS"
 grep -q 'Фактическое состояние демона:' <<<"$FEATURE_STATUS"
 grep -q '"smartdns"' <<<"$FEATURE_STATUS"
 
-# SmartDNS must not be enabled without at least one required health check.
-if LUCX_PLUGIN_DATA="$DATA" "$BIN" features smartdns enable >"$TMP/smartdns-enable.out" 2>&1; then
-    echo "features smartdns enable unexpectedly accepted a config without required checks" >&2
-    exit 1
-fi
-grep -q 'requires at least one required health check' "$TMP/smartdns-enable.out"
+# ActiveDoH + SmartDNS is mandatory and has no independent enable/disable CLI.
+for action in enable disable; do
+    if LUCX_PLUGIN_DATA="$DATA" "$BIN" features smartdns "$action" >"$TMP/smartdns-$action.out" 2>&1; then
+        echo "features smartdns $action unexpectedly accepted a retired toggle" >&2
+        exit 1
+    fi
+    grep -q 'features status \[--json\]' "$TMP/smartdns-$action.out"
+done
 cmp "$DATA/config.json" "$TMP/config.before-features.json"
 [[ ! -e "$DATA/config.json.bak" ]]
 
@@ -1318,7 +1319,6 @@ config["bootstrap_resolvers"] = ["::1", "127.0.0.1"]
 config["quad_doh_url"] = "https://quad.bootstrap-audit.invalid/dns-query"
 config["quad_doh_timeout_seconds"] = 3
 config["quad_doh_bootstrap_resolvers"] = ["::1", "127.0.0.1"]
-config["smartdns_enabled"] = True
 config["smart_hosts_enabled"] = False
 config["ipv6_enabled"] = False
 config["gemini_api"]["enabled"] = False
@@ -1546,7 +1546,7 @@ for transport, query in (("UDP", query_udp), ("TCP", query_tcp)):
     assert non_member == ["203.0.113.42"], (transport, non_member)
     assert "1.0.0.2" not in non_member, (transport, non_member)
 
-    # This Stage 7 fixture has SmartDNS enabled and IPv6 disabled. Preserve
+    # This Stage 7 fixture has the mandatory SmartDNS subsystem and IPv6 disabled. Preserve
     # its existing AAAA/NODATA behavior for both SRC members and non-members;
     # neither query may be diverted into the A-only Quad DoH transport.
     member_aaaa = query("site.audit.test", 0xA720 + suffix, qtype=28)
@@ -1595,7 +1595,7 @@ if grep -Fq 'qname=quad-only.audit.test qtype=1' "$TMP/doh-https.log" "$TMP/seco
     echo "non-member A query leaked into the ActiveDoH upstream path" >&2
     exit 1
 fi
-# With IPv6 disabled in this SmartDNS-enabled fixture, these client AAAA
+# With IPv6 disabled in this fixture, these client AAAA
 # questions are answered locally as NODATA. Ignore unrelated qtype=28 health
 # probes (for example qname=x); only the tested client names must stay local.
 for name in site.audit.test quad-only.audit.test; do
