@@ -1570,7 +1570,7 @@ for transport, query in (("UDP", query_udp), ("TCP", query_tcp)):
     )
 
 with open(selected_ip_path, "w", encoding="ascii") as stream:
-    stream.write(selected_member_ip + "\\n")
+    stream.write(selected_member_ip + "\n")
 PY
 
 # Route the client HTTPS connection through Xray's SOCKS inbound. --resolve pins
