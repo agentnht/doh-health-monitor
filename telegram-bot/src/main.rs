@@ -22,6 +22,9 @@ enum BotCommand {
     PluginStart,
     PluginStop,
     PluginRestart,
+    ConfirmPluginStop,
+    ConfirmPluginRestart,
+    ConfirmSmartHostsDisable,
     Settings,
     SmartHostsEnable,
     SmartHostsDisable,
@@ -41,6 +44,9 @@ impl BotCommand {
             "/plugin_start" => Some(Self::PluginStart),
             "/plugin_stop" => Some(Self::PluginStop),
             "/plugin_restart" => Some(Self::PluginRestart),
+            "/confirm_plugin_stop" => Some(Self::ConfirmPluginStop),
+            "/confirm_plugin_restart" => Some(Self::ConfirmPluginRestart),
+            "/confirm_smart_hosts_off" => Some(Self::ConfirmSmartHostsDisable),
             "/settings" => Some(Self::Settings),
             "/smart_hosts_on" => Some(Self::SmartHostsEnable),
             "/smart_hosts_off" => Some(Self::SmartHostsDisable),
@@ -53,11 +59,14 @@ impl BotCommand {
             Self::Help => None,
             Self::PluginStatus => Some("plugin.status"),
             Self::PluginStart => Some("plugin.start"),
-            Self::PluginStop => Some("plugin.stop"),
-            Self::PluginRestart => Some("plugin.restart"),
+            Self::PluginStop => None,
+            Self::PluginRestart => None,
+            Self::ConfirmPluginStop => Some("plugin.stop"),
+            Self::ConfirmPluginRestart => Some("plugin.restart"),
+            Self::ConfirmSmartHostsDisable => Some("settings.smart_hosts.disable"),
             Self::Settings => Some("settings.status"),
             Self::SmartHostsEnable => Some("settings.smart_hosts.enable"),
-            Self::SmartHostsDisable => Some("settings.smart_hosts.disable"),
+            Self::SmartHostsDisable => None,
         }
     }
 }
@@ -310,8 +319,8 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
     match command {
         BotCommand::PluginStatus => format!("Состояние плагина: {state}"),
         BotCommand::PluginStart => "Команда запуска плагина выполнена.".into(),
-        BotCommand::PluginStop => "Команда остановки плагина выполнена.".into(),
-        BotCommand::PluginRestart => "Команда перезапуска плагина выполнена.".into(),
+        BotCommand::PluginStop | BotCommand::ConfirmPluginStop => "Команда остановки плагина выполнена.".into(),
+        BotCommand::PluginRestart | BotCommand::ConfirmPluginRestart => "Команда перезапуска плагина выполнена.".into(),
         BotCommand::Settings => {
             let smart_hosts = result.get("smart_hosts_enabled").and_then(Value::as_bool);
             match smart_hosts {
@@ -327,7 +336,7 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
             }
         }
         BotCommand::SmartHostsEnable => "Smart Hosts включён.".into(),
-        BotCommand::SmartHostsDisable => "Smart Hosts выключен.".into(),
+        BotCommand::SmartHostsDisable | BotCommand::ConfirmSmartHostsDisable => "Smart Hosts выключен.".into(),
         BotCommand::Help => help_text().into(),
     }
 }
@@ -350,8 +359,19 @@ fn handle_message(
     };
     let reply = match BotCommand::parse(text) {
         Some(BotCommand::Help) => help_text().to_string(),
+        Some(BotCommand::PluginStop) => {
+            "Подтвердите остановку плагина командой /confirm_plugin_stop.".into()
+        }
+        Some(BotCommand::PluginRestart) => {
+            "Подтвердите перезапуск плагина командой /confirm_plugin_restart.".into()
+        }
+        Some(BotCommand::SmartHostsDisable) => {
+            "Подтвердите отключение Smart Hosts командой /confirm_smart_hosts_off.".into()
+        }
         Some(command) => {
-            let broker_command = command.broker_command().expect("non-help command");
+            let Some(broker_command) = command.broker_command() else {
+                return Err("Telegram command has no broker mapping".into());
+            };
             match broker_call(
                 &config.broker_socket,
                 broker_command,
@@ -695,6 +715,9 @@ mod tests {
             BotCommand::parse("/plugin_restart"),
             Some(BotCommand::PluginRestart)
         );
+        assert_eq!(BotCommand::parse("/confirm_plugin_stop"), Some(BotCommand::ConfirmPluginStop));
+        assert_eq!(BotCommand::parse("/confirm_plugin_restart"), Some(BotCommand::ConfirmPluginRestart));
+        assert_eq!(BotCommand::parse("/confirm_smart_hosts_off"), Some(BotCommand::ConfirmSmartHostsDisable));
         assert_eq!(BotCommand::parse("/settings"), Some(BotCommand::Settings));
         assert_eq!(
             BotCommand::parse("/smart_hosts_on"),
@@ -720,11 +743,11 @@ mod tests {
             BotCommand::PluginStart.broker_command(),
             Some("plugin.start")
         );
-        assert_eq!(BotCommand::PluginStop.broker_command(), Some("plugin.stop"));
-        assert_eq!(
-            BotCommand::PluginRestart.broker_command(),
-            Some("plugin.restart")
-        );
+        assert_eq!(BotCommand::PluginStop.broker_command(), None);
+        assert_eq!(BotCommand::PluginRestart.broker_command(), None);
+        assert_eq!(BotCommand::ConfirmPluginStop.broker_command(), Some("plugin.stop"));
+        assert_eq!(BotCommand::ConfirmPluginRestart.broker_command(), Some("plugin.restart"));
+        assert_eq!(BotCommand::ConfirmSmartHostsDisable.broker_command(), Some("settings.smart_hosts.disable"));
         assert_eq!(
             BotCommand::Settings.broker_command(),
             Some("settings.status")
@@ -733,10 +756,7 @@ mod tests {
             BotCommand::SmartHostsEnable.broker_command(),
             Some("settings.smart_hosts.enable")
         );
-        assert_eq!(
-            BotCommand::SmartHostsDisable.broker_command(),
-            Some("settings.smart_hosts.disable")
-        );
+        assert_eq!(BotCommand::SmartHostsDisable.broker_command(), None);
         assert_eq!(BotCommand::Help.broker_command(), None);
     }
 
