@@ -94,7 +94,6 @@ fn json_number_array(values: &[u16]) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub local_hosts: BTreeMap<String, LocalHost>,
-    pub smartdns_enabled: bool,
     pub smart_hosts_enabled: bool,
     pub smart_hosts_source_url: String,
     pub smart_hosts_source_mode: String,
@@ -471,7 +470,9 @@ impl Config {
                 parse_local_hosts(&raw).map_err(|e| e.to_string())?
             }
         };
-        let smartdns_enabled = boolean(take(&mut root, "smartdns_enabled"), false)?;
+        // Legacy compatibility only: SmartDNS and ActiveDoH are one mandatory subsystem.
+        // Consume the old field but never let its value disable DNS routing.
+        let _legacy_smartdns_enabled = boolean(take(&mut root, "smartdns_enabled"), true)?;
         let smart_hosts_enabled = boolean(take(&mut root, "smart_hosts_enabled"), false)?;
         let smart_hosts_source_url_value = take(&mut root, "smart_hosts_source_url");
         let smart_hosts_source_url_was_provided = smart_hosts_source_url_value.is_some();
@@ -702,7 +703,6 @@ impl Config {
         ensure_empty(root, "config")?;
         let c = Self {
             local_hosts,
-            smartdns_enabled,
             smart_hosts_enabled,
             smart_hosts_source_url,
             smart_hosts_source_mode,
@@ -748,7 +748,7 @@ impl Config {
             .collect::<Vec<_>>();
         let checks = parse_health(include_str!("../../defaults/tst-domen.txt"))
             .expect("embedded health checks are valid");
-        Self{local_hosts:BTreeMap::new(),smartdns_enabled:false,smart_hosts_enabled:false,smart_hosts_source_url:"https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts".into(),smart_hosts_source_mode:"multi-source".into(),smart_hosts_source_poll_interval_minutes:60,ipv6_enabled:false,dns_listen_udp:"127.0.0.1:5355".parse().unwrap(),dns_listen_tcp:"127.0.0.1:5355".parse().unwrap(),http_listen:"127.0.0.1:18765".parse().unwrap(),reload_interval_seconds:5,dns_query_timeout_seconds:15,doh_timeout_seconds:10,dns_max_concurrent:256,health:HealthConfig{interval_seconds:1500,timeout_seconds:5,failure_threshold:1,success_threshold:1},cache:CacheConfig{enabled:true,min_ttl_seconds:5,max_ttl_seconds:300,negative_ttl_seconds:15,stale_ttl_seconds:1800,max_entries:8192,max_bytes:8<<20},upstreams:upstreams.clone(),bootstrap_resolvers:vec!["1.1.1.1".parse().unwrap(),"8.8.8.8".parse().unwrap()],quad_doh_url:"https://dns.quad9.net/dns-query".into(),quad_doh_timeout_seconds:10,quad_doh_bootstrap_resolvers:vec!["9.9.9.9".parse().unwrap(),"149.112.112.112".parse().unwrap()],groups:vec![Group{id:"google".into(),upstreams:upstreams.iter().map(|u|u.id.clone()).collect(),checks}],gemini_api:GeminiApi{enabled:false,required_for_group:false,group_id:"google".into(),model:"gemini-3.8-flash".into(),interval_seconds:1800,key_file:"gemini_api_key".into(),prompt:"Reply with exactly OK.".into(),max_output_tokens:8}}
+        Self{local_hosts:BTreeMap::new(),smart_hosts_enabled:false,smart_hosts_source_url:"https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts".into(),smart_hosts_source_mode:"multi-source".into(),smart_hosts_source_poll_interval_minutes:60,ipv6_enabled:false,dns_listen_udp:"127.0.0.1:5355".parse().unwrap(),dns_listen_tcp:"127.0.0.1:5355".parse().unwrap(),http_listen:"127.0.0.1:18765".parse().unwrap(),reload_interval_seconds:5,dns_query_timeout_seconds:15,doh_timeout_seconds:10,dns_max_concurrent:256,health:HealthConfig{interval_seconds:1500,timeout_seconds:5,failure_threshold:1,success_threshold:1},cache:CacheConfig{enabled:true,min_ttl_seconds:5,max_ttl_seconds:300,negative_ttl_seconds:15,stale_ttl_seconds:1800,max_entries:8192,max_bytes:8<<20},upstreams:upstreams.clone(),bootstrap_resolvers:vec!["1.1.1.1".parse().unwrap(),"8.8.8.8".parse().unwrap()],quad_doh_url:"https://dns.quad9.net/dns-query".into(),quad_doh_timeout_seconds:10,quad_doh_bootstrap_resolvers:vec!["9.9.9.9".parse().unwrap(),"149.112.112.112".parse().unwrap()],groups:vec![Group{id:"google".into(),upstreams:upstreams.iter().map(|u|u.id.clone()).collect(),checks}],gemini_api:GeminiApi{enabled:false,required_for_group:false,group_id:"google".into(),model:"gemini-3.8-flash".into(),interval_seconds:1800,key_file:"gemini_api_key".into(),prompt:"Reply with exactly OK.".into(),max_output_tokens:8}}
     }
     pub fn to_json_pretty(&self) -> String {
         let local_hosts = self
@@ -822,7 +822,6 @@ impl Config {
         );
         let fields = vec![
             ("local_hosts", format!("{{{local_hosts}}}")),
-            ("smartdns_enabled", self.smartdns_enabled.to_string()),
             ("smart_hosts_enabled", self.smart_hosts_enabled.to_string()),
             (
                 "smart_hosts_source_url",
@@ -1094,7 +1093,7 @@ impl Config {
         let mut group = group;
         group.upstreams = ordered;
         group.checks = checks;
-        if self.smartdns_enabled && !group.checks.iter().any(|check| check.required) {
+        if !group.checks.iter().any(|check| check.required) {
             return Err("SmartDNS requires at least one required health check".into());
         }
         self.groups = vec![group];
@@ -1326,7 +1325,6 @@ mod tests {
     #[test]
     fn applies_source_checks_hosts_and_requires_smartdns_required_check() {
         let mut base = Config::from_json(BASE).unwrap();
-        base.smartdns_enabled = true;
         let providers = vec![DoHProvider {
             id: "one".into(),
             url: "https://one.example/dns-query".into(),
