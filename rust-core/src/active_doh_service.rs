@@ -2848,10 +2848,7 @@ enum AQueryRoute {
     Unavailable,
 }
 
-fn route_a_query(
-    src_membership: Option<bool>,
-    smart_hosts_enabled: bool,
-) -> AQueryRoute {
+fn route_a_query(src_membership: Option<bool>, smart_hosts_enabled: bool) -> AQueryRoute {
     match src_membership {
         None => AQueryRoute::Unavailable,
         Some(false) => AQueryRoute::QuadDoh,
@@ -4125,10 +4122,7 @@ mod tests {
             .smart_hosts
             .src_membership_with_generation("outside.example")
             .unwrap();
-        let route_a = route_a_query(
-            Some(member_a),
-            settings.smart_hosts_enabled,
-        );
+        let route_a = route_a_query(Some(member_a), settings.smart_hosts_enabled);
         assert!(!member_a);
         assert_eq!(route_a, AQueryRoute::QuadDoh);
 
@@ -4189,10 +4183,7 @@ mod tests {
                 .smart_hosts
                 .src_membership_with_generation("outside.example")
                 .unwrap();
-            let route_b = route_a_query(
-                Some(member_b),
-                settings.smart_hosts_enabled,
-            );
+            let route_b = route_a_query(Some(member_b), settings.smart_hosts_enabled);
             assert!(!member_b);
             assert_eq!(route_b, AQueryRoute::QuadDoh);
             assert_ne!(generation_a, generation_b);
@@ -4229,10 +4220,7 @@ mod tests {
                 .smart_hosts
                 .src_membership_with_generation("outside.example")
                 .unwrap();
-            let route_c = route_a_query(
-                Some(member_c),
-                settings.smart_hosts_enabled,
-            );
+            let route_c = route_a_query(Some(member_c), settings.smart_hosts_enabled);
             assert!(member_c);
             assert_eq!(route_c, AQueryRoute::SmartHosts);
             assert_eq!(route_a, AQueryRoute::QuadDoh);
