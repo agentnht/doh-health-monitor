@@ -1,7 +1,6 @@
 {
   "dns_listen_udp": "127.0.0.1:5355",
   "dns_listen_tcp": "127.0.0.1:5355",
-  "smartdns_enabled": false,
   "smart_hosts_enabled": false,
   "smart_hosts_source_mode": "multi-source",
   "smart_hosts_source_poll_interval_minutes": 60,
