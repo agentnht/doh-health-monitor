@@ -531,6 +531,43 @@ struct FailureCacheEntry {
     scope: FailureScope,
 }
 
+const QUAD_FAILURE_CACHE_TTL: Duration = Duration::from_secs(1);
+const MAX_QUAD_FAILURE_CACHE_ENTRIES: usize = 1024;
+
+#[derive(Default)]
+struct QuadFailureCache {
+    entries: Mutex<HashMap<String, Instant>>,
+}
+
+impl QuadFailureCache {
+    fn contains(&self, key: &str, now: Instant) -> bool {
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        entries.retain(|_, expires| *expires > now);
+        entries.contains_key(key)
+    }
+
+    fn insert(&self, key: &str, now: Instant) {
+        let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        entries.retain(|_, expires| *expires > now);
+        if entries.len() >= MAX_QUAD_FAILURE_CACHE_ENTRIES && !entries.contains_key(key)
+            && let Some(oldest_key) = entries
+                .iter()
+                .min_by_key(|(_, expires)| **expires)
+                .map(|(key, _)| key.clone())
+        {
+            entries.remove(&oldest_key);
+        }
+        entries.insert(key.to_owned(), now + QUAD_FAILURE_CACHE_TTL);
+    }
+
+    fn remove(&self, key: &str) {
+        self.entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(key);
+    }
+}
+
 struct SharedResolver {
     snapshot: RwLock<ResolverSnapshot>,
     settings: RwLock<ResolverSettings>,
@@ -554,6 +591,7 @@ struct SharedResolver {
     smart_hosts: Arc<SmartHostsRuntime>,
     // Runtime-owned Quad branch cache; transport itself never caches DNS answers.
     quad_cache: DnsCache,
+    quad_failure_cache: QuadFailureCache,
     quad_doh: RwLock<Arc<QuadDohRuntime>>,
 }
 
@@ -1221,6 +1259,7 @@ impl ActiveDohService {
                 failure_cache: Mutex::new(HashMap::new()),
                 smart_hosts: SmartHostsRuntime::new(probe),
                 quad_cache: DnsCache::default(),
+                quad_failure_cache: QuadFailureCache::default(),
                 quad_doh: RwLock::new(Arc::clone(&quad_doh)),
             }
         });
@@ -3303,6 +3342,12 @@ where
         restore_question_wire_case(&mut cached, query);
         return cached;
     }
+    if key
+        .as_deref()
+        .is_some_and(|key| resolver.quad_failure_cache.contains(key, Instant::now()))
+    {
+        return dns_server::servfail_response(query);
+    }
 
     // Quad coalescing has its own branch/generation namespace, separate from
     // ActiveDoH. Acquire the flight before transport admission so identical
@@ -3328,11 +3373,20 @@ where
         restore_question_wire_case(&mut cached, query);
         return cached;
     }
+    if key
+        .as_deref()
+        .is_some_and(|key| resolver.quad_failure_cache.contains(key, Instant::now()))
+    {
+        return dns_server::servfail_response(query);
+    }
 
     // Only the flight leader consumes a transport permit. Unique requests
     // still fail immediately at saturation; coalesced followers wait under
     // the original DNS deadline without occupying Quad transport capacity.
     let Some(admission) = runtime.try_acquire_request() else {
+        if let Some(key) = key.as_deref() {
+            resolver.quad_failure_cache.insert(key, Instant::now());
+        }
         return dns_server::servfail_response(query);
     };
     let (bulkhead, mut circuit) = admission.into_parts();
@@ -3349,6 +3403,9 @@ where
 
     match result {
         Ok(response) if Instant::now() < deadline => {
+            if let Some(key) = key.as_deref() {
+                resolver.quad_failure_cache.remove(key);
+            }
             if settings.cache_limits.enabled
                 && let Some(key) = key
             {
@@ -3371,7 +3428,13 @@ where
             response
         }
         // A result that arrives after the Runtime deadline is never cached or returned.
-        Ok(_) | Err(_) => dns_server::servfail_response(query),
+        Ok(_) | Err(QuadDohError::Cancelled) => dns_server::servfail_response(query),
+        Err(_) => {
+            if let Some(key) = key.as_deref() {
+                resolver.quad_failure_cache.insert(key, Instant::now());
+            }
+            dns_server::servfail_response(query)
+        }
     }
 }
 
@@ -6313,6 +6376,24 @@ mod tests {
         assert!(service.resolver.dns_gate.try_acquire().is_some());
         drop(permits);
         assert_eq!(runtime.bulkhead_status().active, 0);
+    }
+
+    #[test]
+    fn quad_failure_cache_is_short_lived_and_scoped_by_runtime_generation() {
+        let cache = QuadFailureCache::default();
+        let now = Instant::now();
+        let first = "quad:src-generation-a:transport-1:query";
+        let second = "quad:src-generation-a:transport-2:query";
+
+        cache.insert(first, now);
+        assert!(cache.contains(first, now + Duration::from_millis(500)));
+        assert!(!cache.contains(second, now + Duration::from_millis(500)));
+        assert!(!cache.contains(first, now + Duration::from_secs(2)));
+
+        cache.insert(second, now);
+        assert!(cache.contains(second, now));
+        cache.remove(second);
+        assert!(!cache.contains(second, now));
     }
 
     #[test]
