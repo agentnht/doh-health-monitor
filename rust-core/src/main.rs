@@ -224,6 +224,14 @@ fn load_runtime_config(data_dir: &std::path::Path) -> Result<config::Config, Str
     config::Config::from_json(&raw)
 }
 
+fn feature_status_json(config: &config::Config) -> serde_json::Value {
+    serde_json::json!({
+        "ok": true,
+        "smart_hosts_enabled": config.smart_hosts_enabled,
+        "smartdns_enabled": config.smartdns_enabled
+    })
+}
+
 fn run_features(args: &[String]) -> Result<(), String> {
     let data_dir = plugin_data_dir()?;
     match args {
@@ -265,11 +273,7 @@ fn run_features(args: &[String]) -> Result<(), String> {
         [command, output_format]
             if command.eq_ignore_ascii_case("status") && output_format == "--json" => {
             let config = http_server::read_managed_feature_config(&data_dir)?;
-            println!("{}", serde_json::json!({
-                "ok": true,
-                "smart_hosts_enabled": config.smart_hosts_enabled,
-                "smartdns_enabled": config.smartdns_enabled
-            }));
+            println!("{}", feature_status_json(&config));
             Ok(())
         }
         [feature, action]
@@ -710,6 +714,17 @@ mod process_lifecycle_tests {
             }
         }
         panic!("could not allocate a unique daemon lock test directory")
+    }
+
+    #[test]
+    fn feature_status_json_exposes_stable_boolean_contract() {
+        let mut config = config::Config::default();
+        config.smart_hosts_enabled = true;
+        config.smartdns_enabled = false;
+        let status = feature_status_json(&config);
+        assert_eq!(status["ok"], true);
+        assert_eq!(status["smart_hosts_enabled"], true);
+        assert_eq!(status["smartdns_enabled"], false);
     }
 
     #[test]
