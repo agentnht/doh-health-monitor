@@ -191,7 +191,7 @@ fn main() {
         }
         Some("--help") | Some("-h") => {
             println!(
-                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor web          Start a temporary Web UI process\n  doh-health-monitor check [--timeout 15s] [--plugin-service NAME] [--plugin-status-url URL] [--plugin-port PORT]\n  doh-health-monitor features status|smart-hosts|smartdns enable|disable\n  doh-health-monitor healthcheck\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
+                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor web          Start a temporary Web UI process\n  doh-health-monitor check [--timeout 15s] [--plugin-service NAME] [--plugin-status-url URL] [--plugin-port PORT]\n  doh-health-monitor features status [--json]|smart-hosts|smartdns enable|disable\n  doh-health-monitor healthcheck\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
                 env!("CARGO_PKG_VERSION"),
             );
         }
@@ -262,6 +262,16 @@ fn run_features(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        [command, output_format]
+            if command.eq_ignore_ascii_case("status") && output_format == "--json" => {
+            let config = http_server::read_managed_feature_config(&data_dir)?;
+            println!("{}", serde_json::json!({
+                "ok": true,
+                "smart_hosts_enabled": config.smart_hosts_enabled,
+                "smartdns_enabled": config.smartdns_enabled
+            }));
+            Ok(())
+        }
         [feature, action]
             if matches!(
                 feature.to_ascii_lowercase().as_str(),
@@ -299,7 +309,7 @@ fn run_features(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(
-            "usage: features status | features smart-hosts enable|disable | features smartdns enable|disable"
+            "usage: features status [--json] | features smart-hosts enable|disable | features smartdns enable|disable"
                 .into(),
         ),
     }
