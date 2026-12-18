@@ -212,7 +212,7 @@ class BotBlackBoxTests(unittest.TestCase):
     def test_real_bot_authorization_command_mapping_and_replies(self):
         self.assertTrue(self._wait_for(lambda: len(FakeTelegramHandler.replies) >= 11), self._process_error())
         self.assertTrue(
-            self._wait_for(lambda: any(offset is not None and offset >= 14
+            self._wait_for(lambda: any(offset is not None and offset >= 15
                                        for offset in FakeTelegramHandler.poll_offsets)),
             "bot did not acknowledge the processed update batch",
         )
