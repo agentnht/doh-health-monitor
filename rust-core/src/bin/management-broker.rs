@@ -133,7 +133,7 @@ fn read_request_line(stream: &mut UnixStream, deadline: Instant) -> Result<Vec<u
         let mut byte = [0u8; 1];
         match stream.read(&mut byte) {
             Ok(0) => return Err("client closed before completing the request".into()),
-            Ok(_) if byte[0] == b'\\n' => {
+            Ok(_) if byte[0] == b'\n' => {
                 if line.len() + 1 > MAX_REQUEST_BYTES {
                     return Err("request is too large".into());
                 }
@@ -165,7 +165,7 @@ fn write_response_until(
 ) -> Result<(), String> {
     let mut bytes =
         serde_json::to_vec(value).map_err(|_| "could not encode broker response".to_string())?;
-    bytes.push(b'\\n');
+    bytes.push(b'\n');
     let mut written = 0usize;
     while written < bytes.len() {
         let remaining = deadline.saturating_duration_since(Instant::now());
