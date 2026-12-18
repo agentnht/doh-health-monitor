@@ -8,7 +8,7 @@ const cfg = { dns_listen_udp: "127.0.0.1:5355", dns_listen_tcp: "127.0.0.1:5355"
   dns_query_timeout_seconds: 15, doh_timeout_seconds: 10, dns_max_concurrent: 256, health: { interval_seconds: 1, timeout_seconds: 1, failure_threshold: 1, success_threshold: 1 },
   cache: { enabled: true, min_ttl_seconds: 1, max_ttl_seconds: 1, negative_ttl_seconds: 1, stale_ttl_seconds: 1, max_entries: 1, max_bytes: 1 },
   bootstrap_resolvers: ["1.1.1.1"], gemini_api: { enabled: false, required_for_group: false, group_id: "g", model: "m", interval_seconds: 1, key_file: "k", prompt: "p", max_output_tokens: 1 },
-  smartdns_enabled: false, ipv6_enabled: false };
+  smart_hosts_enabled: false, smart_hosts_source_mode: "multi-source", smart_hosts_source_poll_interval_minutes: 60, ipv6_enabled: false };
 async function run(label, postBody) {
   const { window } = new JSDOM(html, { runScripts: "outside-only", pretendToBeVisual: true });
   window.Headers = class { constructor(h){this.m=new Map(Object.entries(h||{}));} set(k,v){this.m.set(k,v);} };
@@ -19,6 +19,7 @@ async function run(label, postBody) {
   };
   window.eval(appJS);
   await new Promise((r) => setTimeout(r, 150));
+  if (window.document.querySelector('input[data-path="smartdns_enabled"]')) throw new Error("obsolete SmartDNS toggle is still rendered");
   window.document.getElementById("save-config").click();
   await new Promise((r) => setTimeout(r, 150));
   const message = window.document.getElementById("config-note").textContent;
