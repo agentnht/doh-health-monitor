@@ -1389,7 +1389,7 @@ ProtectControlGroups=true
 ProtectClock=true
 ProtectHostname=true
 RestrictAddressFamilies=AF_UNIX
-ReadWritePaths=/var/lib/doh-health-monitor /etc /usr/local/libexec/doh-health-monitor /run /run/lock
+ReadWritePaths=/var/lib/doh-health-monitor /etc/systemd/system /usr/local/libexec/doh-health-monitor /run /run/lock
 EOF
 
   cat >"$cleanup_timer" <<EOF
