@@ -299,6 +299,7 @@ fn editable_config_json(config: &crate::config::Config) -> String {
             "\"quad_doh_url\":{},\"quad_doh_timeout_seconds\":{},",
             "\"quad_doh_bootstrap_resolvers\":[{}],",
             "\"health\":{},\"cache\":{},\"bootstrap_resolvers\":[{}],\"gemini_api\":{},",
+            "\"smart_hosts_enabled\":{},\"smart_hosts_source_mode\":{},",
             "\"smart_hosts_source_poll_interval_minutes\":{},\"ipv6_enabled\":{}}}"
         ),
         json_quote(&config.dns_listen_udp.to_string()),
