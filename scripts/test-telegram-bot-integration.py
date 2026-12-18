@@ -31,10 +31,13 @@ UPDATES = [
     {"update_id": 8, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smart_hosts_on"}},
     {"update_id": 9, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/smart_hosts_off"}},
     {"update_id": 12, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/not_a_command"}},
+    {"update_id": 13, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/confirm_plugin_stop"}},
+    {"update_id": 14, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/confirm_plugin_restart"}},
+    {"update_id": 15, "message": {"from": {"id": ALLOWED_USER}, "chat": {"id": ALLOWED_USER, "type": "private"}, "text": "/confirm_smart_hosts_off"}},
 ]
 EXPECTED_BROKER_COMMANDS = [
-    "plugin.status", "plugin.start", "plugin.stop", "plugin.restart",
-    "settings.status", "settings.smart_hosts.enable",
+    "plugin.status", "plugin.start", "settings.status",
+    "settings.smart_hosts.enable", "plugin.stop", "plugin.restart",
     "settings.smart_hosts.disable",
 ]
 
@@ -200,9 +203,9 @@ class BotBlackBoxTests(unittest.TestCase):
             server.close()
 
     def test_real_bot_authorization_command_mapping_and_replies(self):
-        self.assertTrue(self._wait_for(lambda: len(FakeTelegramHandler.replies) >= 8), self._process_error())
+        self.assertTrue(self._wait_for(lambda: len(FakeTelegramHandler.replies) >= 11), self._process_error())
         self.assertTrue(
-            self._wait_for(lambda: any(offset is not None and offset >= 13
+            self._wait_for(lambda: any(offset is not None and offset >= 16
                                        for offset in FakeTelegramHandler.poll_offsets)),
             "bot did not acknowledge the processed update batch",
         )
@@ -213,19 +216,22 @@ class BotBlackBoxTests(unittest.TestCase):
         self.assertTrue(all(request["version"] == 1 for request in self.broker_commands))
         self.assertEqual(
             [request["request_id"] for request in self.broker_commands],
-            [f"tg-{update_id}" for update_id in range(3, 10)],
+            [f"tg-{update_id}" for update_id in (3, 4, 7, 8, 13, 14, 15)],
         )
         replies = FakeTelegramHandler.replies
-        self.assertEqual(len(replies), 8)
+        self.assertEqual(len(replies), 11)
         self.assertTrue(all(reply["chat_id"] == ALLOWED_USER for reply in replies))
         texts = [reply["text"] for reply in replies]
         self.assertIn("Состояние плагина: running", texts)
         self.assertIn("Команда запуска плагина выполнена.", texts)
+        self.assertIn("Подтвердите остановку плагина командой /confirm_plugin_stop.", texts)
+        self.assertIn("Подтвердите перезапуск плагина командой /confirm_plugin_restart.", texts)
+        self.assertIn("Подтвердите отключение Smart Hosts командой /confirm_smart_hosts_off.", texts)
         self.assertIn("Основная DNS-подсистема ActiveDoH + SmartDNS: активна\nSmart Hosts: включён", texts)
         self.assertIn("Неизвестная команда. Отправьте /help.", texts)
         self.assertGreaterEqual(
             max(offset for offset in FakeTelegramHandler.poll_offsets if offset is not None),
-            13,
+            16,
         )
 
 
