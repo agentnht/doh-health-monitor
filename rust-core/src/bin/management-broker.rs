@@ -401,6 +401,7 @@ fn parse_feature_status(stdout: &str) -> Result<serde_json::Value, String> {
 fn run_feature_operation(
     operation: Operation,
     config: &BrokerConfig,
+    deadline: Instant,
 ) -> Result<serde_json::Value, String> {
     let (feature, action) = operation
         .feature_arguments()
@@ -410,16 +411,16 @@ fn run_feature_operation(
         .env_clear()
         .env("LUCX_PLUGIN_DATA", &config.plugin_data_dir)
         .arg("features")
-        .arg(feature)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
+        .arg(feature);
     let plugin_uid = config.plugin_uid;
     let plugin_gid = config.plugin_gid;
-    // SAFETY: this pre-exec hook performs only the credential drop required before
-    // executing the fixed plugin CLI. It clears inherited supplementary groups first.
+    // SAFETY: this pre-exec hook creates a private process group and performs
+    // only the credential drop required before executing the fixed plugin CLI.
     unsafe {
         command.pre_exec(move || {
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
             if libc::setgroups(0, std::ptr::null()) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -435,17 +436,13 @@ fn run_feature_operation(
     if !action.is_empty() {
         command.arg(action);
     }
-    let output = command
-        .output()
-        .map_err(|_| "could not execute the fixed plugin settings operation".to_string())?;
-    if !output.status.success() {
+    let (status, stdout) =
+        run_command_with_deadline(command, deadline, MAX_COMMAND_OUTPUT_BYTES)?;
+    if !status.success() {
         return Err("plugin settings operation failed validation or could not be saved".into());
     }
-    if output.stdout.len() > 16 * 1024 {
-        return Err("plugin settings operation returned excessive output".into());
-    }
     if operation == Operation::SettingsStatus {
-        let stdout = std::str::from_utf8(&output.stdout)
+        let stdout = std::str::from_utf8(&stdout)
             .map_err(|_| "plugin settings status was not UTF-8".to_string())?;
         parse_feature_status(stdout)
     } else {
@@ -460,109 +457,152 @@ fn process_connection(
     mut stream: UnixStream,
     allowed_uid: u32,
     config: &BrokerConfig,
+    deadline: Instant,
 ) -> Result<(), String> {
-    stream
-        .set_read_timeout(Some(IO_TIMEOUT))
-        .map_err(|error| format!("set socket read timeout: {error}"))?;
-    stream
-        .set_write_timeout(Some(IO_TIMEOUT))
-        .map_err(|error| format!("set socket write timeout: {error}"))?;
-
     let uid = peer_uid(&stream)?;
     if uid != allowed_uid {
-        let _ = write_response(
+        let _ = write_response_until(
             &mut stream,
             &serde_json::json!({"ok": false, "error": "peer is not authorized"}),
+            deadline,
         );
         return Err("rejected Unix socket peer".into());
     }
 
-    let mut reader = BufReader::new(
-        stream
-            .try_clone()
-            .map_err(|error| format!("clone client socket: {error}"))?,
-    );
-    let mut line = Vec::new();
-    let mut limited = reader.by_ref().take((MAX_REQUEST_BYTES + 1) as u64);
-    limited
-        .read_until(b'\n', &mut line)
-        .map_err(|error| format!("read broker request: {error}"))?;
-    if line.len() > MAX_REQUEST_BYTES || !line.ends_with(b"\n") {
-        write_response(
-            &mut stream,
-            &serde_json::json!({"ok": false, "error": "request is too large or incomplete"}),
-        )?;
-        return Err("invalid request framing".into());
-    }
-    line.pop();
-    if line.last() == Some(&b'\r') {
+    let mut line = match read_request_line(&mut stream, deadline) {
+        Ok(line) => line,
+        Err(error) => {
+            if Instant::now() < deadline {
+                let _ = write_response_until(
+                    &mut stream,
+                    &serde_json::json!({"ok": false, "error": error}),
+                    deadline,
+                );
+            }
+            return Err(error);
+        }
+    };
+    if line.last() == Some(&b'\\r') {
         line.pop();
     }
-    let line = std::str::from_utf8(&line).map_err(|_| "request is not UTF-8".to_string())?;
+    let line = match std::str::from_utf8(&line) {
+        Ok(line) => line,
+        Err(_) => {
+            let _ = write_response_until(
+                &mut stream,
+                &serde_json::json!({"ok": false, "error": "request is not UTF-8"}),
+                deadline,
+            );
+            return Err("request is not UTF-8".into());
+        }
+    };
     let request = match parse_request(line) {
         Ok(request) => request,
         Err(error) => {
-            write_response(
+            write_response_until(
                 &mut stream,
                 &serde_json::json!({"ok": false, "error": error}),
+                deadline,
             )?;
             return Err("rejected malformed broker request".into());
         }
     };
 
     let result = if let Some(argument) = request.operation.script_argument() {
-        let output = Command::new(&config.script_path)
-            .arg(argument)
-            .output()
-            .map_err(|error| format!("execute fixed plugin-management operation: {error}"))?;
-        if !output.status.success() {
-            write_response(
+        let mut command = Command::new(&config.script_path);
+        command.arg(argument);
+        // SAFETY: the child is isolated in its own process group so a timeout
+        // can terminate the command and every process it spawned.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let (status, stdout) =
+            match run_command_with_deadline(command, deadline, MAX_COMMAND_OUTPUT_BYTES) {
+                Ok(output) => output,
+                Err(error) => {
+                    write_response_until(
+                        &mut stream,
+                        &serde_json::json!({
+                            "ok": false,
+                            "request_id": request.request_id,
+                            "error": "plugin management operation timed out or exceeded its output limit"
+                        }),
+                        deadline,
+                    )?;
+                    return Err(error);
+                }
+            };
+        if !status.success() {
+            write_response_until(
                 &mut stream,
                 &serde_json::json!({
                     "ok": false,
                     "request_id": request.request_id,
                     "error": "plugin management operation failed"
                 }),
+                deadline,
             )?;
-            return Err(format!(
-                "plugin management command exited with {}",
-                output.status
-            ));
+            return Err(format!("plugin management command exited with {status}"));
         }
-        let result: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .map_err(|_| "plugin management returned invalid JSON".to_string())?;
+        let result: serde_json::Value = match serde_json::from_slice(&stdout) {
+            Ok(result) => result,
+            Err(_) => {
+                write_response_until(
+                    &mut stream,
+                    &serde_json::json!({
+                        "ok": false,
+                        "request_id": request.request_id,
+                        "error": "plugin management returned invalid JSON"
+                    }),
+                    deadline,
+                )?;
+                return Err("plugin management returned invalid JSON".into());
+            }
+        };
         if result.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
-            write_response(
+            write_response_until(
                 &mut stream,
                 &serde_json::json!({
                     "ok": false,
                     "request_id": request.request_id,
                     "error": "plugin management did not confirm success"
                 }),
+                deadline,
             )?;
             return Err("plugin management did not confirm success".into());
         }
         result
     } else {
-        match run_feature_operation(request.operation, config) {
+        match run_feature_operation(request.operation, config, deadline) {
             Ok(result) => result,
             Err(error) => {
-                write_response(
+                write_response_until(
                     &mut stream,
-                    &serde_json::json!({"ok": false, "request_id": request.request_id, "error": error}),
+                    &serde_json::json!({
+                        "ok": false,
+                        "request_id": request.request_id,
+                        "error": error
+                    }),
+                    deadline,
                 )?;
                 return Err("plugin settings operation failed".into());
             }
         }
     };
 
-    write_response(
+    write_response_until(
         &mut stream,
         &serde_json::json!({
             "ok": true,
             "request_id": request.request_id,
             "result": result
         }),
+        deadline,
     )
 }
 
