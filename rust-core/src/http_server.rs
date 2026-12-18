@@ -4414,7 +4414,7 @@ mod tests {
         assert_eq!(response.status, 400);
         assert_eq!(std::fs::read(&doh_path).unwrap(), doh_original);
 
-        let mut config = crate::config::Config::load_directory_unpersisted(&data_dir)
+        let config = crate::config::Config::load_directory_unpersisted(&data_dir)
             .unwrap()
             .0;
         crate::config::Config::persist_snapshot(&data_dir, &config).unwrap();
