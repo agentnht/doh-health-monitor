@@ -116,7 +116,7 @@ if jq -e '.smartdns | type == "object"' "$status_file" >/dev/null 2>&1; then
       warning "SmartDNS включён, но проверенный адрес пока не опубликован"
     fi
   else
-    pass "SmartDNS: выключен"
+    warning "Обязательная подсистема ActiveDoH + SmartDNS сообщает выключенное состояние"
   fi
 else
   warning "SmartDNS status отсутствует в ответе Status API"
