@@ -70,6 +70,16 @@ def main() -> int:
               "plugin-root ownership/write permissions are not checked before creating the secret")
         check("OnUnitActiveSec=5min" in management_script,
               "cleanup timer interval changed unexpectedly")
+        check(
+            "ReadWritePaths=/var/lib/doh-health-monitor /etc/systemd/system "
+            "/usr/local/libexec/doh-health-monitor /run /run/lock" in management_script,
+            "cleanup unit does not use the restricted systemd write path",
+        )
+        check(
+            "ReadWritePaths=/var/lib/doh-health-monitor /etc /usr/local/libexec/"
+            "doh-health-monitor /run /run/lock" not in management_script,
+            "cleanup unit still grants write access to all of /etc",
+        )
         forbidden = (
             "README.md",
             "docs/",
