@@ -4,7 +4,7 @@
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
 **Базовый commit для этого плана:** 950f969d6c0c63faaa33c6c518f7f756d98a4a87  
-**Статус:** этап A полностью закрыт: push CI и ручной полный CI на итоговом документальном HEAD успешны. Этапы B–F ещё не начаты.
+**Статус:** этап A закрыт: ручной полный CI и полный CI на актуальном HEAD успешны. Этап B в реализации; C–F ещё не начаты.
 
 ## 1. Зафиксированная очередность
 
@@ -79,7 +79,7 @@
 | Этап | Статус | Коммит | Полный CI | Примечание |
 |---|---|---|---|---|
 | A | Закрыт: push CI и ручной полный CI успешны | `90bfac4ce30e091f49899d133655f63ee4e79660` | [#2861 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50267283101) | 387 Rust Core tests; runtime emulator/smoke; Xray E2E; ZIP artifact SHA указан ниже |
-| B | Запланирован | — | — | Не начат |
+| B | В реализации; targeted tests добавлены | — | CI ожидает коммита | Quad bulkhead 8, circuit breaker 3 failures/5s, local-hosts до общего gate, статус admission state |
 | C | Запланирован | — | — | Не начат |
 | D | Запланирован | — | — | Не начат |
 | E | Запланирован | — | — | Не начат |
@@ -136,3 +136,19 @@
 - Artifact SHA-256: `7a6274f5c1eabfa8b8f5da5105570850e46728d2897cc67c07b463ef030679dc`.
 
 **Закрытие этапа A:** выполнено. Ручной полный workflow [#2861, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/50267283101) на финальном HEAD `1cffaa02130fa1553014d9cb95274a63c92c6bbc` завершился `success`; единственный job и все шаги завершились успешно, включая ZIP build/verification, Xray integration checker, Xray DNS → SmartDNS/Quad DoH E2E и artifact upload. Финальный artifact ID `17213073699`, размер 4,825,752 bytes, SHA-256 `e9010846abc79705d250dbf1d8d9dc352f025b1b372d3d0d8e5e09fe43b82249`. Полный CI также подтвердил Rust Core 387/387, Management Broker 6/6, Telegram suites 12/12 и 13/13, runtime black-box audit emulator и runtime smoke.
+
+
+## 7. Этап B — изоляция Quad DoH (реализация)
+
+Реализация добавляет admission control в Quad runtime, а не в ActiveDoH selector:
+
+- отдельный atomic bulkhead с пределом 8 in-flight запросов и быстрым отказом при saturation;
+- bulkhead permit владеет ссылкой на свой runtime и не зависит от lifetime DNS caller; для detached blocking worker permit передаётся внутрь worker и освобождается только при его фактическом завершении;
+- circuit breaker привязан к Quad runtime generation: threshold 3 последовательные ошибки, cooldown 5 секунд, один half-open probe; успешный probe закрывает circuit;
+- результаты старых in-flight запросов не меняют состояние breaker после смены его epoch;
+- local-hosts lookup перемещён перед общим upstream dns_gate, чтобы локальные ответы не зависели от занятости upstream slots;
+- Quad status показывает лимит/активные/rejected bulkhead requests и состояние circuit breaker.
+
+Негативный cache пока не добавляется: текущий branch-scoped singleflight объединяет одновременные одинаковые запросы, а circuit breaker даёт глобальную защиту при массовом upstream outage. Это решение должно пройти targeted load tests; если последовательные одинаковые запросы после ошибки создают лишний upstream retry, будет добавлен cache с коротким TTL и ключом, включающим SRC и Quad runtime generations.
+
+**Проверки в этом коммите:** bulkhead saturation/release, отдельность от общего DNS gate, breaker open/half-open/close, защита от stale completion, recovery после неудачного half-open probe и local-hosts при насыщенном upstream gate. Полный CI и нагрузочная проверка ожидают завершения.

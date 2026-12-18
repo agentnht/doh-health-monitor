@@ -448,7 +448,7 @@ DNS response cache находится только в Runtime, отдельно 
 
 ### Этап A — устойчивость SRC
 
-**Статус:** реализация выполнена; push-triggered CI успешен. Ручной повторный запуск ожидает финального документального коммита.
+**Статус:** этап A закрыт; полный CI на актуальном HEAD успешен. Этап B находится в реализации.
 
 **Кодовый commit:** `90bfac4ce30e091f49899d133655f63ee4e79660`  
 **Полный CI:** [run #2861](https://github.com/agentnht/doh-health-monitor/actions/runs/50266054659) — completed / success.
@@ -488,4 +488,26 @@ DNS response cache находится только в Runtime, отдельно 
 - artifact опубликован: [doh-health-monitor-v3.2.0-linux-amd64](https://github.com/agentnht/doh-health-monitor/actions/runs/50266054659/artifacts/17213870134);
 - SHA-256 artifact: `7a6274f5c1eabfa8b8f5da5105570850e46728d2897cc67c07b463ef030679dc`.
 
-**Этап A закрыт по полному процессу AGENTS.md.** Ручной полный workflow на итоговом документальном коммите завершился успешно: [run #2861, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/50267283101), HEAD `1cffaa02130fa1553014d9cb95274a63c92c6bbc`, conclusion `success`. Все шаги job прошли, включая сборку/проверку ZIP, runtime emulator/smoke, Xray checker, DNS → SmartDNS/Quad DoH E2E и upload artifact. Артефакт ID `17213073699`, SHA-256 `e9010846abc79705d250dbf1d8d9dc352f025b1b372d3d0d8e5e09fe43b82249`. Следующий кодовый этап — **B: изоляция Quad DoH (bulkhead/circuit breaker)**.
+**Этап A закрыт по полному процессу AGENTS.md.** Ручной полный workflow [run #2861, attempt 2](https://github.com/agentnht/doh-health-monitor/actions/runs/50267283101) завершился успешно на HEAD `1cffaa02130fa1553014d9cb95274a63c92c6bbc`. После финальной фиксации статуса A и подготовки этапа B полный workflow на актуальном HEAD `586779ef874a9dad8361d614a8d0fb8065d0241e` также завершился успешно: [run #2864](https://github.com/agentnht/doh-health-monitor/actions/runs/50269823492), conclusion `success`, все 25 шагов прошли. Включая ZIP build/verification, runtime black-box emulator/smoke, Xray checker, DNS → SmartDNS/Quad DoH E2E и upload artifact ID `17214133642`; SHA-256 `8669e416adabf4e7881f4fe5a9f4702004397a959deff6a89e8a5a2adf61de58`. Следующий кодовый этап — **B: изоляция Quad DoH (bulkhead/circuit breaker)**.
+
+
+### Этап B — изоляция Quad DoH и защита DNS Runtime
+
+**Статус:** реализация в работе; targeted regression tests добавлены, полный CI ожидает коммита.
+
+Решения реализации:
+
+- Quad DoH получает отдельный non-blocking bulkhead на 8 запросов. Очереди ожидания нет: при насыщении запрос немедленно получает SERVFAIL, не занимая worker дополнительным ожиданием.
+- Bulkhead привязан к конкретному экземпляру Quad runtime. При reload/смене generation admission state создаётся заново; состояние Quad не смешивается с SRC или ActiveDoH.
+- Bulkhead permit удерживается detached transport worker до фактического завершения blocking reqwest запроса, даже если DNS caller уже вышел по deadline/cancel. Это не позволяет коротким timeout-ам освобождать admission раньше живого сетевого worker.
+- Circuit breaker: 3 последовательные транспортные ошибки открывают circuit на 5 секунд; после cooldown разрешается один half-open probe. Успех закрывает breaker и сбрасывает streak; ошибка снова открывает circuit. Отмена/некорректный локальный запрос не считается upstream failure.
+- local-hosts обрабатывается до общего DNS upstream gate. Поэтому даже при заполненном upstream gate локальные записи продолжают отвечать.
+- В status.quad_doh добавляются bulkhead_limit, bulkhead_active, bulkhead_rejected, а также circuit_breaker.state, consecutive_failures и retry_in_ms.
+- Отдельный Quad failure cache на этом шаге не вводится: branch-scoped singleflight уже схлопывает одновременные одинаковые запросы, а circuit breaker ограничивает повторные upstream failures. Это решение будет проверено нагрузочными тестами; при обнаружении последовательного retry-storm добавим только короткий generation-scoped cache.
+
+Targeted tests:
+- bulkhead saturation/release и независимость от общего DNS gate;
+- breaker open/half-open/close и единственный probe;
+- устаревшие in-flight completions не закрывают уже открытый breaker;
+- незавершённый half-open probe возвращает circuit в open;
+- local-hosts отвечает при насыщенном общем upstream gate.

@@ -12,7 +12,7 @@ use reqwest::blocking::{Client, Response};
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,9 @@ const MAX_RESPONSE_BYTES: usize = 65_535;
 const BOOTSTRAP_CACHE_TTL: Duration = Duration::from_secs(300);
 const MAX_BOOTSTRAP_CACHE_ENTRIES: usize = 256;
 const MAX_HTTP_CLIENTS: usize = 32;
+const QUAD_MAX_IN_FLIGHT: usize = 8;
+const QUAD_CIRCUIT_FAILURE_THRESHOLD: u32 = 3;
+const QUAD_CIRCUIT_COOLDOWN: Duration = Duration::from_secs(5);
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 static NOT_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
@@ -104,12 +107,222 @@ where
     Err(last_error)
 }
 
+#[derive(Clone, Copy)]
+enum CircuitMode {
+    Closed,
+    Open { retry_at: Instant },
+    HalfOpen,
+}
+
+struct CircuitState {
+    mode: CircuitMode,
+    consecutive_failures: u32,
+    epoch: u64,
+}
+
+struct QuadCircuitBreaker {
+    state: Mutex<CircuitState>,
+    failure_threshold: u32,
+    cooldown: Duration,
+}
+
+impl QuadCircuitBreaker {
+    fn new(failure_threshold: u32, cooldown: Duration) -> Self {
+        Self {
+            state: Mutex::new(CircuitState {
+                mode: CircuitMode::Closed,
+                consecutive_failures: 0,
+                epoch: 0,
+            }),
+            failure_threshold: failure_threshold.max(1),
+            cooldown,
+        }
+    }
+
+    fn try_acquire(&self, now: Instant) -> Option<QuadCircuitPermit<'_>> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let half_open = match state.mode {
+            CircuitMode::Closed => false,
+            CircuitMode::Open { retry_at } if now < retry_at => return None,
+            CircuitMode::Open { .. } => {
+                state.mode = CircuitMode::HalfOpen;
+                state.epoch = state.epoch.wrapping_add(1);
+                true
+            }
+            CircuitMode::HalfOpen => return None,
+        };
+        Some(QuadCircuitPermit {
+            breaker: self,
+            epoch: state.epoch,
+            half_open,
+            completed: false,
+        })
+    }
+
+    fn status(&self, now: Instant) -> QuadCircuitStatus {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let (mode, retry_in_ms) = match state.mode {
+            CircuitMode::Closed => ("closed", 0),
+            CircuitMode::Open { retry_at } => (
+                "open",
+                retry_at.saturating_duration_since(now).as_millis().min(u64::MAX as u128) as u64,
+            ),
+            CircuitMode::HalfOpen => ("half_open", 0),
+        };
+        QuadCircuitStatus {
+            mode,
+            consecutive_failures: state.consecutive_failures,
+            retry_in_ms,
+        }
+    }
+}
+
+pub(crate) struct QuadCircuitPermit<'a> {
+    breaker: &'a QuadCircuitBreaker,
+    epoch: u64,
+    half_open: bool,
+    completed: bool,
+}
+
+impl QuadCircuitPermit<'_> {
+    pub(crate) fn finish(&mut self, success: bool, count_failure: bool, now: Instant) {
+        let mut state = self.breaker.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.epoch != self.epoch {
+            self.completed = true;
+            return;
+        }
+
+        if self.half_open {
+            if success {
+                state.mode = CircuitMode::Closed;
+                state.consecutive_failures = 0;
+            } else {
+                state.mode = CircuitMode::Open {
+                    retry_at: now + self.breaker.cooldown,
+                };
+                state.consecutive_failures = if count_failure {
+                    self.breaker.failure_threshold
+                } else {
+                    0
+                };
+            }
+            state.epoch = state.epoch.wrapping_add(1);
+        } else if matches!(state.mode, CircuitMode::Closed) {
+            if success {
+                state.consecutive_failures = 0;
+            } else if count_failure {
+                state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+                if state.consecutive_failures >= self.breaker.failure_threshold {
+                    state.mode = CircuitMode::Open {
+                        retry_at: now + self.breaker.cooldown,
+                    };
+                    state.epoch = state.epoch.wrapping_add(1);
+                }
+            }
+        }
+        self.completed = true;
+    }
+}
+
+impl Drop for QuadCircuitPermit<'_> {
+    fn drop(&mut self) {
+        if self.completed || !self.half_open {
+            return;
+        }
+        let mut state = self.breaker.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.epoch == self.epoch && matches!(state.mode, CircuitMode::HalfOpen) {
+            state.mode = CircuitMode::Open {
+                retry_at: Instant::now() + self.breaker.cooldown,
+            };
+            state.epoch = state.epoch.wrapping_add(1);
+        }
+    }
+}
+
+struct QuadBulkhead {
+    limit: usize,
+    active: AtomicUsize,
+    rejected: AtomicU64,
+}
+
+impl QuadBulkhead {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit: limit.max(1),
+            active: AtomicUsize::new(0),
+            rejected: AtomicU64::new(0),
+        }
+    }
+
+    fn try_acquire(self: &Arc<Self>) -> Option<QuadBulkheadPermit> {
+        let mut active = self.active.load(Ordering::Acquire);
+        loop {
+            if active >= self.limit {
+                self.rejected.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            match self.active.compare_exchange_weak(
+                active,
+                active + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(QuadBulkheadPermit { bulkhead: Arc::clone(self) }),
+                Err(current) => active = current,
+            }
+        }
+    }
+
+    fn status(&self) -> QuadBulkheadStatus {
+        QuadBulkheadStatus {
+            limit: self.limit,
+            active: self.active.load(Ordering::Acquire),
+            rejected: self.rejected.load(Ordering::Relaxed),
+        }
+    }
+}
+
+pub(crate) struct QuadBulkheadPermit {
+    bulkhead: Arc<QuadBulkhead>,
+}
+
+impl Drop for QuadBulkheadPermit {
+    fn drop(&mut self) {
+        self.bulkhead.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(crate) struct QuadBulkheadStatus {
+    pub limit: usize,
+    pub active: usize,
+    pub rejected: u64,
+}
+
+pub(crate) struct QuadCircuitStatus {
+    pub mode: &'static str,
+    pub consecutive_failures: u32,
+    pub retry_in_ms: u64,
+}
+
+pub(crate) struct QuadDohRequestPermit<'a> {
+    bulkhead: QuadBulkheadPermit,
+    circuit: QuadCircuitPermit<'a>,
+}
+
+impl<'a> QuadDohRequestPermit<'a> {
+    pub(crate) fn into_parts(self) -> (QuadBulkheadPermit, QuadCircuitPermit<'a>) {
+        (self.bulkhead, self.circuit)
+    }
+}
+
 pub struct QuadDohRuntime {
     endpoint: Endpoint,
     bootstrap: BootstrapResolver,
     bootstrap_cache: Mutex<HashMap<String, BootstrapCacheEntry>>,
     clients: Mutex<HashMap<IpAddr, Arc<Client>>>,
     timeout: Duration,
+    bulkhead: Arc<QuadBulkhead>,
+    circuit_breaker: QuadCircuitBreaker,
     generation: u64,
     requests: AtomicU64,
     successes: AtomicU64,
@@ -157,6 +370,11 @@ impl QuadDohRuntime {
             bootstrap_cache: Mutex::new(HashMap::new()),
             clients: Mutex::new(HashMap::new()),
             timeout,
+            bulkhead: Arc::new(QuadBulkhead::new(QUAD_MAX_IN_FLIGHT)),
+            circuit_breaker: QuadCircuitBreaker::new(
+                QUAD_CIRCUIT_FAILURE_THRESHOLD,
+                QUAD_CIRCUIT_COOLDOWN,
+            ),
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
             requests: AtomicU64::new(0),
             successes: AtomicU64::new(0),
@@ -164,6 +382,23 @@ impl QuadDohRuntime {
             available: std::sync::atomic::AtomicBool::new(false),
             last_error: Mutex::new(None),
         })
+    }
+
+    pub(crate) fn try_acquire_request(&self) -> Option<QuadDohRequestPermit<'_>> {
+        let circuit = self.circuit_breaker.try_acquire(Instant::now())?;
+        let bulkhead = self.bulkhead.try_acquire()?;
+        Some(QuadDohRequestPermit {
+            bulkhead,
+            circuit,
+        })
+    }
+
+    pub(crate) fn bulkhead_status(&self) -> QuadBulkheadStatus {
+        self.bulkhead.status()
+    }
+
+    pub(crate) fn circuit_status(&self) -> QuadCircuitStatus {
+        self.circuit_breaker.status(Instant::now())
     }
 
     pub fn generation(&self) -> u64 {
@@ -1017,4 +1252,78 @@ mod tests {
             Err(QuadDohError::InvalidQuery)
         );
     }
+    #[test]
+    fn quad_bulkhead_rejects_overload_without_waiting_and_releases_capacity() {
+        let runtime = QuadDohRuntime::new(
+            "https://dns.quad9.net/dns-query",
+            vec!["9.9.9.9:53".parse().unwrap()],
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let mut permits = (0..QUAD_MAX_IN_FLIGHT)
+            .map(|_| runtime.try_acquire_request().expect("capacity is available"))
+            .collect::<Vec<_>>();
+        let status = runtime.bulkhead_status();
+        assert_eq!(status.active, QUAD_MAX_IN_FLIGHT);
+        assert_eq!(status.limit, QUAD_MAX_IN_FLIGHT);
+        assert!(runtime.try_acquire_request().is_none());
+        assert_eq!(runtime.bulkhead_status().rejected, 1);
+        permits.clear();
+        assert_eq!(runtime.bulkhead_status().active, 0);
+        assert!(runtime.try_acquire_request().is_some());
+    }
+
+    #[test]
+    fn quad_circuit_breaker_opens_and_allows_only_one_half_open_probe() {
+        let breaker = QuadCircuitBreaker::new(3, Duration::from_secs(5));
+        let start = Instant::now();
+        for _ in 0..3 {
+            let mut permit = breaker.try_acquire(start).expect("closed circuit admits requests");
+            permit.finish(false, true, start);
+        }
+        assert_eq!(breaker.status(start).mode, "open");
+        assert_eq!(breaker.status(start).consecutive_failures, 3);
+        assert!(breaker.try_acquire(start + Duration::from_secs(4)).is_none());
+
+        let probe_time = start + Duration::from_secs(5);
+        let mut probe = breaker.try_acquire(probe_time).expect("cooldown enables one probe");
+        assert_eq!(breaker.status(probe_time).mode, "half_open");
+        assert!(breaker.try_acquire(probe_time).is_none());
+        probe.finish(true, false, probe_time);
+        assert_eq!(breaker.status(probe_time).mode, "closed");
+        assert_eq!(breaker.status(probe_time).consecutive_failures, 0);
+        assert!(breaker.try_acquire(probe_time).is_some());
+    }
+
+    #[test]
+    fn quad_circuit_breaker_ignores_stale_completions_after_opening() {
+        let breaker = QuadCircuitBreaker::new(3, Duration::from_secs(5));
+        let now = Instant::now();
+        let mut in_flight = (0..4)
+            .map(|_| breaker.try_acquire(now).expect("closed circuit admits requests"))
+            .collect::<Vec<_>>();
+        for permit in in_flight.iter_mut().take(3) {
+            permit.finish(false, true, now);
+        }
+        assert_eq!(breaker.status(now).mode, "open");
+        in_flight[3].finish(true, false, now);
+        assert_eq!(breaker.status(now).mode, "open");
+    }
+
+    #[test]
+    fn dropping_half_open_probe_keeps_circuit_open_for_another_cooldown() {
+        let breaker = QuadCircuitBreaker::new(1, Duration::from_secs(5));
+        let start = Instant::now();
+        let mut failed = breaker.try_acquire(start).unwrap();
+        failed.finish(false, true, start);
+        let probe_time = start + Duration::from_secs(5);
+        let probe = breaker.try_acquire(probe_time).unwrap();
+        drop(probe);
+        assert_eq!(breaker.status(probe_time).mode, "open");
+        let after_drop = Instant::now();
+        assert!(breaker.try_acquire(after_drop + Duration::from_secs(4)).is_none());
+        assert!(breaker.try_acquire(after_drop + Duration::from_secs(5)).is_some());
+    }
+
+
 }

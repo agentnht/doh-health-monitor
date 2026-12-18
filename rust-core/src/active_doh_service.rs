@@ -23,7 +23,7 @@ use crate::dns_server::{self, PeerDnsHandler};
 use crate::doh_client;
 use crate::http_server::StatusHandler;
 use crate::local_hosts;
-use crate::quad_doh::{QuadDohError, QuadDohRuntime};
+use crate::quad_doh::{QuadBulkheadPermit, QuadDohError, QuadDohRuntime};
 use crate::smart_hosts::{SmartDnsFallbackIdentity, SmartHostsRuntime};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
@@ -185,12 +185,15 @@ impl DnsRequestGate {
         Some(DnsRequestPermit { gate: self })
     }
 
-    #[cfg(test)]
     fn active(&self) -> usize {
         *self
             .active
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn limit(&self) -> usize {
+        self.limit
     }
 }
 
@@ -1518,12 +1521,14 @@ impl ActiveDohService {
                 .clone();
             let (quad_requests, quad_successes, quad_failures) = quad_doh.counters();
             let quad_cache = resolver.quad_cache.stats();
+            let quad_bulkhead = quad_doh.bulkhead_status();
+            let quad_circuit = quad_doh.circuit_status();
             let quad_last_error = quad_doh
                 .last_error()
                 .map(|error| json_quote(&format!("{error:?}")))
                 .unwrap_or_else(|| "null".into());
             let quad_doh_json = format!(
-                "{{\"enabled\":true,\"hostname\":{},\"available\":{},\"generation\":{},\"timeout_seconds\":{},\"requests\":{},\"successes\":{},\"failures\":{},\"cache_entries\":{},\"cache_hits\":{},\"stale_cache_hits\":{},\"cache_bytes\":{},\"bootstrap_cache_entries\":{},\"last_error\":{}}}",
+                "{{\"enabled\":true,\"hostname\":{},\"available\":{},\"generation\":{},\"timeout_seconds\":{},\"requests\":{},\"successes\":{},\"failures\":{},\"bulkhead_limit\":{},\"bulkhead_active\":{},\"bulkhead_rejected\":{},\"circuit_breaker\":{{\"state\":{},\"consecutive_failures\":{},\"retry_in_ms\":{}}},\"cache_entries\":{},\"cache_hits\":{},\"stale_cache_hits\":{},\"cache_bytes\":{},\"bootstrap_cache_entries\":{},\"last_error\":{}}}",
                 json_quote(quad_doh.endpoint_host()),
                 quad_doh.is_available(),
                 quad_doh.generation(),
@@ -1531,6 +1536,12 @@ impl ActiveDohService {
                 quad_requests,
                 quad_successes,
                 quad_failures,
+                quad_bulkhead.limit,
+                quad_bulkhead.active,
+                quad_bulkhead.rejected,
+                json_quote(quad_circuit.mode),
+                quad_circuit.consecutive_failures,
+                quad_circuit.retry_in_ms,
                 quad_cache.entries,
                 quad_cache.hits,
                 quad_cache.stale_hits,
@@ -2873,14 +2884,9 @@ fn handle_dns_query_until(
     if question_info(query).is_none() || !crate::dns_cache::validate_dns_sections(query) {
         return dns_error_response(query, 1);
     }
-    let Some(_permit) = resolver.dns_gate.try_acquire() else {
-        return dns_server::servfail_response(query);
-    };
-    resolver.queries.fetch_add(1, Ordering::Relaxed);
     // Settings and resolver selection form one published runtime view.
-    // Read them under the same lock used by hot reload and selector publication
-    // so a DNS request cannot combine settings from one generation with a
-    // snapshot from another.
+    // Read them before acquiring the shared upstream gate so local-hosts can
+    // answer even when every upstream slot is occupied by stalled requests.
     let (settings, snapshot) = {
         let _cache_scope_guard = resolver
             .cache_scope_lock
@@ -2899,9 +2905,13 @@ fn handle_dns_query_until(
         (settings, snapshot)
     };
     let query_deadline = query_started + settings.dns_query_timeout;
+    resolver.queries.fetch_add(1, Ordering::Relaxed);
     if let Some(response) = local_hosts::response(query, &settings.local_hosts) {
         return response;
     }
+    let Some(_permit) = resolver.dns_gate.try_acquire() else {
+        return dns_server::servfail_response(query);
+    };
     let failure_scope = FailureScope::of(&snapshot);
     if !diagnostic
         && settings.smart_hosts_enabled
@@ -3193,8 +3203,10 @@ fn resolve_quad_query_interruptibly(
     query: &[u8],
     deadline: Instant,
     shutdown: Option<&AtomicBool>,
+    bulkhead: QuadBulkheadPermit,
 ) -> Result<Vec<u8>, QuadDohError> {
     let Some(shutdown) = shutdown else {
+        let _bulkhead = bulkhead;
         return runtime.resolve_query_until(query, None, deadline);
     };
     if shutdown.load(Ordering::Acquire) {
@@ -3210,6 +3222,7 @@ fn resolve_quad_query_interruptibly(
     std::thread::Builder::new()
         .name("quad-doh-request".into())
         .spawn(move || {
+            let _bulkhead = bulkhead;
             let result = runtime.resolve_query_until(&query, None, deadline);
             let _ = sender.send(result);
         })
@@ -3273,6 +3286,7 @@ where
         &[u8],
         Instant,
         Option<&AtomicBool>,
+        QuadBulkheadPermit,
     ) -> Result<Vec<u8>, QuadDohError>,
 {
     // The cache scope follows both the SRC snapshot used for routing and the
@@ -3284,15 +3298,25 @@ where
         .clone();
     let key = quad_runtime_cache_key(query, src_generation, runtime.generation());
     let request_id = u16::from_be_bytes([query[0], query[1]]);
-    // Let the transport account for cancellation consistently, but never wait
-    // for a flight or start network work once daemon shutdown has begun.
-    if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-        let _ = runtime.resolve_query_until(query, shutdown, deadline);
-        return dns_server::servfail_response(query);
+    // Serve a branch-scoped cached answer before consuming Quad admission.
+    if settings.cache_limits.enabled
+        && let Some(key) = key.as_deref()
+        && let Some(mut cached) = resolver.quad_cache.get(key, request_id, Duration::ZERO)
+    {
+        restore_question_wire_case(&mut cached, query);
+        return cached;
     }
-    // Quad coalescing has its own branch/generation namespace. It may share
-    // the resolver's bounded flight registry, but can never join an ActiveDoH
-    // request or a request from another SRC/Quad runtime generation.
+
+    // The transport has its own non-blocking bulkhead and circuit breaker.
+    // At most eight Quad requests can occupy shared DNS workers; overload and
+    // an open circuit fail immediately without queueing behind the transport.
+    let Some(admission) = runtime.try_acquire_request() else {
+        return dns_server::servfail_response(query);
+    };
+    let (bulkhead, mut circuit) = admission.into_parts();
+
+    // Quad coalescing has its own branch/generation namespace, separate from
+    // ActiveDoH. The bulkhead also bounds requests waiting on this flight.
     let flight_key = key.as_ref().map(|key| format!("quad-flight:{key}"));
     let _flight = match flight_key.as_deref() {
         Some(flight_key) => match resolver.acquire_dns_flight(flight_key, deadline, shutdown) {
@@ -3314,7 +3338,17 @@ where
         return cached;
     }
 
-    match resolve(runtime, query, deadline, shutdown) {
+    let result = resolve(Arc::clone(&runtime), query, deadline, shutdown, bulkhead);
+    match &result {
+        Ok(_) if Instant::now() < deadline => circuit.finish(true, false, Instant::now()),
+        Ok(_) => circuit.finish(false, true, Instant::now()),
+        Err(QuadDohError::Cancelled | QuadDohError::InvalidQuery) => {
+            circuit.finish(false, false, Instant::now())
+        }
+        Err(_) => circuit.finish(false, true, Instant::now()),
+    }
+
+    match result {
         Ok(response) if Instant::now() < deadline => {
             if settings.cache_limits.enabled
                 && let Some(key) = key
@@ -4113,7 +4147,7 @@ mod tests {
                     &old_settings,
                     Instant::now() + Duration::from_secs(3),
                     None,
-                    move |_runtime, _query, _deadline, _shutdown| {
+                    move |_runtime, _query, _deadline, _shutdown, _bulkhead| {
                         started_tx.send(()).unwrap();
                         release_rx.recv().unwrap();
                         Ok(old_answer_for_transport)
@@ -4159,7 +4193,7 @@ mod tests {
                 &settings,
                 Instant::now() + Duration::from_secs(3),
                 None,
-                move |_runtime, _query, _deadline, _shutdown| Ok(new_answer_for_transport),
+                move |_runtime, _query, _deadline, _shutdown, _bulkhead| Ok(new_answer_for_transport),
             );
             assert_eq!(&new_response[new_response.len() - 4..], &[203, 0, 113, 20]);
 
@@ -4274,7 +4308,7 @@ mod tests {
                     settings_ref,
                     deadline,
                     None,
-                    move |_runtime, _query, _deadline, _shutdown| {
+                    move |_runtime, _query, _deadline, _shutdown, _bulkhead| {
                         started_tx.send(()).unwrap();
                         release_rx.recv().unwrap();
                         Ok(late_answer)
@@ -6185,7 +6219,9 @@ mod tests {
                 )
             })
             .collect();
+        config.dns_max_concurrent = 1;
         let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let _upstream_gate_saturated = service.resolver.dns_gate.try_acquire().unwrap();
         let handler = service.dns_handler();
         let mut query = vec![0x11, 0x22, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
         query.extend_from_slice(&[
@@ -6258,6 +6294,25 @@ mod tests {
         let persisted = Config::from_json(&fs::read_to_string(&config_path).unwrap()).unwrap();
         assert_eq!(persisted.dns_listen_udp.to_string(), "127.0.0.1:5356");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn quad_bulkhead_is_separate_from_the_shared_dns_request_gate() {
+        let service = failure_test_service();
+        let runtime = service
+            .resolver
+            .quad_doh
+            .read()
+            .unwrap()
+            .clone();
+        let permits = (0..8)
+            .map(|_| runtime.try_acquire_request().expect("Quad capacity is available"))
+            .collect::<Vec<_>>();
+        assert!(runtime.try_acquire_request().is_none());
+        assert_eq!(runtime.bulkhead_status().active, 8);
+        assert!(service.resolver.dns_gate.try_acquire().is_some());
+        drop(permits);
+        assert_eq!(runtime.bulkhead_status().active, 0);
     }
 
     #[test]
