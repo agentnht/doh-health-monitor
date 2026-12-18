@@ -2379,7 +2379,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let probe: std::sync::Arc<crate::smart_hosts::PairProbe> =
             std::sync::Arc::new(|_, _, _| false);
-        let manager = std::sync::Arc::new(crate::smart_hosts::SmartHostsRuntime::new(probe));
+        let manager = crate::smart_hosts::SmartHostsRuntime::new(probe);
         assert!(ensure_seed_src(&root, MODE_MULTI_SOURCE, &manager).unwrap());
         assert!(!manager.source_hash().is_empty());
         let domains = manager.source_domains_snapshot();
