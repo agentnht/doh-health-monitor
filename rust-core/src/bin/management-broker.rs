@@ -376,6 +376,14 @@ fn write_response(stream: &mut UnixStream, value: &serde_json::Value) -> Result<
         .map_err(|error| format!("write broker response: {error}"))
 }
 
+fn reject_overloaded_connection(mut stream: UnixStream) {
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
+    let _ = write_response(
+        &mut stream,
+        &serde_json::json!({"ok": false, "error": "management broker is at connection capacity"}),
+    );
+}
+
 fn parse_feature_status(stdout: &str) -> Result<serde_json::Value, String> {
     fn enabled(stdout: &str, label: &str) -> Result<bool, String> {
         let value = stdout
@@ -776,11 +784,29 @@ fn run() -> Result<(), String> {
         ));
     }
 
+    let config = Arc::new(config);
+    let connection_gate = Arc::new(ConnectionGate::default());
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
-                if let Err(error) = process_connection(stream, allowed_uid, &config) {
-                    eprintln!("management-broker: {error}");
+                let Some(permit) = connection_gate.try_acquire() else {
+                    reject_overloaded_connection(stream);
+                    continue;
+                };
+                let config = Arc::clone(&config);
+                let deadline = Instant::now() + REQUEST_TIMEOUT;
+                if let Err(error) = thread::Builder::new()
+                    .name("management-broker-client".into())
+                    .spawn(move || {
+                        let _permit = permit;
+                        if let Err(error) =
+                            process_connection(stream, allowed_uid, &config, deadline)
+                        {
+                            eprintln!("management-broker: {error}");
+                        }
+                    })
+                {
+                    eprintln!("management-broker: spawn client worker: {error}");
                 }
             }
             Err(error) => eprintln!("management-broker: accept client: {error}"),
