@@ -1137,7 +1137,7 @@ qname = b"".join(bytes((len(label),)) + label.encode("ascii") for label in label
 
 
 def make_query(identifier):
-    # AAAA stays on the existing ActiveDoH path; only A queries are split by SRC.
+    # AAAA stays on the unified SmartDNS/ActiveDoH endpoint-answer path; only A queries are split by SRC.
     return struct.pack("!HHHHHH", identifier, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 28, 1)
 
 
@@ -1194,11 +1194,11 @@ grep -Fq 'GET host=ipv6.bootstrap-audit.invalid path=/ status=200' "$TMP/ipv6-do
     echo "pinned HTTPS health probe did not reach the IPv6 DoH emulator" >&2
     exit 1
 }
-grep -Fq 'POST host=ipv6.bootstrap-audit.invalid qname=ipv6-connect.audit.test qtype=28 status=200' "$TMP/ipv6-doh-https.log" || {
+if grep -Fq 'POST host=ipv6.bootstrap-audit.invalid qname=ipv6-connect.audit.test qtype=28' "$TMP/ipv6-doh-https.log"; then
     cat "$TMP/ipv6-doh-https.log" >&2
-    echo "DNS query did not reach the IPv6 DoH emulator" >&2
+    echo "client AAAA query was forwarded instead of using the unified SmartDNS/ActiveDoH endpoint answer" >&2
     exit 1
-}
+fi
 if ! kill -TERM "$IPV6_DAEMON_PID"; then
     cat "$TMP/ipv6-daemon.log" >&2
     echo "could not stop IPv6 Rust daemon after smoke test" >&2
