@@ -62,7 +62,7 @@
 
 **Два значения Last Known Good не являются одной записью.** Last Known Good глобального SmartDNS — состояние глобального адреса выбранного ActiveDoH endpoint-а. `smartdns_fallback` — отдельная типизированная запись Smart Hosts Runtime Cache, связанная с доменом и идентичностью SmartDNS/ActiveDoH. Правила 30-минутного SmartDNS Last Known Good сами по себе не заменяют проверку `server_id`, `active_doh_generation` и `selection_generation` для Runtime fallback.
 
-**Граница совместимости:** правило о сохранении обычного QNAME-specific forwarding при выключенном SmartDNS относится к базовому сценарию, когда Smart Hosts выключен. Если Smart Hosts включён, допустимость и порядок ответа определяются Runtime Fallback Semantics: при SmartDNS OFF отсутствие base_verified ведёт к SERVFAIL, а не к обычной A-записи сайта.
+**Архитектурное уточнение:** ActiveDoH + SmartDNS — единая обязательная DNS-подсистема без пользовательского переключателя. Legacy `smartdns_enabled` принимается только для миграции старых конфигураций и не влияет на маршрутизацию. Smart Hosts остаётся опциональным (`smart_hosts_enabled`); при его выключении SRC members идут по обычной SmartDNS/ActiveDoH ветке.
 
 Исторические PR, changelog и закрытые прототипы могут объяснять происхождение решений, но не изменяют действующие нормативные контракты сами по себе.
 
@@ -136,7 +136,7 @@
 
 Поэтому выражения «только SmartDNS» и «только Smart Hosts» ниже означают соответствующий переключатель включён, второй выключен, а базовый ActiveDoH работает. Они не означают, что эти механизмы могут самостоятельно заменить ActiveDoH.
 
-##### 2.7.1. Базовый ActiveDoH endpoint — SmartDNS OFF, Smart Hosts OFF
+##### 2.7.1. Основная ActiveDoH + SmartDNS подсистема — Smart Hosts OFF
 
 **Что работает**
 
@@ -160,7 +160,7 @@
 
 Подробности: [алгоритм удержания и переключения ActiveDoH](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#10-политика-выбора-и-гистерезис-activedoh), [текущее состояние и разница Health Monitor / ActiveDoH](DOH-SERVERS-ACTIVEDOH-UPSTREAM-TERMINOLOGY.md#15-текущее-состояние-кода-pr-46-и-целевой-контракт), [обычная DNS-ветка и ActiveDoH в README](../README.md#511-единственный-режим-dns-activedoh-и-smartdns).
 
-##### 2.7.2. Только SmartDNS — SmartDNS ON, Smart Hosts OFF
+##### 2.7.2. Основная ActiveDoH + SmartDNS подсистема — Smart Hosts OFF
 
 **Что работает**
 
@@ -187,7 +187,7 @@ ActiveDoH продолжает выбирать глобальный DoH Upstrea
 - SmartDNS не создаёт таблицу QNAME → IP и не меняет глобальный выбор ActiveDoH.
 - Для SmartDNS требуется хотя бы одна обязательная контрольная проверка в tst-domen.txt.
 
-##### 2.7.3. Только Smart Hosts — Smart Hosts ON, SmartDNS OFF
+##### 2.7.3. Smart Hosts ON поверх основной ActiveDoH + SmartDNS подсистемы
 
 **Что работает**
 
@@ -203,11 +203,11 @@ ActiveDoH продолжает выбирать глобальный DoH Upstrea
 - Если для запрошенного домена есть прошедшая Runtime-проверку базовая пара, клиент получает один или несколько IPv4 фактических DoH endpoint-ов, сохранённых для этого домена.
 - Это может быть IP любого подходящего DoH endpoint-а из Source, а не обязательно глобально выбранный ActiveDoH IP.
 - Если за бюджет ожидания нет подтверждённого базового адреса, при выключенном SmartDNS целевой ответ — SERVFAIL. Обычная A-запись сайта не должна становиться незаметной подменой Smart Hosts.
-- Если домен отсутствует в Source, базовой пары для него нет; при SmartDNS OFF целевой ответ также SERVFAIL, если нет ручного local-hosts override.
+- Если домен отсутствует в Source, базовой пары для него нет; при выключенном Smart Hosts целевой ответ также SERVFAIL, если нет ручного local-hosts override.
 
 **Текущее поведение после реализации typed fallback**
 
-Для домена с `0.0.0.0` sentinel остаётся только признаком членства в Source и никогда не выдаётся как адрес. При Smart Hosts ON путь ответа таков: local-hosts override → свежий `base_verified` → валидный per-domain `smartdns_fallback` при SmartDNS ON → SERVFAIL. При отсутствии fallback cache hit первоначальная base-проверка ждёт не более 750 ms; при повторном валидном fallback hit базовая проверка продолжается в фоне без нового ожидания 750 ms. Перед отправкой fallback ответа Runtime ещё раз проверяет базовый cache под read lease, поэтому появившаяся базовая пара всегда имеет приоритет. Обычный QNAME-specific ActiveDoH forwarding на Smart Hosts miss не вызывается.
+Для домена с `0.0.0.0` sentinel остаётся только признаком членства в Source и никогда не выдаётся как адрес. При Smart Hosts ON путь ответа таков: local-hosts override → свежий `base_verified` → валидный per-domain `smartdns_fallback` при включённой основной DNS-подсистеме → SERVFAIL. При отсутствии fallback cache hit первоначальная base-проверка ждёт не более 750 ms; при повторном валидном fallback hit базовая проверка продолжается в фоне без нового ожидания 750 ms. Перед отправкой fallback ответа Runtime ещё раз проверяет базовый cache под read lease, поэтому появившаяся базовая пара всегда имеет приоритет. Обычный QNAME-specific ActiveDoH forwarding на Smart Hosts miss не вызывается.
 
 **Зависимости и границы**
 
@@ -259,7 +259,7 @@ DNS handler при base miss получает/проверяет typed per-domai
 | Обязателен | OFF | ON | **Текущий код:** base_verified IPv4 для домена; при любом miss/failure — SERVFAIL. Неявный QNAME-specific ActiveDoH fallback отключён |
 | Обязателен | ON | ON | **Текущий код:** base_verified IPv4 для домена, затем валидный typed per-domain `smartdns_fallback` с глобальным SmartDNS IPv4, иначе SERVFAIL |
 
-Таблица описывает только клиентский A path. Она не включает диагностические Web UI DNS-запросы: они используют специальный обход Smart Hosts Runtime cache. Строка SmartDNS ON / Smart Hosts OFF подчиняется глобальному SmartDNS контракту. Для Smart Hosts ON приоритет имеет Runtime Fallback Semantics: base_verified → валидный typed `smartdns_fallback` только при SmartDNS ON → SERVFAIL. При SmartDNS OFF fallback запрещён; неявный QNAME-specific forwarding не используется.
+Таблица описывает только клиентский A path. Она не включает диагностические Web UI DNS-запросы: они используют специальный обход Smart Hosts Runtime cache. Строка Smart Hosts OFF подчиняется глобальному SmartDNS контракту. Для Smart Hosts ON приоритет имеет Runtime Fallback Semantics: base_verified → валидный typed `smartdns_fallback` только при SmartDNS ON → SERVFAIL. При Smart Hosts OFF Smart Hosts fallback не используется; неявный QNAME-specific forwarding не используется.
 
 ##### 2.7.6. Что не зависит друг от друга, а что обязательно связано
 
