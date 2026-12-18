@@ -1299,7 +1299,6 @@ where
     })
 }
 
-
 #[derive(Clone, Debug, Default)]
 pub struct ResolverPool {
     pub selected: Option<crate::active_doh_selector::Candidate>,
@@ -2354,7 +2353,9 @@ mod tests {
                         Some("\"commit-etag\"".into()),
                     ))
                 }
-            }).unwrap();
+            },
+        )
+        .unwrap();
         assert_eq!(
             api_authorization,
             "Bearer ghp_012345678901234567890123456789012345"
