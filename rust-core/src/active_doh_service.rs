@@ -3933,7 +3933,7 @@ mod tests {
     }
 
     #[test]
-    fn quad_doh_transport_failure_returns_servfail_without_active_doh_fallback() {
+    fn quad_doh_shutdown_returns_servfail_without_active_doh_fallback() {
         let config = Config::default_config();
         let urls = config
             .upstreams
@@ -3979,8 +3979,8 @@ mod tests {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .counters()
                 .0,
-            1,
-            "the independent Quad transport must receive the request"
+            0,
+            "shutdown must be observed before dispatching a Quad transport request"
         );
     }
 
