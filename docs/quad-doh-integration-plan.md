@@ -267,21 +267,25 @@ DNS response cache находится только в Runtime, отдельно 
 
 **Обязательные проверки:** restart с pending update; старый update; повторный update; crash-window вокруг выполнения команды; повторное подтверждение/просроченное подтверждение/чужой пользователь; две параллельные команды; сборка с --locked на чистом checkout; отсутствие lockfile должно завершать CI ошибкой.
 
-**Готово, когда:** перезапуск не воспроизводит устаревшие команды, критичные действия подтверждаются, а production build воспроизводим по lockfile.\n\n**Этап E закрыт:** полный CI [#50405617891](https://github.com/agentnht/doh-health-monitor/actions/runs/50405617891) успешно прошёл на commit `2a0745dcf9c6c817efdfc90293c4947e9051c484`, включая unit/black-box Telegram tests, missing-lockfile guard, package validation и runtime DNS → SmartDNS/Quad DoH E2E. Артефакт `doh-health-monitor-v3.2.0.zip`, SHA-256 `aeb000dd38b12dce19fedc6510402a133ffc8348e403665e45064c88674293a7`. Следующий этап по утверждённой очередности — F.
+**Готово, когда:** перезапуск не воспроизводит устаревшие команды, критичные действия подтверждаются, а production build воспроизводим по lockfile.
+
+**Этап E закрыт:** полный CI [#50405617891](https://github.com/agentnht/doh-health-monitor/actions/runs/50405617891) успешно прошёл на commit `2a0745dcf9c6c817efdfc90293c4947e9051c484`, включая unit/black-box Telegram tests, missing-lockfile guard, package validation и runtime DNS → SmartDNS/Quad DoH E2E. Артефакт `doh-health-monitor-v3.2.0.zip`, SHA-256 `aeb000dd38b12dce19fedc6510402a133ffc8348e403665e45064c88674293a7`. Следующий этап по утверждённой очередности — F.
 
 ### Remediation-этап F. Семантика основной DNS-подсистемы и согласованность A/AAAA (аудит 4.5)
 
-- Зафиксировать обязательную семантику ActiveDoH + SmartDNS как единой подсистемы. Legacy `smartdns_enabled` не управляет маршрутизацией и не должен приводить к SERVFAIL.
-- Удалить предупреждение/подтверждение для несуществующей операции SmartDNS-off; пользовательские интерфейсы не должны предлагать её.
-- Отдельно описать и протестировать поведение A и AAAA, включая домены SRC и non-member. Не менять существующий AAAA контракт в рамках A-only маршрутизации без отдельного согласования.
-- Проверить Smart Hosts on/off при постоянно активной основной подсистеме, отсутствие активного SmartDNS endpoint-а, Quad недоступен и комбинации этих состояний.
-- Зафиксировать типовую политику: A маршрутизируется по SRC membership (member → SmartDNS/Smart Hosts; non-member → Quad DoH); AAAA не зависит от SRC membership и остаётся на SmartDNS endpoint-answer path (IPv6 endpoint при включённом IPv6, NODATA при выключенном; если IPv6 включён, но активного endpoint IPv6 нет — SERVFAIL). При включённом Smart Hosts сохраняется отдельное правило suppression AAAA для доменов его списка.
-- HTTPS (65), SVCB (64), TXT (16) и прочие типы, кроме A/AAAA, не идут в Quad DoH и не синтезируются из SmartDNS list: они используют обычный ActiveDoH forwarding/cache path независимо от SRC membership и Smart Hosts toggle. Их ответы зависят от ActiveDoH upstream и его cache/failure policy.
-- Legacy `smartdns_enabled` в старых конфигурациях игнорируется независимо от true/false; единственный пользовательский переключатель остаётся `smart_hosts_enabled`.
+**Этап F закрыт.**
 
-**Обязательные проверки:** матрица SRC member/non-member/unknown × A/AAAA/HTTPS/SVCB/TXT × legacy SmartDNS flag true/false × Smart Hosts on/off × соответствующий upstream available/unavailable. Проверить A member без активного SmartDNS endpoint-а, A non-member при недоступном Quad, AAAA при IPv6 on/off и без активного IPv6 endpoint-а; отсутствие регрессии AAAA; отсутствие отправки AAAA/non-A в Quad; одинаковую документированную политику во всех управляющих интерфейсах.
+- ActiveDoH + SmartDNS — единая постоянно активная подсистема; legacy `smartdns_enabled` не влияет на маршрутизацию и игнорируется как при true, так и при false.
+- A маршрутизируется по SRC membership: member → Smart Hosts при включённом `smart_hosts_enabled`, иначе SmartDNS; non-member → независимый Quad DoH; неизвестное membership → SERVFAIL.
+- AAAA не зависит от SRC membership и не направляется в Quad. При включённом IPv6 возвращается IPv6-адрес активного SmartDNS/ActiveDoH endpoint-а; при выключенном IPv6 — NODATA. Если IPv6 включён, но активного endpoint-а нет — SERVFAIL; если endpoint активен, но у него нет IPv6-адреса — NODATA. Отдельное Smart Hosts suppression AAAA для доменов его списка сохранено.
+- HTTPS (65), SVCB (64), TXT (16) и прочие non-A/non-AAAA идут через обычный ActiveDoH forwarding/cache path независимо от SRC membership и Smart Hosts toggle; они не используют Quad DoH и не синтезируются из SmartDNS list.
+- Единственный пользовательский переключатель дополнительной функции — `smart_hosts_enabled`; SmartDNS-off отсутствует во всех управляющих интерфейсах.
 
-**Готово, когда:** legacy SmartDNS-off не меняет работу DNS, а различия A/AAAA и non-A типов имеют согласованную и проверенную семантику.
+**Проверки:** regression matrix покрывает SRC member/non-member/unknown × Smart Hosts on/off × A/AAAA/TXT/SVCB/HTTPS; legacy config test покрывает `smartdns_enabled` true/false × Smart Hosts true/false; AAAA response tests покрывают активный IPv6 endpoint, IPv6 disabled и отсутствие активного endpoint-а. Полный runtime smoke подтверждает DNS/UDP и DNS/TCP маршруты: SRC member → SmartDNS, non-member → Quad DoH, AAAA → SmartDNS NODATA; дополнительно проверены TLS verification, bootstrap fallback, IPv6 AAAA bootstrap, pinned HTTPS и SIGTERM cancellation.
+
+**Подтверждение закрытия:** полный GitHub Actions workflow [#50409151420](https://github.com/agentnht/doh-health-monitor/actions/runs/50409151420) успешно прошёл на code commit `3e9f6a965efff068aa4e36d5ad596beac12253a4`: Rust Core 397/397, Telegram, Broker, Clippy, package validation, Xray DNS integration checker и полный runtime DNS → SmartDNS/Quad DoH E2E. Артефакт `doh-health-monitor-v3.2.0-linux-amd64` загружен.
+
+**Результат:** legacy SmartDNS-off не меняет работу DNS; A/AAAA/non-A имеют явную, документированную и проверенную семантику.
 
 **Правило прохождения remediation A–F:** каждый этап закрывается отдельным коммитом или явно выделенной логической серией коммитов, тестами на конкретные сценарии отказа и успешным полным GitHub Actions workflow. Успешный CI на предыдущем коммите не закрывает новый этап. После A–F выполнить полный набор Runtime emulator tests; он не заменяет Rust unit/integration tests. Этапы исходного плана 7–9 выполняются после A–F и сохраняют свои исходные цели.
 
