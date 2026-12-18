@@ -1622,15 +1622,17 @@ if grep -Fq 'qname=quad-only.audit.test qtype=1' "$TMP/doh-https.log" "$TMP/seco
     echo "non-member A query leaked into the ActiveDoH upstream path" >&2
     exit 1
 fi
-# With IPv6 disabled in this fixture, these client AAAA
-# questions are answered locally as NODATA. Ignore unrelated qtype=28 health
-# probes (for example qname=x); only the tested client names must stay local.
+# All four disabled client query types must remain local: no HTTPS/SVCB
+# records (and therefore no ECHConfigList hints) may reach the client, and no
+# disabled query may leak to either ActiveDoH upstream or Quad DoH.
 for name in site.audit.test quad-only.audit.test; do
-    if grep -Fq "qname=$name qtype=28" "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" "$TMP/quad-doh-https.log"; then
-        cat "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" "$TMP/quad-doh-https.log" >&2
-        echo "AAAA query for $name bypassed the existing IPv6-disabled SmartDNS NODATA behavior" >&2
-        exit 1
-    fi
+    for qtype in 16 28 64 65; do
+        if grep -Fq "qname=$name qtype=$qtype" "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" "$TMP/quad-doh-https.log"; then
+            cat "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" "$TMP/quad-doh-https.log" >&2
+            echo "disabled qtype=$qtype query for $name leaked to an upstream" >&2
+            exit 1
+        fi
+    done
 done
 
 echo "Xray end-to-end passed: UDP/TCP port-53 interception, SRC A routing, local NODATA for AAAA/TXT/SVCB/HTTPS, Xray SOCKS-routed TCP/TLS with original SNI and SAN verification, isolated Quad DoH for non-members."

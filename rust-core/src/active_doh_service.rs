@@ -6866,7 +6866,31 @@ mod tests {
     }
 
     #[test]
-    fn smart_hosts_nodata_preserves_do_and_sanitizes_edns_flags() {
+    fn disabled_dns_types_all_produce_nodata() {
+        for qtype in [16, 28, 64, 65] {
+            let query = smartdns_query("alpha.example", qtype, false);
+            let response = dns_nodata_response(&query);
+            assert_eq!(
+                u16::from_be_bytes([response[2], response[3]]) & 0x000f,
+                0,
+                "qtype {qtype}"
+            );
+            assert_eq!(
+                u16::from_be_bytes([response[6], response[7]]),
+                0,
+                "qtype {qtype} must not disclose answer records"
+            );
+            assert_eq!(
+                u16::from_be_bytes([response[4], response[5]]),
+                1,
+                "qtype {qtype} must preserve the question"
+            );
+            assert!(crate::dns_cache::validate_dns_sections(&response));
+        }
+    }
+
+    #[test]
+    fn disabled_type_nodata_preserves_do_and_sanitizes_edns_flags() {
         let mut query = smartdns_query("alpha.example", 28, true);
         query[3] |= 0x10; // DNSSEC Checking Disabled.
         let opt_offset = query.len() - 11;
