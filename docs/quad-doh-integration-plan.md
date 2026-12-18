@@ -277,8 +277,8 @@ DNS response cache находится только в Runtime, отдельно 
 
 - ActiveDoH + SmartDNS — единая постоянно активная подсистема; legacy `smartdns_enabled` не влияет на маршрутизацию и игнорируется как при true, так и при false.
 - A маршрутизируется по SRC membership: member → Smart Hosts при включённом `smart_hosts_enabled`, иначе SmartDNS; non-member → независимый Quad DoH; неизвестное membership → SERVFAIL.
-- AAAA не зависит от SRC membership и не направляется в Quad. При включённом IPv6 возвращается IPv6-адрес активного SmartDNS/ActiveDoH endpoint-а; при выключенном IPv6 — NODATA. Если IPv6 включён, но активного endpoint-а нет — SERVFAIL; если endpoint активен, но у него нет IPv6-адреса — NODATA. Отдельное Smart Hosts suppression AAAA для доменов его списка сохранено.
-- HTTPS (65), SVCB (64), TXT (16) и прочие non-A/non-AAAA идут через обычный ActiveDoH forwarding/cache path независимо от SRC membership и Smart Hosts toggle; они не используют Quad DoH и не синтезируются из SmartDNS list.
+- AAAA (28), TXT (16), SVCB (64) и HTTPS (65) всегда получают локальный NODATA для IN-класса независимо от SRC membership, Smart Hosts и `ipv6_enabled`; запросы не достигают ActiveDoH, SmartDNS или Quad DoH, включая имена из local-hosts.
+- Остальные типы IN-запросов (например MX, CAA, SRV) сохраняют обычный ActiveDoH forwarding/cache path. Не-IN классы не затрагиваются.
 - Единственный пользовательский переключатель дополнительной функции — `smart_hosts_enabled`; SmartDNS-off отсутствует во всех управляющих интерфейсах.
 
 **Проверки:** regression matrix покрывает SRC member/non-member/unknown × Smart Hosts on/off × A/AAAA/TXT/SVCB/HTTPS; legacy config test покрывает `smartdns_enabled` true/false × Smart Hosts true/false; AAAA response tests покрывают активный IPv6 endpoint, IPv6 disabled и отсутствие активного endpoint-а. Полный runtime smoke подтверждает DNS/UDP и DNS/TCP маршруты: SRC member → SmartDNS, non-member → Quad DoH, AAAA → SmartDNS NODATA; дополнительно проверены TLS verification, bootstrap fallback, IPv6 AAAA bootstrap, pinned HTTPS и SIGTERM cancellation.

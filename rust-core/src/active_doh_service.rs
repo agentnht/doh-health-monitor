@@ -2860,13 +2860,12 @@ fn route_a_query(src_membership: Option<bool>, smart_hosts_enabled: bool) -> AQu
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DnsQueryRoute {
     A(AQueryRoute),
-    SmartDnsAaaa,
+    DisabledNodata,
     ActiveDoh,
 }
 
-// SRC membership selects only the A-record branch. AAAA retains the unified
-// SmartDNS endpoint-answer contract, while every other query type stays on
-// the ordinary ActiveDoH forwarding/cache path.
+// SRC membership selects only the A-record branch. AAAA, TXT, SVCB and
+// HTTPS are answered locally with NODATA; all other types use ActiveDoH.
 fn route_dns_query(
     qtype: u16,
     qclass: u16,
@@ -2878,7 +2877,7 @@ fn route_dns_query(
     }
     match qtype {
         1 => DnsQueryRoute::A(route_a_query(src_membership, smart_hosts_enabled)),
-        28 => DnsQueryRoute::SmartDnsAaaa,
+        16 | 28 | 64 | 65 => DnsQueryRoute::DisabledNodata,
         _ => DnsQueryRoute::ActiveDoh,
     }
 }
@@ -2945,6 +2944,12 @@ fn handle_dns_query_until(
     };
     let query_deadline = query_started + settings.dns_query_timeout;
     resolver.queries.fetch_add(1, Ordering::Relaxed);
+    if !diagnostic
+        && let Some((_, qtype, qclass, _)) = question_info(query)
+        && route_dns_query(qtype, qclass, None, false) == DnsQueryRoute::DisabledNodata
+    {
+        return dns_nodata_response(query);
+    }
     if let Some(response) = local_hosts::response(query, &settings.local_hosts) {
         return response;
     }
@@ -2952,15 +2957,6 @@ fn handle_dns_query_until(
         return dns_server::servfail_response(query);
     };
     let failure_scope = FailureScope::of(&snapshot);
-    if !diagnostic
-        && settings.smart_hosts_enabled
-        && let Some((host, qtype, qclass, _)) = question_info(query)
-        && qtype == 28
-        && qclass == 1
-        && resolver.smart_hosts.suppresses_aaaa(&host)
-    {
-        return smart_hosts_nodata_response(query);
-    }
     if !diagnostic && let Some((host, qtype, qclass, _)) = question_info(query) {
         let membership = if qtype == 1 && qclass == 1 {
             resolver.smart_hosts.src_membership_with_generation(&host)
@@ -3001,13 +2997,7 @@ fn handle_dns_query_until(
             DnsQueryRoute::A(AQueryRoute::Unavailable) => {
                 return dns_server::servfail_response(query);
             }
-            DnsQueryRoute::SmartDnsAaaa => {
-                return smart_dns_response(
-                    query,
-                    snapshot.smartdns.as_ref(),
-                    settings.ipv6_enabled,
-                );
-            }
+            DnsQueryRoute::DisabledNodata => return dns_nodata_response(query),
             DnsQueryRoute::ActiveDoh => {}
         }
     }
@@ -3196,14 +3186,14 @@ fn handle_dns_query_until(
     failure
 }
 
-fn smart_hosts_nodata_response(query: &[u8]) -> Vec<u8> {
+fn dns_nodata_response(query: &[u8]) -> Vec<u8> {
     if query.len() < 12 {
         return Vec::new();
     }
     let Some((_, qtype, qclass, question_end)) = question_info(query) else {
         return dns_server::servfail_response(query);
     };
-    if qtype != 28 || qclass != 1 {
+    if qclass != 1 || !matches!(qtype, 16 | 28 | 64 | 65) {
         return dns_server::servfail_response(query);
     }
     let flags = u16::from_be_bytes([query[2], query[3]]);
@@ -4001,17 +3991,17 @@ mod tests {
                     route_dns_query(1, 1, membership, smart_hosts_enabled),
                     DnsQueryRoute::A(route_a_query(membership, smart_hosts_enabled))
                 );
-                assert_eq!(
-                    route_dns_query(28, 1, membership, smart_hosts_enabled),
-                    DnsQueryRoute::SmartDnsAaaa
-                );
-                for qtype in [16, 64, 65] {
+                for qtype in [16, 28, 64, 65] {
                     assert_eq!(
                         route_dns_query(qtype, 1, membership, smart_hosts_enabled),
-                        DnsQueryRoute::ActiveDoh,
+                        DnsQueryRoute::DisabledNodata,
                         "qtype {qtype}, membership {membership:?}, Smart Hosts {smart_hosts_enabled}"
                     );
                 }
+                assert_eq!(
+                    route_dns_query(15, 1, membership, smart_hosts_enabled),
+                    DnsQueryRoute::ActiveDoh
+                );
             }
         }
         // Non-IN classes are not accidentally diverted into the A/AAAA policies.
@@ -4019,10 +4009,9 @@ mod tests {
             route_dns_query(1, 3, Some(false), false),
             DnsQueryRoute::ActiveDoh
         );
-        assert_eq!(
-            route_dns_query(28, 3, Some(true), true),
-            DnsQueryRoute::ActiveDoh
-        );
+        for qtype in [16, 28, 64, 65] {
+            assert_eq!(route_dns_query(qtype, 3, Some(true), true), DnsQueryRoute::ActiveDoh);
+        }
     }
 
     #[test]
@@ -6879,7 +6868,7 @@ mod tests {
         query[3] |= 0x10; // DNSSEC Checking Disabled.
         let opt_offset = query.len() - 11;
         query[opt_offset + 8] = 0xff; // Reserved flags must not be echoed.
-        let response = smart_hosts_nodata_response(&query);
+        let response = dns_nodata_response(&query);
         let opt = extract_edns_opt(&response).unwrap();
         assert_eq!(opt[5], 0);
         assert_eq!(opt[6], 0);
@@ -6889,7 +6878,7 @@ mod tests {
         assert!(crate::dns_cache::validate_dns_sections(&response));
 
         query[opt_offset + 6] = 1;
-        let badvers = smart_hosts_nodata_response(&query);
+        let badvers = dns_nodata_response(&query);
         let opt = extract_edns_opt(&badvers).unwrap();
         assert_eq!(u16::from_be_bytes([badvers[2], badvers[3]]) & 0x000f, 0);
         assert_eq!(u16::from_be_bytes([badvers[6], badvers[7]]), 0);

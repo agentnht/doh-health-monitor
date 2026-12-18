@@ -266,8 +266,8 @@ Run #2879 проверяет более позднее состояние C, в�
 Базовое поведение было реализовано в D0/D; в рамках F добавлена явная классификация DNS-маршрута в `active_doh_service.rs`, regression matrix и точная документация результата:
 
 - A: SRC member → Smart Hosts при включённом `smart_hosts_enabled`, иначе SmartDNS; SRC non-member → независимый Quad DoH; неизвестное membership → SERVFAIL.
-- AAAA: не зависит от SRC membership и не направляется в Quad. IPv6 активного endpoint-а при `ipv6_enabled=true`; NODATA при выключенном IPv6; SERVFAIL при отсутствии активного endpoint-а; NODATA, если endpoint активен, но у него нет IPv6-адреса. При включённом Smart Hosts сохраняется отдельное suppression AAAA для доменов его списка.
-- HTTPS (65), SVCB (64), TXT (16) и прочие non-A/non-AAAA: обычный ActiveDoH forwarding/cache path независимо от SRC membership и Smart Hosts toggle; не Quad и не SmartDNS synthetic answer.
+- AAAA (28), TXT (16), SVCB (64) и HTTPS (65): всегда локальный NODATA для IN-класса, независимо от SRC membership, Smart Hosts и `ipv6_enabled`. Эти запросы не достигают ActiveDoH, SmartDNS или Quad DoH и не кэшируются как upstream-ответы. Политика применяется и к local-hosts.
+- Остальные типы IN-запросов (например MX, CAA, SRV) сохраняют обычный ActiveDoH forwarding/cache path. Не-IN классы не затрагиваются.
 - Legacy `smartdns_enabled` проверяется для всех комбинаций true/false × Smart Hosts true/false; поле игнорируется и не попадает в новую сериализацию.
 
 **Regression tests:** `dns_query_routing_matrix_keeps_src_membership_a_only` покрывает SRC member/non-member/unknown × Smart Hosts on/off × A/AAAA/TXT/SVCB/HTTPS и non-IN class; AAAA response tests проверяют активный IPv6 endpoint, IPv6 disabled и отсутствие активного endpoint-а; config test проверяет оба legacy flag значения.
