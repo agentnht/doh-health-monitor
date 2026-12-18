@@ -4,7 +4,7 @@
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
 **Последняя сверка ветки:** `b862dd46c858596fdbf7f21921c28b9fc375cd37` (19.12.2026; docs-only follow-up after code CI on `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`).  
-**Статус:** этапы A, B, C и D (D0 + D1) закрыты. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`. Этапы E–F и исходные 7–9 остаются открыты.
+**Статус:** этапы A, B, C и D (D0 + D1) закрыты. Этап E реализован в коде и ожидает полного CI; F и исходные 7–9 открыты. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`.
 
 ## 1. Зафиксированная очередность
 
@@ -243,4 +243,19 @@ Run #2879 проверяет более позднее состояние C, в�
 
 ### 9.3 Статус D и следующий этап
 
-**D0 и D1 закрыты.** Остаточных пунктов этапа D нет. Следующий по утверждённому порядку — этап E: Telegram idempotency/confirmation, Cargo.lock/--locked и proxy policy. Затем F и исходные этапы 7–9.
+**D0 и D1 закрыты.** Остаточных пунктов этапа D нет. Этап E реализован в коде; его закрытие зависит от успешного полного CI на актуальном HEAD. Затем F и исходные этапы 7–9.
+
+
+## 10. Этап E — Telegram idempotency, confirmation и воспроизводимая сборка
+
+На ветке реализованы следующие изменения; этап остаётся открытым до подтверждения полного workflow:
+
+- telegram-bot/Cargo.lock создан Cargo и добавлен в репозиторий. CI и release/package script используют --locked для check/test/clippy/build Telegram bot, включая integration-test и musl release target.
+- Telegram offset загружается из постоянного файла /var/lib/doh-health-monitor-telegram-bot/update-offset. Файл обновляется через временный файл, fsync и атомарный rename; права файла — 0600, symlink запрещён. systemd создаёт отдельный StateDirectory с mode 0700.
+- При старте бот восстанавливает offset; update с ID ниже сохранённого offset пропускается. Сообщения старше 24 часов не исполняются. Отсутствующее поле message.date сохраняет совместимость с тестовыми/нестандартными payload.
+- **Явная crash policy:** Telegram Bot API и Management Broker не предоставляют общей транзакции. Поэтому offset фиксируется на диске до side effect — at-most-once, чтобы падение после выполнения команды не привело к повторному запуску plugin_restart/другой операции. Узкое обратное окно остаётся: падение после фиксации offset, но до вызова Broker может привести к потере команды, зато не к её повторному исполнению. Это осознанный выбор в пользу отсутствия повторных разрушительных действий.
+- plugin_stop, plugin_restart и smart_hosts_off требуют отдельной команды подтверждения. Подтверждение связано с исходным chat ID, Telegram user ID и конкретной операцией, действует 60 секунд и удаляется после попытки подтверждения. После перезапуска процесса ожидающее подтверждение сбрасывается.
+- HTTP client использует reqwest::ClientBuilder::no_proxy(). systemd дополнительно очищает HTTP_PROXY, HTTPS_PROXY, ALL_PROXY и lowercase-варианты. Telegram API соединяется напрямую; ambient proxy variables не влияют на сетевой путь.
+- Black-box integration harness проверяет порядок подтверждений, точные broker commands/request IDs, сохранение offset, restart процесса и принудительную повторную доставку прежнего batch без повторных broker side effects. Unit tests покрывают persistence, replay skip, stale message и привязку подтверждения к user/chat/command/expiry.
+
+**Ограничение проверки:** до завершения полного CI этот раздел фиксирует реализацию и ожидаемые проверки, но не объявляет этап E закрытым. Любая ошибка форматирования, компиляции, unit/integration test, package test или runtime/release build требует исправления и нового полного workflow.
