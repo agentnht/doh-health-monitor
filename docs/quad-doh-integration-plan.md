@@ -275,11 +275,13 @@ DNS response cache находится только в Runtime, отдельно 
 - Удалить предупреждение/подтверждение для несуществующей операции SmartDNS-off; пользовательские интерфейсы не должны предлагать её.
 - Отдельно описать и протестировать поведение A и AAAA, включая домены SRC и non-member. Не менять существующий AAAA контракт в рамках A-only маршрутизации без отдельного согласования.
 - Проверить Smart Hosts on/off при постоянно активной основной подсистеме, отсутствие активного SmartDNS endpoint-а, Quad недоступен и комбинации этих состояний.
-- Уточнить политику для не-A типов (AAAA, HTTPS/SVCB, TXT и др.) у SRC members и non-members; документировать фактический источник ответов, чтобы не возникала скрытая неоднозначность политик/географии.
+- Зафиксировать типовую политику: A маршрутизируется по SRC membership (member → SmartDNS/Smart Hosts; non-member → Quad DoH); AAAA не зависит от SRC membership и остаётся на SmartDNS endpoint-answer path (IPv6 endpoint при включённом IPv6, NODATA при выключенном; если IPv6 включён, но активного endpoint IPv6 нет — SERVFAIL). При включённом Smart Hosts сохраняется отдельное правило suppression AAAA для доменов его списка.
+- HTTPS (65), SVCB (64), TXT (16) и прочие типы, кроме A/AAAA, не идут в Quad DoH и не синтезируются из SmartDNS list: они используют обычный ActiveDoH forwarding/cache path независимо от SRC membership и Smart Hosts toggle. Их ответы зависят от ActiveDoH upstream и его cache/failure policy.
+- Legacy `smartdns_enabled` в старых конфигурациях игнорируется независимо от true/false; единственный пользовательский переключатель остаётся `smart_hosts_enabled`.
 
-**Обязательные проверки:** матрица SRC member/non-member × A/AAAA × legacy SmartDNS flag true/false × Smart Hosts on/off × upstream available/unavailable; отсутствие регрессии AAAA; одинаковая документированная политика во всех управляющих интерфейсах.
+**Обязательные проверки:** матрица SRC member/non-member/unknown × A/AAAA/HTTPS/SVCB/TXT × legacy SmartDNS flag true/false × Smart Hosts on/off × соответствующий upstream available/unavailable. Проверить A member без активного SmartDNS endpoint-а, A non-member при недоступном Quad, AAAA при IPv6 on/off и без активного IPv6 endpoint-а; отсутствие регрессии AAAA; отсутствие отправки AAAA/non-A в Quad; одинаковую документированную политику во всех управляющих интерфейсах.
 
-**Готово, когда:** legacy SmartDNS-off не меняет работу DNS, а различия A/AAAA и не-A типов имеют согласованную и проверенную семантику.
+**Готово, когда:** legacy SmartDNS-off не меняет работу DNS, а различия A/AAAA и non-A типов имеют согласованную и проверенную семантику.
 
 **Правило прохождения remediation A–F:** каждый этап закрывается отдельным коммитом или явно выделенной логической серией коммитов, тестами на конкретные сценарии отказа и успешным полным GitHub Actions workflow. Успешный CI на предыдущем коммите не закрывает новый этап. После A–F выполнить полный набор Runtime emulator tests; он не заменяет Rust unit/integration tests. Этапы исходного плана 7–9 выполняются после A–F и сохраняют свои исходные цели.
 
