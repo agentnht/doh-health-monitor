@@ -397,9 +397,49 @@ fn parse_feature_status(stdout: &str) -> Result<serde_json::Value, String> {
         .and_then(serde_json::Value::as_str)
         .filter(|value| *value == "active")
         .ok_or_else(|| "plugin returned invalid DNS subsystem status".to_string())?;
+    let runtime_status_available = status
+        .get("runtime_status_available")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| "plugin returned invalid runtime status availability".to_string())?;
+    let (smartdns_endpoint_health, smartdns_active, src_updater_state,
+        smartdns_prewarmer_state, quad_doh_available, quad_doh_hostname) =
+        if runtime_status_available {
+            let health = status.get("smartdns_endpoint_health")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| matches!(*value, "healthy" | "degraded" | "unavailable"))
+                .ok_or_else(|| "plugin returned invalid SmartDNS endpoint health".to_string())?;
+            let active = status.get("smartdns_active")
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| "plugin returned invalid SmartDNS active flag".to_string())?;
+            let src = status.get("src_updater_state")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| matches!(*value, "pending" | "healthy" | "degraded"))
+                .ok_or_else(|| "plugin returned invalid SRC updater state".to_string())?;
+            let prewarmer = status.get("smartdns_prewarmer_state")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| matches!(*value, "disabled" | "pending" | "ready" | "partial" | "degraded"))
+                .ok_or_else(|| "plugin returned invalid SmartDNS Prewarmer state".to_string())?;
+            let quad = status.get("quad_doh_available")
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| "plugin returned invalid Quad DoH availability".to_string())?;
+            let hostname = status.get("quad_doh_hostname")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty() && value.len() <= 255)
+                .ok_or_else(|| "plugin returned invalid Quad DoH hostname".to_string())?;
+            (Some(health), Some(active), Some(src), Some(prewarmer), Some(quad), Some(hostname))
+        } else {
+            (None, None, None, None, None, None)
+        };
     Ok(serde_json::json!({
         "smart_hosts_enabled": smart_hosts_enabled,
-        "dns_subsystem": dns_subsystem
+        "dns_subsystem": dns_subsystem,
+        "runtime_status_available": runtime_status_available,
+        "smartdns_endpoint_health": smartdns_endpoint_health,
+        "smartdns_active": smartdns_active,
+        "src_updater_state": src_updater_state,
+        "smartdns_prewarmer_state": smartdns_prewarmer_state,
+        "quad_doh_available": quad_doh_available,
+        "quad_doh_hostname": quad_doh_hostname
     }))
 }
 
@@ -875,11 +915,26 @@ mod tests {
     }
 
     #[test]
-    fn settings_status_parser_accepts_structured_boolean_flags() {
-        let status = r#"{"ok":true,"smart_hosts_enabled":true,"dns_subsystem":"active"}"#;
+    fn settings_status_parser_accepts_structured_runtime_health() {
+        let status = r#"{"ok":true,"smart_hosts_enabled":true,"dns_subsystem":"active","runtime_status_available":true,"smartdns_endpoint_health":"degraded","smartdns_active":true,"src_updater_state":"healthy","smartdns_prewarmer_state":"partial","quad_doh_available":true,"quad_doh_hostname":"dns.quad9.net"}"#;
         let parsed = parse_feature_status(status).unwrap();
         assert_eq!(parsed["smart_hosts_enabled"], true);
         assert_eq!(parsed["dns_subsystem"], "active");
+        assert_eq!(parsed["runtime_status_available"], true);
+        assert_eq!(parsed["smartdns_endpoint_health"], "degraded");
+        assert_eq!(parsed["src_updater_state"], "healthy");
+        assert_eq!(parsed["smartdns_prewarmer_state"], "partial");
+        assert_eq!(parsed["quad_doh_available"], true);
+        assert_eq!(parsed["quad_doh_hostname"], "dns.quad9.net");
+    }
+
+    #[test]
+    fn settings_status_parser_allows_runtime_unavailable_without_faking_health() {
+        let status = r#"{"ok":true,"smart_hosts_enabled":false,"dns_subsystem":"active","runtime_status_available":false}"#;
+        let parsed = parse_feature_status(status).unwrap();
+        assert_eq!(parsed["runtime_status_available"], false);
+        assert!(parsed["smartdns_endpoint_health"].is_null());
+        assert!(parsed["quad_doh_available"].is_null());
     }
 
     #[test]
@@ -889,6 +944,8 @@ mod tests {
             r#"{"ok":false,"smart_hosts_enabled":true,"dns_subsystem":"active"}"#,
             r#"{"ok":true,"smart_hosts_enabled":"ВКЛЮЧЕНО","dns_subsystem":"active"}"#,
             r#"{"ok":true,"smart_hosts_enabled":true,"dns_subsystem":"disabled"}"#,
+            r#"{"ok":true,"smart_hosts_enabled":true,"dns_subsystem":"active","runtime_status_available":"yes"}"#,
+            r#"{"ok":true,"smart_hosts_enabled":true,"dns_subsystem":"active","runtime_status_available":true,"smartdns_endpoint_health":"unknown","smartdns_active":true,"src_updater_state":"healthy","smartdns_prewarmer_state":"ready","quad_doh_available":true,"quad_doh_hostname":"dns.quad9.net"}"#,
         ] {
             assert!(parse_feature_status(status).is_err(), "accepted: {status}");
         }
