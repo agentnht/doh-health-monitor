@@ -3,8 +3,9 @@
 **Назначение:** рабочий реестр решений, этапов, проверок и доказательств. Исходные формулировки и результаты аудита сохранены в docs/rust-quad-doh-audit-da6dcd4.md; этот документ не заменяет и не переписывает аудит.
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
-**Последняя проверенная ревизия:** `c1d4349c781dc028aae6fda20c4094bd70d3c6f9` (19.12.2026; полный CI #50417110553 успешно прошёл).  
-**Статус:** этапы A, B, C, D (D0 + D1), E, F и исходный этап 7 закрыты. Открыты только исходные этапы 8–9. Этап 7 подтвердил полный Xray DNS → TCP → TLS/SNI путь. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`.
+**Последняя ревизия с подтверждённым полным CI для исходного этапа 7:** `c1d4349c781dc028aae6fda20c4094bd70d3c6f9` (19.12.2026; CI #50417110553). Это историческое подтверждение Xray DNS → TCP → TLS/SNI при прежней DNS QTYPE-политике; оно не проверяет последующее A-only изменение.  
+**Текущая ревизия после A-only изменения:** `11ebd760f892144baea7dd4d165ceccabe18a6d5`. Runtime E2E harness приведён к новой политике, но полный CI на этой ревизии ещё не запускался.  
+**Статус:** этапы A–F и исходный этап 7 имеют исторические успешные CI; после изменения клиентской QTYPE-политики требуется повторная интеграционная проверка этапов F/7. Этапы 8–9 остаются открытыми. Этап 7 ранее подтвердил полный Xray DNS → TCP → TLS/SNI путь. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`.
 
 ## 1. Зафиксированная очередность
 
@@ -17,7 +18,7 @@
 | 5 | D1 | 4.4, 4.10/L1 | Broker concurrency/deadline/process timeout; структурированный статус после D0 — **закрыт** |
 | 6 | E | 4.6–4.7, 4.10/L6 | Telegram update idempotency/confirmation; Cargo.lock и --locked; proxy policy | Закрыт полным CI #50405617891 |
 | 7 | F | 4.5 | Удаление legacy SmartDNS-off semantics; проверка A/AAAA и non-A поведения | Закрыт полным CI #50409151420 |
-| 8 | Исходный этап 7 | — | Xray и полный DNS → TCP → TLS путь с SNI — **закрыт полным CI #50417110553** |
+| 8 | Исходный этап 7 | — | Xray DNS → TCP → TLS/SNI; повторная проверка DNS QTYPE-политики после A-only изменения — **ожидает полного CI** |
 | 9 | Исходный этап 8 | 4.8 | Независимые статусы, метрики и эксплуатационная документация |
 | 10 | Исходный этап 9 | 4.8 | Скрипты, Web, Telegram, удаление активной логики «режим 1» |
 
@@ -84,7 +85,7 @@ Smart Hosts остаётся отключаемым через `smart_hosts_enab
 3. SRC updater независим от SmartDNS, ActiveDoH и Smart Hosts Prewarmer; Smart Hosts off не останавливает SRC membership.
 4. SmartDNS list — производные кандидаты; он не определяет SRC membership.
 5. Сохранить local-hosts override, branch-aware cache и изоляцию Quad/SmartDNS/ActiveDoH caches.
-6. Сохранить A-only scope и не регрессировать существующий AAAA контракт без отдельного согласования.
+6. Клиентский DNS pipeline для IN поддерживает только A; все остальные QTYPE дают локальный NODATA. Не смешивать это с внутренним bootstrap A/AAAA и внутренними HTTPS/TLS transport/probe операциями.
 7. Timeout: dns_query_timeout — общий предел обработки DNS запроса; quad_doh_timeout_seconds — дополнительный предел только Quad transport; effective deadline — минимум оставшегося общего budget и Quad cap. Один абсолютный deadline покрывает bootstrap, coalescing и все попытки; retry не сбрасывает timeout.
 8. TLS hostname/SAN/chain validation и pinned peer проверки обязательны; не добавлять bypass.
 9. Не удалять Xray per-domain rules до доказанного DNS → TCP → TLS пути с корректным SNI.
@@ -100,7 +101,7 @@ Smart Hosts остаётся отключаемым через `smart_hosts_enab
 | D0 + D | D0 запланирован; D частично закрыт, остался L1 | `176dde98`, `bc9fa07`, `d862883`, `bfd781c`, `e99d147`, `540739c`, `c6af7f5`, `45496c5` | [#2894 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50387281682): 23/23 steps success | Broker formatting, regression tests, Clippy, build, plugin ZIP, Xray checker и DNS E2E прошли. Осталось заменить парсинг локализованного статуса на структурированный контракт (4.10/L1).
 | E | Запланирован | — | — | Не начат |
 | F | Запланирован | — | — | Не начат |
-| Исходный 7 | Закрыт после A–F | `c1d4349c781dc028aae6fda20c4094bd70d3c6f9` | [#50417110553 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50417110553) | Полный Xray DNS → TCP → TLS/SNI, UDP/TCP routing, локальный NODATA AAAA/SVCB/HTTPS, TXT ActiveDoH, artifact `17279782463` |
+| Исходный 7 | Исторический CI успешен; повторная DNS-policy validation ожидает запуска | `c1d4349c781dc028aae6fda20c4094bd70d3c6f9` (исторический); текущий harness: `11ebd760f892144baea7dd4d165ceccabe18a6d5` | [#50417110553 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50417110553) — до A-only изменения | Xray TCP/TLS/SNI и UDP/TCP DNS-путь подтверждены исторически; прежнее утверждение TXT ActiveDoH больше не актуально. Runtime harness обновлён для всех non-A IN QTYPE, но не исполнен на текущем HEAD |
 | Исходный 8 | Ожидает A–F и 7 | — | — | Статусы/метрики/docs |
 | Исходный 9 | Ожидает A–F и 8 | — | — | Scripts/Web/Telegram |
 
@@ -261,30 +262,37 @@ Run #2879 проверяет более позднее состояние C, в�
 **Подтверждение закрытия:** полный GitHub Actions workflow [#50405617891](https://github.com/agentnht/doh-health-monitor/actions/runs/50405617891) успешно прошёл на кодовом commit `2a0745dcf9c6c817efdfc90293c4947e9051c484`; artifact `doh-health-monitor-v3.2.0-linux-amd64` загружен. Проверены Telegram unit/black-box tests, lockfile guard, package validation, Broker и runtime DNS → SmartDNS/Quad DoH E2E.
 
 
-## 11. Этап F — семантика A/AAAA и non-A (закрыт)
+## 11. Этап F — семантика клиентских DNS QTYPE (историческое закрытие, политика уточнена позднее)
 
-Базовое поведение было реализовано в D0/D; в рамках F добавлена явная классификация DNS-маршрута в `active_doh_service.rs`, regression matrix и точная документация результата:
+Первоначальный этап F зафиксировал ограниченный набор отключённых типов. После отдельного согласования политика расширена до A-only для обычного клиентского DNS pipeline; код обновлён в `active_doh_service.rs`:
 
-- A: SRC member → Smart Hosts при включённом `smart_hosts_enabled`, иначе SmartDNS; SRC non-member → независимый Quad DoH; неизвестное membership → SERVFAIL.
-- AAAA (28), SVCB (64) и HTTPS (65): всегда локальный NODATA для IN-класса, независимо от SRC membership, Smart Hosts и `ipv6_enabled`. Эти запросы не достигают ActiveDoH, SmartDNS или Quad DoH и не кэшируются как upstream-ответы. Политика применяется и к local-hosts.
-- TXT (16) и остальные типы IN-запросов (например MX, CAA, SRV) сохраняют обычный ActiveDoH forwarding/cache path. Не-IN классы не затрагиваются.
-- Legacy `smartdns_enabled` проверяется для всех комбинаций true/false × Smart Hosts true/false; поле игнорируется и не попадает в новую сериализацию.
+- A (QTYPE 1): SRC member → Smart Hosts при включённом `smart_hosts_enabled`, иначе SmartDNS; SRC non-member → независимый Quad DoH; неизвестное membership → SERVFAIL.
+- Любой другой QTYPE класса IN: локальный NODATA (NOERROR, Answer count 0), независимо от SRC membership и Smart Hosts. Это включает AAAA, TXT, SVCB, HTTPS, MX, CNAME, CAA, SRV и неизвестные типы. Ответ формируется до local-hosts и выбора upstream.
+- QCLASS, отличный от IN, не меняется.
+- Внутренний bootstrap resolver продолжает использовать A/AAAA для разрешения hostname DoH endpoint-ов; это не клиентский DNS pipeline.
+- Диагностические запросы, помеченные внутренним diagnostic-маркером, в текущем коде обходят обычную QTYPE-политику. Их поведение не следует считать покрытым A-only контрактом.
+- Legacy `smartdns_enabled` игнорируется и не попадает в новую сериализацию; Smart Hosts остаётся отдельным переключателем.
 
-**Regression tests:** `dns_query_routing_matrix_keeps_src_membership_a_only` покрывает SRC member/non-member/unknown × Smart Hosts on/off × A/AAAA/SVCB/HTTPS и non-IN class; AAAA response tests проверяют активный IPv6 endpoint, IPv6 disabled и отсутствие активного endpoint-а; config test проверяет оба legacy flag значения.
+**Regression tests в текущем коде:** `dns_query_routing_matrix_keeps_src_membership_a_only` проверяет A routing для SRC member/non-member/unknown, Smart Hosts on/off, широкий набор non-A IN QTYPE и сохранение маршрута для non-IN. `every_non_a_in_type_produces_nodata` проверяет локальный NODATA helper для различных известных и неизвестных QTYPE. Ранее существующие AAAA helper tests не означают, что клиентский AAAA разрешён: classifier перехватывает его до SmartDNS response path.
 
-**Подтверждение закрытия:** полный GitHub Actions workflow [#50409151420](https://github.com/agentnht/doh-health-monitor/actions/runs/50409151420) успешно прошёл на code commit `3e9f6a965efff068aa4e36d5ad596beac12253a4`: Rust Core 397/397; Telegram, Broker, Clippy, package validation, Xray DNS integration checker и полный runtime DNS → SmartDNS/Quad DoH E2E. Runtime smoke подтвердил UDP/TCP A-routing и AAAA NODATA вне Quad; также прошли TLS verification, bootstrap fallback, IPv6 AAAA bootstrap, pinned HTTPS и SIGTERM cancellation. Artifact `doh-health-monitor-v3.2.0-linux-amd64` загружен.
+**Историческое подтверждение:** полный workflow [#50409151420](https://github.com/agentnht/doh-health-monitor/actions/runs/50409151420) прошёл на commit `3e9f6a965efff068aa4e36d5ad596beac12253a4`, но он предшествует расширению политики на TXT и остальные non-A типы. Поэтому этот CI подтверждает только прежнюю матрицу; новую политику нужно подтвердить повторным полным CI на текущем HEAD.
 
-**Этап F закрыт.** Следующий этап — исходный этап 7 (полный Xray DNS → TCP → TLS/SNI путь); он также закрыт по полному CI #50417110553. Открыты только исходные этапы 8 и 9.
 
-## 12. Исходный этап 7 — Xray DNS → TCP → TLS/SNI (закрыт)
+## 12. Исходный этап 7 — Xray DNS → TCP → TLS/SNI (DNS-policy revalidation pending)
 
-**Реализовано и проверено:**
-- Xray UDP и TCP DNS перехват направляет SRC member A в SmartDNS/ActiveDoH, non-member A — в Quad DoH.
-- Клиентские IN-запросы AAAA, SVCB и HTTPS получают локальный NODATA для SRC members и non-members; запросы этих типов не уходят в ActiveDoH/Quad DoH и не раскрывают HTTPS/SVCB/ECH hints.
-- TXT остаётся на обычном ActiveDoH forwarding/cache path независимо от SRC membership; в Quad DoH не попадает.
-- Клиентский TCP/TLS проходит через Xray SOCKS inbound к IP, полученному из Xray DNS-ответа; исходный hostname сохраняется в SNI и HTTP Host, SAN/цепочка сертификата проверяются при IP pinning.
-- Клиентский AAAA отключён, но внутренний bootstrap resolver сохраняет возможность AAAA-разрешения IPv6 DoH endpoint-а; проверены bootstrap AAAA и pinned HTTPS probe к IPv6 endpoint-у.
+**Что остаётся подтверждённым историческим CI #50417110553:**
+- Xray UDP и TCP DNS interception; SRC member A направляется в SmartDNS/ActiveDoH, non-member A — в Quad DoH.
+- Клиентский TCP/TLS проходит через Xray SOCKS inbound к IP из DNS-ответа; исходный hostname сохраняется в SNI и HTTP Host, SAN/цепочка сертификата проверяются при IP pinning.
+- Внутренний bootstrap resolver сохраняет AAAA-разрешение IPv6 DoH endpoint-а; проверялись bootstrap AAAA и pinned HTTPS probe к IPv6 endpoint-у.
 
-**Подтверждение закрытия:** полный GitHub Actions workflow [#50417110553](https://github.com/agentnht/doh-health-monitor/actions/runs/50417110553) завершился `success` на commit `c1d4349c781dc028aae6fda20c4094bd70d3c6f9`; все 24 шага успешны. Rust Core — 398/398, Management Broker — 11/11; package ZIP, Xray DNS integration checker и полный runtime E2E прошли. В runtime логах подтверждены UDP/TCP A-маршруты, локальный NODATA AAAA/SVCB/HTTPS, TXT ActiveDoH, Xray SOCKS-routed TCP/TLS с исходным SNI и SAN verification, IPv6 bootstrap и pinned HTTPS. Artifact `doh-health-monitor-v3.2.0-linux-amd64`, ID `17279782463`, SHA-256 `e99a84c7873ff8626f3b514b71bbb02e2ccc55fb0a9d033da9745d617d2a5c15`.
+**Что изменилось после этого CI:**
+- Прежний CI проверял AAAA/SVCB/HTTPS → NODATA, но TXT → ActiveDoH. Последнее больше не соответствует текущему контракту.
+- Текущая политика обычных клиентских запросов класса IN: только A маршрутизируется; любой non-A QTYPE, включая TXT, AAAA, SVCB, HTTPS, MX, CNAME и неизвестные типы, должен получать локальный NODATA до local-hosts и upstream selection.
+- Текущий `scripts/test-rust-core-runtime.sh` обновлён: проверяет non-A QTYPE `2, 5, 15, 16, 28, 33, 64, 65, 255` по UDP и TCP для SRC member и non-member; дополнительно проверяет отсутствие этих запросов в ActiveDoH и Quad DoH logs. Это изменение harness пока не подтверждено выполнением полного CI.
+- Diagnostic-marked DNS requests остаются отдельным исключением: текущий handler пропускает их мимо обычного клиентского QTYPE classifier. Этап 7 проверяет обычные Xray client queries без diagnostic marker.
+
+**TCP/TLS/SNI часть не менялась** последним QTYPE commit; её историческое доказательство остаётся полезным, но совместное end-to-end закрытие этапа 7 на текущей ревизии требует повторного полного runtime E2E.
+
+**Текущее состояние:** DNS policy implementation commit `3d1667431fbb75a545827af1b34cc0732e2ba70a`; E2E harness alignment commit `11ebd760f892144baea7dd4d165ceccabe18a6d5`. Полный CI на актуальном HEAD ещё не подтверждён. Этап 7 не следует считать окончательно закрытым до успешного полного workflow и проверки runtime logs/artifact.
 
 **Открыты:** исходный этап 8 (статусы/метрики/эксплуатационная документация) и исходный этап 9 (управляющий слой).
