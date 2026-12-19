@@ -55,14 +55,14 @@ Smart Hosts остаётся отключаемым через `smart_hosts_enab
 | 4.10/L1 Broker парсит локализованный CLI текст | D | Машинный статус имеет структурированный контракт, не зависящий от локали |
 | 4.10/L2 Quad cache hit проходит через общий flight registry | C/B | **Закрыто**: cache hit обслуживается до singleflight; после ожидания flight выполняется повторная проверка cache; runtime подтверждает coalescing 32 одинаковых запросов в один DoH exchange |
 | 4.10/L3 ReadWritePaths=/etc слишком широк | D или отдельная hardening-проверка | Подтверждён минимальный набор записываемых путей и systemd-тест |
-| 4.10/L4 runtime harness меняет host networking/system CA без guard | Сквозная проверка CI/runtime | **Частично закрыто; остаётся открытым**: EXIT/INT/TERM cleanup уже останавливает процессы и откатывает CA/loopback; отсутствует guard, запрещающий запуск вне изолированной CI-среды |
+| 4.10/L4 runtime harness меняет host networking/system CA без guard | Сквозная проверка CI/runtime | **Закрыто по full CI #50459246532**: fail-closed guard и negative/positive regression tests прошли; runtime E2E также прошёл на том же HEAD |
 | 4.10/L5 порядок логов | Отдельная низкоприоритетная уборка | **Открыто, низкий приоритет**: асинхронный запуск scheduler/Prewarmer может перемешивать startup-сообщения с `READY`; требуется отдельная нормализация и проверка порядка |
 | 4.10/L6 reqwest использует proxy env по умолчанию | E | Явная и протестированная proxy/no-proxy политика для сервиса |
 
 ### Повторная проверка L2/L4/L5 (19.12.2026)
 
 - **L2 закрыто по текущей реализации.** В `quad_doh_dns_response_with_transport` положительный Quad cache проверяется до `acquire_dns_flight`, поэтому cache hit не ждёт общий flight registry. После ожидания flight cache проверяется повторно, чтобы follower использовал ответ, сохранённый leader. Runtime harness требует `COALESCED_FORWARDS == 1` для 32 одинаковых параллельных запросов. Это подтверждает, что исправленный порядок сохраняет coalescing и не допускает лишних DoH exchanges. Реализация и проверка присутствуют в HEAD ветки; полный CI #3109 завершился success на `24f4dde988f2f0f429f243687db8b9f736d29e01`.
-- **L4 частично закрыто, но остаётся открытым.** Проверка исходника показала, что `scripts/test-rust-core-runtime.sh` уже устанавливает `trap cleanup EXIT` и обработчики INT/TERM до изменения host state. Cleanup останавливает daemon/Web UI/Xray/emulators, удаляет только адреса с принадлежащими harness labels, восстанавливает или удаляет audit CA, обновляет trust store и удаляет временный каталог; ошибки cleanup повышают итоговый exit status. `flock` предотвращает параллельный запуск. Однако скрипт по-прежнему не проверяет, что выполняется именно в изолированной CI-среде: `sudo -n true` подтверждает только доступность sudo, а не безопасность окружения. Так как harness меняет системный CA store и loopback IPv4/IPv6, отсутствие CI-isolation guard остаётся незакрытой частью L4.
+- **L4 закрыто по full CI #50459246532** на commit `36191e0a407d32656583118e9014c565cfe931c1`. Runtime harness теперь вызывает fail-closed guard до host side effects; добавлены проверки отказа без явного opt-in, на self-hosted marker и при несовпадении workspace, а также разрешённого hosted-runner контекста. В полном workflow шаг **Test Rust runtime CI isolation guard** завершился success; следующий шаг **Test Xray DNS to SmartDNS and Quad DoH end-to-end** также завершился success. Существующие EXIT/INT/TERM cleanup и `flock` сохранены. Guard является защитой от случайного локального запуска, а не криптографическим доказательством: доверенная граница по-прежнему обеспечивается GitHub-hosted ephemeral runner и workflow policy.
 - **L5 остаётся открытым, низкий приоритет.** `run_daemon` пишет `START`/`CONFIG`, затем bind-ит listeners, запускает SRC updater, scheduler и listener threads и только после этого пишет `READY`. Scheduler запускает Prewarmer в отдельном потоке, который самостоятельно пишет `SMARTDNS_PREWARMER started`; поэтому startup-сообщения фоновых workers не имеют детерминированного порядка относительно `READY`. Отдельного упорядочивания/регрессионной проверки в текущем коде не найдено.
 
 ## 3. Уточнения по результатам проверки исходного CI
@@ -356,7 +356,7 @@ Run #2879 проверяет более позднее состояние C, в�
 
 - **R1–R12:** план сформирован; повторная проверка текущего HEAD и реализация ещё не выполнены. Не считать их закрытыми.
 - **L2:** закрыто ранее по коду и runtime coalescing test; не переоткрывать без нового контрпримера.
-- **L4:** ранее был открыт. В последующих изменениях добавлены guard и regression script, но закрытие требует успешного CI run на HEAD, включая шаги runtime guard и runtime E2E. Переменные окружения сами по себе не являются криптографической границей изоляции; hosted ephemeral runner/workflow policy остаются частью доверенной границы.
+- **L4:** закрыто по full CI [#3120](https://github.com/agentnht/doh-health-monitor/actions/runs/50459246532) на commit `36191e0a407d32656583118e9014c565cfe931c1`; guard regression и runtime E2E прошли. Переменные окружения сами по себе не являются криптографической границей изоляции; hosted ephemeral runner/workflow policy остаются частью доверенной границы.
 - **L5:** открыт, низкий приоритет; отдельная работа после проверки порядка startup логов.
 - **Docs-only:** текущая задача меняет только эти два документа; package build/release не является критерием приёмки.
 
@@ -366,7 +366,7 @@ Run #2879 проверяет более позднее состояние C, в�
 |---|---|---|
 | План R1–R12 | Документирован | recommendations `36191e0a`; integration plan §11 |
 | L2 | Закрыт | runtime coalescing 32 одинаковых запросов → 1 DoH exchange; CI #3109 |
-| L4 | Реализация guard добавлена; CI-подтверждение ожидается | runtime guard regression + runtime E2E в актуальном full CI |
+| L4 | Закрыто | full CI #50459246532: runtime guard regression + runtime E2E success |
 | L5 | Открыт | нет детерминированного startup ordering regression test |
 | R1–R12 | Открыты до повторной проверки | см. integration plan §11 |
 
