@@ -1031,14 +1031,15 @@ fn read_builder_sources(data_dir: &Path) -> Result<String, String> {
         .iter()
         .map(|source| {
             format!(
-                "{{\"id\":{},\"repository\":{},\"path\":{},\"format\":{},\"default_branch\":{},\"enabled\":{},\"match_mode\":{}}}",
+                "{{\"id\":{},\"repository\":{},\"path\":{},\"format\":{},\"default_branch\":{},\"enabled\":{},\"match_mode\":{},\"allow_large_shrink\":{}}}",
                 json_quote(&source.id),
                 json_quote(&source.repository),
                 json_quote(&source.path),
                 json_quote(&source.format),
                 json_quote(&source.default_branch),
                 source.enabled,
-                json_quote(&source.match_mode)
+                json_quote(&source.match_mode),
+                source.allow_large_shrink
             )
         })
         .collect::<Vec<_>>()
@@ -1082,6 +1083,11 @@ fn save_builder_sources(data_dir: &Path, body: &[u8]) -> Result<String, String> 
                 _ => Err(format!("source {}: {key} must be boolean", index + 1)),
             }
         };
+        let allow_large_shrink = match fields.remove("allow_large_shrink") {
+            None => false,
+            Some(Json::Bool(value)) => value,
+            _ => return Err(format!("source {}: allow_large_shrink must be boolean", index + 1)),
+        };
         let spec = crate::smart_hosts_builder::SourceSpec {
             id: string(&mut fields, "id")?,
             repository: string(&mut fields, "repository")?,
@@ -1090,6 +1096,7 @@ fn save_builder_sources(data_dir: &Path, body: &[u8]) -> Result<String, String> 
             default_branch: string(&mut fields, "default_branch")?,
             enabled: boolean(&mut fields, "enabled")?,
             match_mode: string(&mut fields, "match_mode")?,
+            allow_large_shrink,
         };
         if !fields.is_empty() {
             return Err(format!("source {} has unknown fields", index + 1));
@@ -5591,7 +5598,7 @@ mod tests {
 
         let initial = read_builder_sources(&data_dir).unwrap();
         assert!(initial.contains("\"sources\":["));
-        let body = br#"{"sources":[{"id":"custom-one","repository":"owner/repo","path":"lists/domains.txt","format":"domains","default_branch":"main","enabled":true,"match_mode":"exact"},{"id":"custom-two","repository":"other/repo","path":"hosts","format":"hosts","default_branch":"master","enabled":false,"match_mode":"suffix"}]}"#;
+        let body = br#"{"sources":[{"id":"custom-one","repository":"owner/repo","path":"lists/domains.txt","format":"domains","default_branch":"main","enabled":true,"match_mode":"exact"},{"id":"custom-two","repository":"other/repo","path":"hosts","format":"hosts","default_branch":"master","enabled":false,"match_mode":"suffix","allow_large_shrink":true}]}"#;
         let saved = save_builder_sources(&data_dir, body).unwrap();
         assert!(saved.contains("custom-one"));
         assert!(saved.contains("custom-two"));
@@ -5604,6 +5611,7 @@ mod tests {
         assert!(loaded[0].enabled);
         assert!(!loaded[1].enabled);
         assert_eq!(loaded[1].match_mode, "suffix");
+        assert!(loaded[1].allow_large_shrink);
 
         let invalid = br#"{"sources":[{"id":"disabled","repository":"owner/repo","path":"domains.txt","format":"domains","default_branch":"main","enabled":false,"match_mode":"exact"}]}"#;
         assert!(save_builder_sources(&data_dir, invalid).is_err());

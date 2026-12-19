@@ -49,6 +49,7 @@ pub struct SourceSpec {
     pub default_branch: String,
     pub enabled: bool,
     pub match_mode: String,
+    pub allow_large_shrink: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -62,6 +63,7 @@ pub struct SourceState {
     pub last_successful_fetch: String,
     pub last_checked_at: String,
     pub last_error: String,
+    pub fetch_origin: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -142,6 +144,7 @@ pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
             default_branch: default_branch.into(),
             enabled: true,
             match_mode: "exact".into(),
+            allow_large_shrink: false,
         };
     if normalize_mode(mode) == MODE_RUSSIA_FANCY_LISTS {
         return vec![make(
@@ -227,14 +230,15 @@ fn source_catalog_fingerprint(data_dir: &Path, mode: &str) -> Result<String, Str
         .iter()
         .map(|spec| {
             format!(
-                "{}|{}|{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}|{}|{}",
                 spec.id,
                 spec.repository,
                 spec.path,
                 spec.format,
                 spec.default_branch,
                 spec.enabled,
-                spec.match_mode
+                spec.match_mode,
+                spec.allow_large_shrink
             )
         })
         .collect::<Vec<_>>()
@@ -294,6 +298,11 @@ pub fn load_source_specs(data_dir: &Path, initial_mode: &str) -> Result<Vec<Sour
             _ => return Err("source enabled must be boolean".into()),
         };
         let match_mode = take_string(&mut row, "match_mode")?;
+        let allow_large_shrink = match row.remove("allow_large_shrink") {
+            None => false,
+            Some(Json::Bool(value)) => value,
+            _ => return Err(format!("source {id} allow_large_shrink must be boolean")),
+        };
         if !row.is_empty() {
             return Err(format!("source {id} has unknown fields"));
         }
@@ -305,6 +314,7 @@ pub fn load_source_specs(data_dir: &Path, initial_mode: &str) -> Result<Vec<Sour
             default_branch,
             enabled,
             match_mode,
+            allow_large_shrink,
         });
     }
     validate_source_specs(&specs)?;
@@ -334,11 +344,11 @@ pub fn load_source_specs(data_dir: &Path, initial_mode: &str) -> Result<Vec<Sour
 pub fn save_source_specs(data_dir: &Path, specs: &[SourceSpec]) -> Result<(), String> {
     validate_source_specs(specs)?;
     let rows = specs.iter().map(|spec| format!(
-        "{{\"id\":{},\"repository\":{},\"path\":{},\"format\":{},\"default_branch\":{},\"enabled\":{},\"match_mode\":{}}}",
+        "{{\"id\":{},\"repository\":{},\"path\":{},\"format\":{},\"default_branch\":{},\"enabled\":{},\"match_mode\":{},\"allow_large_shrink\":{}}}",
         config::json_quote(&spec.id), config::json_quote(&spec.repository),
         config::json_quote(&spec.path), config::json_quote(&spec.format),
         config::json_quote(&spec.default_branch), spec.enabled,
-        config::json_quote(&spec.match_mode)
+        config::json_quote(&spec.match_mode), spec.allow_large_shrink
     )).collect::<Vec<_>>().join(",\n");
     let json = format!("{{\n\"version\":1,\n\"sources\":[\n{}\n]\n}}\n", rows);
     atomic_write(
@@ -761,6 +771,7 @@ pub fn ensure_seed_src(
                 repository: spec.repository.clone(),
                 file_path: spec.path.clone(),
                 content_hash: content_hash(seed),
+                fetch_origin: "seed".into(),
                 ..SourceState::default()
             },
         );
@@ -1154,6 +1165,7 @@ fn parse_source_state(value: Json) -> Result<SourceState, String> {
         last_successful_fetch: take_optional_string(item.remove("last_successful_fetch"))?,
         last_checked_at: take_optional_string(item.remove("last_checked_at"))?,
         last_error: take_optional_string(item.remove("last_error"))?,
+        fetch_origin: take_optional_string(item.remove("fetch_origin"))?,
     };
     if !item.is_empty() {
         return Err("source state has unknown fields".into());
@@ -1180,6 +1192,7 @@ pub fn save_state(data_dir: &Path, state: &BuilderState) -> Result<(), String> {
             ("last_successful_fetch", &source.last_successful_fetch),
             ("last_checked_at", &source.last_checked_at),
             ("last_error", &source.last_error),
+            ("fetch_origin", &source.fetch_origin),
         ];
         let body = fields
             .iter()
@@ -1553,6 +1566,11 @@ where
     let cached_valid = cached
         .as_ref()
         .is_some_and(|bytes| snapshot_matches(bytes, &previous.content_hash, &spec.format));
+    let fetch_origin = if commit.is_some() {
+        "github-commit"
+    } else {
+        "raw-branch"
+    };
     if let Some(commit) = commit.as_ref()
         && commit == &previous.last_commit_sha
         && cached_valid
@@ -1565,6 +1583,7 @@ where
                 file_path: spec.path.clone(),
                 last_commit_sha: commit.clone(),
                 content_hash: previous.content_hash.clone(),
+                fetch_origin: fetch_origin.into(),
                 etag: previous.etag.clone(),
                 last_successful_fetch: previous.last_successful_fetch.clone(),
                 last_checked_at: rfc3339_utc(SystemTime::now()),
@@ -1601,6 +1620,7 @@ where
                     file_path: spec.path.clone(),
                     last_commit_sha: commit.unwrap_or_default(),
                     content_hash: previous.content_hash.clone(),
+                    fetch_origin: fetch_origin.into(),
                     etag: response.2.unwrap_or_else(|| previous.etag.clone()),
                     last_successful_fetch: previous.last_successful_fetch.clone(),
                     last_checked_at: rfc3339_utc(SystemTime::now()),
@@ -1631,8 +1651,6 @@ where
     }
     parse_imported_domains(&content, &spec.format)
         .map_err(|_| "source format validation failed")?;
-    atomic_write(&snapshot_path, &content, MAX_SOURCE_FILE_BYTES)
-        .map_err(|error| format!("persist source snapshot: {error}"))?;
     let now = rfc3339_utc(SystemTime::now());
     Ok(SourceSnapshot {
         spec: spec.clone(),
@@ -1642,6 +1660,7 @@ where
             file_path: spec.path.clone(),
             last_commit_sha: commit.unwrap_or_default(),
             content_hash: content_hash(&content),
+            fetch_origin: fetch_origin.into(),
             etag: etag.unwrap_or_default(),
             last_successful_fetch: now.clone(),
             last_checked_at: now,
@@ -1863,6 +1882,119 @@ pub fn src_updater_worker(
     crate::logging::emit("INFO", format_args!("SRC_UPDATER stopped"));
 }
 
+fn src_shrink_rejection_reasons(
+    previous: &BuilderState,
+    candidate: &BTreeMap<String, BTreeSet<String>>,
+    specs: &[SourceSpec],
+    changed_ids: &BTreeSet<String>,
+) -> Vec<String> {
+    let comparable_source_ids = specs
+        .iter()
+        .filter(|spec| match previous.source_files.get(&spec.id) {
+            Some(source) => source.repository == spec.repository && source.file_path == spec.path,
+            None => {
+                previous.source_commits.contains_key(&spec.id)
+                    || previous
+                        .domain_sources
+                        .values()
+                        .any(|ids| ids.iter().any(|id| id == &spec.id))
+            }
+        })
+        .map(|spec| spec.id.clone())
+        .collect::<BTreeSet<_>>();
+    let baseline_source_counts = comparable_source_ids
+        .iter()
+        .map(|id| {
+            let count = previous
+                .domain_sources
+                .values()
+                .filter(|ids| ids.iter().any(|source_id| source_id == id))
+                .count();
+            (id.clone(), count)
+        })
+        .collect::<BTreeMap<_, _>>();
+    let baseline_aggregate_count = if previous.domain_sources.is_empty()
+        && comparable_source_ids.len() == specs.len()
+    {
+        previous.src_generation_domain_count
+    } else {
+        previous
+            .domain_sources
+            .iter()
+            .filter(|(_, ids)| ids.iter().any(|id| comparable_source_ids.contains(id)))
+            .count()
+    };
+    let mut reasons = Vec::new();
+    for spec in specs {
+        let Some(previous_count) = baseline_source_counts.get(&spec.id).copied() else {
+            continue;
+        };
+        let current_count = candidate
+            .values()
+            .filter(|ids| ids.contains(&spec.id))
+            .count();
+        if previous_count > 0
+            && current_count.saturating_mul(2) < previous_count
+            && !spec.allow_large_shrink
+        {
+            reasons.push(format!(
+                "source {} shrank from {} to {} domains (>50%)",
+                spec.id, previous_count, current_count
+            ));
+        }
+    }
+    let aggregate_shrink = baseline_aggregate_count > 0
+        && candidate.len().saturating_mul(100)
+            < baseline_aggregate_count.saturating_mul(70);
+    let aggregate_shrink_approved = !changed_ids.is_empty()
+        && changed_ids.iter().all(|id| {
+            specs
+                .iter()
+                .any(|spec| spec.id == *id && spec.allow_large_shrink)
+        });
+    if aggregate_shrink && !aggregate_shrink_approved {
+        reasons.push(format!(
+            "aggregate SRC shrank from {} to {} domains (>30%)",
+            baseline_aggregate_count,
+            candidate.len()
+        ));
+    }
+    reasons
+}
+
+fn rollback_source_snapshots(
+    data_dir: &Path,
+    backups: &BTreeMap<String, Option<Vec<u8>>>,
+    written_ids: &[String],
+) {
+    for id in written_ids {
+        let Ok(path) = source_snapshot_path(data_dir, id) else {
+            continue;
+        };
+        match backups.get(id) {
+            Some(Some(bytes)) => {
+                if let Err(error) = atomic_write(&path, bytes, MAX_SOURCE_FILE_BYTES) {
+                    crate::logging::emit(
+                        "ERROR",
+                        format_args!("SRC_UPDATER failed to restore LKG snapshot id={id}: {error}"),
+                    );
+                }
+            }
+            Some(None) => {
+                if let Err(error) = fs::remove_file(&path)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    crate::logging::emit(
+                        "ERROR",
+                        format_args!("SRC_UPDATER failed to remove uncommitted snapshot id={id}: {error}"),
+                    );
+                }
+            }
+            None => {}
+        }
+    }
+}
+
 pub fn run_src_update_cycle(
     data_dir: &Path,
     mode: &str,
@@ -1880,6 +2012,7 @@ pub fn run_src_update_cycle(
     let started = std::time::Instant::now();
     const CYCLE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
     let (mut state, checkpoint_format) = load_state_detailed(data_dir);
+    let original_state = state.clone();
     if matches!(checkpoint_format, "invalid" | "unreadable") {
         crate::logging::emit(
             "WARN",
@@ -1892,6 +2025,9 @@ pub fn run_src_update_cycle(
         .map_err(|error| format!("create SRC source directory: {error}"))?;
 
     let mut raw_by_id = BTreeMap::<String, Vec<u8>>::new();
+    let mut fetched_ids = BTreeSet::<String>::new();
+    let mut changed_ids = BTreeSet::<String>::new();
+    let mut previous_snapshots = BTreeMap::<String, Option<Vec<u8>>>::new();
     for spec in &specs {
         if stop.load(std::sync::atomic::Ordering::Acquire) || started.elapsed() >= CYCLE_TIMEOUT {
             return Err("SRC update cancelled or timed out".into());
@@ -1911,6 +2047,11 @@ pub fn run_src_update_cycle(
                     .unwrap_or_default(),
                 ..SourceState::default()
             });
+        let previous_snapshot = source_snapshot_path(data_dir, &spec.id)
+            .ok()
+            .and_then(|path| read_regular_file(&path, MAX_SOURCE_FILE_BYTES).ok())
+            .filter(|bytes| snapshot_matches(bytes, &previous.content_hash, &spec.format));
+        previous_snapshots.insert(spec.id.clone(), previous_snapshot);
         match refresh_source(
             data_dir,
             spec,
@@ -1920,6 +2061,12 @@ pub fn run_src_update_cycle(
             stop,
         ) {
             Ok(snapshot) => {
+                if snapshot.fetched {
+                    fetched_ids.insert(spec.id.clone());
+                    if snapshot.state.content_hash != previous.content_hash {
+                        changed_ids.insert(spec.id.clone());
+                    }
+                }
                 if !snapshot.state.last_commit_sha.is_empty()
                     && snapshot.state.last_commit_sha != previous.last_commit_sha
                 {
@@ -2002,6 +2149,35 @@ pub fn run_src_update_cycle(
         &specs,
         &parsed_sources,
     );
+    let shrink_reasons =
+        src_shrink_rejection_reasons(&original_state, &domain_sources, &specs, &changed_ids);
+    if !shrink_reasons.is_empty() {
+        let error = format!(
+            "SRC shrink protection rejected candidate generation: {}. Set allow_large_shrink=true only for an intentional upstream change.",
+            shrink_reasons.join("; ")
+        );
+        let mut rejected_state = original_state.clone();
+        rejected_state.last_src_update_mode = normalize_mode(mode);
+        rejected_state.last_src_update_error = error.clone();
+        let checked_at = rfc3339_utc(SystemTime::now());
+        for id in &changed_ids {
+            if let Some(source) = rejected_state.source_files.get_mut(id) {
+                source.last_checked_at = checked_at.clone();
+                source.last_error = error.clone();
+            }
+        }
+        if let Err(save_error) = save_state(data_dir, &rejected_state) {
+            crate::logging::emit(
+                "ERROR",
+                format_args!("SRC_UPDATER could not persist shrink rejection status: {save_error}"),
+            );
+        }
+        crate::logging::emit(
+            "WARN",
+            format_args!("{error}; previous SRC generation and LKG snapshots retained"),
+        );
+        return Err(error);
+    }
     if stop.load(std::sync::atomic::Ordering::Acquire) {
         return Err("SRC update cancelled".into());
     }
@@ -2041,13 +2217,35 @@ pub fn run_src_update_cycle(
         return Err("generated SRC snapshot size invalid".into());
     }
     state.domain_sources = provenance.clone();
-    save_state(data_dir, &state)
-        .map_err(|error| format!("persist SRC updater checkpoint: {error}"))?;
+    let mut written_snapshot_ids = Vec::new();
+    for id in &fetched_ids {
+        let Some(content) = raw_by_id.get(id) else {
+            continue;
+        };
+        let path = source_snapshot_path(data_dir, id)?;
+        if let Err(error) = atomic_write(&path, content, MAX_SOURCE_FILE_BYTES) {
+            rollback_source_snapshots(data_dir, &previous_snapshots, &written_snapshot_ids);
+            return Err(format!("persist accepted source snapshot {id}: {error}"));
+        }
+        written_snapshot_ids.push(id.clone());
+    }
+    if let Err(error) = save_state(data_dir, &state) {
+        rollback_source_snapshots(data_dir, &previous_snapshots, &written_snapshot_ids);
+        return Err(format!("persist SRC updater checkpoint: {error}"));
+    }
     if stop.load(std::sync::atomic::Ordering::Acquire) {
+        rollback_source_snapshots(data_dir, &previous_snapshots, &written_snapshot_ids);
+        let _ = save_state(data_dir, &original_state);
         return Err("SRC update cancelled before publication".into());
     }
-    let published =
-        manager.publish_src_snapshot_with_suffixes(data_dir, &raw_src, &provenance, &suffixes)?;
+    let published = match manager.publish_src_snapshot_with_suffixes(data_dir, &raw_src, &provenance, &suffixes) {
+        Ok(published) => published,
+        Err(error) => {
+            rollback_source_snapshots(data_dir, &previous_snapshots, &written_snapshot_ids);
+            let _ = save_state(data_dir, &original_state);
+            return Err(error);
+        }
+    };
     let source_errors = specs
         .iter()
         .filter(|spec| {
@@ -2654,6 +2852,189 @@ mod tests {
     }
 
     #[test]
+    fn src_shrink_protection_uses_per_source_and_aggregate_thresholds() {
+        let specs = vec![
+            SourceSpec {
+                id: "source-a".into(),
+                repository: "owner/a".into(),
+                path: "domains.txt".into(),
+                format: "domains".into(),
+                default_branch: "main".into(),
+                enabled: true,
+                match_mode: "exact".into(),
+                allow_large_shrink: false,
+            },
+            SourceSpec {
+                id: "source-b".into(),
+                repository: "owner/b".into(),
+                path: "domains.txt".into(),
+                format: "domains".into(),
+                default_branch: "main".into(),
+                enabled: true,
+                match_mode: "exact".into(),
+                allow_large_shrink: false,
+            },
+        ];
+        let mut previous = BuilderState::default();
+        for (id, repo) in [("source-a", "owner/a"), ("source-b", "owner/b")] {
+            previous.source_files.insert(id.into(), SourceState {
+                source_id: id.into(),
+                repository: repo.into(),
+                file_path: "domains.txt".into(),
+                ..SourceState::default()
+            });
+        }
+        for index in 0..50 {
+            previous.domain_sources.insert(format!("a-{index}.example"), vec!["source-a".into()]);
+            previous.domain_sources.insert(format!("b-{index}.example"), vec!["source-b".into()]);
+        }
+        previous.src_generation_domain_count = 100;
+        let mut candidate = BTreeMap::new();
+        for index in 0..30 {
+            candidate.insert(format!("a-{index}.example"), BTreeSet::from(["source-a".into()]));
+            candidate.insert(format!("b-{index}.example"), BTreeSet::from(["source-b".into()]));
+        }
+        let fetched = BTreeSet::from(["source-a".into(), "source-b".into()]);
+        let reasons = src_shrink_rejection_reasons(&previous, &candidate, &specs, &fetched);
+        assert_eq!(reasons.len(), 1);
+        assert!(reasons[0].contains("aggregate SRC shrank from 100 to 60"));
+
+        let mut approved = specs.clone();
+        approved.iter_mut().for_each(|spec| spec.allow_large_shrink = true);
+        assert!(src_shrink_rejection_reasons(&previous, &candidate, &approved, &fetched).is_empty());
+    }
+
+    #[test]
+    fn src_shrink_thresholds_are_strict_at_fifty_and_thirty_percent() {
+        let specs = vec![
+            SourceSpec {
+                id: "source-a".into(),
+                repository: "owner/a".into(),
+                path: "domains.txt".into(),
+                format: "domains".into(),
+                default_branch: "main".into(),
+                enabled: true,
+                match_mode: "exact".into(),
+                allow_large_shrink: false,
+            },
+            SourceSpec {
+                id: "source-b".into(),
+                repository: "owner/b".into(),
+                path: "domains.txt".into(),
+                format: "domains".into(),
+                default_branch: "main".into(),
+                enabled: true,
+                match_mode: "exact".into(),
+                allow_large_shrink: false,
+            },
+        ];
+        let mut previous = BuilderState::default();
+        for (id, repo) in [("source-a", "owner/a"), ("source-b", "owner/b")] {
+            previous.source_files.insert(id.into(), SourceState {
+                source_id: id.into(),
+                repository: repo.into(),
+                file_path: "domains.txt".into(),
+                ..SourceState::default()
+            });
+        }
+        for index in 0..50 {
+            previous.domain_sources.insert(format!("a-{index}.example"), vec!["source-a".into()]);
+            previous.domain_sources.insert(format!("b-{index}.example"), vec!["source-b".into()]);
+        }
+        let candidate = (0..35)
+            .flat_map(|index| [
+                (format!("a-{index}.example"), BTreeSet::from(["source-a".into()])),
+                (format!("b-{index}.example"), BTreeSet::from(["source-b".into()])),
+            ])
+            .collect::<BTreeMap<_, _>>();
+        let changed = BTreeSet::from(["source-a".into(), "source-b".into()]);
+        assert!(src_shrink_rejection_reasons(&previous, &candidate, &specs, &changed).is_empty());
+    }
+
+    #[test]
+    fn rollback_source_snapshots_restores_lkg_and_removes_new_snapshot() {
+        let root = std::env::temp_dir().join(format!("src-snapshot-rollback-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join(SOURCES_DIR)).unwrap();
+        let old_path = source_snapshot_path(&root, "source-a").unwrap();
+        let new_path = source_snapshot_path(&root, "source-new").unwrap();
+        let old_bytes = b"old.example\n";
+        atomic_write(&old_path, old_bytes, MAX_SOURCE_FILE_BYTES).unwrap();
+        let backups = BTreeMap::from([
+            ("source-a".into(), Some(old_bytes.to_vec())),
+            ("source-new".into(), None),
+        ]);
+        atomic_write(&old_path, b"candidate.example\n", MAX_SOURCE_FILE_BYTES).unwrap();
+        atomic_write(&new_path, b"new.example\n", MAX_SOURCE_FILE_BYTES).unwrap();
+        rollback_source_snapshots(
+            &root,
+            &backups,
+            &["source-a".into(), "source-new".into()],
+        );
+        assert_eq!(read_regular_file(&old_path, MAX_SOURCE_FILE_BYTES).unwrap(), old_bytes);
+        assert!(!new_path.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn src_shrink_protection_blocks_single_source_drop_over_fifty_percent() {
+        let spec = SourceSpec {
+            id: "source-a".into(),
+            repository: "owner/a".into(),
+            path: "domains.txt".into(),
+            format: "domains".into(),
+            default_branch: "main".into(),
+            enabled: true,
+            match_mode: "exact".into(),
+            allow_large_shrink: false,
+        };
+        let mut previous = BuilderState::default();
+        previous.source_files.insert("source-a".into(), SourceState {
+            source_id: "source-a".into(),
+            repository: "owner/a".into(),
+            file_path: "domains.txt".into(),
+            ..SourceState::default()
+        });
+        for index in 0..100 {
+            previous.domain_sources.insert(format!("d-{index}.example"), vec!["source-a".into()]);
+        }
+        let candidate = (0..40)
+            .map(|index| (format!("d-{index}.example"), BTreeSet::from(["source-a".into()])))
+            .collect::<BTreeMap<_, _>>();
+        let reasons = src_shrink_rejection_reasons(
+            &previous,
+            &candidate,
+            &[spec],
+            &BTreeSet::from(["source-a".into()]),
+        );
+        assert!(reasons.iter().any(|reason| reason.contains("source source-a shrank from 100 to 40")));
+    }
+
+    #[test]
+    fn src_shrink_protection_excludes_removed_sources_and_migrates_legacy_checkpoints() {
+        let spec = SourceSpec {
+            id: "kept-source".into(),
+            repository: "owner/kept".into(),
+            path: "domains.txt".into(),
+            format: "domains".into(),
+            default_branch: "main".into(),
+            enabled: true,
+            match_mode: "exact".into(),
+            allow_large_shrink: false,
+        };
+        let mut previous = BuilderState::default();
+        for index in 0..20 {
+            previous.domain_sources.insert(format!("kept-{index}.example"), vec!["kept-source".into()]);
+            previous.domain_sources.insert(format!("removed-{index}.example"), vec!["removed-source".into()]);
+        }
+        previous.src_generation_domain_count = 40;
+        let candidate = (0..20)
+            .map(|index| (format!("kept-{index}.example"), BTreeSet::from(["kept-source".into()])))
+            .collect::<BTreeMap<_, _>>();
+        assert!(src_shrink_rejection_reasons(&previous, &candidate, &[spec], &BTreeSet::new()).is_empty());
+    }
+
+    #[test]
     fn source_refresh_honors_shutdown_before_starting_network_io() {
         let stop = std::sync::atomic::AtomicBool::new(true);
         let spec = SourceSpec {
@@ -2664,6 +3045,7 @@ mod tests {
             default_branch: "main".into(),
             enabled: true,
             match_mode: "exact".into(),
+            allow_large_shrink: false,
         };
         let result = refresh_source(
             Path::new("/nonexistent"),
@@ -2719,6 +3101,7 @@ mod tests {
         );
         assert!(calls[1].2.is_empty());
         assert_eq!(result.state.last_commit_sha, "");
+        assert_eq!(result.state.fetch_origin, "raw-branch");
         assert_eq!(result.state.etag, "\"seed-etag\"");
         assert!(result.fetched);
         assert_eq!(
@@ -2866,6 +3249,7 @@ mod tests {
                 .source_files
                 .get(&spec.id)
                 .expect("every enabled source has seed provenance");
+            assert_eq!(source.fetch_origin, "seed");
             assert!(
                 !source.content_hash.is_empty(),
                 "missing seed hash for {}",
@@ -3765,6 +4149,7 @@ mod tests {
                     last_successful_fetch: "2026-12-10T00:00:00Z".into(),
                     last_checked_at: "2026-12-10T00:01:00Z".into(),
                     last_error: String::new(),
+                    fetch_origin: "raw-branch".into(),
                 },
             )]),
             last_build_fingerprint: "fingerprint".into(),

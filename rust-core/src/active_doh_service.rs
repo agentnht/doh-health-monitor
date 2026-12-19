@@ -1525,10 +1525,10 @@ impl ActiveDohService {
                 .unwrap_or_default();
             let smart_hosts_status = resolver.smart_hosts.status();
             let builder_sources = builder_status.sources.iter().map(|source| format!(
-                "{{\"source_id\":{},\"repository\":{},\"file_path\":{},\"last_commit_sha\":{},\"content_hash\":{},\"last_successful_fetch\":{},\"last_checked_at\":{},\"last_error\":{}}}",
+                "{{\"source_id\":{},\"repository\":{},\"file_path\":{},\"last_commit_sha\":{},\"content_hash\":{},\"fetch_origin\":{},\"last_successful_fetch\":{},\"last_checked_at\":{},\"last_error\":{}}}",
                 json_quote(&source.source_id), json_quote(&source.repository), json_quote(&source.file_path),
                 json_quote(&source.last_commit_sha), json_quote(&source.content_hash),
-                json_quote(&source.last_successful_fetch), json_quote(&source.last_checked_at),
+                json_quote(&source.fetch_origin), json_quote(&source.last_successful_fetch), json_quote(&source.last_checked_at),
                 json_quote(&source.last_error),
             )).collect::<Vec<_>>().join(",");
             let src_source_errors = builder_status
