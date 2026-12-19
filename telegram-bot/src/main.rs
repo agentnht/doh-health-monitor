@@ -893,6 +893,22 @@ mod tests {
         assert!(fallback.contains("Runtime status: недоступен"));
         assert!(fallback.contains("Smart Hosts: выключен"));
 
+        let quad_unavailable = json!({
+            "ok": true,
+            "result": {
+                "smart_hosts_enabled": true,
+                "runtime_status_available": true,
+                "smartdns_endpoint_health": "healthy",
+                "smartdns_active": true,
+                "src_updater_state": "healthy",
+                "smartdns_prewarmer_state": "ready",
+                "quad_doh_available": false,
+                "quad_doh_hostname": "dns.quad9.net"
+            }
+        });
+        let quad_message = format_broker_result(BotCommand::Settings, &quad_unavailable);
+        assert!(quad_message.contains("Quad DoH: последний запрос неуспешен или ещё не выполнялся (dns.quad9.net)"));
+
         let legacy = json!({
             "ok": true,
             "result": {
