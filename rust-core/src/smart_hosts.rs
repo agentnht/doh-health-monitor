@@ -750,17 +750,6 @@ impl SmartHostsRuntime {
         self.src_membership(raw_host) == Some(true)
     }
 
-    /// Suppress AAAA only for SRC members while Smart Hosts is enabled.
-    /// Manual local-host overrides are evaluated before this membership check.
-    pub fn suppresses_aaaa(&self, raw_host: &str) -> bool {
-        let host = normalize_host(raw_host);
-        if !valid_host(&host) {
-            return false;
-        }
-        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.enabled && state.source.domains.contains(&host)
-    }
-
     pub fn publish_src_snapshot(
         self: &Arc<Self>,
         data_dir: &Path,
@@ -2618,13 +2607,11 @@ mod tests {
                 .fallback_for("cache-only.example", Some(&identity))
                 .is_none()
         );
-        assert!(manager.suppresses_aaaa("alpha.example"));
         manager.reload(&dir, false).unwrap();
         assert!(
             manager.is_member("alpha.example"),
             "SRC membership must remain available while Smart Hosts is disabled"
         );
-        assert!(!manager.suppresses_aaaa("alpha.example"));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2676,7 +2663,7 @@ mod tests {
         manager.reload(&dir, true).unwrap();
         assert_eq!(manager.status().source_domains, 2);
         assert_eq!(manager.status().source_ipv4_candidates, 1);
-        assert!(manager.suppresses_aaaa("cold.example"));
+        assert!(manager.is_member("cold.example"));
         let (addresses, _, ready) = manager.resolve_a("alpha.example", true);
         assert!(ready);
         assert_eq!(addresses, vec!["1.1.1.1"]);
@@ -3026,7 +3013,7 @@ mod tests {
     }
 
     #[test]
-    fn aaaa_suppression_tracks_source_membership_without_leaking_to_unknown_hosts() {
+    fn src_membership_tracks_source_domains_independent_of_smart_hosts_enablement() {
         let dir = temporary_directory();
         fs::write(
             dir.join(SOURCE_FILE),
@@ -3036,11 +3023,11 @@ mod tests {
         let probe: Arc<PairProbe> = Arc::new(|_, _, _| true);
         let manager = SmartHostsRuntime::new(probe);
         manager.reload(&dir, true).unwrap();
-        assert!(manager.suppresses_aaaa("empty.example"));
-        assert!(manager.suppresses_aaaa("alpha.example"));
-        assert!(!manager.suppresses_aaaa("outside.example"));
+        assert!(manager.is_member("empty.example"));
+        assert!(manager.is_member("alpha.example"));
+        assert!(!manager.is_member("outside.example"));
         manager.reload(&dir, false).unwrap();
-        assert!(!manager.suppresses_aaaa("alpha.example"));
+        assert!(manager.is_member("alpha.example"));
         fs::remove_dir_all(dir).unwrap();
     }
 
