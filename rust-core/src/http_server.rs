@@ -1024,9 +1024,10 @@ fn save_webui_sources(data_dir: &Path, request_body: &[u8]) -> Result<String, St
 
 fn read_builder_sources(data_dir: &Path) -> Result<String, String> {
     use crate::config::json_quote;
-    let specs = crate::smart_hosts_builder::load_source_specs(
-        data_dir, crate::smart_hosts_builder::MODE_MULTI_SOURCE
-    )?;
+    let initial_mode = crate::config::Config::load_directory_unpersisted(data_dir)
+        .map(|(config, _)| config.smart_hosts_source_mode)
+        .unwrap_or_else(|_| crate::smart_hosts_builder::MODE_MULTI_SOURCE.to_owned());
+    let specs = crate::smart_hosts_builder::load_source_specs(data_dir, &initial_mode)?;
     let rows = specs.iter().map(|source| format!(
         "{{\"id\":{},\"repository\":{},\"path\":{},\"format\":{},\"default_branch\":{},\"enabled\":{},\"match_mode\":{}}}",
         json_quote(&source.id), json_quote(&source.repository), json_quote(&source.path),
