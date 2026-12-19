@@ -1785,7 +1785,9 @@ where
             status.last_error = error.clone();
             crate::logging::emit(
                 "WARN",
-                format_args!("SMARTDNS_PREWARM cycle deferred: {error}; existing SRC retained=true"),
+                format_args!(
+                    "SMARTDNS_PREWARM cycle deferred: {error}; existing SRC retained=true"
+                ),
             );
         }
     }
@@ -3219,14 +3221,11 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let manager = crate::smart_hosts::SmartHostsRuntime::new(std::sync::Arc::new(
-            |_, _, _| false,
-        ));
+        let manager =
+            crate::smart_hosts::SmartHostsRuntime::new(std::sync::Arc::new(|_, _, _| false));
         let src = b"alpha.example\n";
-        let provenance = BTreeMap::from([(
-            "alpha.example".to_string(),
-            vec!["source-a".to_string()],
-        )]);
+        let provenance =
+            BTreeMap::from([("alpha.example".to_string(), vec!["source-a".to_string()])]);
         manager
             .publish_src_snapshot(&dir, src, &provenance)
             .unwrap();
