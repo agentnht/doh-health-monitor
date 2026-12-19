@@ -678,7 +678,7 @@ NODATA для не-A запросов должен формироваться в
 
 **Реализуемая политика R3:** после успешного Quad A-ответа анализируется только фактическая Answer-section CNAME-цепочка. При первом target, который является `Member` в той же SRC generation, исходный QNAME разрешается через соответствующую Smart Hosts/ActiveDoH ветку; Quad A и сама alias-цепочка клиенту не возвращаются. Если цепочка не содержит SRC target, Quad answer сохраняется как обычный ответ и может попасть в Quad cache. Несовпадение SRC generation, недоступность SRC, конфликтующие CNAME RR, цикл или цепочка длиннее восьми переходов завершаются локальным SERVFAIL без кэширования Quad answer. Quad cache остаётся привязан к исходному QNAME, SRC generation и Quad runtime generation; ответы, перенаправленные в Smart Hosts/ActiveDoH, в Quad cache не записываются.
 
-**Текущий статус реализации:** добавлен bounded CNAME-chain parser и начата интеграция target membership в Quad response path. Приёмка остаётся открытой до targeted tests и полного CI на финальном commit.
+**Текущий статус реализации:** R3 реализован и принят по полному CI #3176 (411/411 Rust tests, полный runtime E2E); детали и evidence — в §11.8.
 
 #### Пакет 4 — R7/R9: полнота и защита SRC generations
 
@@ -738,7 +738,7 @@ NODATA для не-A запросов должен формироваться в
 | R3 | Подтверждён. Маршрут определяется до Quad только по QNAME; Quad response принимается/кэшируется без SRC-проверки CNAME targets. Наличие CNAME helper в DNS cache не реализует routing. | `active_doh_service.rs`, `dns_cache.rs`, `quad_doh.rs` | Разобрать валидированный CNAME chain в ответе Quad, ограничить глубину и обнаруживать циклы; при попадании target в SRC выбрать SmartDNS ответ для исходного QNAME. Проверить кэш и поколения SRC/Quad. |
 | R4 | Подтверждён. До SRC/Quad выполняется только lookup в пользовательском `local_hosts`; общего namespace classifier нет. Поэтому, например, `localhost` при отсутствии локальной записи может уйти в Quad. | `active_doh_service.rs`, `local_hosts.rs` | Ввести отдельный классификатор зарезервированных/локальных namespace до upstream. Не отправлять такие имена наружу. RCODE и границы списка namespace определить тестами; не применять blanket reverse-DNS блокировку без исключений. |
 
-**Порядок реализации:** R1 → R4 → R2 → R3. R1, R4 и R2 реализованы и приняты по полному CI #3165 на HEAD `281f966a44fadb76b1d1c6bac4e39594167ac9b0`; R3 — следующий открытый кодовый этап. Каждый пункт закрывается targeted tests и полным CI на финальном HEAD.
+**Порядок реализации:** R1 → R4 → R2 → R3. Все четыре пункта реализованы и приняты по полным CI: R1/R4/R2 — #3165, R3 — #3176. R5–R12 остаются открытыми и не затрагивались этим пакетом.
 
 
 ### 11.6. Ход реализации R1 и R4
@@ -758,3 +758,13 @@ NODATA для не-A запросов должен формироваться в
 - Suffix не порождает поддомены в `src.txt`, SmartDNS candidate catalog или prewarm. Для suffix-only QNAME без собственной записи кандидатов Smart Hosts использует штатный fallback на текущий ActiveDoH endpoint; адрес родительского домена не наследуется.
 - Добавлены regression tests: label boundary, suffix persistence после reload, отсутствие синтетических доменов, default feed policy и migration.
 - **Приёмка закрыта:** полный CI [#3165](https://github.com/agentnht/doh-health-monitor/actions/runs/50508721506) завершился `success` на HEAD `281f966a44fadb76b1d1c6bac4e39594167ac9b0`. `cargo fmt`, сборка, Clippy, 408/408 Rust tests, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, полный Xray → SmartDNS/Quad DoH E2E и upload artifact прошли. В ходе приёмки исправлены исчерпывающий match при чтении suffix metadata и устаревшие runtime fixtures, использовавшие зарезервированную `.test`; production policy не ослаблялась. Следующий этап — R3: CNAME-chain-aware routing.
+
+
+### 11.8. Приёмка R3 — CNAME-aware SRC membership (19.12.2026)
+
+- Quad A response теперь анализируется по фактической Answer-section CNAME-цепочке. Если target впервые становится `Member` в той же SRC generation, исходный QNAME разрешается через настроенную Smart Hosts/ActiveDoH ветку; Quad A и alias chain не возвращаются клиенту.
+- Если CNAME targets не входят в SRC, сохраняется обычный Quad answer. Ответы, перенаправленные в Smart Hosts/ActiveDoH, не записываются в Quad cache. Cache key остаётся изолирован исходным QNAME, SRC generation и Quad runtime generation.
+- Parser ограничивает цепочку восемью переходами, выявляет циклы, конфликтующие CNAME RR и некорректные wire names. Ошибочные цепочки завершаются локальным SERVFAIL без кэширования Quad answer. Изменение SRC generation во время обработки также приводит к fail-closed SERVFAIL.
+- Regression tests: CNAME depth 1/2/8, cycle, overlong chain, conflicting CNAME RR; runtime regression проверяет CNAME target в SRC, ответ для исходного QNAME и отсутствие Quad cache pollution.
+- **Приёмка закрыта:** полный CI [#3176](https://github.com/agentnht/doh-health-monitor/actions/runs/50512006720) завершился `success` на кодовом HEAD `64947f2d4deda9b7bad396e4c81a9568a18de2f6`. Rust Core — 411/411 tests; `cargo fmt`, сборка, Clippy, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, полный Xray → SmartDNS/Quad DoH E2E и upload artifact прошли.
+- **Итог пакета:** R1, R4, R2 и R3 приняты. Следующие открытые пункты по remediation-плану — R5–R12; они не входят в текущий этап.
