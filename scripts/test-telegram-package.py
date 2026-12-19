@@ -52,6 +52,24 @@ def main() -> int:
         check(manifest.get("architectures") == ["amd64"], "unexpected package architecture")
 
         management_script = archive.read("scripts/plugin-management.sh").decode()
+        cleanup_script = archive.read("scripts/telegram-bot-cleanup.sh").decode()
+        check("readonly REQUIRED_MISSING_CHECKS=6" in cleanup_script,
+              "cleanup uninstall confirmation threshold changed unexpectedly")
+        check("waiting to distinguish uninstall from upgrade" in cleanup_script,
+              "cleanup watcher no longer protects in-place plugin upgrades")
+        check('systemctl disable --now "$BOT_UNIT" "$BROKER_UNIT"' in cleanup_script,
+              "cleanup does not stop both Telegram services before removing files")
+        check('rm -f -- "$UNIT_DIR/$BOT_UNIT" "$UNIT_DIR/$BROKER_UNIT"' in cleanup_script,
+              "cleanup does not remove only its registered bot/broker units")
+        check('rm -f -- "$REGISTRATION_FILE"' in cleanup_script,
+              "cleanup does not remove its registration after successful teardown")
+        check('if [[ "$created_bot_user" == "1" ]]' in cleanup_script
+              and 'if [[ "$created_bot_group" == "1" ]]' in cleanup_script,
+              "cleanup may remove accounts it did not create")
+        check("apt-get remove" not in cleanup_script
+              and "apt remove" not in cleanup_script
+              and "pip uninstall" not in cleanup_script,
+              "cleanup attempts to remove shared system packages")
         for unit_description in (
             "Description=DoH Health Monitor Telegram Bot",
             "Description=DoH Health Monitor Management Broker",
