@@ -224,11 +224,22 @@ fn load_runtime_config(data_dir: &std::path::Path) -> Result<config::Config, Str
     config::Config::from_json(&raw)
 }
 
-fn feature_status_json(config: &config::Config) -> serde_json::Value {
+fn feature_status_json(
+    config: &config::Config,
+    runtime: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    let runtime_field = |path: &str| runtime.and_then(|status| status.pointer(path));
     serde_json::json!({
         "ok": true,
         "smart_hosts_enabled": config.smart_hosts_enabled,
-        "dns_subsystem": "active"
+        "dns_subsystem": "active",
+        "runtime_status_available": runtime.is_some(),
+        "smartdns_endpoint_health": runtime_field("/smartdns/endpoint_health").and_then(serde_json::Value::as_str),
+        "smartdns_active": runtime_field("/smartdns/active").and_then(serde_json::Value::as_bool),
+        "src_updater_state": runtime_field("/src_updater/state").and_then(serde_json::Value::as_str),
+        "smartdns_prewarmer_state": runtime_field("/smartdns_prewarmer/state").and_then(serde_json::Value::as_str),
+        "quad_doh_available": runtime_field("/quad_doh/available").and_then(serde_json::Value::as_bool),
+        "quad_doh_hostname": runtime_field("/quad_doh/hostname").and_then(serde_json::Value::as_str)
     })
 }
 
@@ -270,7 +281,12 @@ fn run_features(args: &[String]) -> Result<(), String> {
             if command.eq_ignore_ascii_case("status") && output_format == "--json" =>
         {
             let config = http_server::read_managed_feature_config(&data_dir)?;
-            println!("{}", feature_status_json(&config));
+            let runtime = read_status_api_token(&data_dir)
+                .ok()
+                .map(|token| proxy_daemon_status(config.http_listen, &token))
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .filter(|status| status.is_object() && status.get("error").is_none());
+            println!("{}", feature_status_json(&config, runtime.as_ref()));
             Ok(())
         }
         [feature, action] if matches!(feature.to_ascii_lowercase().as_str(), "smart-hosts") => {
@@ -702,13 +718,31 @@ mod process_lifecycle_tests {
     }
 
     #[test]
-    fn feature_status_json_exposes_stable_boolean_contract() {
+    fn feature_status_json_exposes_config_and_independent_runtime_health() {
         let mut config = config::Config::default_config();
         config.smart_hosts_enabled = true;
-        let status = feature_status_json(&config);
+        let runtime = serde_json::json!({
+            "smartdns": {"active": true, "endpoint_health": "degraded"},
+            "src_updater": {"state": "healthy"},
+            "smartdns_prewarmer": {"state": "partial"},
+            "quad_doh": {"available": true, "hostname": "dns.quad9.net"}
+        });
+        let status = feature_status_json(&config, Some(&runtime));
         assert_eq!(status["ok"], true);
         assert_eq!(status["smart_hosts_enabled"], true);
         assert_eq!(status["dns_subsystem"], "active");
+        assert_eq!(status["runtime_status_available"], true);
+        assert_eq!(status["smartdns_endpoint_health"], "degraded");
+        assert_eq!(status["smartdns_active"], true);
+        assert_eq!(status["src_updater_state"], "healthy");
+        assert_eq!(status["smartdns_prewarmer_state"], "partial");
+        assert_eq!(status["quad_doh_available"], true);
+        assert_eq!(status["quad_doh_hostname"], "dns.quad9.net");
+
+        let unavailable = feature_status_json(&config, None);
+        assert_eq!(unavailable["runtime_status_available"], false);
+        assert!(unavailable["smartdns_endpoint_health"].is_null());
+        assert!(unavailable["quad_doh_available"].is_null());
     }
 
     #[test]
