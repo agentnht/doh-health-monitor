@@ -788,6 +788,7 @@ impl SmartHostsRuntime {
         self.src_membership(raw_host) == Some(true)
     }
 
+    #[cfg(test)]
     pub fn publish_src_snapshot(
         self: &Arc<Self>,
         data_dir: &Path,
