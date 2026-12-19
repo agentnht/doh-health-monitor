@@ -1460,7 +1460,7 @@ mod tests {
             runtime: Arc<QuadDohRuntime>,
             gate: Arc<QuadBulkhead>,
             run_id: u16,
-        ) -> (usize, usize, usize, usize, u64, u64) {
+        ) -> (usize, usize, usize, usize, u64, u64, u64, u64, u64, u64) {
             let requests = 30;
             let barrier = Arc::new(Barrier::new(requests + 1));
             let max_active = Arc::new(AtomicUsize::new(0));
@@ -1506,6 +1506,7 @@ mod tests {
                 .get(((latencies.len() * 95).div_ceil(100)).saturating_sub(1))
                 .copied()
                 .unwrap_or_default();
+            let status = gate.status();
             (
                 latencies.len(),
                 rejected,
@@ -1513,6 +1514,10 @@ mod tests {
                 max_active.load(Ordering::Relaxed),
                 p50,
                 p95,
+                status.queue_wait_samples,
+                status.queue_wait_total_ms,
+                status.queue_wait_max_ms,
+                status.queue_timeouts,
             )
         }
 
@@ -1555,36 +1560,60 @@ mod tests {
             Arc::new(QuadBulkhead::new(8, 0, Duration::ZERO)),
             1,
         );
-        let queued = run_burst(
+        let queued_50 = run_burst(
             Arc::clone(&runtime),
-            Arc::new(QuadBulkhead::new(8, 32, Duration::from_millis(150))),
+            Arc::new(QuadBulkhead::new(8, 32, Duration::from_millis(50))),
             2,
+        );
+        let queued_75 = run_burst(
+            Arc::clone(&runtime),
+            Arc::new(QuadBulkhead::new(8, 32, Duration::from_millis(75))),
+            3,
         );
 
         eprintln!(
-            "REAL Quad9 burst (30 unique QNAMEs): immediate success={} reject={} errors={} max_in_flight={} p50={}ms p95={}ms; bounded-150ms success={} reject={} errors={} max_in_flight={} p50={}ms p95={}ms",
+            "REAL Quad9 burst (30 unique QNAMEs): immediate success={} reject={} errors={} max_in_flight={} p50={}ms p95={}ms; bounded-50ms success={} reject={} errors={} max_in_flight={} p50={}ms p95={}ms queue_wait_samples={} queue_wait_total={}ms queue_wait_max={}ms queue_timeouts={}; bounded-75ms success={} reject={} errors={} max_in_flight={} p50={}ms p95={}ms queue_wait_samples={} queue_wait_total={}ms queue_wait_max={}ms queue_timeouts={}",
             immediate.0,
             immediate.1,
             immediate.2,
             immediate.3,
             immediate.4,
             immediate.5,
-            queued.0,
-            queued.1,
-            queued.2,
-            queued.3,
-            queued.4,
-            queued.5,
+            queued_50.0,
+            queued_50.1,
+            queued_50.2,
+            queued_50.3,
+            queued_50.4,
+            queued_50.5,
+            queued_50.6,
+            queued_50.7,
+            queued_50.8,
+            queued_50.9,
+            queued_75.0,
+            queued_75.1,
+            queued_75.2,
+            queued_75.3,
+            queued_75.4,
+            queued_75.5,
+            queued_75.6,
+            queued_75.7,
+            queued_75.8,
+            queued_75.9,
         );
         assert_eq!(
             immediate.2, 0,
             "immediate admission must reach healthy Quad9"
         );
-        assert_eq!(queued.2, 0, "queued admission must reach healthy Quad9");
+        assert_eq!(queued_50.2, 0, "50ms queue must reach healthy Quad9");
+        assert_eq!(queued_75.2, 0, "75ms queue must reach healthy Quad9");
         assert!(immediate.0 > 0);
-        assert!(queued.0 > immediate.0);
+        assert!(queued_50.0 > immediate.0);
+        assert!(queued_75.0 > immediate.0);
         assert!(immediate.3 <= 8);
-        assert!(queued.3 <= 8);
+        assert!(queued_50.3 <= 8);
+        assert!(queued_75.3 <= 8);
+        assert_eq!(queued_75.1, 0, "75ms queue should serve the 30-query burst");
+        assert_eq!(queued_75.9, 0, "75ms queue should not time out");
     }
 
     #[test]
