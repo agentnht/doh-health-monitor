@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Fast negative/positive tests for the pre-side-effect runtime CI guard.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
