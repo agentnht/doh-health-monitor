@@ -328,18 +328,34 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
             "Команда перезапуска плагина выполнена.".into()
         }
         BotCommand::Settings => {
-            let smart_hosts = result.get("smart_hosts_enabled").and_then(Value::as_bool);
-            match smart_hosts {
-                Some(hosts) => format!(
-                    "Основная DNS-подсистема ActiveDoH + SmartDNS: активна\nSmart Hosts: {}",
-                    if hosts {
-                        "включён"
-                    } else {
-                        "выключен"
-                    }
-                ),
-                None => "Broker вернул неполный статус настроек.".into(),
+            let Some(smart_hosts) = result.get("smart_hosts_enabled").and_then(Value::as_bool) else {
+                return "Broker вернул неполный статус настроек.".into();
+            };
+            let Some(runtime_available) = result.get("runtime_status_available").and_then(Value::as_bool) else {
+                return "Broker вернул неполный статус runtime.".into();
+            };
+            if !runtime_available {
+                return format!(
+                    "Основная DNS-подсистема SmartDNS/ActiveDoH: активна\nRuntime status: недоступен\nSmart Hosts: {}",
+                    if smart_hosts { "включён" } else { "выключен" }
+                );
             }
+            let health = result.get("smartdns_endpoint_health").and_then(Value::as_str).unwrap_or("unknown");
+            let smartdns_active = result.get("smartdns_active").and_then(Value::as_bool).unwrap_or(false);
+            let src = result.get("src_updater_state").and_then(Value::as_str).unwrap_or("unknown");
+            let prewarmer = result.get("smartdns_prewarmer_state").and_then(Value::as_str).unwrap_or("unknown");
+            let quad_available = result.get("quad_doh_available").and_then(Value::as_bool).unwrap_or(false);
+            let quad_host = result.get("quad_doh_hostname").and_then(Value::as_str).unwrap_or("unknown");
+            format!(
+                "Основная DNS-подсистема SmartDNS/ActiveDoH: активна\nSmartDNS endpoint: {} ({})\nSRC updater: {}\nSmartDNS Prewarmer: {}\nQuad DoH: {} ({})\nSmart Hosts: {}",
+                health,
+                if smartdns_active { "адрес опубликован" } else { "адрес не опубликован" },
+                src,
+                prewarmer,
+                if quad_available { "доступен" } else { "нет подтверждённого ответа" },
+                quad_host,
+                if smart_hosts { "включён" } else { "выключен" }
+            )
         }
         BotCommand::SmartHostsEnable => "Smart Hosts включён.".into(),
         BotCommand::SmartHostsDisable | BotCommand::ConfirmSmartHostsDisable => {
@@ -350,7 +366,7 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
 }
 
 fn help_text() -> &'static str {
-    "DoH Health Monitor\n/status — состояние плагина\n/plugin_start — запустить плагин\n/plugin_stop — запросить остановку плагина\n/confirm_plugin_stop — подтвердить остановку\n/plugin_restart — запросить перезапуск плагина\n/confirm_plugin_restart — подтвердить перезапуск\n/settings — состояние DNS-подсистемы и Smart Hosts\n/smart_hosts_on — включить Smart Hosts\n/smart_hosts_off — запросить отключение Smart Hosts\n/confirm_smart_hosts_off — подтвердить отключение Smart Hosts\n/help — справка"
+    "DoH Health Monitor\n/status — состояние плагина\n/plugin_start — запустить плагин\n/plugin_stop — запросить остановку плагина\n/confirm_plugin_stop — подтвердить остановку\n/plugin_restart — запросить перезапуск плагина\n/confirm_plugin_restart — подтвердить перезапуск\n/settings — состояние SmartDNS/ActiveDoH, SRC, Prewarmer, Quad DoH и Smart Hosts\n/smart_hosts_on — включить Smart Hosts\n/smart_hosts_off — запросить отключение Smart Hosts\n/confirm_smart_hosts_off — подтвердить отключение Smart Hosts\n/help — справка"
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -804,6 +820,42 @@ mod tests {
         assert!(load_bot_config(&link).unwrap_err().contains("safely open"));
         fs::remove_file(link).unwrap();
         fs::remove_file(target).unwrap();
+    }
+
+    #[test]
+    fn settings_status_message_reports_all_independent_dns_components() {
+        let response = json!({
+            "ok": true,
+            "result": {
+                "smart_hosts_enabled": true,
+                "dns_subsystem": "active",
+                "runtime_status_available": true,
+                "smartdns_endpoint_health": "degraded",
+                "smartdns_active": true,
+                "src_updater_state": "healthy",
+                "smartdns_prewarmer_state": "partial",
+                "quad_doh_available": true,
+                "quad_doh_hostname": "dns.quad9.net"
+            }
+        });
+        let message = format_broker_result(BotCommand::Settings, &response);
+        assert!(message.contains("SmartDNS/ActiveDoH: активна"));
+        assert!(message.contains("SmartDNS endpoint: degraded (адрес опубликован)"));
+        assert!(message.contains("SRC updater: healthy"));
+        assert!(message.contains("SmartDNS Prewarmer: partial"));
+        assert!(message.contains("Quad DoH: доступен (dns.quad9.net)"));
+        assert!(message.contains("Smart Hosts: включён"));
+
+        let unavailable = json!({
+            "ok": true,
+            "result": {
+                "smart_hosts_enabled": false,
+                "runtime_status_available": false
+            }
+        });
+        let fallback = format_broker_result(BotCommand::Settings, &unavailable);
+        assert!(fallback.contains("Runtime status: недоступен"));
+        assert!(fallback.contains("Smart Hosts: выключен"));
     }
 
     #[test]
