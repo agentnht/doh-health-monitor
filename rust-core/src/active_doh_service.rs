@@ -1210,6 +1210,12 @@ impl ActiveDohService {
             }
         }
         service.resolver.smart_hosts.start_background();
+        service
+            .resolver
+            .quad_doh
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .configure_bootstrap_cache(data_dir);
         service.data_dir = Some(data_dir.to_path_buf());
         Ok(service)
     }
@@ -1373,6 +1379,7 @@ impl ActiveDohService {
                     requested_config.quad_doh_bootstrap_sockets(),
                     requested_config.quad_doh_timeout(),
                 )?);
+                quad_doh.configure_bootstrap_cache(&data_dir);
                 *self
                     .resolver
                     .quad_doh
@@ -1405,6 +1412,7 @@ impl ActiveDohService {
                 requested_config.quad_doh_bootstrap_sockets(),
                 requested_config.quad_doh_timeout(),
             )?);
+            quad_doh.configure_bootstrap_cache(&data_dir);
             *self
                 .resolver
                 .quad_doh
