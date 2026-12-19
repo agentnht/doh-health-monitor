@@ -383,7 +383,7 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
                 if quad_available {
                     "доступен"
                 } else {
-                    "нет подтверждённого ответа"
+                    "последний запрос неуспешен или ещё не выполнялся"
                 },
                 quad_host,
                 if smart_hosts {
