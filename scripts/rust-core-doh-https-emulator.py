@@ -13,7 +13,7 @@ import urllib.parse
 
 PROBE_NAME = os.environ.get("DOH_HTTPS_PROBE_NAME", "probe.bootstrap-audit.invalid").lower()
 VALID_DOH_HOST = os.environ.get("DOH_HTTPS_VALID_HOST", "valid.bootstrap-audit.invalid").lower()
-SITE_HOST = os.environ.get("DOH_HTTPS_SITE_HOST", "site.audit.test").lower()
+SITE_HOST = os.environ.get("DOH_HTTPS_SITE_HOST", "site.audit.com").lower()
 DNS_A_RECORD = os.environ.get("DOH_HTTPS_A_RECORD", "192.0.2.123")
 STALE_QUERY_COUNT = 0
 STALE_QUERY_LOCK = threading.Lock()
@@ -55,9 +55,9 @@ def make_dns_response(query, parsed):
     authority = b""
     authority_count = 0
     rcode = 0
-    if name in ("nxdomain.audit.test", "negative-no-soa.audit.test"):
+    if name in ("nxdomain.audit.com", "negative-no-soa.audit.com"):
         rcode = 3
-    if name in ("nxdomain.audit.test", "nodata.audit.test"):
+    if name in ("nxdomain.audit.com", "nodata.audit.com"):
         # SOA TTL=60, MINIMUM=30; resolver NegativeTTL=15 should cap both to 15.
         soa = (
             b"\xC0\x0C"
@@ -67,16 +67,16 @@ def make_dns_response(query, parsed):
         )
         authority = soa
         authority_count = 1
-    elif name != "negative-no-soa.audit.test" and qclass == 1 and qtype == 1:
+    elif name != "negative-no-soa.audit.com" and qclass == 1 and qtype == 1:
         address = "1.1.1.1" if name == PROBE_NAME else DNS_A_RECORD
-        ttl = 1 if name == "stale.audit.test" else 60
+        ttl = 1 if name == "stale.audit.com" else 60
         answer = (
             b"\xC0\x0C"
             + struct.pack("!HHIH", 1, 1, ttl, 4)
             + socket.inet_aton(address)
         )
         answer_count = 1
-    elif name != "negative-no-soa.audit.test" and qclass == 1 and qtype == 28:
+    elif name != "negative-no-soa.audit.com" and qclass == 1 and qtype == 28:
         # The IPv6 runtime smoke requires a globally routable AAAA answer so
         # ActiveDoH can pin its HTTPS verification connection. The harness
         # binds this address locally; no external network traffic is used.
@@ -164,7 +164,7 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(400)
             return
         name, qtype, _, question_end = parsed
-        if name == "request-reset.audit.test":
+        if name == "request-reset.audit.com":
             # The full HTTP request has arrived; reset the TCP stream before
             # any HTTP status line can be written.
             self.close_connection = True
@@ -200,12 +200,12 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
                 f"SATURATION_DONE qname={name} active={active} max_active={maximum}",
                 flush=True,
             )
-        if name == "coalesce.audit.test":
+        if name == "coalesce.audit.com":
             # Keep the upstream response open long enough for the synchronized
             # client burst to reach the daemon's single-flight registry.
             time.sleep(0.2)
         global STALE_QUERY_COUNT
-        if name == "stale.audit.test":
+        if name == "stale.audit.com":
             with STALE_QUERY_LOCK:
                 STALE_QUERY_COUNT += 1
                 stale_count = STALE_QUERY_COUNT
@@ -215,21 +215,21 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 print(f"POST host={host} qname={name} qtype={qtype} status=503", flush=True)
                 return
-        if name in ("http-404.audit.test", "http-503.audit.test"):
-            status = 404 if name == "http-404.audit.test" else 503
+        if name in ("http-404.audit.com", "http-503.audit.com"):
+            status = 404 if name == "http-404.audit.com" else 503
             self.send_response(status)
             self.send_header("Content-Length", "0")
             self.end_headers()
             print(f"POST host={host} qname={name} qtype={qtype} status={status}", flush=True)
             return
-        if name == "slow-shutdown.audit.test":
+        if name == "slow-shutdown.audit.com":
             print(
                 f"POST host={host} qname={name} qtype={qtype} status=slow-start",
                 flush=True,
             )
             time.sleep(8)
         response = make_dns_response(query, parsed)
-        if name == "response-reset.audit.test":
+        if name == "response-reset.audit.com":
             # Return a syntactically valid response prefix, advertise a longer
             # body, then reset the stream before the declared Content-Length.
             self.close_connection = True
@@ -253,7 +253,7 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             except OSError:
                 pass
             return
-        if name == "slow-headers.audit.test":
+        if name == "slow-headers.audit.com":
             # Flush an intentionally incomplete response header block. The
             # client must enforce its total DoH deadline while waiting for
             # the terminating CRLF pair.
@@ -280,7 +280,7 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
                     flush=True,
                 )
             return
-        if name == "slow-body.audit.test":
+        if name == "slow-body.audit.com":
             # Send valid headers and only half the DNS body before stalling.
             self.close_connection = True
             self.send_response(200)
@@ -305,22 +305,22 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
                     flush=True,
                 )
             return
-        if name == "stale.audit.test" and qtype == 1:
+        if name == "stale.audit.com" and qtype == 1:
             ttl_offset = question_end + 6
             response = (
                 response[:ttl_offset]
                 + (1).to_bytes(4, "big")
                 + response[ttl_offset + 4:]
             )
-        if name == "bad-response.audit.test":
+        if name == "bad-response.audit.com":
             # A syntactically valid HTTP DoH response carrying the wrong DNS ID
             # must be rejected by the Rust client, not forwarded or cached.
             response = bytes((response[0] ^ 0x01,)) + response[1:]
-        elif name == "malformed-record.audit.test":
+        elif name == "malformed-record.audit.com":
             # Keep ANCOUNT=1 but truncate the answer section completely.
             # Header/question-only validators incorrectly accept this packet.
             response = response[:parsed[3]]
-        elif name == "malformed-rdata.audit.test":
+        elif name == "malformed-rdata.audit.com":
             # The RR is complete on the wire, but an A record with RDLENGTH=5
             # violates the DNS type's fixed four-octet RDATA contract.
             response = (
@@ -329,7 +329,7 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
                 + response[parsed[3] + 12:]
                 + b"\x99"
             )
-        elif name == "malformed-svcb.audit.test":
+        elif name == "malformed-svcb.audit.com":
             # Duplicate SvcParam keys violate the SVCB/HTTPS wire-format order.
             rdata = (
                 b"\x00\x01\x00"
@@ -345,7 +345,7 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             response[6:8] = struct.pack("!H", 2)
             response.extend(svcb)
             response = bytes(response)
-        elif name == "malformed-ecs.audit.test":
+        elif name == "malformed-ecs.audit.com":
             # IPv4 ECS source prefix 33 exceeds the family maximum of 32.
             ecs_data = bytes([0, 1, 33, 0, 192, 0, 2, 0, 0])
             option = struct.pack("!HH", 8, len(ecs_data)) + ecs_data
@@ -359,7 +359,7 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             response[10:12] = struct.pack("!H", 1)
             response.extend(opt)
             response = bytes(response)
-        elif name == "malformed-padding.audit.test":
+        elif name == "malformed-padding.audit.com":
             # RFC 7830 Padding option data must consist entirely of zero bytes.
             option = struct.pack("!HH", 12, 2) + b"\x00\x01"
             opt = (
@@ -372,7 +372,7 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             response[10:12] = struct.pack("!H", 1)
             response.extend(opt)
             response = bytes(response)
-        if name == "http-content-type.audit.test":
+        if name == "http-content-type.audit.com":
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(response)))
@@ -380,7 +380,7 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(response)
             print(f"POST host={host} qname={name} qtype={qtype} status=200", flush=True)
             return
-        if name == "http-short-body.audit.test":
+        if name == "http-short-body.audit.com":
             self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "application/dns-message")
@@ -391,7 +391,7 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.flush()
             print(f"POST host={host} qname={name} qtype={qtype} status=200", flush=True)
             return
-        if name == "http-oversize-body.audit.test":
+        if name == "http-oversize-body.audit.com":
             body = response + b"x" * (65536 - len(response))
             self.send_response(200)
             self.send_header("Content-Type", "application/dns-message")
@@ -400,7 +400,7 @@ class DoHHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
             print(f"POST host={host} qname={name} qtype={qtype} status=200", flush=True)
             return
-        if name == "arm-handshake-reset.audit.test":
+        if name == "arm-handshake-reset.audit.com":
             # Close this successful request's connection and reset subsequent
             # TLS handshakes for a bounded window, exercising connect failures
             # without poisoning later runtime-smoke requests.
