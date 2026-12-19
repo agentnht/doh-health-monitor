@@ -24,7 +24,7 @@ use crate::doh_client;
 use crate::http_server::StatusHandler;
 use crate::local_hosts;
 use crate::quad_doh::{QuadBulkheadPermit, QuadDohError, QuadDohRuntime};
-use crate::smart_hosts::{SmartDnsFallbackIdentity, SmartHostsRuntime};
+use crate::smart_hosts::{SmartDnsFallbackIdentity, SmartHostsRuntime, SrcMembershipState};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -3032,14 +3032,23 @@ fn handle_dns_query_until(
     let failure_scope = FailureScope::of(&snapshot);
     if !diagnostic && let Some((host, qtype, qclass, _)) = question_info(query) {
         let membership = if qtype == 1 && qclass == 1 {
-            resolver.smart_hosts.src_membership_with_generation(&host)
+            Some(
+                resolver
+                    .smart_hosts
+                    .src_membership_state_with_generation(&host),
+            )
         } else {
             None
         };
+        let membership_value = membership.as_ref().map(|state| match state {
+            SrcMembershipState::Member { .. } => true,
+            SrcMembershipState::NonMember { .. } => false,
+            SrcMembershipState::SrcUnavailable => return dns_server::servfail_response(query),
+        });
         match route_dns_query(
             qtype,
             qclass,
-            membership.as_ref().map(|(member, _)| *member),
+            membership_value,
             settings.smart_hosts_enabled,
         ) {
             DnsQueryRoute::A(AQueryRoute::SmartHosts) => {
@@ -3054,10 +3063,13 @@ fn handle_dns_query_until(
             }
             // Non-members use only the independent Quad DoH transport and its Runtime cache.
             DnsQueryRoute::A(AQueryRoute::QuadDoh) => {
-                let src_generation = membership
-                    .as_ref()
-                    .map(|(_, generation)| generation.as_str())
-                    .unwrap_or_default();
+                let src_generation = match membership.as_ref() {
+                    Some(
+                        SrcMembershipState::Member { generation }
+                        | SrcMembershipState::NonMember { generation },
+                    ) => generation.as_str(),
+                    Some(SrcMembershipState::SrcUnavailable) | None => "",
+                };
                 return quad_doh_dns_response(
                     resolver,
                     query,
