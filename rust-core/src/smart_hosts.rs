@@ -1648,8 +1648,8 @@ fn parse_src_suffixes(
             .collect::<Result<BTreeSet<_>, _>>()?,
         None => BTreeSet::new(),
     };
-    if let Some(Json::Object(_)) = root.remove("domains") {
-    } else {
+    let is_envelope = matches!(root.remove("domains"), Some(Json::Object(_)));
+    if !is_envelope {
         for (domain, value) in &root {
             if !domains.contains(domain) || !matches!(value, Json::Array(_)) {
                 return Err("legacy SRC provenance is invalid".into());
