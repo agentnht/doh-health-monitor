@@ -1021,6 +1021,63 @@ fn save_webui_sources(data_dir: &Path, request_body: &[u8]) -> Result<String, St
     ))
 }
 
+
+fn read_builder_sources(data_dir: &Path) -> Result<String, String> {
+    use crate::config::json_quote;
+    let specs = crate::smart_hosts_builder::load_source_specs(
+        data_dir, crate::smart_hosts_builder::MODE_MULTI_SOURCE
+    )?;
+    let rows = specs.iter().map(|source| format!(
+        "{{\"id\":{},\"repository\":{},\"path\":{},\"format\":{},\"default_branch\":{},\"enabled\":{},\"match_mode\":{}}}",
+        json_quote(&source.id), json_quote(&source.repository), json_quote(&source.path),
+        json_quote(&source.format), json_quote(&source.default_branch), source.enabled,
+        json_quote(&source.match_mode)
+    )).collect::<Vec<_>>().join(",");
+    Ok(format!("{{\"version\":1,\"sources\":[{}]}}", rows))
+}
+
+fn save_builder_sources(data_dir: &Path, body: &[u8]) -> Result<String, String> {
+    use crate::config::{Json, parse_json_value};
+    if body.is_empty() || body.len() > MAX_HTTP_BODY_BYTES {
+        return Err("request body is empty or exceeds 1 MiB".into());
+    }
+    let text = std::str::from_utf8(body).map_err(|_| "request body must be UTF-8 JSON")?;
+    let Json::Object(mut root) = parse_json_value(text)? else {
+        return Err("builder source update must be a JSON object".into());
+    };
+    let Some(Json::Array(rows)) = root.remove("sources") else {
+        return Err("sources must be an array".into());
+    };
+    if !root.is_empty() { return Err("unknown builder source update fields".into()); }
+    let mut specs = Vec::with_capacity(rows.len());
+    for (index, row) in rows.into_iter().enumerate() {
+        let Json::Object(mut fields) = row else {
+            return Err(format!("source {} must be an object", index + 1));
+        };
+        let string = |fields: &mut std::collections::BTreeMap<String, Json>, key: &str| -> Result<String, String> {
+            match fields.remove(key) { Some(Json::String(value)) => Ok(value), _ => Err(format!("source {}: {key} must be a string", index + 1)) }
+        };
+        let boolean = |fields: &mut std::collections::BTreeMap<String, Json>, key: &str| -> Result<bool, String> {
+            match fields.remove(key) { Some(Json::Bool(value)) => Ok(value), _ => Err(format!("source {}: {key} must be boolean", index + 1)) }
+        };
+        let spec = crate::smart_hosts_builder::SourceSpec {
+            id: string(&mut fields, "id")?,
+            repository: string(&mut fields, "repository")?,
+            path: string(&mut fields, "path")?,
+            format: string(&mut fields, "format")?,
+            default_branch: string(&mut fields, "default_branch")?,
+            enabled: boolean(&mut fields, "enabled")?,
+            match_mode: string(&mut fields, "match_mode")?,
+        };
+        if !fields.is_empty() { return Err(format!("source {} has unknown fields", index + 1)); }
+        specs.push(spec);
+    }
+    let root = safe_config_data_root(data_dir)?;
+    let _lock = acquire_config_file_lock(&root)?;
+    crate::smart_hosts_builder::save_source_specs(&root, &specs)?;
+    read_builder_sources(&root)
+}
+
 fn parse_gemini_key_request(body: &[u8]) -> Result<String, String> {
     use crate::config::{Json, parse_json_value};
 
@@ -2867,6 +2924,28 @@ fn response_for_with_shutdown(
                         Ok(result) => {
                             HttpResponse::new(200, "OK", "application/json; charset=utf-8", result)
                         }
+                        Err(error) => management_error(400, "Bad Request", &error),
+                    }
+                }
+                _ => method_not_allowed("GET, POST"),
+            }
+        }
+        "/api/v1/builder-sources" => {
+            if !authenticated {
+                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+            }
+            let Some(data_dir) = session.data_dir.as_deref() else {
+                return management_error(503, "Service Unavailable", "source catalogue unavailable");
+            };
+            match method {
+                "GET" => match read_builder_sources(data_dir) {
+                    Ok(body) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", body),
+                    Err(error) => management_error(503, "Service Unavailable", &error),
+                },
+                "POST" => {
+                    let Some(body) = request_body(request) else { return bad(); };
+                    match save_builder_sources(data_dir, body) {
+                        Ok(sources) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", format!("{{\"ok\":true,\"sources\":{sources}}}")),
                         Err(error) => management_error(400, "Bad Request", &error),
                     }
                 }
