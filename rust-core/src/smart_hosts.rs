@@ -2754,6 +2754,36 @@ mod tests {
     }
 
     #[test]
+    fn suffix_membership_survives_reload_without_expanding_source_domains() {
+        let dir = temporary_directory();
+        let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
+        let provenance = BTreeMap::from([
+            ("example.com".to_owned(), vec!["root-feed".to_owned()]),
+            ("api.example.net".to_owned(), vec!["exact-feed".to_owned()]),
+        ]);
+        let suffixes = BTreeSet::from(["example.com".to_owned()]);
+        manager.publish_src_snapshot_with_suffixes(
+            &dir,
+            b"api.example.net\nexample.com\n",
+            &provenance,
+            &suffixes,
+        ).unwrap();
+        assert_eq!(manager.source_domains_snapshot(), vec!["api.example.net", "example.com"]);
+        assert!(matches!(manager.src_membership_state_with_generation("example.com"), SrcMembershipState::Member { .. }));
+        assert!(matches!(manager.src_membership_state_with_generation("www.example.com"), SrcMembershipState::Member { .. }));
+        assert!(matches!(manager.src_membership_state_with_generation("a.b.example.com"), SrcMembershipState::Member { .. }));
+        assert!(matches!(manager.src_membership_state_with_generation("notexample.com"), SrcMembershipState::NonMember { .. }));
+        assert!(matches!(manager.src_membership_state_with_generation("example.net"), SrcMembershipState::NonMember { .. }));
+        assert!(matches!(manager.src_membership_state_with_generation("www.api.example.net"), SrcMembershipState::NonMember { .. }));
+        let before_reload = manager.source_hash();
+        manager.reload(&dir, false).unwrap();
+        assert_eq!(manager.source_hash(), before_reload);
+        assert!(manager.is_member("deep.example.com"));
+        assert!(!manager.is_member("deep.api.example.net"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn src_membership_is_independent_from_smart_hosts_enablement_and_cache() {
         let dir = temporary_directory();
         fs::write(dir.join(SOURCE_FILE), "0.0.0.0 alpha.example\n").unwrap();
