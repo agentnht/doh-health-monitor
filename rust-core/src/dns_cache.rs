@@ -598,6 +598,57 @@ pub(crate) fn answer_contains_qtype(packet: &[u8], qtype: u16) -> bool {
     }
 }
 
+/// Follow the Answer-section CNAME chain for an A question.
+/// Returns every alias target in order, an empty vector when no CNAME is present,
+/// and None for malformed, conflicting, cyclic, or overlong chains.
+pub(crate) fn cname_chain_targets(packet: &[u8], max_depth: usize) -> Option<Vec<String>> {
+    let (question_name, qtype, qclass, _) = question_info(packet)?;
+    if qtype != 1 || qclass != 1 {
+        return Some(Vec::new());
+    }
+    let (mut current, _) = decode_name(packet, DNS_HEADER_LEN)?;
+    let records = records_in_section(packet, 0)?;
+    let mut visited = HashSet::from([current.clone()]);
+    let mut targets = Vec::new();
+
+    loop {
+        let mut alias: Option<Vec<Vec<u8>>> = None;
+        let mut has_address = false;
+        for record in &records {
+            let (owner, _) = decode_name(packet, record.start)?;
+            if owner != current {
+                continue;
+            }
+            if record.kind == 1 {
+                has_address = true;
+            } else if record.kind == 5 {
+                let (target, end) = decode_name(packet, record.rdata_offset)?;
+                if end != record.end || alias.as_ref().is_some_and(|known| known != &target) {
+                    return None;
+                }
+                alias = Some(target);
+            }
+        }
+        let Some(target) = alias else {
+            break;
+        };
+        if has_address || targets.len() >= max_depth || !visited.insert(target.clone()) {
+            return None;
+        }
+        let target_name = target
+            .iter()
+            .map(|label| String::from_utf8(label.clone()).ok())
+            .collect::<Option<Vec<_>>>()?
+            .join(".");
+        if target_name.is_empty() || target_name.len() > 253 || question_name == target_name && visited.len() > 1 {
+            return None;
+        }
+        targets.push(target_name);
+        current = target;
+    }
+    Some(targets)
+}
+
 /// Validate that all declared DNS resource-record sections are fully present
 /// and that the message has no unparsed trailing bytes.
 pub fn validate_dns_sections(packet: &[u8]) -> bool {
