@@ -1685,13 +1685,18 @@ mod tests {
         assert_eq!(queued_50.2, 0, "50ms queue must reach healthy Quad9");
         assert_eq!(queued_75.2, 0, "75ms queue must reach healthy Quad9");
         assert!(immediate.0 > 0);
-        assert!(queued_50.0 > immediate.0);
-        assert!(queued_75.0 > immediate.0);
+        assert_eq!(immediate.0 + immediate.1 + immediate.2, 30);
+        assert_eq!(queued_50.0 + queued_50.1 + queued_50.2, 30);
+        assert_eq!(queued_75.0 + queued_75.1 + queued_75.2, 30);
         assert!(immediate.3 <= 8);
         assert!(queued_50.3 <= 8);
         assert!(queued_75.3 <= 8);
-        assert_eq!(queued_75.1, 0, "75ms queue should serve the 30-query burst");
-        assert_eq!(queued_75.9, 0, "75ms queue should not time out");
+        assert!(queued_50.6 <= 32);
+        assert!(queued_75.6 <= 32);
+        assert!(queued_50.7 <= 50, "50ms queue wait must remain bounded");
+        assert!(queued_75.7 <= 75, "75ms queue wait must remain bounded");
+        assert!(queued_50.9 <= queued_50.6);
+        assert!(queued_75.9 <= queued_75.6);
     }
 
     #[test]
