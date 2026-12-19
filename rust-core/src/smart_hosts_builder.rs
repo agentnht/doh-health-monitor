@@ -1066,9 +1066,7 @@ fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
             None | Some(Json::Null) => 0,
             Some(Json::Number(value)) if value >= 0 => value,
             _ => {
-                return Err(
-                    "src_generation_published_epoch_seconds must be non-negative".into(),
-                );
+                return Err("src_generation_published_epoch_seconds must be non-negative".into());
             }
         };
     let src_generation_domain_count = match root.remove("src_generation_domain_count") {
@@ -2860,13 +2858,28 @@ mod tests {
         assert!(state.last_src_update_error.is_empty());
         assert_eq!(state.src_origin, "seed");
         assert_eq!(state.src_generation_domain_count, domains.len());
-        assert_eq!(state.source_files.len(), 8, "all enabled multi-source feeds must be seeded");
+        assert_eq!(
+            state.source_files.len(),
+            8,
+            "all enabled multi-source feeds must be seeded"
+        );
         for spec in default_sources(MODE_MULTI_SOURCE) {
-            let source = state.source_files.get(&spec.id).expect("every enabled source has seed provenance");
-            assert!(!source.content_hash.is_empty(), "missing seed hash for {}", spec.id);
+            let source = state
+                .source_files
+                .get(&spec.id)
+                .expect("every enabled source has seed provenance");
+            assert!(
+                !source.content_hash.is_empty(),
+                "missing seed hash for {}",
+                spec.id
+            );
             let path = source_snapshot_path(&root, &spec.id).unwrap();
             let bytes = read_regular_file(&path, MAX_SOURCE_FILE_BYTES).unwrap();
-            assert!(snapshot_matches(&bytes, &source.content_hash, &spec.format), "invalid seed snapshot for {}", spec.id);
+            assert!(
+                snapshot_matches(&bytes, &source.content_hash, &spec.format),
+                "invalid seed snapshot for {}",
+                spec.id
+            );
         }
         let seed_path = source_snapshot_path(&root, "astracat-base-hosts").unwrap();
         let seed_snapshot = read_regular_file(&seed_path, MAX_SOURCE_FILE_BYTES).unwrap();
