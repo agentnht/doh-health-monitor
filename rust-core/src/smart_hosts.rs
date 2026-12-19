@@ -917,7 +917,7 @@ impl SmartHostsRuntime {
             String::new()
         } else {
             sha256_hex(
-                format!("{}\\n{}", state.source.hash, state.smartdns_list.hash).as_bytes(),
+                format!("{}\n{}", state.source.hash, state.smartdns_list.hash).as_bytes(),
             )
         };
         SmartHostsStatus {
