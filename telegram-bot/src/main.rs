@@ -907,7 +907,10 @@ mod tests {
             }
         });
         let quad_message = format_broker_result(BotCommand::Settings, &quad_unavailable);
-        assert!(quad_message.contains("Quad DoH: последний запрос неуспешен или ещё не выполнялся (dns.quad9.net)"));
+        assert!(
+            quad_message
+                .contains("Quad DoH: последний запрос неуспешен или ещё не выполнялся (dns.quad9.net)")
+        );
 
         let legacy = json!({
             "ok": true,
