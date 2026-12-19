@@ -652,6 +652,33 @@
     }
   }
 
+  async function loadBuilderSources() {
+    const data = await api("/api/v1/builder-sources");
+    $("builder-sources-json").value = JSON.stringify({ sources: data.sources || [] }, null, 2);
+    notice("builder-sources-note", "Загружено источников: " + number((data.sources || []).length), true);
+  }
+
+  async function saveBuilderSources() {
+    const button = $("builder-sources-save");
+    button.disabled = true;
+    notice("builder-sources-note", "Проверка каталога…", false);
+    try {
+      let payload;
+      try { payload = JSON.parse($("builder-sources-json").value); }
+      catch (_) { throw new Error("Некорректный JSON."); }
+      const result = await api("/api/v1/builder-sources", {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+      $("builder-sources-json").value = JSON.stringify(result.sources, null, 2);
+      notice("builder-sources-note", "Каталог сохранён. SRC updater подхватит изменения автоматически.", true);
+    } catch (error) {
+      notice("builder-sources-note", error.message, false);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   async function loadSmartHostsCache() {
     const button = $("refresh-smart-hosts-cache");
     const output = $("smart-hosts-cache");
@@ -696,6 +723,9 @@
     }
     if (shouldOpen && name === "hosts") {
       loadSources().catch(error => notice("hosts-note", error.message, false));
+    }
+    if (shouldOpen && name === "builder-sources") {
+      loadBuilderSources().catch(error => notice("builder-sources-note", error.message, false));
     }
   }
 
@@ -762,6 +792,8 @@
   $("run-tests").addEventListener("click", runTests);
   $("refresh-logs").addEventListener("click", loadLogs);
   $("refresh-smart-hosts-cache").addEventListener("click", loadSmartHostsCache);
+  $("builder-sources-reload").addEventListener("click", loadBuilderSources);
+  $("builder-sources-save").addEventListener("click", saveBuilderSources);
   document.querySelectorAll("[data-page]").forEach(button => {
     button.addEventListener("click", () => activatePage(button.dataset.page));
   });
