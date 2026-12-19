@@ -767,7 +767,7 @@ NODATA для не-A запросов должен формироваться в
 - Parser ограничивает цепочку восемью переходами, выявляет циклы, конфликтующие CNAME RR и некорректные wire names. Ошибочные цепочки завершаются локальным SERVFAIL без кэширования Quad answer. Изменение SRC generation во время обработки также приводит к fail-closed SERVFAIL.
 - Regression tests: CNAME depth 1/2/8, cycle, overlong chain, conflicting CNAME RR; runtime regression проверяет CNAME target в SRC, ответ для исходного QNAME и отсутствие Quad cache pollution.
 - **Приёмка закрыта:** полный CI [#3176](https://github.com/agentnht/doh-health-monitor/actions/runs/50512006720) завершился `success` на кодовом HEAD `64947f2d4deda9b7bad396e4c81a9568a18de2f6`. Rust Core — 411/411 tests; `cargo fmt`, сборка, Clippy, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, полный Xray → SmartDNS/Quad DoH E2E и upload artifact прошли.
-- **Итог пакета R1–R4:** все четыре пункта приняты. R5 принят отдельно в §11.9; R6–R12 остаются открытыми.
+- **Итог remediation:** R1–R4 приняты ранее; R5 принят в §11.9; R6 принят в §11.10; R7–R12 остаются открытыми.
 
 
 ### 11.9. Приёмка R5 — устойчивость Quad bootstrap cache (19.12.2026)
@@ -788,3 +788,32 @@ Regression tests проверяют классификацию cache invalidatio
 **Приёмка закрыта:** полный workflow [#3182](https://github.com/agentnht/doh-health-monitor/actions/runs/50522199714) завершился success на HEAD 48e2eb54682f4ddacea40322194a0f114ccf5119. Rust Core — 413/413 tests; fmt, Clippy, сборка и полный plugin ZIP build/verification прошли. Также успешны management broker checks, Xray DNS integration checker, runtime isolation guard, полный Xray → SmartDNS/Quad DoH E2E и upload artifact. Artifact ID 17323951089, SHA-256 b31239abaee3d74bfc2d9dede79efdade0ad027b5256f857e1ad4a9018b838a4.
 
 **Следующий пункт:** R6 — измеренная admission capacity strategy. R7 (SRC seed/completeness/shrink protection) остаётся отдельным открытым пунктом.
+
+
+### 11.10. Приёмка R6 — bounded Quad admission (19.12.2026)
+
+**Повторная проверка:** Quad bulkhead ограничивал восемь одновременных запросов, но при заполнении немедленно отклонял все новые уникальные QNAME. Singleflight уже объединял одинаковые QNAME до admission, однако burst уникальных имён мог получить SERVFAIL при здоровом Quad9.
+
+**Измерение на реальном Quad9:** live test отправлял 30 одновременных уникальных QNAME непосредственно на https://dns.quad9.net/dns-query. TLS/SNI/certificate и pinned peer checks выполнялись реальным runtime; bootstrap address cache в тесте был заранее заполнен известными Quad9 anycast IP, чтобы измерение не зависело от внешнего UDP/53 bootstrap.
+
+| Admission policy | Success | Rejected | Errors | Max in-flight | p50 | p95 |
+|---|---:|---:|---:|---:|---:|---:|
+| Immediate, no queue | 8/30 | 22 | 0 | 8 | 5 ms | 7 ms |
+| FIFO queue, 50 ms | 30/30 | 0 | 0 | 8 | 14 ms | 24 ms |
+| FIFO queue, 75 ms | 30/30 | 0 | 0 | 8 | 13 ms | 22 ms |
+
+Для 50 ms queue: 22 requests waited; суммарное ожидание 257 ms, максимальное ожидание 19 ms, queue timeouts 0. Для 75 ms queue: суммарное ожидание 241 ms, максимум 18 ms, queue timeouts 0. Выбран предел **50 ms**: все 30 запросов обслужены, измеренный максимум ожидания 19 ms, а дополнительное разрешённое ожидание меньше. Сравнение повторяется в live workflow; значения p50/p95 отражают end-to-end admission + Quad response time.
+
+**Реализация:**
+
+- Сохранён предел 8 активных Quad exchanges; добавлена FIFO очередь максимум на 32 ожидающих запроса с максимальным ожиданием 50 ms.
+- Очередь не расширяет число активных upstream exchanges и не использует unbounded waiters.
+- Ожидание ограничено исходным абсолютным DNS deadline и shutdown/cancellation signal. При отмене waiter удаляется из очереди; timeout/overflow приводит к контролируемому admission rejection.
+- FIFO порядок не позволяет новым запросам обгонять ожидающие; permit drop будит очередь.
+- /status показывает active/queued/rejected, queue timeouts, samples, total wait и maximum wait.
+- Локальные hosts и локальные reserved-name ответы разрешаются до Quad admission; shared DNS gate остаётся отдельным механизмом. Singleflight followers для одного QNAME не создают отдельных Quad admissions.
+- Добавлены unit tests на освобождение слота, deadline, shutdown, FIFO fairness, ограничение числа waiters и burst simulation (30 unique QNAME, 60 ms simulated RTT).
+
+**Приёмка закрыта:** полный workflow [#3198](https://github.com/agentnht/doh-health-monitor/actions/runs/50526978908) завершился success на HEAD e08d2289034109439c3fb742b907c8a2f1afeda7. Rust Core — 417 passed, 0 failed; один live test отмечен ignored в обычном наборе и отдельно успешно выполнен workflow step Measure live Quad9 admission under unique-QNAME burst. Formatting, Clippy, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, полный Xray → SmartDNS/Quad DoH E2E и artifact upload прошли. Artifact ID 17324958621, SHA-256 11b7ad95df3ed6e5018cd80ba77c104d56d14889dcfa2354efaca7b57d303b7c.
+
+**Следующий пункт:** R7 — SRC seed completeness, origin/age/status и защита от опасного shrink. R7–R12 остаются открытыми.
