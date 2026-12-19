@@ -28,7 +28,7 @@ const MAX_BOOTSTRAP_CACHE_ENTRIES: usize = 256;
 const MAX_HTTP_CLIENTS: usize = 32;
 const QUAD_MAX_IN_FLIGHT: usize = 8;
 const QUAD_MAX_QUEUED: usize = 32;
-const QUAD_ADMISSION_MAX_WAIT: Duration = Duration::from_millis(75);
+const QUAD_ADMISSION_MAX_WAIT: Duration = Duration::from_millis(50);
 const QUAD_CIRCUIT_FAILURE_THRESHOLD: u32 = 3;
 const QUAD_CIRCUIT_COOLDOWN: Duration = Duration::from_secs(5);
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -1345,6 +1345,82 @@ mod tests {
         assert_eq!(bulkhead.status().queue_timeouts, 1);
         assert_eq!(bulkhead.status().rejected, 1);
         drop(first);
+    }
+
+    #[test]
+    fn bulkhead_queue_is_fifo_and_rejects_beyond_its_waiter_cap() {
+        use std::sync::mpsc;
+
+        let bulkhead = Arc::new(QuadBulkhead::new(1, 2, Duration::from_millis(200)));
+        let first = bulkhead.try_acquire().expect("first slot must be available");
+        let (order_tx, order_rx) = mpsc::channel();
+
+        let (release_first_tx, release_first_rx) = mpsc::channel();
+        let first_waiter_bulkhead = Arc::clone(&bulkhead);
+        let first_order = order_tx.clone();
+        let first_waiter = std::thread::spawn(move || {
+            let permit = first_waiter_bulkhead
+                .acquire_until(Instant::now() + Duration::from_millis(500), None)
+                .expect("first queued request should be admitted");
+            first_order.send(1).unwrap();
+            release_first_rx.recv().unwrap();
+            drop(permit);
+        });
+
+        for _ in 0..100 {
+            if bulkhead.status().queued == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(bulkhead.status().queued, 1);
+
+        let (release_second_tx, release_second_rx) = mpsc::channel();
+        let second_waiter_bulkhead = Arc::clone(&bulkhead);
+        let second_waiter = std::thread::spawn(move || {
+            let permit = second_waiter_bulkhead
+                .acquire_until(Instant::now() + Duration::from_millis(500), None)
+                .expect("second queued request should be admitted");
+            order_tx.send(2).unwrap();
+            release_second_rx.recv().unwrap();
+            drop(permit);
+        });
+
+        for _ in 0..100 {
+            if bulkhead.status().queued == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(bulkhead.status().queued, 2);
+        assert!(
+            bulkhead
+                .acquire_until(Instant::now() + Duration::from_millis(500), None)
+                .is_none(),
+            "a third waiter must be rejected when the bounded queue is full"
+        );
+
+        drop(first);
+        assert_eq!(
+            order_rx.recv_timeout(Duration::from_millis(100)).unwrap(),
+            1,
+            "the first queued request must be served first"
+        );
+        release_first_tx.send(()).unwrap();
+        assert_eq!(
+            order_rx.recv_timeout(Duration::from_millis(100)).unwrap(),
+            2,
+            "the second queued request must follow the first"
+        );
+        release_second_tx.send(()).unwrap();
+        first_waiter.join().unwrap();
+        second_waiter.join().unwrap();
+
+        let status = bulkhead.status();
+        assert_eq!(status.active, 0);
+        assert_eq!(status.queued, 0);
+        assert_eq!(status.rejected, 1);
+        assert_eq!(status.queue_wait_samples, 2);
     }
 
     fn run_bulkhead_burst(
