@@ -1352,7 +1352,9 @@ mod tests {
         use std::sync::mpsc;
 
         let bulkhead = Arc::new(QuadBulkhead::new(1, 2, Duration::from_millis(200)));
-        let first = bulkhead.try_acquire().expect("first slot must be available");
+        let first = bulkhead
+            .try_acquire()
+            .expect("first slot must be available");
         let (order_tx, order_rx) = mpsc::channel();
 
         let (release_first_tx, release_first_rx) = mpsc::channel();
