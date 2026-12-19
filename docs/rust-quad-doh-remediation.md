@@ -389,11 +389,11 @@ Run #2879 проверяет более позднее состояние C, в�
 
 ### 15.6. Прогресс реализации R1/R4 (19.12.2026)
 
-- **R1 — код внесён, приёмка ожидает CI.** Добавлен трёхсостоянийный API SRC membership. Для загруженного SRC имя, не подходящее под SRC hostname matcher, теперь классифицируется как `NonMember` и может идти в Quad; отсутствие SRC остаётся `SrcUnavailable`/SERVFAIL. Добавлен unit test.
-- **R4 — код внесён, приёмка ожидает CI.** Перед upstream admission добавлен фильтр одноуровневых и special-use DNS имён с локальным NXDOMAIN; явные local-hosts ответы имеют приоритет. Добавлены позитивные и negative boundary tests.
+- **R1 — принят по полному CI #3165.** Трёхсостоянийный SRC membership отличает `Member`, `NonMember` и `SrcUnavailable`; неподдерживаемое matcher-ом имя при доступном SRC маршрутизируется в Quad, отсутствие SRC остаётся fail-closed.
+- **R4 — принят по полному CI #3165.** Перед upstream admission действует фильтр одноуровневых и special-use DNS имён с локальным NXDOMAIN; explicit local-hosts responses сохраняют приоритет. Boundary regression tests и runtime E2E прошли.
 - Кодовый HEAD: `384852f5522749998e5b740269b768b63cd4315f`.
-- Полный workflow [#3125](https://github.com/agentnht/doh-health-monitor/actions/runs/50493198255) запущен, на момент записи ещё выполняется. Никакой пункт не закрывается до проверки всех шагов.
-- **R2/R3:** реализация ещё не начата. R5–R12 без изменений.
+- Полный CI [#3165](https://github.com/agentnht/doh-health-monitor/actions/runs/50508721506) завершился `success` на HEAD `281f966a44fadb76b1d1c6bac4e39594167ac9b0`; все build/test/Clippy/runtime E2E и upload шаги успешны.
+- **R2 — принят по полному CI #3165:** Exact/Suffix source match mode, persistent suffix metadata, source catalog policy/migration и отсутствие synthetic prewarm entries прошли 408 Rust tests и runtime E2E. **R3** — следующий открытый этап. R5–R12 без изменений.
 
 
 ### 15.7. Прогресс реализации R2 (19.12.2026)
@@ -403,4 +403,4 @@ Run #2879 проверяет более позднее состояние C, в�
 - Suffix membership работает только на границе DNS-метки и не синтезирует дочерние домены для SRC, кандидатов или подогрева. Для suffix-only поддомена без собственных кандидатов сохраняется штатный fallback на текущий ActiveDoH.
 - По умолчанию suffix включён только для `immalware-root-domains`; остальные источники exact. Добавлена миграция нетронутого default catalog v1, пользовательские каталоги не переписываются.
 - Добавлены регрессионные тесты на exact/suffix, label boundary, restart persistence, отсутствие расширения prewarm списка и миграцию каталога.
-- **Статус: код внесён, приёмка не завершена.** Workflow #3140 обнаружил ошибки форматирования в каталоге; соответствующие места исправлены. Повторный полный workflow [#3151](https://github.com/agentnht/doh-health-monitor/actions/runs/50498672604) дошёл до package build и снова остановился на `cargo fmt --check`; исправлены все выявленные форматирующие различия. Новый workflow [#3156](https://github.com/agentnht/doh-health-monitor/actions/runs/50499036923) выполняется; на момент обновления документа он проходит предварительные проверки Telegram, Rust core package tests и runtime E2E ещё не достигнуты. Не считать R2 закрытым до прохождения Rust fmt/tests/Clippy и полного runtime E2E на точном финальном HEAD.
+- **Статус: принят по полному CI #3165.** Финальный HEAD `281f966a44fadb76b1d1c6bac4e39594167ac9b0`; run [#3165](https://github.com/agentnht/doh-health-monitor/actions/runs/50508721506), conclusion `success`. Прошли `cargo fmt`, сборка, Clippy, 408/408 Rust tests, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, полный runtime Xray → SmartDNS/Quad DoH E2E и upload artifact. Тестовые fixture names переведены с зарезервированной `.test` на `.com`; R4 production policy сохранена. Следующий этап — R3.
