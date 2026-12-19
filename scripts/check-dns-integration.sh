@@ -163,7 +163,7 @@ if status_api_request "$status_file" &&
       active_probes="$(jq -r '.smart_hosts.active_probes // 0' "$status_file")"
       last_error="$(jq -r '.smart_hosts.last_error // empty' "$status_file")"
       pass "Smart Hosts: включён; source=${source_domains} доменов/${source_candidates} IPv4-кандидатов; verified cache=${cache_domains} доменов/${cache_ipv4} IPv4"
-      printf '  Smart Hosts probes: success=%s failure=%s active_operations=%s active_probes=%s\\n' "$probe_successes" "$probe_failures" "$active_operations" "$active_probes"
+      printf '  Smart Hosts probes: success=%s failure=%s active_operations=%s active_probes=%s\n' "$probe_successes" "$probe_failures" "$active_operations" "$active_probes"
       [[ -z "$last_error" ]] || warning "Последняя ошибка Smart Hosts: $last_error"
     else
       pass "Smart Hosts: выключен (SRC updater продолжает работать независимо)"
