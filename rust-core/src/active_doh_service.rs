@@ -2864,9 +2864,9 @@ enum DnsQueryRoute {
     ActiveDoh,
 }
 
-// This classifier applies to client queries only: AAAA, SVCB and HTTPS
-// receive local NODATA, while TXT and other types use ActiveDoH. The separate
-// internal bootstrap resolver may still resolve AAAA for upstream endpoints.
+// This classifier applies to client queries only: for IN, A is the sole
+// supported QTYPE and every other type receives local NODATA. The separate
+// internal bootstrap resolver may still resolve A/AAAA for upstream endpoints.
 // SRC membership selects only the A-record branch.
 fn route_dns_query(
     qtype: u16,
@@ -2877,10 +2877,10 @@ fn route_dns_query(
     if qclass != 1 {
         return DnsQueryRoute::ActiveDoh;
     }
-    match qtype {
-        1 => DnsQueryRoute::A(route_a_query(src_membership, smart_hosts_enabled)),
-        28 | 64 | 65 => DnsQueryRoute::DisabledNodata,
-        _ => DnsQueryRoute::ActiveDoh,
+    if qtype == 1 {
+        DnsQueryRoute::A(route_a_query(src_membership, smart_hosts_enabled))
+    } else {
+        DnsQueryRoute::DisabledNodata
     }
 }
 
@@ -3195,7 +3195,7 @@ fn dns_nodata_response(query: &[u8]) -> Vec<u8> {
     let Some((_, qtype, qclass, question_end)) = question_info(query) else {
         return dns_server::servfail_response(query);
     };
-    if qclass != 1 || !matches!(qtype, 28 | 64 | 65) {
+    if qclass != 1 || qtype == 1 {
         return dns_server::servfail_response(query);
     }
     let flags = u16::from_be_bytes([query[2], query[3]]);
@@ -3993,17 +3993,11 @@ mod tests {
                     route_dns_query(1, 1, membership, smart_hosts_enabled),
                     DnsQueryRoute::A(route_a_query(membership, smart_hosts_enabled))
                 );
-                for qtype in [28, 64, 65] {
+                for qtype in [0, 2, 5, 15, 16, 28, 33, 64, 65, 255, u16::MAX] {
                     assert_eq!(
                         route_dns_query(qtype, 1, membership, smart_hosts_enabled),
                         DnsQueryRoute::DisabledNodata,
                         "qtype {qtype}, membership {membership:?}, Smart Hosts {smart_hosts_enabled}"
-                    );
-                }
-                for qtype in [15, 16] {
-                    assert_eq!(
-                        route_dns_query(qtype, 1, membership, smart_hosts_enabled),
-                        DnsQueryRoute::ActiveDoh
                     );
                 }
             }
@@ -4013,7 +4007,7 @@ mod tests {
             route_dns_query(1, 3, Some(false), false),
             DnsQueryRoute::ActiveDoh
         );
-        for qtype in [16, 28, 64, 65] {
+        for qtype in [1, 16, 28, 64, 65, u16::MAX] {
             assert_eq!(
                 route_dns_query(qtype, 3, Some(true), true),
                 DnsQueryRoute::ActiveDoh
@@ -6870,8 +6864,8 @@ mod tests {
     }
 
     #[test]
-    fn disabled_dns_types_all_produce_nodata() {
-        for qtype in [28, 64, 65] {
+    fn every_non_a_in_type_produces_nodata() {
+        for qtype in [2, 5, 15, 16, 28, 33, 64, 65, 255, u16::MAX] {
             let query = smartdns_query("alpha.example", qtype, false);
             let response = dns_nodata_response(&query);
             assert_eq!(
@@ -6894,8 +6888,8 @@ mod tests {
     }
 
     #[test]
-    fn disabled_type_nodata_preserves_do_and_sanitizes_edns_flags() {
-        let mut query = smartdns_query("alpha.example", 28, true);
+    fn non_a_nodata_preserves_do_and_sanitizes_edns_flags() {
+        let mut query = smartdns_query("alpha.example", 16, true);
         query[3] |= 0x10; // DNSSEC Checking Disabled.
         let opt_offset = query.len() - 11;
         query[opt_offset + 8] = 0xff; // Reserved flags must not be echoed.
