@@ -614,6 +614,11 @@ pub fn ensure_seed_src(
     if !manager.source_hash().is_empty() {
         return Ok(false);
     }
+    // A user-authored catalogue may describe sources for which no embedded
+    // seed exists. Never publish an unrelated preset seed over that catalogue.
+    if data_dir.join(SOURCE_CATALOG_FILE).exists() {
+        return Ok(false);
+    }
     let seed_source_id = if normalize_mode(mode) == MODE_RUSSIA_FANCY_LISTS {
         "russiafancylists-smart-hosts"
     } else {
