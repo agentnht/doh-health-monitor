@@ -770,7 +770,10 @@ pub fn status(
 ) -> BuilderStatus {
     let state = load_state(data_dir);
     let mode = normalize_mode(mode);
-    let specs = load_source_specs(data_dir, &mode).unwrap_or_default();
+    let (specs, catalogue_error) = match load_source_specs(data_dir, &mode) {
+        Ok(specs) => (specs, String::new()),
+        Err(error) => (Vec::new(), error),
+    };
     let sources = specs
         .into_iter()
         .map(|spec| {
@@ -821,7 +824,7 @@ pub fn status(
         last_prewarm_checked_pairs: prewarm.last_checked_pairs,
         last_prewarm_resolver_count: prewarm.last_resolver_count,
         last_src_update_at,
-        last_src_update_error: state.last_src_update_error,
+        last_src_update_error: if catalogue_error.is_empty() { state.last_src_update_error } else { catalogue_error },
         sources,
     }
 }
@@ -1560,7 +1563,8 @@ pub fn src_updater_worker(
     );
     let persisted = load_state(&data_dir);
     let mut last_mode = persisted.last_src_update_mode;
-    let mut last_catalog_fingerprint = source_catalog_fingerprint(&data_dir, &last_mode).unwrap_or_default();
+    // Defer first catalogue creation until the live config supplies its initial preset.
+    let mut last_catalog_fingerprint = String::new();
     let now_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
