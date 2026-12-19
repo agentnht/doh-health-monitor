@@ -79,7 +79,7 @@ expect_fail() {
   fi
 }
 
-# Stub only the status API request so mode reporting is deterministic in CI.
+# Stub the status API request so subsystem reporting is deterministic in CI.
 mkdir -p "$TMP_DIR/mock-bin"
 cat >"$TMP_DIR/mock-bin/curl" <<'MOCK'
 #!/usr/bin/env bash
