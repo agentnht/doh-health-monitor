@@ -3298,8 +3298,6 @@ fn is_local_or_reserved_dns_name(host: &str) -> bool {
         "test",
         "example",
         "onion",
-        "in-addr.arpa",
-        "ip6.arpa",
     ];
 
     RESERVED_SUFFIXES.iter().any(|suffix| {
@@ -4131,8 +4129,6 @@ mod tests {
             "fixture.test",
             "docs.example",
             "hidden.onion",
-            "4.3.2.1.in-addr.arpa",
-            "host.ip6.arpa",
             "singlelabel",
         ] {
             let query = smartdns_query(name, 1, false);
@@ -4148,7 +4144,7 @@ mod tests {
         for name in [
             "example.com",
             "notlocal.example.com",
-            "local.attacker.example",
+            "local.attacker.example.com",
             "in-addr.arpa.example.com",
         ] {
             let query = smartdns_query(name, 1, false);
@@ -5380,7 +5376,7 @@ mod tests {
         let mut query = vec![0u8; 12];
         query[2] = 1;
         query[5] = 1;
-        query.extend_from_slice(&[1, b'x', 0, 0, 1, 0, 1]);
+        query.extend_from_slice(&[1, b'x', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0, 0, 1, 0, 1]);
         assert!(question_info(&query).is_some());
         assert!(crate::dns_cache::validate_dns_sections(&query));
         let response = handler(&query);
@@ -6001,7 +5997,7 @@ mod tests {
             config_generation: 3,
             selection_generation: 7,
         };
-        let response = dns_server::servfail_response(&failure_query(&["example", "test"]));
+        let response = dns_server::servfail_response(&failure_query(&["failure", "example", "com"]));
         service
             .resolver
             .store_failure("example.test A", &response, scope, Duration::from_secs(15));
@@ -6147,7 +6143,7 @@ mod tests {
         // the second one is served from the failure cache.
         let first = handler(&failure_query(&["example", "test"]));
         assert_eq!(first[3] & 0x0f, 2);
-        let mixed = failure_query(&["ExAmPlE", "TeSt"]);
+        let mixed = failure_query(&["FaIlUrE", "ExAmPlE", "CoM"]);
         let second = handler(&mixed);
         assert_eq!(second[3] & 0x0f, 2);
         assert_eq!(
@@ -6343,7 +6339,7 @@ mod tests {
         let service = ActiveDohService::from_snapshot(config, urls).unwrap();
         let mut query = vec![0xabu8, 0xcdu8, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
         query.extend_from_slice(&[
-            3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 16, 0, 3,
+            3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0, 0, 16, 0, 3,
         ]);
         let key = cache_key(&query).unwrap();
         let snapshot = service.resolver.snapshot.read().unwrap().clone();
@@ -6406,7 +6402,7 @@ mod tests {
         let service = ActiveDohService::from_snapshot(config, urls).unwrap();
         let mut query = vec![0xabu8, 0xcdu8, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
         query.extend_from_slice(&[
-            3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0, 1,
+            3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0, 0, 1, 0, 1,
         ]);
         let key = cache_key(&query).unwrap();
         let snapshot = service.resolver.snapshot.read().unwrap().clone();
