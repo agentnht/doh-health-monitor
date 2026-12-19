@@ -209,6 +209,16 @@ pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
 
 /// Returns the persisted, user-editable source catalogue. Defaults are written
 /// only on first run; changing the legacy mode afterwards never overwrites it.
+fn source_catalog_fingerprint(data_dir: &Path, mode: &str) -> Result<String, String> {
+    let specs = load_source_specs(data_dir, mode)?;
+    let canonical = specs.iter().map(|spec| format!(
+        "{}|{}|{}|{}|{}|{}|{}",
+        spec.id, spec.repository, spec.path, spec.format, spec.default_branch,
+        spec.enabled, spec.match_mode
+    )).collect::<Vec<_>>().join("\n");
+    Ok(sha256_hex(canonical.as_bytes()))
+}
+
 pub fn load_source_specs(data_dir: &Path, initial_mode: &str) -> Result<Vec<SourceSpec>, String> {
     let path = data_dir.join(SOURCE_CATALOG_FILE);
     let bytes = match read_regular_file(&path, MAX_STATE_BYTES) {
@@ -1550,6 +1560,7 @@ pub fn src_updater_worker(
     );
     let persisted = load_state(&data_dir);
     let mut last_mode = persisted.last_src_update_mode;
+    let mut last_catalog_fingerprint = source_catalog_fingerprint(&data_dir, &last_mode).unwrap_or_default();
     let now_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -1569,9 +1580,19 @@ pub fn src_updater_worker(
         match crate::config::Config::load_directory_unpersisted(&data_dir) {
             Ok((config, _)) => {
                 let mode = normalize_mode(&config.smart_hosts_source_mode);
-                let due = std::time::Instant::now() >= next_run || mode != last_mode;
-                if due {
+                let catalog_fingerprint = match source_catalog_fingerprint(&data_dir, &mode) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        crate::logging::emit("WARN", format_args!("SRC_UPDATER source catalogue invalid; retaining last-known-good error={error}"));
+                        next_run = std::time::Instant::now() + SRC_RETRY_INTERVAL;
+                        String::new()
+                    }
+                };
+                let catalog_changed = !catalog_fingerprint.is_empty() && catalog_fingerprint != last_catalog_fingerprint;
+                let due = std::time::Instant::now() >= next_run || mode != last_mode || catalog_changed;
+                if due && !catalog_fingerprint.is_empty() {
                     last_mode = mode.clone();
+                    last_catalog_fingerprint = catalog_fingerprint;
                     match run_src_update_cycle(
                         &data_dir,
                         &mode,
@@ -2346,6 +2367,26 @@ mod tests {
         ));
         assert!(gemini_region_blocked(b"Error code 1060"));
         assert!(!gemini_region_blocked(b"Welcome to Gemini"));
+    }
+
+    #[test]
+    fn source_catalog_is_persisted_and_does_not_follow_legacy_mode_changes() {
+        let root = std::env::temp_dir().join(format!("src-catalog-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let initial = load_source_specs(&root, MODE_MULTI_SOURCE).unwrap();
+        assert_eq!(initial.len(), 8);
+        let mut edited = initial.clone();
+        edited.retain(|source| source.id != "dartraiden-hosts");
+        edited[0].enabled = false;
+        edited[0].match_mode = "suffix".into();
+        save_source_specs(&root, &edited).unwrap();
+        let loaded = load_source_specs(&root, MODE_RUSSIA_FANCY_LISTS).unwrap();
+        assert_eq!(loaded, edited);
+        assert!(!loaded.iter().any(|source| source.id == "dartraiden-hosts"));
+        assert!(!loaded[0].enabled);
+        assert_eq!(loaded[0].match_mode, "suffix");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
