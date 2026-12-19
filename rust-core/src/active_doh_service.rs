@@ -4337,6 +4337,103 @@ mod tests {
         );
     }
     #[test]
+    fn quad_cname_into_src_uses_active_doh_answer_for_original_qname() {
+        let config = Config::default_config();
+        let urls = config
+            .upstreams
+            .iter()
+            .map(|upstream| {
+                (
+                    upstream.id.clone(),
+                    format!("https://{}.example/dns-query", upstream.id),
+                )
+            })
+            .collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let mut settings = service
+            .resolver
+            .settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        settings.smart_hosts_enabled = false;
+        settings.cache_limits.enabled = true;
+        let now = SystemTime::now();
+        service
+            .resolver
+            .snapshot
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .smartdns = Some(SmartDnsAddress {
+            ipv4: Some("1.2.3.4".into()),
+            ipv6: None,
+            generation: 1,
+            since: now,
+            updated_at: now,
+            last_known_good: false,
+        });
+
+        let dir = temp_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let provenance = BTreeMap::from([(
+            "member.example".to_owned(),
+            vec!["source-a".to_owned()],
+        )]);
+        service
+            .resolver
+            .smart_hosts
+            .publish_src_snapshot(&dir, b"member.example\\n", &provenance)
+            .unwrap();
+        let (_, src_generation) = service
+            .resolver
+            .smart_hosts
+            .src_membership_with_generation("alias.example")
+            .unwrap();
+        let query = smartdns_query("alias.example", 1, false);
+        let mut quad_answer = query.clone();
+        quad_answer[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        quad_answer[6..8].copy_from_slice(&2u16.to_be_bytes());
+        // alias.example CNAME member.example
+        quad_answer.extend_from_slice(&[0xc0, 0x0c, 0, 5, 0, 1]);
+        quad_answer.extend_from_slice(&30u32.to_be_bytes());
+        let target = [6, b'm', b'e', b'm', b'b', b'e', b'r', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0];
+        quad_answer.extend_from_slice(&(target.len() as u16).to_be_bytes());
+        quad_answer.extend_from_slice(&target);
+        // Quad's terminal A is deliberately different and must not be returned.
+        quad_answer.extend_from_slice(&target);
+        quad_answer.extend_from_slice(&1u16.to_be_bytes());
+        quad_answer.extend_from_slice(&1u16.to_be_bytes());
+        quad_answer.extend_from_slice(&30u32.to_be_bytes());
+        quad_answer.extend_from_slice(&4u16.to_be_bytes());
+        quad_answer.extend_from_slice(&[203, 0, 113, 9]);
+
+        let response = quad_doh_dns_response_with_transport(
+            &service.resolver,
+            &query,
+            &src_generation,
+            &settings,
+            Instant::now() + Duration::from_secs(2),
+            None,
+            move |_runtime, _query, _deadline, _shutdown, _bulkhead| Ok(quad_answer),
+        );
+        assert_eq!(question_info(&response).unwrap().0, "alias.example");
+        assert_eq!(u16::from_be_bytes(response[6..8].try_into().unwrap()), 1);
+        assert_eq!(&response[response.len() - 4..], &[1, 2, 3, 4]);
+        let runtime_generation = service
+            .resolver
+            .quad_doh
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .generation();
+        let key = quad_runtime_cache_key(&query, &src_generation, runtime_generation).unwrap();
+        assert!(
+            service.resolver.quad_cache.get(&key, 0x1234, Duration::ZERO).is_none(),
+            "a CNAME redirected to SRC must not be cached as a Quad answer"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn quad_runtime_cache_key_is_isolated_by_src_generation() {
         let query = vec![
             0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 7, b'e', b'x', b'a', b'm', b'p', b'l',
