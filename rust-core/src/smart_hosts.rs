@@ -2013,6 +2013,7 @@ fn parse_source(data: &[u8]) -> Result<SmartHostsSource, String> {
     let canonical = domains.iter().map(|h| format!("{h}\n")).collect::<String>();
     Ok(SmartHostsSource {
         domains,
+        suffixes: BTreeSet::new(),
         hash: sha256_hex(canonical.as_bytes()),
     })
 }
@@ -2166,6 +2167,7 @@ fn parse_legacy_source(data: &[u8]) -> Result<(SmartHostsSource, SmartDnsList), 
         .collect::<String>();
     let source = SmartHostsSource {
         domains: members,
+        suffixes: BTreeSet::new(),
         hash: sha256_hex(src_text.as_bytes()),
     };
     let list = parse_smartdns_list(list_text.as_bytes(), &source)?;
