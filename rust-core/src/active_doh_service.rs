@@ -4382,7 +4382,7 @@ mod tests {
         service
             .resolver
             .smart_hosts
-            .publish_src_snapshot(&dir, b"member.com\\n", &provenance)
+            .publish_src_snapshot(&dir, b"member.com\n", &provenance)
             .unwrap();
         let (_, src_generation) = service
             .resolver
