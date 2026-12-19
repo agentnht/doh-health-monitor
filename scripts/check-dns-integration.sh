@@ -80,7 +80,6 @@ if status_api_request "$status_file" &&
     smartdns_health="$(jq -r '.smartdns.endpoint_health // "unknown"' "$status_file")"
     smartdns_active="$(jq -r '.smartdns.active // false' "$status_file")"
     smartdns_ipv4="$(jq -r '.smartdns.ipv4 // "нет"' "$status_file")"
-    smartdns_lkg="$(jq -r '.smartdns.last_known_good // false' "$status_file")"
     case "$smartdns_health" in
       healthy)
         pass "SmartDNS/ActiveDoH: endpoint проверен; клиентский IPv4 endpoint=$smartdns_ipv4"
