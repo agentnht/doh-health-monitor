@@ -55,6 +55,33 @@ DOH_TELEGRAM_BOT_TEST_BINARY=telegram-bot/target/release/doh-health-monitor-tele
   bash scripts/test-telegram-bot-venv.sh dist/doh-health-monitor-v3.2.0.zip
 ~~~
 
+## Диагностика Runtime: SRC, SmartDNS и Quad DoH
+
+Daemon предоставляет loopback-only HTTP endpoints:
+- `GET /healthz` — liveness HTTP listener. HTTP 200 означает, что listener отвечает; это **не** подтверждение здоровья DNS upstream.
+- `GET /status` — bearer-authenticated JSON snapshot. Web UI использует тот же runtime status. Токен хранится в `status-api.token` в data directory плагина; не публикуйте его и не передавайте в диагностические отчёты.
+
+В `/status` процессы и ветки показаны независимо:
+
+| Объект | Поля для диагностики |
+|---|---|
+| `src_updater` | `state`, `generation` (SHA-256 SRC), `domain_count`, число настроенных источников и ошибок, `last_update_at`, `last_error`, per-source commit/hash/check/error |
+| `smartdns_prewarmer` | `state`, SRC и SmartDNS list generation/hash, число доменов списка, доменов с кандидатами и sentinel-доменов без кандидатов, число IPv4-кандидатов, последняя попытка/успех/ошибка и метрики последнего цикла |
+| `smartdns` | `endpoint_health`, active IP, generation, время публикации, возраст и признак Last Known Good |
+| `quad_doh` | доступность независимого endpoint, запросы/успехи/ошибки, circuit breaker, bulkhead, cache и последняя ошибка |
+
+Состояния SRC updater: `pending` — ещё нет завершённого обновления; `healthy` — последний цикл без ошибок источников; `degraded` — цикл завершился с ошибками хотя бы одного источника. SRC updater работает независимо от `smart_hosts_enabled`.
+
+Состояния SmartDNS Prewarmer: `disabled` — Smart Hosts выключен; `pending` — ещё нет успешной публикации; `ready` — список опубликован без sentinel-доменов; `partial` — часть SRC доменов пока не имеет IPv4-кандидатов; `degraded` — последняя попытка завершилась ошибкой. Sentinel-домен — SRC hostname, для которого SmartDNS list содержит пустой набор IP (sink entry `0.0.0.0`); это не IPv4-кандидат.
+
+Практический порядок диагностики:
+1. При `src_updater.state=degraded` смотрите `src_updater.sources[].last_error` и общее `last_error`; опубликованное предыдущее SRC поколение сохраняется при сбое обновления.
+2. При `smartdns_prewarmer.state=pending/partial/degraded` сравните `src_generation` и `list_generation`, число sentinel-доменов и `last_error`. Ошибка Prewarmer не означает, что SRC updater остановлен.
+3. `smartdns.endpoint_health=healthy` означает, что активный SmartDNS IP получен из успешно проверенного ActiveDoH endpoint; `degraded` означает выдачу Last Known Good; `unavailable` — актуального адреса нет.
+4. Quad DoH диагностируется отдельно по `quad_doh.available`, `circuit_breaker.state`, `retry_in_ms`, bulkhead counters и `last_error`. Состояние Quad не меняет SRC или SmartDNS generation.
+
+Счётчики `/status` — накопительные/текущие runtime counters, а не Prometheus exporter и не долговременная история. Для анализа динамики сохраняйте последовательные snapshots с их `updated_at`.
+
 ## Установка плагина и активация бота
 
 1. Установите ZIP через LucX-UI Plugin Manager обычным способом.
