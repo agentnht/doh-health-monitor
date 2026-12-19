@@ -68,7 +68,7 @@ Daemon предоставляет loopback-only HTTP endpoints:
 | `src_updater` | `state`, `generation` (SHA-256 SRC), `domain_count`, число настроенных источников и ошибок, `last_update_at`, `last_error`, per-source commit/hash/check/error |
 | `smartdns_prewarmer` | `state`, SRC и SmartDNS list generation/hash, число доменов списка, доменов с кандидатами и sentinel-доменов без кандидатов, число IPv4-кандидатов, последняя попытка/успех/ошибка и метрики последнего цикла |
 | `smartdns` | `endpoint_health`, active IP, generation, время публикации, возраст и признак Last Known Good |
-| `quad_doh` | доступность независимого endpoint, запросы/успехи/ошибки, circuit breaker, bulkhead, cache и последняя ошибка |
+| `quad_doh` | результат последнего запроса (успех/ошибка или ещё не было запросов), счётчики запросов/успехов/ошибок, circuit breaker, bulkhead, cache и последняя ошибка |
 
 Состояния SRC updater: `pending` — ещё нет завершённого обновления; `healthy` — последний цикл без ошибок источников; `degraded` — цикл завершился с ошибками хотя бы одного источника. SRC updater работает независимо от `smart_hosts_enabled`.
 
@@ -78,7 +78,7 @@ Daemon предоставляет loopback-only HTTP endpoints:
 1. При `src_updater.state=degraded` смотрите `src_updater.sources[].last_error` и общее `last_error`; опубликованное предыдущее SRC поколение сохраняется при сбое обновления.
 2. При `smartdns_prewarmer.state=pending/partial/degraded` сравните `src_generation` и `list_generation`, число sentinel-доменов и `last_error`. Ошибка Prewarmer не означает, что SRC updater остановлен.
 3. `smartdns.endpoint_health=healthy` означает, что активный SmartDNS IP получен из успешно проверенного ActiveDoH endpoint; `degraded` означает выдачу Last Known Good; `unavailable` — актуального адреса нет.
-4. Quad DoH диагностируется отдельно по `quad_doh.available`, `circuit_breaker.state`, `retry_in_ms`, bulkhead counters и `last_error`. Состояние Quad не меняет SRC или SmartDNS generation.
+4. Quad DoH диагностируется отдельно по `quad_doh.available` (результат последнего запроса, а не lifetime-история), `circuit_breaker.state`, `retry_in_ms`, bulkhead counters и `last_error`. `false` означает, что последний запрос завершился ошибкой или запросов ещё не было; это не отдельный переключатель. Состояние Quad не меняет SRC или SmartDNS generation.
 
 Счётчики `/status` — накопительные/текущие runtime counters, а не Prometheus exporter и не долговременная история. Для анализа динамики сохраняйте последовательные snapshots с их `updated_at`.
 
