@@ -72,5 +72,8 @@ require_contains(cli, '"runtime_status_available"', "CLI exposes live runtime av
 require_contains(broker, '"quad_doh_available"', "Broker forwards Quad DoH status")
 require_contains(telegram, "Quad DoH:", "Telegram reports Quad DoH health")
 require_contains(telegram, "SmartDNS Prewarmer:", "Telegram reports Prewarmer health")
+require_contains(management, 'systemctl restart "$TELEGRAM_BROKER_UNIT_NAME"', "activation restarts upgraded broker")
+require_contains(management, 'systemctl restart "$TELEGRAM_BOT_UNIT_NAME"', "activation restarts upgraded bot")
+require_contains(management, "Re-running activation after a plugin ZIP update", "activation documents upgrade behavior")
 
 print("Management UI contract checks passed.")
