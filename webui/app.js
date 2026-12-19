@@ -242,7 +242,7 @@
     root.replaceChildren();
     const addMetric = (label, value) => appendMetric(root, label, value);
     if (!quad) { addMetric("Состояние", "Статус недоступен"); return; }
-    addMetric("Доступность", quad.available ? "Есть успешный ответ" : "Нет подтверждённого успешного ответа");
+    addMetric("Последний результат", quad.available ? "Запрос завершился успешно" : "Запрос неуспешен или ещё не выполнялся");
     addMetric("Endpoint", quad.hostname);
     addMetric("Запросы / успехи / ошибки", number(quad.requests) + " / " + number(quad.successes) + " / " + number(quad.failures));
     addMetric("Circuit breaker", quad.circuit_breaker ? quad.circuit_breaker.state : "—");
