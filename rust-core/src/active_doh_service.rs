@@ -6145,7 +6145,7 @@ mod tests {
         let handler = service.dns_handler();
         // No selection is published, so both answers are local SERVFAILs and
         // the second one is served from the failure cache.
-        let first = handler(&failure_query(&["example", "test"]));
+        let first = handler(&failure_query(&["example", "com"]));
         assert_eq!(first[3] & 0x0f, 2);
         let mixed = failure_query(&["FaIlUrE", "ExAmPlE", "CoM"]);
         let second = handler(&mixed);
