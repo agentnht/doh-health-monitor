@@ -153,7 +153,7 @@ export MOCK_STATUS_JSON="$TMP_DIR/status-smart-hosts-off.json"
 expect_pass "mandatory SmartDNS, independent SRC, Quad DoH and disabled optional Smart Hosts are reported"
 grep -Fq "SmartDNS/ActiveDoH: endpoint проверен; клиентский IPv4 endpoint=1.1.1.1" "$OUTPUT"
 grep -Fq "SmartDNS Prewarmer: выключен вместе со Smart Hosts" "$OUTPUT"
-grep -Fq "Quad DoH: пока нет подтверждённого успешного ответа (dns.quad9.net)" "$OUTPUT"
+grep -Fq "Quad DoH: последний запрос неуспешен или ещё не выполнялся (dns.quad9.net)" "$OUTPUT"
 grep -Fq "Smart Hosts: выключен" "$OUTPUT"
 
 cat >"$TMP_DIR/status-smartdns-degraded.json" <<'JSON'
