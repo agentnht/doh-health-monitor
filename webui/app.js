@@ -380,7 +380,7 @@
     addConfigField(general, "Quad DoH URL", "quad_doh_url", config.quad_doh_url);
     addConfigField(general, "Quad DoH timeout (сек.)", "quad_doh_timeout_seconds", config.quad_doh_timeout_seconds, "number");
     addConfigField(general, "DNS max concurrent", "dns_max_concurrent", config.dns_max_concurrent, "number");
-    addConfigField(general, "IPv6: отвечать на AAAA (SmartDNS)", "ipv6_enabled", config.ipv6_enabled, "checkbox");
+    addConfigField(general, "Использовать IPv6 в проверках upstream", "ipv6_enabled", config.ipv6_enabled, "checkbox");
 
     const health = $("config-health");
     addConfigField(health, "Interval (сек.)", "health.interval_seconds", config.health.interval_seconds, "number");
