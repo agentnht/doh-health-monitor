@@ -602,7 +602,7 @@ pub(crate) fn answer_contains_qtype(packet: &[u8], qtype: u16) -> bool {
 /// Returns every alias target in order, an empty vector when no CNAME is present,
 /// and None for malformed, conflicting, cyclic, or overlong chains.
 pub(crate) fn cname_chain_targets(packet: &[u8], max_depth: usize) -> Option<Vec<String>> {
-    let (question_name, qtype, qclass, _) = question_info(packet)?;
+    let (_, qtype, qclass, _) = question_info(packet)?;
     if qtype != 1 || qclass != 1 {
         return Some(Vec::new());
     }
@@ -640,7 +640,7 @@ pub(crate) fn cname_chain_targets(packet: &[u8], max_depth: usize) -> Option<Vec
             .map(|label| String::from_utf8(label.clone()).ok())
             .collect::<Option<Vec<_>>>()?
             .join(".");
-        if target_name.is_empty() || target_name.len() > 253 || question_name == target_name && visited.len() > 1 {
+        if target_name.is_empty() || target_name.len() > 253 {
             return None;
         }
         targets.push(target_name);
