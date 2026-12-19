@@ -676,6 +676,10 @@ NODATA для не-A запросов должен формироваться в
 
 **Приёмка:** CNAME не позволяет обойти SRC membership policy; циклы и malformed chains безопасно завершаются; cache не смешивает Quad и SmartDNS ответы.
 
+**Реализуемая политика R3:** после успешного Quad A-ответа анализируется только фактическая Answer-section CNAME-цепочка. При первом target, который является `Member` в той же SRC generation, исходный QNAME разрешается через соответствующую Smart Hosts/ActiveDoH ветку; Quad A и сама alias-цепочка клиенту не возвращаются. Если цепочка не содержит SRC target, Quad answer сохраняется как обычный ответ и может попасть в Quad cache. Несовпадение SRC generation, недоступность SRC, конфликтующие CNAME RR, цикл или цепочка длиннее восьми переходов завершаются локальным SERVFAIL без кэширования Quad answer. Quad cache остаётся привязан к исходному QNAME, SRC generation и Quad runtime generation; ответы, перенаправленные в Smart Hosts/ActiveDoH, в Quad cache не записываются.
+
+**Текущий статус реализации:** добавлен bounded CNAME-chain parser и начата интеграция target membership в Quad response path. Приёмка остаётся открытой до targeted tests и полного CI на финальном commit.
+
 #### Пакет 4 — R7/R9: полнота и защита SRC generations
 
 - Сформировать seed из всех включённых источников для каждого поддерживаемого режима, с воспроизводимым snapshot и проверяемым provenance. Не подменять отсутствие одного источника данными другого.
