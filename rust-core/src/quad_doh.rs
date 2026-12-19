@@ -481,7 +481,7 @@ impl QuadDohRuntime {
             .iter()
             .filter_map(serde_json::Value::as_str)
             .filter_map(|value| value.parse::<IpAddr>().ok())
-            .map(IpAddr::to_canonical)
+            .map(|ip| ip.to_canonical())
             .collect::<Vec<_>>();
         let now_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
