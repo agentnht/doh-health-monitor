@@ -3,9 +3,9 @@
 **Назначение:** рабочий реестр решений, этапов, проверок и доказательств. Исходные формулировки и результаты аудита сохранены в docs/rust-quad-doh-audit-da6dcd4.md; этот документ не заменяет и не переписывает аудит.
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
-**Последняя ревизия с подтверждённым полным CI для исходного этапа 7:** `008cd4f2cc8c01a4de481e401313543761963840` (19.12.2026; CI #50450098790, success). Полный workflow подтвердил текущую A-only DNS QTYPE-политику, runtime E2E и Xray DNS → TCP → TLS/SNI; исторический CI #50417110553 сохранён ниже как предыдущее доказательство.  
-**Последние кодовые изменения:** A-only DNS policy — `3d1667431fbb75a545827af1b34cc0732e2ba70a`; runtime E2E harness — `11ebd760f892144baea7dd4d165ceccabe18a6d5`; cache regression fixture — `008cd4f2cc8c01a4de481e401313543761963840`. Полный CI #50450098790 успешно прошёл на этом HEAD.  
-**Статус:** этапы A–F и исходный этап 7 подтверждены успешными полными CI; A-only DNS policy и повторная интеграционная проверка исходного этапа 7 закрыты полным CI #50450098790 на `008cd4f2cc8c01a4de481e401313543761963840`. Исходный этап 8 реализован в коде и Web UI, ожидает полного CI; исходный этап 9 остаётся открытым. Этап 7 ранее подтвердил полный Xray DNS → TCP → TLS/SNI путь. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`.
+**Последняя ревизия с подтверждённым полным CI этапов 7–8:** `450080a63a91d00e92ce0ed84163e53f88524580` (19.12.2026; CI #50452183901, success). Полный workflow подтвердил A-only DNS QTYPE-политику, независимые runtime status/metrics, runtime E2E и Xray DNS → TCP → TLS/SNI.  
+**Последние кодовые изменения:** A-only DNS policy — `3d1667431fbb75a545827af1b34cc0732e2ba70a`; runtime E2E harness — `11ebd760f892144baea7dd4d165ceccabe18a6d5`; stage 8 status/metrics и Prewarmer persistence — ветка до `450080a63a91d00e92ce0ed84163e53f88524580`. Полный CI #50452183901 успешно прошёл на этом HEAD.  
+**Статус:** этапы A–F и исходный этап 7 подтверждены успешными полными CI; A-only DNS policy и повторная интеграционная проверка исходного этапа 7 закрыты полным CI #50450098790 на `008cd4f2cc8c01a4de481e401313543761963840`. Исходный этап 8 закрыт полным CI #50452183901 на `450080a63a91d00e92ce0ed84163e53f88524580`; исходный этап 9 остаётся открытым. Этап 7 ранее подтвердил полный Xray DNS → TCP → TLS/SNI путь. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`.
 
 ## 1. Зафиксированная очередность
 
@@ -19,7 +19,7 @@
 | 6 | E | 4.6–4.7, 4.10/L6 | Telegram update idempotency/confirmation; Cargo.lock и --locked; proxy policy | Закрыт полным CI #50405617891 |
 | 7 | F | 4.5 | Удаление legacy SmartDNS-off semantics; текущая A-only политика client IN QTYPE | Закрыт полным CI #50450098790 на `008cd4f2cc8c01a4de481e401313543761963840` |
 | 8 | Исходный этап 7 | — | Xray DNS → TCP → TLS/SNI; повторная проверка DNS QTYPE-политики после A-only изменения — **закрыт полным CI #50450098790** |
-| 9 | Исходный этап 8 | 4.8 | Независимые статусы, метрики и эксплуатационная документация | Реализация внесена; полный CI ожидается |
+| 9 | Исходный этап 8 | 4.8 | Независимые статусы, метрики и эксплуатационная документация | Закрыт полным CI #50452183901 на `450080a63a91d00e92ce0ed84163e53f88524580` |
 | 10 | Исходный этап 9 | 4.8 | Скрипты, Web, Telegram, удаление активной логики «режим 1» |
 
 Исходные номера этапов 7–9 оставлены как исторические идентификаторы целей плана; фактическая очередность теперь явно задаётся этой таблицей.
@@ -102,7 +102,7 @@ Smart Hosts остаётся отключаемым через `smart_hosts_enab
 | E | Запланирован | — | — | Не начат |
 | F | Запланирован | — | — | Не начат |
 | Исходный 7 | **Закрыт; повторная DNS-policy validation и полный Xray E2E успешны** | `008cd4f2cc8c01a4de481e401313543761963840` | [#50450098790 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50450098790) | 398 Rust Core tests; runtime black-box emulator; Xray checker; UDP/TCP A-only DNS matrix; локальный NODATA для всех non-A IN QTYPE; TCP/TLS с original SNI и SAN verification; plugin ZIP artifact `17293599750`, SHA-256 `fff5438868b051d283d1ab741353d94e6ecd04d77fac8be8c35d449837bae8db` |
-| Исходный 8 | Реализация внесена; ожидает полного CI | Текущие коммиты ветки | — | SRC/Prewarmer status, generations, counts, Quad/SmartDNS health, Web UI и README |
+| Исходный 8 | **Закрыт полным CI** | `450080a63a91d00e92ce0ed84163e53f88524580` | [#50452183901 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50452183901) | 400 Rust Core tests; SRC/Prewarmer generations, counts and sentinel regression; Prewarmer last-good checkpoint retention; JSON status contract; Web UI; Xray checker/runtime E2E; ZIP artifact `17295546474`, SHA-256 `bda1a03f30ffa394553310483b5d2ac439bdb1c91dfe06edb631909f2ff3949a` |
 | Исходный 9 | Ожидает A–F и 8 | — | — | Scripts/Web/Telegram |
 
 Этап может быть отмечен завершённым только после targeted tests, полного GitHub Actions workflow на коммите с последними изменениями, проверки каждого job/step, логов и артефактов. При ошибке — исправление, новый commit и новый полный CI.
@@ -304,8 +304,8 @@ Run #2879 проверяет более позднее состояние C, в�
 - `/status.smartdns.endpoint_health` различает `healthy`, `degraded` (Last Known Good) и `unavailable`. Quad DoH остаётся отдельной веткой с availability, request counters, circuit breaker, bulkhead, cache и last error.
 - Web UI отображает SRC updater, SmartDNS Prewarmer и Quad DoH в отдельных карточках. README описывает значения состояний, границы `/healthz` и `/status`, а также порядок диагностики.
 
-**Проверки добавлены:** status generation/counts/sentinel regression; сохранение Prewarmer error/attempt без перезаписи успешного checkpoint; JSON contract `/status`; SmartDNS endpoint health states. Полный CI на текущем HEAD ещё не запускался.
+**Проверки пройдены в полном CI #50452183901:** status generation/counts/sentinel regression; сохранение Prewarmer error/attempt без перезаписи успешного checkpoint; JSON contract `/status`; SmartDNS endpoint health states. Rust Core — 400/400.
 
-**Статус:** реализация внесена; этап 8 не закрывать до успешного полного GitHub Actions workflow, проверки Rust tests, сборки ZIP, Xray checker/runtime E2E и artifact upload.
+**Закрытие этапа 8:** полный GitHub Actions workflow [#3056](https://github.com/agentnht/doh-health-monitor/actions/runs/50452183901) завершился `success` на commit `450080a63a91d00e92ce0ed84163e53f88524580`; job и все шаги завершились успешно. Rust Core — 400/400; package ZIP build/validation — passed; Xray DNS checker — passed; runtime black-box emulator, Xray DNS → SmartDNS/Quad DoH E2E и runtime smoke — passed. Artifact `doh-health-monitor-v3.2.0-linux-amd64`, ID `17295546474`, размер 4,896,923 bytes, SHA-256 `bda1a03f30ffa394553310483b5d2ac439bdb1c91dfe06edb631909f2ff3949a`.
 
 **Открыт:** исходный этап 9 (управляющий слой).
