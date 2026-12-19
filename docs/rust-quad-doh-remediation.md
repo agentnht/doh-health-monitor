@@ -323,3 +323,50 @@ Run #2879 проверяет более позднее состояние C, в�
 - Package tests проверяют uninstall guard, шестикратное подтверждение отсутствия plugin directory, удаление только integration-owned units/registration/accounts и отсутствие удаления общих системных пакетов.
 
 **Закрытие этапа 9:** полный GitHub Actions workflow [#3109](https://github.com/agentnht/doh-health-monitor/actions/runs/50455629621) завершился `success` на commit `24f4dde988f2f0f429f243687db8b9f736d29e01`; все шаги job `telegram-bot` завершились успешно. Telegram unit/black-box integration, Broker tests/Clippy, package ZIP build/validation, Xray DNS checker и runtime E2E — passed. Artifact `doh-health-monitor-v3.2.0-linux-amd64`, ID `17296743033`, размер 4,919,479 bytes, SHA-256 `2e9e121fa0efb26f5d8e5e905fb1ec7afebd834f29c6409a0ca50cb511246541`.
+
+
+## 15. План работ по рекомендациям `rust-quad-doh-recommendations-36191e0.md`
+
+**Базовый аудит:** commit `36191e0a`, 19.12.2026. Подробные технические решения и критерии приведены в разделе 11 `docs/quad-doh-integration-plan.md`; этот документ фиксирует порядок remediation и статус выполнения.
+
+### 15.1. Очерёдность
+
+| Очерёдность | Пакет | Пункты | Что должно быть сделано до закрытия |
+|---|---|---|---|
+| 0 | Runtime harness safety и startup logs | L4, L5 | L4: проверить fail-closed guard до host side effects, негативные/позитивные тесты и полный runtime CI. L5: детерминированный READY/log ordering contract и regression test |
+| 1 | Имя и приватность | R1, R4 | Развести Member/NonMember/SrcUnavailable; не отправлять служебные namespace во внешний Quad; зафиксировать RCODE |
+| 2 | Семантика источников | R2 | Инвентаризировать SourceSpec и выбрать exact/suffix по каждому источнику с доказательством |
+| 3 | CNAME membership | R3 | Проверка CNAME chain, bounded depth/cycle handling, cache/routing generation correctness |
+| 4 | SRC completeness/protection | R7, R9 | Seed/origin/age и защита от опасного shrink с LKG |
+| 5 | Quad transport resilience/capacity | R5, R6 | Классификация ошибок bootstrap, stale policy и измеренная admission strategy |
+| 6 | Route observability | R8 | Bounded metrics и безопасная explain диагностика |
+| 7 | Low priority | R10, R11, R12 | QCLASS policy, Telegram command age, broker zombie-aware test |
+
+### 15.2. Правила исполнения
+
+- Не переносить все R1–R12 в один большой кодовый commit. Каждый пакет должен иметь отдельный scope, targeted regression suite и собственную запись о результате.
+- Перед реализацией сверять пункт с текущим HEAD: рекомендация является finding на commit `36191e0a`, а не гарантией, что дефект всё ещё присутствует.
+- Сначала согласовать семантику источников (R2), служебных имён (R4), CNAME и QCLASS; не выводить протокольное поведение из одного примера.
+- Сохранять A-only клиентский IN contract, независимость SRC updater, SmartDNS/ActiveDoH unity, отдельность Quad DoH и все существующие cache/generation/deadline/TLS invariants.
+- Любые пороги shrink и admission wait/concurrency выбирать по данным, а не только по значениям из рекомендации.
+- Для каждого кодового пакета: targeted tests → полный CI на последнем commit → анализ всех шагов/логов → только затем закрытие пункта.
+- Для изменений только в документации использовать docs-only workflow; не запускать release/package build, поскольку код и пакетный артефакт не меняются.
+
+### 15.3. Текущий статус при добавлении плана
+
+- **R1–R12:** план сформирован; повторная проверка текущего HEAD и реализация ещё не выполнены. Не считать их закрытыми.
+- **L2:** закрыто ранее по коду и runtime coalescing test; не переоткрывать без нового контрпримера.
+- **L4:** ранее был открыт. В последующих изменениях добавлены guard и regression script, но закрытие требует успешного CI run на HEAD, включая шаги runtime guard и runtime E2E. Переменные окружения сами по себе не являются криптографической границей изоляции; hosted ephemeral runner/workflow policy остаются частью доверенной границы.
+- **L5:** открыт, низкий приоритет; отдельная работа после проверки порядка startup логов.
+- **Docs-only:** текущая задача меняет только эти два документа; package build/release не является критерием приёмки.
+
+### 15.4. Журнал выполнения
+
+| Пакет | Статус | Evidence |
+|---|---|---|
+| План R1–R12 | Документирован | recommendations `36191e0a`; integration plan §11 |
+| L2 | Закрыт | runtime coalescing 32 одинаковых запросов → 1 DoH exchange; CI #3109 |
+| L4 | Реализация guard добавлена; CI-подтверждение ожидается | runtime guard regression + runtime E2E в актуальном full CI |
+| L5 | Открыт | нет детерминированного startup ordering regression test |
+| R1–R12 | Открыты до повторной проверки | см. integration plan §11 |
+
