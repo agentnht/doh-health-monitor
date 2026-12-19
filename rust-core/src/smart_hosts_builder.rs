@@ -146,7 +146,7 @@ pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
             "main",
         )];
     }
-    vec![
+    let mut sources = vec![
         make(
             "dartraiden-hosts",
             "dartraiden/no-russia-hosts",
@@ -203,7 +203,11 @@ pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
             "domains",
             "main",
         ),
-    ]
+    ];
+    if let Some(source) = sources.iter_mut().find(|source| source.id == "immalware-root-domains") {
+        source.match_mode = "suffix".into();
+    }
+    sources
 }
 
 
@@ -2708,6 +2712,13 @@ mod tests {
         let line = vec![b'a'; (64 << 10) + 1];
         assert!(parse_imported_domains(&line, "domains").is_err());
         assert!(parse_imported_domains(&vec![b'x'; MAX_SOURCE_FILE_BYTES + 1], "domains").is_err());
+    }
+
+    #[test]
+    fn default_catalog_enables_suffix_only_for_root_domain_feed() {
+        let sources = default_sources(MODE_MULTI_SOURCE);
+        assert_eq!(sources.iter().find(|source| source.id == "immalware-root-domains").unwrap().match_mode, "suffix");
+        assert!(sources.iter().filter(|source| source.id != "immalware-root-domains").all(|source| source.match_mode == "exact"));
     }
 
     #[test]
