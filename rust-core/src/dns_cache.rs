@@ -880,7 +880,9 @@ mod tests {
     #[test]
     fn cname_chain_targets_accepts_one_two_and_eight_hops() {
         for depth in [1usize, 2, 8] {
-            let labels = (0..depth).map(|index| format!("a{index}")).collect::<Vec<_>>();
+            let labels = (0..depth)
+                .map(|index| format!("a{index}"))
+                .collect::<Vec<_>>();
             let packet = cname_chain_packet(&labels);
             assert!(validate_dns_sections(&packet));
             assert_eq!(cname_chain_targets(&packet, 8).unwrap(), labels);
