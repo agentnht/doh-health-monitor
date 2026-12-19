@@ -1065,9 +1065,7 @@ fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
         match root.remove("src_generation_published_epoch_seconds") {
             None | Some(Json::Null) => 0,
             Some(Json::Number(value)) if value >= 0 => value,
-            _ => {
-                return Err("src_generation_published_epoch_seconds must be non-negative".into());
-            }
+            _ => return Err("src_generation_published_epoch_seconds must be non-negative".into()),
         };
     let src_generation_domain_count = match root.remove("src_generation_domain_count") {
         None | Some(Json::Null) => 0,
