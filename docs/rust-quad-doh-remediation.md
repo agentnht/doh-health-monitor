@@ -369,3 +369,19 @@ Run #2879 проверяет более позднее состояние C, в�
 | L4 | Закрыто | full CI #50459246532: runtime guard regression + runtime E2E success |
 | L5 | Открыт | нет детерминированного startup ordering regression test |
 | R1–R12 | Открыты до повторной проверки | см. integration plan §11 |
+
+
+### 15.5. Повторная проверка R1–R4 и старт исправлений (19.12.2026)
+
+На HEAD `945891b227d3fc45a5e2c90299474674a18c27af` повторно проверены исходники. R1, R2, R3 и R4 **подтверждены в текущем коде**; это статический аудит, а не утверждение о прохождении runtime tests.
+
+| Пункт | Статус проверки | Подтверждённая причина |
+|---|---|---|
+| R1 | Дефект подтверждён | `src_membership_with_generation` возвращает `None` как при невалидном для SRC hostname, так и при пустом SRC; оба пути дают SERVFAIL. |
+| R2 | Дефект подтверждён | В `SourceSpec` отсутствует match mode; wildcard/leading-dot prefixes нормализуются в точное имя; runtime membership — exact lookup. |
+| R3 | Дефект подтверждён | SRC проверяется только для исходного QNAME; CNAME targets в Quad answer не участвуют в выборе маршрута. |
+| R4 | Дефект подтверждён | Нет общего фильтра локальных/зарезервированных namespace перед Quad; пользовательский local-hosts lookup не покрывает неизвестные служебные имена. |
+
+**Порядок исправлений:** R1 → R4 → R2 → R3. Каждый пункт — отдельный кодовый scope и regression tests. Нельзя считать пункт закрытым до прохождения targeted tests и полного CI на финальном commit. При реализации сохраняются A-only IN policy, существующие DNS wire validation, local-hosts precedence, Quad cache/generation/deadline и TLS validation.
+
+**Статус на момент записи:** R1–R4 — проверены, исправления начаты, но не закрыты. R5–R12 — без изменений, открыты.
