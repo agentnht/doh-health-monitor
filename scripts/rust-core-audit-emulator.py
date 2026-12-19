@@ -33,7 +33,7 @@ def dns_query(name, identifier):
 
 def valid_dns_query(identifier=None):
     transaction_id = rng.randrange(65536) if identifier is None else identifier
-    return dns_query("smoke.test", transaction_id)
+    return dns_query("smoke.com", transaction_id)
 
 def parse_dns_query(packet):
     if len(packet) < 17 or struct.unpack_from("!H", packet, 4)[0] != 1:
@@ -357,7 +357,7 @@ with socket.create_connection(("127.0.0.1", dns_port), timeout=1) as conn:
 # 8. The selected TLS DoH upstream must answer an uncached query end-to-end.
 upstream_ok = False
 for attempt in range(20):
-    query = dns_query("upstream.audit.test", 0xCAFE + attempt)
+    query = dns_query("upstream.audit.com", 0xCAFE + attempt)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.settimeout(0.75)
         udp.sendto(query, ("127.0.0.1", dns_port))
@@ -376,7 +376,7 @@ for attempt in range(20):
             continue
         upstream_ok = True
         break
-assert upstream_ok, "selected DoH upstream did not answer upstream.audit.test"
+assert upstream_ok, "selected DoH upstream did not answer upstream.audit.com"
 
 # 9. A DoH response with a mismatched DNS transaction ID must be rejected.
 # Quad DoH does not cache transport/protocol failures, so each request is
@@ -394,24 +394,24 @@ def recover_quad_circuit(label, identifier):
     # circuit. Wait for one half-open probe, then prove a healthy exchange
     # closes it before the next independent fault-injection case.
     time.sleep(5.1)
-    query, response = query_dns_once(f"circuit-recovery-{label}.audit.test", identifier)
+    query, response = query_dns_once(f"circuit-recovery-{label}.audit.com", identifier)
     assert response[:2] == query[:2], (label, query.hex(), response.hex())
     assert response[2] & 0x80 and (response[3] & 0x0F) == 0, (
         f"Quad circuit did not recover after cooldown ({label}): " + response.hex()
     )
     assert_a_answer(response)
 
-bad_query, bad_response = query_dns_once("bad-response.audit.test", 0xD001)
+bad_query, bad_response = query_dns_once("bad-response.audit.com", 0xD001)
 assert bad_response[:2] == bad_query[:2], (bad_query.hex(), bad_response.hex())
 assert bad_response[2] & 0x80 and (bad_response[3] & 0x0F) == 2, bad_response.hex()
 
-cached_query, cached_response = query_dns_once("bad-response.audit.test", 0xD002)
+cached_query, cached_response = query_dns_once("bad-response.audit.com", 0xD002)
 assert cached_response[:2] == cached_query[:2], (cached_query.hex(), cached_response.hex())
 assert cached_response[2] & 0x80 and (cached_response[3] & 0x0F) == 2, cached_response.hex()
 
 # 10. A matching ID/question is not enough: reject a truncated answer section
 # even when the upstream forgot to set DNS TC=1.
-malformed_query, malformed_response = query_dns_once("malformed-record.audit.test", 0xD003)
+malformed_query, malformed_response = query_dns_once("malformed-record.audit.com", 0xD003)
 assert malformed_response[:2] == malformed_query[:2], (malformed_query.hex(), malformed_response.hex())
 assert malformed_response[2] & 0x80 and (malformed_response[3] & 0x0F) == 2, (
     "malformed upstream answer was forwarded instead of rejected: " + malformed_response.hex()
@@ -419,7 +419,7 @@ assert malformed_response[2] & 0x80 and (malformed_response[3] & 0x0F) == 2, (
 recover_quad_circuit("after-malformed-dns", 0xD020)
 
 # 11. An otherwise complete A RR must still reject the invalid five-byte RDATA.
-bad_rdata_query, bad_rdata_response = query_dns_once("malformed-rdata.audit.test", 0xD004)
+bad_rdata_query, bad_rdata_response = query_dns_once("malformed-rdata.audit.com", 0xD004)
 assert bad_rdata_response[:2] == bad_rdata_query[:2], (
     bad_rdata_query.hex(), bad_rdata_response.hex()
 )
@@ -428,7 +428,7 @@ assert bad_rdata_response[2] & 0x80 and (bad_rdata_response[3] & 0x0F) == 2, (
 )
 
 # 12. A complete HTTPS RR with duplicate SvcParam keys must be rejected.
-bad_svcb_query, bad_svcb_response = query_dns_once("malformed-svcb.audit.test", 0xD008)
+bad_svcb_query, bad_svcb_response = query_dns_once("malformed-svcb.audit.com", 0xD008)
 assert bad_svcb_response[:2] == bad_svcb_query[:2], (
     bad_svcb_query.hex(), bad_svcb_response.hex()
 )
@@ -441,7 +441,7 @@ assert bad_svcb_response[2] & 0x80 and (bad_svcb_response[3] & 0x0F) == 2, (
 # are deliberately not in this invalid-input list: RFC 7830 requires accepting
 # arbitrary values, and the non-zero Padding acceptance case is tested above.
 for name, identifier in (
-    ("malformed-ecs.audit.test", 0xD009),
+    ("malformed-ecs.audit.com", 0xD009),
 ):
     invalid_query, invalid_response = query_dns_once(name, identifier)
     assert invalid_response[:2] == invalid_query[:2], (
@@ -454,13 +454,13 @@ recover_quad_circuit("after-malformed-edns", 0xD021)
 
 # 14. HTTP-level DoH failures must never be forwarded as successful DNS.
 http_faults = (
-    ("http-404.audit.test", 0xD00B),
-    ("http-503.audit.test", 0xD00C),
-    ("http-content-type.audit.test", 0xD00D),
-    ("http-short-body.audit.test", 0xD00E),
-    ("http-oversize-body.audit.test", 0xD00F),
-    ("slow-headers.audit.test", 0xD010),
-    ("slow-body.audit.test", 0xD011),
+    ("http-404.audit.com", 0xD00B),
+    ("http-503.audit.com", 0xD00C),
+    ("http-content-type.audit.com", 0xD00D),
+    ("http-short-body.audit.com", 0xD00E),
+    ("http-oversize-body.audit.com", 0xD00F),
+    ("slow-headers.audit.com", 0xD010),
+    ("slow-body.audit.com", 0xD011),
 )
 for index, (name, identifier) in enumerate(http_faults, start=1):
     http_query, http_response = query_dns_once(name, identifier)
@@ -476,8 +476,8 @@ for index, (name, identifier) in enumerate(http_faults, start=1):
 # 15. TCP resets after the complete request and during the HTTP response
 # must be converted to SERVFAIL rather than hanging or leaking a partial DNS RR.
 for name, identifier in (
-    ("request-reset.audit.test", 0xD012),
-    ("response-reset.audit.test", 0xD013),
+    ("request-reset.audit.com", 0xD012),
+    ("response-reset.audit.com", 0xD013),
 ):
     reset_query, reset_response = query_dns_once(name, identifier)
     assert reset_response[:2] == reset_query[:2], (name, reset_query.hex(), reset_response.hex())
@@ -495,14 +495,14 @@ for name, identifier in (
 time.sleep(5.1)
 # After a one-second answer expires, upstream failures become SERVFAIL on
 # every request rather than stale A records.
-stale_first_query, stale_first_response = query_dns_once("stale.audit.test", 0xD005)
+stale_first_query, stale_first_response = query_dns_once("stale.audit.com", 0xD005)
 assert stale_first_response[:2] == stale_first_query[:2]
 assert stale_first_response[2] & 0x80 and (stale_first_response[3] & 0x0F) == 0
 assert_a_answer(stale_first_response)
 assert a_record_ttl(stale_first_response) == 1
 time.sleep(1.15)
 for identifier in (0xD006, 0xD007):
-    failed_query, failed_response = query_dns_once("stale.audit.test", identifier)
+    failed_query, failed_response = query_dns_once("stale.audit.com", identifier)
     assert failed_response[:2] == failed_query[:2]
     assert failed_response[2] & 0x80 and (failed_response[3] & 0x0F) == 2, failed_response.hex()
     assert struct.unpack_from("!H", failed_response, 6)[0] == 0, failed_response.hex()
@@ -510,9 +510,9 @@ for identifier in (0xD006, 0xD007):
 # 13. NXDOMAIN and NOERROR/NODATA require SOA-derived negative TTLs;
 # NXDOMAIN without SOA must never enter the response cache.
 for name, expected_rcode, expected_forwards in (
-    ("nxdomain.audit.test", 3, 1),
-    ("nodata.audit.test", 0, 1),
-    ("negative-no-soa.audit.test", 3, 2),
+    ("nxdomain.audit.com", 3, 1),
+    ("nodata.audit.com", 0, 1),
+    ("negative-no-soa.audit.com", 3, 2),
 ):
     first_query, first_response = query_dns_once(name, 0xD100)
     second_query, second_response = query_dns_once(name, 0xD101)
@@ -560,7 +560,7 @@ def wait_for_doh_forward_count(name, expected, timeout=2.0):
     )
 
 
-churn_names = [f"churn-{index:03d}.audit.test" for index in range(96)]
+churn_names = [f"churn-{index:03d}.audit.com" for index in range(96)]
 for index, name in enumerate(churn_names):
     query, response = query_dns_once(name, 0xC000 + index)
     assert response[:2] == query[:2] and response[2] & 0x80
@@ -591,7 +591,7 @@ from concurrent.futures import ThreadPoolExecutor
 coalesce_start = threading.Barrier(33)
 
 def coalesced_query(identifier):
-    query = dns_query("coalesce.audit.test", identifier)
+    query = dns_query("coalesce.audit.com", identifier)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.settimeout(4)
         coalesce_start.wait(timeout=4)
@@ -619,7 +619,7 @@ saturation_start = threading.Barrier(49)
 
 
 def saturation_tcp_query(identifier):
-    name = f"saturation-{identifier:03d}.audit.test"
+    name = f"saturation-{identifier:03d}.audit.com"
     query = dns_query(name, identifier)
     with socket.create_connection(("127.0.0.1", dns_port), timeout=3) as conn:
         conn.settimeout(7)
@@ -675,9 +675,9 @@ def sustained_worker(worker_id):
     iteration = 0
     while time.monotonic() < deadline:
         if iteration % 10 == 0:
-            name = f"steady-churn-{worker_id}-{iteration:04d}.audit.test"
+            name = f"steady-churn-{worker_id}-{iteration:04d}.audit.com"
         else:
-            name = f"steady-hot-{worker_id}.audit.test"
+            name = f"steady-hot-{worker_id}.audit.com"
         query, response = query_dns_once(name, (0xD300 + worker_id * 257 + iteration) & 0xFFFF)
         assert response[:2] == query[:2] and response[2] & 0x80
         assert (response[3] & 0x0F) == 0, (name, response.hex())
@@ -739,7 +739,7 @@ class UdpFaultProxy:
             count = self.seen.get(name, 0) + 1
             self.seen[name] = count
         # First request is lost; the client's retry must still complete.
-        if name == "fault-drop-request.audit.test" and count == 1:
+        if name == "fault-drop-request.audit.com" and count == 1:
             return
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as upstream:
@@ -749,11 +749,11 @@ class UdpFaultProxy:
         except (OSError, socket.timeout):
             return
         # First response is lost; a retry is answered from the daemon/cache.
-        if name == "fault-drop-response.audit.test" and count == 1:
+        if name == "fault-drop-response.audit.com" and count == 1:
             return
-        if name == "fault-delay.audit.test":
+        if name == "fault-delay.audit.com":
             time.sleep(0.18)
-        if name in ("fault-reorder-a.audit.test", "fault-reorder-b.audit.test"):
+        if name in ("fault-reorder-a.audit.com", "fault-reorder-b.audit.com"):
             item = (client, response)
             release = None
             with self.lock:
@@ -781,7 +781,7 @@ class UdpFaultProxy:
             return
         try:
             self.sock.sendto(response, client)
-            if name == "fault-duplicate.audit.test":
+            if name == "fault-duplicate.audit.com":
                 self.sock.sendto(response, client)
         except OSError:
             pass
@@ -814,20 +814,20 @@ fault_proxy = UdpFaultProxy(dns_port)
 try:
     # Packet loss on each direction is recovered by a same-ID client retry.
     request_loss_response = query_via_fault_proxy(
-        fault_proxy, "fault-drop-request.audit.test", 0xF101
+        fault_proxy, "fault-drop-request.audit.com", 0xF101
     )
     response_loss_response = query_via_fault_proxy(
-        fault_proxy, "fault-drop-response.audit.test", 0xF102
+        fault_proxy, "fault-drop-response.audit.com", 0xF102
     )
     assert request_loss_response[:2] == b"\xF1\x01"
     assert response_loss_response[:2] == b"\xF1\x02"
-    assert fault_proxy.seen.get("fault-drop-request.audit.test") == 2
-    assert fault_proxy.seen.get("fault-drop-response.audit.test") == 2
+    assert fault_proxy.seen.get("fault-drop-request.audit.com") == 2
+    assert fault_proxy.seen.get("fault-drop-response.audit.com") == 2
 
     # A bounded 180ms network delay must not cause SERVFAIL or miscorrelation.
     delay_started = time.monotonic()
     delayed_response = query_via_fault_proxy(
-        fault_proxy, "fault-delay.audit.test", 0xF103
+        fault_proxy, "fault-delay.audit.com", 0xF103
     )
     delay_elapsed = time.monotonic() - delay_started
     assert delayed_response[:2] == b"\xF1\x03"
@@ -835,11 +835,11 @@ try:
 
     # Duplicate delivery must not poison the next independent DNS transaction.
     duplicate_response = query_via_fault_proxy(
-        fault_proxy, "fault-duplicate.audit.test", 0xF104
+        fault_proxy, "fault-duplicate.audit.com", 0xF104
     )
     assert duplicate_response[:2] == b"\xF1\x04"
     after_duplicate = query_via_fault_proxy(
-        fault_proxy, "fault-after-duplicate.audit.test", 0xF105
+        fault_proxy, "fault-after-duplicate.audit.com", 0xF105
     )
     assert after_duplicate[:2] == b"\xF1\x05"
 
@@ -850,13 +850,13 @@ try:
         reordered = list(pool.map(
             lambda item: query_via_fault_proxy(fault_proxy, item[0], item[1]),
             (
-                ("fault-reorder-a.audit.test", 0xF106),
-                ("fault-reorder-b.audit.test", 0xF107),
+                ("fault-reorder-a.audit.com", 0xF106),
+                ("fault-reorder-b.audit.com", 0xF107),
             ),
         ))
     assert [response[:2] for response in reordered] == [b"\xF1\x06", b"\xF1\x07"]
-    assert fault_proxy.seen.get("fault-reorder-a.audit.test") == 1
-    assert fault_proxy.seen.get("fault-reorder-b.audit.test") == 1
+    assert fault_proxy.seen.get("fault-reorder-a.audit.com") == 1
+    assert fault_proxy.seen.get("fault-reorder-b.audit.com") == 1
     assert_dns_alive()
     assert health() < 1.5
 finally:
@@ -870,9 +870,9 @@ def udp_soak_worker(worker_id):
     iteration = 0
     while time.monotonic() < deadline:
         if iteration % 10 == 0:
-            name = f"soak-churn-{worker_id}-{iteration:05d}.audit.test"
+            name = f"soak-churn-{worker_id}-{iteration:05d}.audit.com"
         else:
-            name = f"soak-hot-{worker_id}.audit.test"
+            name = f"soak-hot-{worker_id}.audit.com"
         identifier = (0x9000 + worker_id * 0x600 + iteration) & 0xFFFF
         query, response = query_dns_once(name, identifier)
         assert response[:2] == query[:2], (name, query.hex(), response.hex())
@@ -911,12 +911,12 @@ assert health() < 1.5
 
 # 17. Arm a short window of TLS handshake resets only after every other
 # upstream scenario has completed, then verify the daemon returns SERVFAIL.
-arm_query, arm_response = query_dns_once("arm-handshake-reset.audit.test", 0xD014)
+arm_query, arm_response = query_dns_once("arm-handshake-reset.audit.com", 0xD014)
 assert arm_response[:2] == arm_query[:2]
 assert arm_response[2] & 0x80 and (arm_response[3] & 0x0F) == 0
 assert_a_answer(arm_response)
 handshake_query, handshake_response = query_dns_once(
-    "tls-handshake-reset.audit.test", 0xD015
+    "tls-handshake-reset.audit.com", 0xD015
 )
 assert handshake_response[:2] == handshake_query[:2]
 assert handshake_response[2] & 0x80 and (handshake_response[3] & 0x0F) == 2, (
