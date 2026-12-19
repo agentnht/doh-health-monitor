@@ -95,7 +95,9 @@ if status_api_request "$status_file" &&
         warning "SmartDNS/ActiveDoH: неизвестное состояние endpoint_health=$smartdns_health"
         ;;
     esac
-    [[ "$smartdns_active" == "true" ]] || warning "SmartDNS/ActiveDoH: адрес endpoint-а не опубликован"
+    if [[ "$smartdns_active" != "true" && "$smartdns_health" != "unavailable" ]]; then
+      warning "SmartDNS/ActiveDoH: адрес endpoint-а не опубликован"
+    fi
   else
     warning "SmartDNS status отсутствует в ответе Status API"
   fi
@@ -146,6 +148,28 @@ if status_api_request "$status_file" &&
     fi
   else
     warning "Quad DoH status отсутствует в ответе Status API"
+  fi
+
+  if jq -e '.smart_hosts | type == "object"' "$status_file" >/dev/null 2>&1; then
+    smart_hosts_enabled="$(jq -r '.smart_hosts.enabled // false' "$status_file")"
+    if [[ "$smart_hosts_enabled" == "true" ]]; then
+      source_domains="$(jq -r '.smart_hosts.source_domains // 0' "$status_file")"
+      source_candidates="$(jq -r '.smart_hosts.source_ipv4_candidates // 0' "$status_file")"
+      cache_domains="$(jq -r '.smart_hosts.cache_domains // 0' "$status_file")"
+      cache_ipv4="$(jq -r '.smart_hosts.cache_ipv4 // 0' "$status_file")"
+      probe_successes="$(jq -r '.smart_hosts.probe_successes // 0' "$status_file")"
+      probe_failures="$(jq -r '.smart_hosts.probe_failures // 0' "$status_file")"
+      active_operations="$(jq -r '.smart_hosts.active_operations // 0' "$status_file")"
+      active_probes="$(jq -r '.smart_hosts.active_probes // 0' "$status_file")"
+      last_error="$(jq -r '.smart_hosts.last_error // empty' "$status_file")"
+      pass "Smart Hosts: включён; source=${source_domains} доменов/${source_candidates} IPv4-кандидатов; verified cache=${cache_domains} доменов/${cache_ipv4} IPv4"
+      printf '  Smart Hosts probes: success=%s failure=%s active_operations=%s active_probes=%s\\n' "$probe_successes" "$probe_failures" "$active_operations" "$active_probes"
+      [[ -z "$last_error" ]] || warning "Последняя ошибка Smart Hosts: $last_error"
+    else
+      pass "Smart Hosts: выключен (SRC updater продолжает работать независимо)"
+    fi
+  else
+    warning "Smart Hosts status отсутствует в ответе Status API"
   fi
 else
   warning "Не удалось получить актуальные статусы DNS-подсистем из Status API"
