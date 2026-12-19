@@ -1599,11 +1599,23 @@ fn serialize_src_provenance(
     provenance: &BTreeMap<String, Vec<String>>,
     suffixes: &BTreeSet<String>,
 ) -> Vec<u8> {
-    let entries = provenance.iter().map(|(domain, ids)| {
-        let ids = ids.iter().map(|id| config::json_quote(id)).collect::<Vec<_>>().join(",");
-        format!("{}:[{}]", config::json_quote(domain), ids)
-    }).collect::<Vec<_>>().join(",");
-    let suffix_entries = suffixes.iter().map(|value| config::json_quote(value)).collect::<Vec<_>>().join(",");
+    let entries = provenance
+        .iter()
+        .map(|(domain, ids)| {
+            let ids = ids
+                .iter()
+                .map(|id| config::json_quote(id))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{}:[{}]", config::json_quote(domain), ids)
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let suffix_entries = suffixes
+        .iter()
+        .map(|value| config::json_quote(value))
+        .collect::<Vec<_>>()
+        .join(",");
     format!("{{\"domains\":{{{entries}}},\"suffixes\":[{suffix_entries}]}}\n").into_bytes()
 }
 
@@ -2781,11 +2793,7 @@ mod tests {
             ("api.example.net".to_owned(), vec!["exact-feed".to_owned()]),
         ]);
         let exact_generation = manager
-            .publish_src_snapshot(
-                &dir,
-                b"api.example.net\nexample.com\n",
-                &provenance,
-            )
+            .publish_src_snapshot(&dir, b"api.example.net\nexample.com\n", &provenance)
             .unwrap();
         assert!(exact_generation);
         let exact_hash = manager.source_hash();
