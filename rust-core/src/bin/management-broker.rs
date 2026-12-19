@@ -397,10 +397,12 @@ fn parse_feature_status(stdout: &str) -> Result<serde_json::Value, String> {
         .and_then(serde_json::Value::as_str)
         .filter(|value| *value == "active")
         .ok_or_else(|| "plugin returned invalid DNS subsystem status".to_string())?;
-    let runtime_status_available = status
-        .get("runtime_status_available")
-        .and_then(serde_json::Value::as_bool)
-        .ok_or_else(|| "plugin returned invalid runtime status availability".to_string())?;
+    let runtime_status_available = match status.get("runtime_status_available") {
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| "plugin returned invalid runtime status availability".to_string())?,
+        None => false,
+    };
     let (
         smartdns_endpoint_health,
         smartdns_active,
@@ -954,6 +956,15 @@ mod tests {
     #[test]
     fn settings_status_parser_allows_runtime_unavailable_without_faking_health() {
         let status = r#"{"ok":true,"smart_hosts_enabled":false,"dns_subsystem":"active","runtime_status_available":false}"#;
+        let parsed = parse_feature_status(status).unwrap();
+        assert_eq!(parsed["runtime_status_available"], false);
+        assert!(parsed["smartdns_endpoint_health"].is_null());
+        assert!(parsed["quad_doh_available"].is_null());
+    }
+
+    #[test]
+    fn settings_status_parser_treats_legacy_cli_without_runtime_fields_as_unavailable() {
+        let status = r#"{"ok":true,"smart_hosts_enabled":true,"dns_subsystem":"active"}"#;
         let parsed = parse_feature_status(status).unwrap();
         assert_eq!(parsed["runtime_status_available"], false);
         assert!(parsed["smartdns_endpoint_health"].is_null());
