@@ -114,6 +114,11 @@ pub struct SmartHostsStatus {
     pub enabled: bool,
     pub source_sha256: String,
     pub source_domains: usize,
+    pub smartdns_list_sha256: String,
+    pub smartdns_list_generation: String,
+    pub smartdns_list_domains: usize,
+    pub smartdns_candidate_domains: usize,
+    pub smartdns_sentinel_domains: usize,
     pub source_ipv4_candidates: usize,
     pub cache_domains: usize,
     pub cache_ipv4: usize,
@@ -894,10 +899,36 @@ impl SmartHostsRuntime {
 
     pub fn status(&self) -> SmartHostsStatus {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let smartdns_candidate_domains = state
+            .smartdns_list
+            .domains
+            .values()
+            .filter(|ips| !ips.is_empty())
+            .count();
+        let smartdns_sentinel_domains = state
+            .smartdns_list
+            .domains
+            .values()
+            .filter(|ips| ips.is_empty())
+            .count();
+        let smartdns_list_generation = if state.source.hash.is_empty()
+            || state.smartdns_list.hash.is_empty()
+        {
+            String::new()
+        } else {
+            sha256_hex(
+                format!("{}\\n{}", state.source.hash, state.smartdns_list.hash).as_bytes(),
+            )
+        };
         SmartHostsStatus {
             enabled: state.enabled,
             source_sha256: state.source.hash.clone(),
             source_domains: state.source.domains.len(),
+            smartdns_list_sha256: state.smartdns_list.hash.clone(),
+            smartdns_list_generation,
+            smartdns_list_domains: state.smartdns_list.domains.len(),
+            smartdns_candidate_domains,
+            smartdns_sentinel_domains,
             source_ipv4_candidates: state.smartdns_list.domains.values().map(Vec::len).sum(),
             cache_domains: state.cache.values().filter(|ips| !ips.is_empty()).count(),
             cache_ipv4: state.cache.values().map(Vec::len).sum(),
