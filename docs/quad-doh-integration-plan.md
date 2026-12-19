@@ -281,9 +281,9 @@ DNS response cache находится только в Runtime, отдельно 
 - TXT (16) и остальные типы IN-запросов (например MX, CAA, SRV) сохраняют обычный ActiveDoH forwarding/cache path. Не-IN классы не затрагиваются.
 - Единственный пользовательский переключатель дополнительной функции — `smart_hosts_enabled`; SmartDNS-off отсутствует во всех управляющих интерфейсах.
 
-**Проверки:** regression matrix покрывает SRC member/non-member/unknown × Smart Hosts on/off × A/AAAA/SVCB/HTTPS; legacy config test покрывает `smartdns_enabled` true/false × Smart Hosts true/false; AAAA response tests покрывают активный IPv6 endpoint, IPv6 disabled и отсутствие активного endpoint-а. Полный runtime smoke подтверждает DNS/UDP и DNS/TCP маршруты: SRC member → SmartDNS, non-member → Quad DoH, AAAA → SmartDNS NODATA; дополнительно проверены TLS verification, bootstrap fallback, IPv6 AAAA bootstrap, pinned HTTPS и SIGTERM cancellation.
+**Проверки:** regression matrix покрывает SRC member/non-member/unknown × Smart Hosts on/off × A/AAAA/TXT/SVCB/HTTPS; legacy config test покрывает `smartdns_enabled` true/false × Smart Hosts true/false. Runtime smoke подтверждает DNS/UDP и DNS/TCP маршруты: SRC member → SmartDNS, non-member → Quad DoH, AAAA/SVCB/HTTPS → локальный NODATA, TXT → ActiveDoH; дополнительно проверены TLS verification, bootstrap fallback, IPv6 AAAA bootstrap, pinned HTTPS и SIGTERM cancellation.
 
-**Подтверждение закрытия:** полный GitHub Actions workflow [#50409151420](https://github.com/agentnht/doh-health-monitor/actions/runs/50409151420) успешно прошёл на code commit `3e9f6a965efff068aa4e36d5ad596beac12253a4`: Rust Core 397/397, Telegram, Broker, Clippy, package validation, Xray DNS integration checker и полный runtime DNS → SmartDNS/Quad DoH E2E. Артефакт `doh-health-monitor-v3.2.0-linux-amd64` загружен.
+**Подтверждение закрытия F и последующей политики типов:** полный GitHub Actions workflow [#50417110553](https://github.com/agentnht/doh-health-monitor/actions/runs/50417110553) успешно прошёл на commit `c1d4349c781dc028aae6fda20c4094bd70d3c6f9`: Rust Core 398/398, Telegram, Broker, Clippy, package validation, Xray DNS integration checker и полный runtime DNS → SmartDNS/Quad DoH E2E. Артефакт `doh-health-monitor-v3.2.0-linux-amd64` загружен.
 
 **Результат:** legacy SmartDNS-off не меняет работу DNS; A маршрутизируется по SRC, AAAA/SVCB/HTTPS получают локальный NODATA, TXT и остальные типы сохраняют ActiveDoH forwarding.
 
@@ -297,9 +297,12 @@ DNS response cache находится только в Runtime, отдельно 
 - Проверить UDP и TCP DNS для AAAA/SVCB/HTTPS: локальный NODATA для SRC members и non-members, отсутствие запросов этих типов в ActiveDoH/Quad DoH и отсутствие HTTPS/SVCB/ECH hints в ответах.
 - Проверить TXT для SRC members и non-members: обычный ActiveDoH forwarding/cache path, без Quad DoH.
 - Проверить несколько IP endpoint-а и исключить попадание обычного Quad DoH трафика в SmartDNS маршрут.
+- Сохранить внутренний AAAA bootstrap для IPv6 DoH endpoint-ов при локальном NODATA на клиентские AAAA.
 - Не удалять per-domain DNS routing rules и иные существующие правила до успешного интеграционного теста полного пути DNS → TCP → TLS.
 
 **Готово, когда:** полный путь подтверждён интеграционными тестами, а не только фактом успешного DNS-ответа.
+
+**Статус: закрыт.** Полный GitHub Actions workflow [#50417110553](https://github.com/agentnht/doh-health-monitor/actions/runs/50417110553) завершился `success` на commit `c1d4349c781dc028aae6fda20c4094bd70d3c6f9`; все 24 шага прошли. Runtime подтвердил Xray UDP/TCP DNS, A routing, локальный NODATA AAAA/SVCB/HTTPS, TXT ActiveDoH, TCP/TLS через Xray SOCKS к DNS-selected SmartDNS IP с исходным SNI и SAN verification, IPv6 bootstrap и pinned HTTPS. Artifact ID `17279782463`, SHA-256 `e99a84c7873ff8626f3b514b71bbb02e2ccc55fb0a9d033da9745d617d2a5c15`.
 
 ### Исходный этап 8. Статусы, метрики и эксплуатационная документация
 
@@ -325,9 +328,9 @@ DNS response cache находится только в Runtime, отдельно 
 
 **Готово, когда:** в скриптах, Web и Telegram отсутствуют действующие ссылки на «режим 1» и самостоятельный ActiveDoH; все три слоя управляют и отображают одну и ту же модель SmartDNS/ActiveDoH + Quad DoH; установка, обновление, перезапуск и удаление проверены тестами/чек-листом.
 
-## Временное исключение тестов эмуляторов из CI
+## Runtime emulator tests в CI
 
-На время интеграции из CI временно исключён запуск `scripts/test-rust-core-runtime.sh` из `scripts/build-rust-core-release.sh`: этот сценарий запускает тесты Runtime с локальными DNS/HTTPS эмуляторами и вспомогательный набор `scripts/test-rust-core-emulators.py`. Сами тестовые сценарии и эмуляторы сохранены без изменений и доступны для ручного запуска. После завершения интеграции вызов `scripts/test-rust-core-runtime.sh` необходимо вернуть в release workflow и выполнить полный набор проверок. Это временное исключение CI, а не удаление тестов.
+`script/build-rust-core-release.sh` не запускает runtime smoke внутри package build, но полный GitHub Actions workflow отдельно запускает `scripts/test-rust-core-runtime.sh` на собранном release-бинарнике в шаге **Test Xray DNS to SmartDNS and Quad DoH end-to-end**. Вызов не исключён из CI: он выполняется после Xray DNS integration checker. Полный runtime smoke и локальные DNS/HTTPS эмуляторы сохранены; успешное прохождение подтверждено workflow [#50417110553](https://github.com/agentnht/doh-health-monitor/actions/runs/50417110553).
 
 ## 4. Обязательные тесты
 

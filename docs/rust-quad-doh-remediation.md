@@ -3,8 +3,8 @@
 **Назначение:** рабочий реестр решений, этапов, проверок и доказательств. Исходные формулировки и результаты аудита сохранены в docs/rust-quad-doh-audit-da6dcd4.md; этот документ не заменяет и не переписывает аудит.
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
-**Последняя проверенная ревизия:** `3e9f6a965efff068aa4e36d5ad596beac12253a4` (19.12.2026; полный CI #50409151420 успешно прошёл).  
-**Статус:** этапы A, B, C, D (D0 + D1), E и F закрыты. Открыты только исходные этапы 7–9. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`.
+**Последняя проверенная ревизия:** `c1d4349c781dc028aae6fda20c4094bd70d3c6f9` (19.12.2026; полный CI #50417110553 успешно прошёл).  
+**Статус:** этапы A, B, C, D (D0 + D1), E, F и исходный этап 7 закрыты. Открыты только исходные этапы 8–9. Этап 7 подтвердил полный Xray DNS → TCP → TLS/SNI путь. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`.
 
 ## 1. Зафиксированная очередность
 
@@ -17,7 +17,7 @@
 | 5 | D1 | 4.4, 4.10/L1 | Broker concurrency/deadline/process timeout; структурированный статус после D0 — **закрыт** |
 | 6 | E | 4.6–4.7, 4.10/L6 | Telegram update idempotency/confirmation; Cargo.lock и --locked; proxy policy | Закрыт полным CI #50405617891 |
 | 7 | F | 4.5 | Удаление legacy SmartDNS-off semantics; проверка A/AAAA и non-A поведения | Закрыт полным CI #50409151420 |
-| 8 | Исходный этап 7 | — | Xray и полный DNS → TCP → TLS путь с SNI |
+| 8 | Исходный этап 7 | — | Xray и полный DNS → TCP → TLS путь с SNI — **закрыт полным CI #50417110553** |
 | 9 | Исходный этап 8 | 4.8 | Независимые статусы, метрики и эксплуатационная документация |
 | 10 | Исходный этап 9 | 4.8 | Скрипты, Web, Telegram, удаление активной логики «режим 1» |
 
@@ -100,7 +100,7 @@ Smart Hosts остаётся отключаемым через `smart_hosts_enab
 | D0 + D | D0 запланирован; D частично закрыт, остался L1 | `176dde98`, `bc9fa07`, `d862883`, `bfd781c`, `e99d147`, `540739c`, `c6af7f5`, `45496c5` | [#2894 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50387281682): 23/23 steps success | Broker formatting, regression tests, Clippy, build, plugin ZIP, Xray checker и DNS E2E прошли. Осталось заменить парсинг локализованного статуса на структурированный контракт (4.10/L1).
 | E | Запланирован | — | — | Не начат |
 | F | Запланирован | — | — | Не начат |
-| Исходный 7 | Ожидает A–F | — | — | Xray DNS → TCP → TLS/SNI |
+| Исходный 7 | Закрыт после A–F | `c1d4349c781dc028aae6fda20c4094bd70d3c6f9` | [#50417110553 success](https://github.com/agentnht/doh-health-monitor/actions/runs/50417110553) | Полный Xray DNS → TCP → TLS/SNI, UDP/TCP routing, локальный NODATA AAAA/SVCB/HTTPS, TXT ActiveDoH, artifact `17279782463` |
 | Исходный 8 | Ожидает A–F и 7 | — | — | Статусы/метрики/docs |
 | Исходный 9 | Ожидает A–F и 8 | — | — | Scripts/Web/Telegram |
 
@@ -274,4 +274,17 @@ Run #2879 проверяет более позднее состояние C, в�
 
 **Подтверждение закрытия:** полный GitHub Actions workflow [#50409151420](https://github.com/agentnht/doh-health-monitor/actions/runs/50409151420) успешно прошёл на code commit `3e9f6a965efff068aa4e36d5ad596beac12253a4`: Rust Core 397/397; Telegram, Broker, Clippy, package validation, Xray DNS integration checker и полный runtime DNS → SmartDNS/Quad DoH E2E. Runtime smoke подтвердил UDP/TCP A-routing и AAAA NODATA вне Quad; также прошли TLS verification, bootstrap fallback, IPv6 AAAA bootstrap, pinned HTTPS и SIGTERM cancellation. Artifact `doh-health-monitor-v3.2.0-linux-amd64` загружен.
 
-**Этап F закрыт.** Следующий этап по утверждённому плану — исходный этап 7 (полный Xray DNS → TCP → TLS/SNI путь).
+**Этап F закрыт.** Следующий этап — исходный этап 7 (полный Xray DNS → TCP → TLS/SNI путь); он также закрыт по полному CI #50417110553. Открыты только исходные этапы 8 и 9.
+
+## 12. Исходный этап 7 — Xray DNS → TCP → TLS/SNI (закрыт)
+
+**Реализовано и проверено:**
+- Xray UDP и TCP DNS перехват направляет SRC member A в SmartDNS/ActiveDoH, non-member A — в Quad DoH.
+- Клиентские IN-запросы AAAA, SVCB и HTTPS получают локальный NODATA для SRC members и non-members; запросы этих типов не уходят в ActiveDoH/Quad DoH и не раскрывают HTTPS/SVCB/ECH hints.
+- TXT остаётся на обычном ActiveDoH forwarding/cache path независимо от SRC membership; в Quad DoH не попадает.
+- Клиентский TCP/TLS проходит через Xray SOCKS inbound к IP, полученному из Xray DNS-ответа; исходный hostname сохраняется в SNI и HTTP Host, SAN/цепочка сертификата проверяются при IP pinning.
+- Клиентский AAAA отключён, но внутренний bootstrap resolver сохраняет возможность AAAA-разрешения IPv6 DoH endpoint-а; проверены bootstrap AAAA и pinned HTTPS probe к IPv6 endpoint-у.
+
+**Подтверждение закрытия:** полный GitHub Actions workflow [#50417110553](https://github.com/agentnht/doh-health-monitor/actions/runs/50417110553) завершился `success` на commit `c1d4349c781dc028aae6fda20c4094bd70d3c6f9`; все 24 шага успешны. Rust Core — 398/398, Management Broker — 11/11; package ZIP, Xray DNS integration checker и полный runtime E2E прошли. В runtime логах подтверждены UDP/TCP A-маршруты, локальный NODATA AAAA/SVCB/HTTPS, TXT ActiveDoH, Xray SOCKS-routed TCP/TLS с исходным SNI и SAN verification, IPv6 bootstrap и pinned HTTPS. Artifact `doh-health-monitor-v3.2.0-linux-amd64`, ID `17279782463`, SHA-256 `e99a84c7873ff8626f3b514b71bbb02e2ccc55fb0a9d033da9745d617d2a5c15`.
+
+**Открыты:** исходный этап 8 (статусы/метрики/эксплуатационная документация) и исходный этап 9 (управляющий слой).
