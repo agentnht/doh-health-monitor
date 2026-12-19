@@ -283,6 +283,9 @@ fn validate_source_specs(specs: &[SourceSpec]) -> Result<(), String> {
     if specs.len() > MAX_CONFIGURED_SOURCES {
         return Err(format!("source catalogue exceeds {MAX_CONFIGURED_SOURCES} entries"));
     }
+    if specs.is_empty() || !specs.iter().any(|source| source.enabled) {
+        return Err("source catalogue must contain at least one enabled source".into());
+    }
     let mut ids = BTreeSet::new();
     for spec in specs {
         if spec.id.is_empty() || spec.id.len() > 64 || !spec.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
