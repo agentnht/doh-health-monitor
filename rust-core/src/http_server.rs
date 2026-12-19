@@ -5535,4 +5535,30 @@ mod tests {
             "unexpected: {response}"
         );
     }
+    #[test]
+    fn builder_source_catalog_api_persists_edits_and_rejects_empty_active_set() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("webui-builder-sources-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let initial = read_builder_sources(&data_dir).unwrap();
+        assert!(initial.contains("\"sources\":["));
+        let body = br#"{"sources":[{"id":"custom-one","repository":"owner/repo","path":"lists/domains.txt","format":"domains","default_branch":"main","enabled":true,"match_mode":"exact"},{"id":"custom-two","repository":"other/repo","path":"hosts","format":"hosts","default_branch":"master","enabled":false,"match_mode":"suffix"}]}"#;
+        let saved = save_builder_sources(&data_dir, body).unwrap();
+        assert!(saved.contains("custom-one"));
+        assert!(saved.contains("custom-two"));
+        let loaded = crate::smart_hosts_builder::load_source_specs(&data_dir, crate::smart_hosts_builder::MODE_MULTI_SOURCE).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert!(loaded[0].enabled);
+        assert!(!loaded[1].enabled);
+        assert_eq!(loaded[1].match_mode, "suffix");
+
+        let invalid = br#"{"sources":[{"id":"disabled","repository":"owner/repo","path":"domains.txt","format":"domains","default_branch":"main","enabled":false,"match_mode":"exact"}]}"#;
+        assert!(save_builder_sources(&data_dir, invalid).is_err());
+        let after_rejection = crate::smart_hosts_builder::load_source_specs(&data_dir, crate::smart_hosts_builder::MODE_MULTI_SOURCE).unwrap();
+        assert_eq!(after_rejection, loaded);
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
 }
