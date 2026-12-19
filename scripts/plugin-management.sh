@@ -1513,14 +1513,21 @@ telegram_bot_activate() {
   telegram_bot_stage_host_files || return 1
   telegram_bot_write_registration || { fail "Не удалось сохранить внешнюю registration."; return 1; }
   systemctl daemon-reload || return 1
-  systemctl enable --now "$TELEGRAM_CLEANUP_TIMER_NAME" || { fail "Не удалось включить cleanup timer; registration сохранена, bot/broker не запускались."; return 1; }
-  systemctl enable --now "$TELEGRAM_BROKER_UNIT_NAME" || { fail "Не удалось включить broker; cleanup timer и registration сохранены."; return 1; }
-  systemctl enable --now "$TELEGRAM_BOT_UNIT_NAME" || { fail "Не удалось включить bot; cleanup timer и registration сохранены."; return 1; }
+  systemctl enable "$TELEGRAM_CLEANUP_TIMER_NAME" "$TELEGRAM_BROKER_UNIT_NAME" "$TELEGRAM_BOT_UNIT_NAME" || {
+    fail "Не удалось включить Telegram units; registration сохранена."; return 1; }
+  systemctl start "$TELEGRAM_CLEANUP_TIMER_NAME" || {
+    fail "Не удалось запустить cleanup timer; registration сохранена."; return 1; }
+  # Re-running activation after a plugin ZIP update must replace the staged
+  # host binaries and restart existing processes to load the new versions.
+  systemctl restart "$TELEGRAM_BROKER_UNIT_NAME" || {
+    fail "Не удалось запустить/перезапустить broker; registration сохранена."; return 1; }
+  systemctl restart "$TELEGRAM_BOT_UNIT_NAME" || {
+    fail "Не удалось запустить/перезапустить bot; registration сохранена."; return 1; }
   systemctl is-active --quiet "$TELEGRAM_BROKER_UNIT_NAME" &&
     systemctl is-active --quiet "$TELEGRAM_BOT_UNIT_NAME" &&
     systemctl is-active --quiet "$TELEGRAM_CLEANUP_TIMER_NAME" || {
       fail "Одна или несколько Telegram служб не перешли в active."; return 1; }
-  printf '[OK] Telegram Bot, management broker и uninstall cleanup timer активированы.\n'
+  printf '[OK] Telegram Bot и management broker обновлены/перезапущены; uninstall cleanup timer активен.\n'
 }
 
 telegram_bot_require_registration() {
@@ -1575,7 +1582,7 @@ manage_telegram_bot() {
   local choice
   while true; do
     printf '\nTelegram Bot — управление\n'
-    printf '%s\n' '  1) Установить/активировать Bot и management broker'
+    printf '%s\n' '  1) Установить/обновить и активировать Bot и management broker'
     printf '%s\n' '  2) Изменить Bot Token и allowlist'
     printf '%s\n' '  3) Запустить Bot и broker'
     printf '%s\n' '  4) Остановить Bot и broker'
