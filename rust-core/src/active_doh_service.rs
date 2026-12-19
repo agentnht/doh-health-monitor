@@ -3305,7 +3305,7 @@ fn is_local_or_reserved_dns_name(host: &str) -> bool {
     RESERVED_SUFFIXES.iter().any(|suffix| {
         host == *suffix
             || host
-                .strip_suffix(suffix)
+                .strip_suffix(*suffix)
                 .is_some_and(|prefix| prefix.ends_with('.'))
     })
 }
