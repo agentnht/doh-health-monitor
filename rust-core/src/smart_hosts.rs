@@ -805,7 +805,10 @@ impl SmartHostsRuntime {
         suffixes: &BTreeSet<String>,
     ) -> Result<bool, String> {
         let mut source = parse_source(src)?;
-        if suffixes.iter().any(|suffix| !source.domains.contains(suffix)) {
+        if suffixes
+            .iter()
+            .any(|suffix| !source.domains.contains(suffix))
+        {
             return Err("SRC suffix rules must reference exact catalogue roots".into());
         }
         source.suffixes = suffixes.clone();
@@ -1605,21 +1608,32 @@ fn serialize_src_provenance(
 }
 
 fn source_hash_with_suffixes(base_hash: &str, suffixes: &BTreeSet<String>) -> String {
-    if suffixes.is_empty() { return base_hash.to_owned(); }
-    let suffix_text = suffixes.iter().map(|value| format!("{value}\n")).collect::<String>();
+    if suffixes.is_empty() {
+        return base_hash.to_owned();
+    }
+    let suffix_text = suffixes
+        .iter()
+        .map(|value| format!("{value}\n"))
+        .collect::<String>();
     sha256_hex(format!("{base_hash}\nsuffixes:\n{suffix_text}").as_bytes())
 }
 
-fn parse_src_suffixes(metadata: &[u8], domains: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+fn parse_src_suffixes(
+    metadata: &[u8],
+    domains: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, String> {
     let text = std::str::from_utf8(metadata).map_err(|_| "SRC provenance is not UTF-8")?;
     let Json::Object(mut root) = config::parse_json_value(text)? else {
         return Err("SRC provenance root must be an object".into());
     };
     let suffixes = match root.remove("suffixes") {
-        Some(Json::Array(values)) => values.into_iter().map(|value| match value {
-            Json::String(value) => Ok(value),
-            _ => Err("SRC suffix entry must be a string".to_owned()),
-        }).collect::<Result<BTreeSet<_>, _>>()?,
+        Some(Json::Array(values)) => values
+            .into_iter()
+            .map(|value| match value {
+                Json::String(value) => Ok(value),
+                _ => Err("SRC suffix entry must be a string".to_owned()),
+            })
+            .collect::<Result<BTreeSet<_>, _>>()?,
         None => BTreeSet::new(),
     };
     if let Some(Json::Object(_)) = root.remove("domains") {
@@ -1630,7 +1644,10 @@ fn parse_src_suffixes(metadata: &[u8], domains: &BTreeSet<String>) -> Result<BTr
             }
         }
     }
-    if suffixes.iter().any(|suffix| !domains.contains(suffix) || !valid_host(suffix)) {
+    if suffixes
+        .iter()
+        .any(|suffix| !domains.contains(suffix) || !valid_host(suffix))
+    {
         return Err("SRC suffix rule is not a valid catalogue root".into());
     }
     Ok(suffixes)
@@ -2762,19 +2779,42 @@ mod tests {
             ("api.example.net".to_owned(), vec!["exact-feed".to_owned()]),
         ]);
         let suffixes = BTreeSet::from(["example.com".to_owned()]);
-        manager.publish_src_snapshot_with_suffixes(
-            &dir,
-            b"api.example.net\nexample.com\n",
-            &provenance,
-            &suffixes,
-        ).unwrap();
-        assert_eq!(manager.source_domains_snapshot(), vec!["api.example.net", "example.com"]);
-        assert!(matches!(manager.src_membership_state_with_generation("example.com"), SrcMembershipState::Member { .. }));
-        assert!(matches!(manager.src_membership_state_with_generation("www.example.com"), SrcMembershipState::Member { .. }));
-        assert!(matches!(manager.src_membership_state_with_generation("a.b.example.com"), SrcMembershipState::Member { .. }));
-        assert!(matches!(manager.src_membership_state_with_generation("notexample.com"), SrcMembershipState::NonMember { .. }));
-        assert!(matches!(manager.src_membership_state_with_generation("example.net"), SrcMembershipState::NonMember { .. }));
-        assert!(matches!(manager.src_membership_state_with_generation("www.api.example.net"), SrcMembershipState::NonMember { .. }));
+        manager
+            .publish_src_snapshot_with_suffixes(
+                &dir,
+                b"api.example.net\nexample.com\n",
+                &provenance,
+                &suffixes,
+            )
+            .unwrap();
+        assert_eq!(
+            manager.source_domains_snapshot(),
+            vec!["api.example.net", "example.com"]
+        );
+        assert!(matches!(
+            manager.src_membership_state_with_generation("example.com"),
+            SrcMembershipState::Member { .. }
+        ));
+        assert!(matches!(
+            manager.src_membership_state_with_generation("www.example.com"),
+            SrcMembershipState::Member { .. }
+        ));
+        assert!(matches!(
+            manager.src_membership_state_with_generation("a.b.example.com"),
+            SrcMembershipState::Member { .. }
+        ));
+        assert!(matches!(
+            manager.src_membership_state_with_generation("notexample.com"),
+            SrcMembershipState::NonMember { .. }
+        ));
+        assert!(matches!(
+            manager.src_membership_state_with_generation("example.net"),
+            SrcMembershipState::NonMember { .. }
+        ));
+        assert!(matches!(
+            manager.src_membership_state_with_generation("www.api.example.net"),
+            SrcMembershipState::NonMember { .. }
+        ));
         let before_reload = manager.source_hash();
         manager.reload(&dir, false).unwrap();
         assert_eq!(manager.source_hash(), before_reload);
