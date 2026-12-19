@@ -721,3 +721,17 @@ NODATA для не-A запросов должен формироваться в
 - Полный GitHub Actions workflow на точном финальном HEAD завершён успешно; все jobs/steps проверены.
 - Для сетевых характеристик отдельно указано, что измерено в CI emulator, а что — на реальном Quad9.
 - Документы обновлены фактическими commit/run evidence; открытые пункты не помечаются закрытыми только по наличию реализации.
+
+
+### 11.5. Повторная проверка R1–R4 на HEAD перед реализацией (19.12.2026)
+
+Проверен исходный код ветки `experiment/rust-quad-doh-integration` на HEAD `945891b227d3fc45a5e2c90299474674a18c27af`. Все четыре finding подтверждены; это статическая проверка текущей реализации, не результат нового runtime-теста.
+
+| Пункт | Результат проверки | Точки кода | Решение для исправления |
+|---|---|---|---|
+| R1 | Подтверждён. `src_membership_with_generation()` возвращает `None` и для отсутствующего SRC, и для имени, отвергнутого `valid_host()`. Handler преобразует оба случая в `Unavailable`/SERVFAIL. | `smart_hosts.rs`, `active_doh_service.rs` | Ввести явное трёхсостояние: Member, NonMember, SrcUnavailable. Непригодное для SRC сопоставления, но синтаксически допустимое DNS-имя не должно изображать отсутствие SRC; оно идёт по согласованному Quad маршруту. Некорректный DNS wire format по-прежнему отклоняется на DNS validation layer. |
+| R2 | Подтверждён. `SourceSpec` не содержит match mode; парсер сводит `+.`, `*.` и начальную точку к обычному домену; membership — exact `HashSet::contains`. Источник `immalware-root-domains` использует файл `domains_with_subdomains.txt`, но загружен как общий `domains`. | `smart_hosts_builder.rs`, `smart_hosts.rs` | Добавить явный режим на уровне источника после инвентаризации каждого feed. Suffix применяется только при runtime membership; prewarm и candidate catalog остаются из явных записей. |
+| R3 | Подтверждён. Маршрут определяется до Quad только по QNAME; Quad response принимается/кэшируется без SRC-проверки CNAME targets. Наличие CNAME helper в DNS cache не реализует routing. | `active_doh_service.rs`, `dns_cache.rs`, `quad_doh.rs` | Разобрать валидированный CNAME chain в ответе Quad, ограничить глубину и обнаруживать циклы; при попадании target в SRC выбрать SmartDNS ответ для исходного QNAME. Проверить кэш и поколения SRC/Quad. |
+| R4 | Подтверждён. До SRC/Quad выполняется только lookup в пользовательском `local_hosts`; общего namespace classifier нет. Поэтому, например, `localhost` при отсутствии локальной записи может уйти в Quad. | `active_doh_service.rs`, `local_hosts.rs` | Ввести отдельный классификатор зарезервированных/локальных namespace до upstream. Не отправлять такие имена наружу. RCODE и границы списка namespace определить тестами; не применять blanket reverse-DNS блокировку без исключений. |
+
+**Порядок реализации:** R1 → R4 → R2 → R3. Каждый пункт отдельным кодовым изменением с targeted tests; после каждого изменения — fmt/Clippy и профильные тесты, после завершения связанного пакета — полный CI. На момент этой записи R1–R4 остаются открытыми.
