@@ -1603,7 +1603,7 @@ manage_telegram_bot() {
 show_menu() {
   printf '\nDoH Health Monitor 3.2.0 — управление\n'
   printf '%s\n' '  1) Проверить plugin и утверждённый Xray Geosite DNS path (read-only)'
-  printf '%s\n' '  2) Web UI через SSH-туннель (SmartDNS / Smart Hosts / настройки)'
+  printf '%s\n' '  2) Web UI через SSH-туннель (SmartDNS / Smart Hosts / Quad DoH)'
   printf '%s\n' '  3) Smart Hosts: включение, отключение и статус'
   printf '%s\n' '  4) Управление через LucX-UI API и автозапуск'
   printf '%s\n' '  5) Telegram Bot — установка, настройки и управление'
