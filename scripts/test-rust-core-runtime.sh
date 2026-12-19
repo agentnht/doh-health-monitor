@@ -1557,6 +1557,12 @@ for transport, query in (("UDP", query_udp), ("TCP", query_tcp)):
     assert non_member == ["203.0.113.42"], (transport, non_member)
     assert "1.0.0.2" not in non_member, (transport, non_member)
 
+    # TXT remains on ActiveDoH for both membership classes.
+    member_txt = query("site.audit.test", 0xA718 + suffix, qtype=16)
+    non_member_txt = query("quad-only.audit.test", 0xA719 + suffix, qtype=16)
+    assert member_txt == [], (transport, member_txt)
+    assert non_member_txt == [], (transport, non_member_txt)
+
     # These IN query types are deliberately disabled for clients and must
     # receive local NOERROR/NODATA for both membership classes.
     for qtype in (28, 64, 65):
