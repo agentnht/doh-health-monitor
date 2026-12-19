@@ -712,6 +712,64 @@ mod tests {
     }
 
     #[test]
+    fn bootstrap_cache_invalidation_is_limited_to_address_identity_failures() {
+        assert!(should_invalidate_bootstrap_cache(&QuadDohError::Connection));
+        assert!(should_invalidate_bootstrap_cache(&QuadDohError::PeerMismatch));
+        assert!(!should_invalidate_bootstrap_cache(&QuadDohError::Timeout));
+        assert!(!should_invalidate_bootstrap_cache(&QuadDohError::Transport));
+        assert!(!should_invalidate_bootstrap_cache(&QuadDohError::ResponseRead));
+        assert!(!should_invalidate_bootstrap_cache(&QuadDohError::HttpStatus(503)));
+        assert!(!should_invalidate_bootstrap_cache(&QuadDohError::InvalidContentType));
+        assert!(!should_invalidate_bootstrap_cache(&QuadDohError::InvalidDnsResponse));
+        assert!(!should_invalidate_bootstrap_cache(&QuadDohError::ResponseTooLarge));
+    }
+
+    #[test]
+    fn bootstrap_cache_persists_with_endpoint_binding_and_private_permissions() {
+        let directory = std::env::temp_dir().join(format!(
+            "quad-bootstrap-cache-test-{}-{}",
+            std::process::id(),
+            NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let runtime = test_runtime(443);
+        runtime.configure_bootstrap_cache(&directory);
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let entry = BootstrapCacheEntry {
+            addresses: vec!["9.9.9.9".parse().unwrap(), "149.112.112.112".parse().unwrap()],
+            fetched_at_unix: now_unix,
+            expires: Instant::now() + BOOTSTRAP_CACHE_TTL,
+            stale_until: Instant::now() + BOOTSTRAP_CACHE_MAX_STALE,
+        };
+        runtime.persist_bootstrap_cache(&entry);
+
+        let path = directory.join(BOOTSTRAP_CACHE_FILE);
+        assert!(path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        let restored = test_runtime(443);
+        restored.configure_bootstrap_cache(&directory);
+        let cache = restored
+            .bootstrap_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let restored_entry = cache.get("doh.test").expect("persisted cache must load");
+        assert_eq!(restored_entry.addresses, entry.addresses);
+        assert!(restored_entry.expires > Instant::now());
+        assert!(restored_entry.stale_until > restored_entry.expires);
+
+        drop(cache);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn validates_http_peer_content_type_and_dns_wire_response() {
         let expected_ip = "9.9.9.9".parse::<IpAddr>().unwrap();
         assert!(peer_matches(
