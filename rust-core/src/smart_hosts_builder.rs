@@ -3157,6 +3157,7 @@ mod tests {
             &PrewarmState {
                 last_build_fingerprint: state.last_build_fingerprint.clone(),
                 last_build_at: state.last_build_at.clone(),
+                ..PrewarmState::default()
             },
             false,
             false,
