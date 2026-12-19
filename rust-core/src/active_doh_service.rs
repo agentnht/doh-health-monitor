@@ -1635,7 +1635,7 @@ impl ActiveDohService {
                 .map(|error| json_quote(&format!("{error:?}")))
                 .unwrap_or_else(|| "null".into());
             let quad_doh_json = format!(
-                "{{\"enabled\":true,\"hostname\":{},\"available\":{},\"generation\":{},\"timeout_seconds\":{},\"requests\":{},\"successes\":{},\"failures\":{},\"bulkhead_limit\":{},\"bulkhead_active\":{},\"bulkhead_rejected\":{},\"circuit_breaker\":{{\"state\":{},\"consecutive_failures\":{},\"retry_in_ms\":{}}},\"cache_entries\":{},\"cache_hits\":{},\"stale_cache_hits\":{},\"cache_bytes\":{},\"bootstrap_cache_entries\":{},\"last_error\":{}}}",
+                "{{\"enabled\":true,\"hostname\":{},\"available\":{},\"generation\":{},\"timeout_seconds\":{},\"requests\":{},\"successes\":{},\"failures\":{},\"bulkhead_limit\":{},\"bulkhead_active\":{},\"bulkhead_queued\":{},\"bulkhead_rejected\":{},\"bulkhead_queue_timeouts\":{},\"bulkhead_queue_wait_samples\":{},\"bulkhead_queue_wait_total_ms\":{},\"bulkhead_queue_wait_max_ms\":{},\"circuit_breaker\":{{\"state\":{},\"consecutive_failures\":{},\"retry_in_ms\":{}}},\"cache_entries\":{},\"cache_hits\":{},\"stale_cache_hits\":{},\"cache_bytes\":{},\"bootstrap_cache_entries\":{},\"last_error\":{}}}",
                 json_quote(quad_doh.endpoint_host()),
                 quad_doh.is_available(),
                 quad_doh.generation(),
@@ -1645,7 +1645,12 @@ impl ActiveDohService {
                 quad_failures,
                 quad_bulkhead.limit,
                 quad_bulkhead.active,
+                quad_bulkhead.queued,
                 quad_bulkhead.rejected,
+                quad_bulkhead.queue_timeouts,
+                quad_bulkhead.queue_wait_samples,
+                quad_bulkhead.queue_wait_total_ms,
+                quad_bulkhead.queue_wait_max_ms,
                 json_quote(quad_circuit.mode),
                 quad_circuit.consecutive_failures,
                 quad_circuit.retry_in_ms,
@@ -3529,7 +3534,7 @@ where
     // Only the flight leader consumes a transport permit. Unique requests
     // still fail immediately at saturation; coalesced followers wait under
     // the original DNS deadline without occupying Quad transport capacity.
-    let Some(admission) = runtime.try_acquire_request() else {
+    let Some(admission) = runtime.try_acquire_request_until(deadline, shutdown) else {
         if let Some(key) = key.as_deref() {
             resolver.quad_failure_cache.insert(key, Instant::now());
         }
