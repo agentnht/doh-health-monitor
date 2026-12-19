@@ -340,25 +340,10 @@
     const smartHostsSettings = $("config-smart-hosts");
     addConfigField(smartHostsSettings, "Включить Smart Hosts", "smart_hosts_enabled", config.smart_hosts_enabled, "checkbox");
     const smartHostsToggle = smartHostsSettings.querySelector('input[data-path="smart_hosts_enabled"]');
-    const sourceModeLabel = document.createElement("label");
-    sourceModeLabel.className = "field";
-    sourceModeLabel.textContent = "Режим источников SRC";
-    const sourceModeSelect = document.createElement("select");
-    sourceModeSelect.dataset.path = "smart_hosts_source_mode";
-    sourceModeSelect.dataset.kind = "text";
-    const sourceModes = [
-      ["multi-source", "Несколько внешних каталогов"],
-      ["russiafancylists", "RussiaFancyLists (альтернатива)"]
-    ];
-    for (const [value, labelText] of sourceModes) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = labelText;
-      sourceModeSelect.append(option);
-    }
-    sourceModeSelect.value = config.smart_hosts_source_mode || "multi-source";
-    sourceModeLabel.append(sourceModeSelect);
-    smartHostsSettings.append(sourceModeLabel);
+    const sourceCatalogHint = document.createElement("p");
+    sourceCatalogHint.className = "muted";
+    sourceCatalogHint.textContent = "Состав внешних источников больше не переключается preset-ом: управляйте отдельными источниками во вкладке SRC sources. Старое поле режима используется только для первоначального заполнения каталога при первой установке.";
+    smartHostsSettings.append(sourceCatalogHint);
     addConfigField(smartHostsSettings, "Перепроверять IP-кандидаты SmartDNS каждые (мин., 30–60)", "smart_hosts_source_poll_interval_minutes", config.smart_hosts_source_poll_interval_minutes || 60, "number");
     const sourcePollInput = smartHostsSettings.querySelector('input[data-path="smart_hosts_source_poll_interval_minutes"]');
     sourcePollInput.min = "30";
