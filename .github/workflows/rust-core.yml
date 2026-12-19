@@ -13,6 +13,11 @@ on:
       - "systemd/doh-health-monitor-telegram-bot-cleanup.service"
       - "systemd/doh-health-monitor-telegram-bot-cleanup.timer"
       - "scripts/plugin-management.sh"
+      - "scripts/check-dns-integration.sh"
+      - "scripts/test-check-dns-integration.sh"
+      - "scripts/test-management-ui-contract.py"
+      - "webui/**"
+      - "rust-core/src/active_doh_service.rs"
       - "scripts/telegram-bot-cleanup.sh"
       - "scripts/build-rust-core-release.sh"
       - "scripts/install-musl-tools.sh"
@@ -50,7 +55,11 @@ jobs:
           rustup default stable
           rustup component add rustfmt clippy
       - name: Validate SSH management scripts
-        run: bash -n scripts/plugin-management.sh scripts/telegram-bot-cleanup.sh scripts/build-rust-core-release.sh scripts/install-musl-tools.sh scripts/test-telegram-bot-venv.sh
+        run: bash -n scripts/plugin-management.sh scripts/check-dns-integration.sh scripts/test-check-dns-integration.sh scripts/telegram-bot-cleanup.sh scripts/build-rust-core-release.sh scripts/install-musl-tools.sh scripts/test-telegram-bot-venv.sh
+      - name: Test unified management layer contract
+        run: |
+          python3 -m py_compile scripts/test-management-ui-contract.py
+          python3 scripts/test-management-ui-contract.py
       - name: Check Telegram bot formatting
         run: cargo fmt --manifest-path telegram-bot/Cargo.toml -- --check
       - name: Ensure --locked rejects a missing Telegram lockfile
