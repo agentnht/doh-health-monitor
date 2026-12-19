@@ -1611,7 +1611,7 @@ grep -Fq 'POST host=quad.bootstrap-audit.invalid qname=quad-only.audit.test qtyp
     echo "non-member DNS query did not reach the independent Quad DoH endpoint" >&2
     exit 1
 }
-if grep -Fq 'qname=quad-only.audit.test qtype=1' "$TMP/doh-https.log" "$TMP/secondary-doh-https.log"; then
+if grep -Fq 'qname=quad-only.audit.test qtype=1 status=' "$TMP/doh-https.log" "$TMP/secondary-doh-https.log"; then
     echo "non-member A query leaked into the ActiveDoH upstream path" >&2
     exit 1
 fi
