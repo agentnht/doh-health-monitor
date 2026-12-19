@@ -213,7 +213,6 @@ pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
     sources
 }
 
-
 /// Returns the persisted, user-editable source catalogue. Defaults are written
 /// only on first run; changing the legacy mode afterwards never overwrites it.
 fn source_catalog_fingerprint(data_dir: &Path, mode: &str) -> Result<String, String> {
@@ -345,7 +344,9 @@ pub fn save_source_specs(data_dir: &Path, specs: &[SourceSpec]) -> Result<(), St
 
 fn validate_source_specs(specs: &[SourceSpec]) -> Result<(), String> {
     if specs.len() > MAX_CONFIGURED_SOURCES {
-        return Err(format!("source catalogue exceeds {MAX_CONFIGURED_SOURCES} entries"));
+        return Err(format!(
+            "source catalogue exceeds {MAX_CONFIGURED_SOURCES} entries"
+        ));
     }
     if specs.is_empty() || !specs.iter().any(|source| source.enabled) {
         return Err("source catalogue must contain at least one enabled source".into());
@@ -1952,12 +1953,8 @@ pub fn run_src_update_cycle(
     if stop.load(std::sync::atomic::Ordering::Acquire) {
         return Err("SRC update cancelled before publication".into());
     }
-    let published = manager.publish_src_snapshot_with_suffixes(
-        data_dir,
-        &raw_src,
-        &provenance,
-        &suffixes,
-    )?;
+    let published =
+        manager.publish_src_snapshot_with_suffixes(data_dir, &raw_src, &provenance, &suffixes)?;
     let source_errors = specs
         .iter()
         .filter(|spec| {
