@@ -3,6 +3,10 @@ name: Telegram bot development
 on:
   push:
     branches: [experiment/rust-isolated, experiment/rust-quad-doh-integration]
+    paths-ignore:
+      - "**/*.md"
+      - ".github/workflows/rust-core.yml"
+      - ".github/workflows/docs-only.yml"
   pull_request:
     branches: [main]
     paths:
@@ -27,10 +31,6 @@ on:
       - "scripts/test-telegram-bot-integration.py"
       - "scripts/test-telegram-package.py"
       - "scripts/test-telegram-bot-venv.sh"
-      - "README.md"
-      - "docs/TELEGRAM-BOT-INTEGRATION-PLAN.md"
-      - "docs/TELEGRAM-BOT-MANAGEMENT-BRIDGE.md"
-      - "docs/TELEGRAM-BOT-WEBUI-PLAN.md"
       - ".github/workflows/rust-core.yml"
   workflow_dispatch:
 
