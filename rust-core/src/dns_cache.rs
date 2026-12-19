@@ -842,6 +842,68 @@ mod tests {
         p.extend_from_slice(&[192, 0, 2, 1]);
     }
 
+    fn wire_name(label: &str) -> Vec<u8> {
+        let mut wire = vec![label.len() as u8];
+        wire.extend_from_slice(label.as_bytes());
+        wire.push(0);
+        wire
+    }
+
+    fn append_cname_record(packet: &mut Vec<u8>, owner: &[u8], target: &[u8]) {
+        packet.extend_from_slice(owner);
+        packet.extend_from_slice(&5u16.to_be_bytes());
+        packet.extend_from_slice(&1u16.to_be_bytes());
+        packet.extend_from_slice(&30u32.to_be_bytes());
+        packet.extend_from_slice(&(target.len() as u16).to_be_bytes());
+        packet.extend_from_slice(target);
+    }
+
+    fn cname_chain_packet(labels: &[String]) -> Vec<u8> {
+        let mut packet = base_packet(0x8180, 1, (labels.len() + 1) as u16, 0);
+        let mut owner = vec![0xc0, 0x0c];
+        let mut final_name = wire_name("x");
+        for label in labels {
+            let target = wire_name(label);
+            append_cname_record(&mut packet, &owner, &target);
+            owner = target.clone();
+            final_name = target;
+        }
+        packet.extend_from_slice(&final_name);
+        packet.extend_from_slice(&1u16.to_be_bytes());
+        packet.extend_from_slice(&1u16.to_be_bytes());
+        packet.extend_from_slice(&30u32.to_be_bytes());
+        packet.extend_from_slice(&4u16.to_be_bytes());
+        packet.extend_from_slice(&[192, 0, 2, 1]);
+        packet
+    }
+
+    #[test]
+    fn cname_chain_targets_accepts_one_two_and_eight_hops() {
+        for depth in [1usize, 2, 8] {
+            let labels = (0..depth).map(|index| format!("a{index}")).collect::<Vec<_>>();
+            let packet = cname_chain_packet(&labels);
+            assert!(validate_dns_sections(&packet));
+            assert_eq!(cname_chain_targets(&packet, 8).unwrap(), labels);
+        }
+    }
+
+    #[test]
+    fn cname_chain_targets_rejects_cycles_overlong_and_conflicting_aliases() {
+        let mut cycle = base_packet(0x8180, 1, 2, 0);
+        append_cname_record(&mut cycle, &[0xc0, 0x0c], &wire_name("a"));
+        append_cname_record(&mut cycle, &wire_name("a"), &wire_name("x"));
+        assert_eq!(cname_chain_targets(&cycle, 8), None);
+
+        let labels = (0..9).map(|index| format!("b{index}")).collect::<Vec<_>>();
+        let overlong = cname_chain_packet(&labels);
+        assert_eq!(cname_chain_targets(&overlong, 8), None);
+
+        let mut conflicting = base_packet(0x8180, 1, 2, 0);
+        append_cname_record(&mut conflicting, &[0xc0, 0x0c], &wire_name("a"));
+        append_cname_record(&mut conflicting, &[0xc0, 0x0c], &wire_name("b"));
+        assert_eq!(cname_chain_targets(&conflicting, 8), None);
+    }
+
     #[test]
     fn answer_qtype_must_belong_to_question_name_or_its_cname_chain() {
         let mut unrelated_owner = base_packet(0x8180, 1, 1, 0);
