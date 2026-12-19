@@ -1495,8 +1495,8 @@ def parse_records(packet, identifier, qtype):
     flags, qdcount, ancount = struct.unpack_from("!HHH", packet, 2)
     assert flags & 0x8000 and flags & 0x000F == 0, packet.hex()
     assert qdcount == 1, packet.hex()
-    if qtype in (28, 64, 65):
-        assert ancount == 0, f"disabled qtype={qtype} returned answer records: {packet.hex()}"
+    if qtype != 1:
+        assert ancount == 0, f"non-A IN qtype={qtype} returned answer records: {packet.hex()}"
     offset = skip_name(packet, 12) + 4
     addresses = []
     for _ in range(ancount):
@@ -1544,22 +1544,16 @@ for transport, query in (("UDP", query_udp), ("TCP", query_tcp)):
     assert non_member == ["203.0.113.42"], (transport, non_member)
     assert "1.0.0.2" not in non_member, (transport, non_member)
 
-    # TXT remains on ActiveDoH for both membership classes.
-    member_txt = query("site.audit.test", 0xA718 + suffix, qtype=16)
-    non_member_txt = query("quad-only.audit.test", 0xA719 + suffix, qtype=16)
-    assert member_txt == [], (transport, member_txt)
-    assert non_member_txt == [], (transport, non_member_txt)
-
-    # These IN query types are deliberately disabled for clients and must
-    # receive local NOERROR/NODATA for both membership classes.
-    for qtype in (28, 64, 65):
+    # A is the only supported client IN QTYPE. Every other type must receive
+    # local NOERROR/NODATA for both membership classes, independent of SRC.
+    for qtype in (2, 5, 15, 16, 28, 33, 64, 65, 255):
         member_disabled = query("site.audit.test", 0xA720 + suffix + qtype, qtype=qtype)
         non_member_disabled = query("quad-only.audit.test", 0xA730 + suffix + qtype, qtype=qtype)
         assert member_disabled == [], (transport, qtype, member_disabled)
         assert non_member_disabled == [], (transport, qtype, non_member_disabled)
     print(
         f"Xray DNS/{transport}: SRC member -> SmartDNS {member[0]}; "
-        f"non-member -> Quad DoH {non_member[0]}; AAAA/SVCB/HTTPS -> local NODATA; TXT -> ActiveDoH"
+        f"non-member -> Quad DoH {non_member[0]}; every non-A IN QTYPE -> local NODATA"
     )
 
 with open(selected_ip_path, "w", encoding="ascii") as stream:
@@ -1615,33 +1609,18 @@ if grep -Fq 'qname=quad-only.audit.test qtype=1 status=' "$TMP/doh-https.log" "$
     echo "non-member A query leaked into the ActiveDoH upstream path" >&2
     exit 1
 fi
-# All three disabled client query types must remain local: no HTTPS/SVCB
-# records (and therefore no ECHConfigList hints) may reach the client, and no
-# disabled query may leak to either ActiveDoH upstream or Quad DoH.
+# Every non-A IN client query must remain local: no records may reach the
+# client, and no such query may leak to ActiveDoH or Quad DoH.
 for name in site.audit.test quad-only.audit.test; do
-    for qtype in 28 64 65; do
+    for qtype in 2 5 15 16 28 33 64 65 255; do
         if grep -Fq "qname=$name qtype=$qtype" "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" "$TMP/quad-doh-https.log"; then
             cat "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" "$TMP/quad-doh-https.log" >&2
-            echo "disabled qtype=$qtype query for $name leaked to an upstream" >&2
+            echo "non-A IN qtype=$qtype query for $name leaked to an upstream" >&2
             exit 1
         fi
     done
 done
 
-# TXT is intentionally not disabled: both membership classes must retain the
-# ordinary ActiveDoH path, never Quad DoH.
-for name in site.audit.test quad-only.audit.test; do
-    if ! grep -Fq "qname=$name qtype=16 status=200" "$TMP/doh-https.log" "$TMP/secondary-doh-https.log"; then
-        cat "$TMP/doh-https.log" "$TMP/secondary-doh-https.log" >&2
-        echo "TXT query for $name did not use the ordinary ActiveDoH path" >&2
-        exit 1
-    fi
-    if grep -Fq "qname=$name qtype=16" "$TMP/quad-doh-https.log"; then
-        echo "TXT query for $name leaked into Quad DoH" >&2
-        exit 1
-    fi
-done
-
-echo "Xray end-to-end passed: UDP/TCP port-53 interception, SRC A routing, local NODATA for AAAA/SVCB/HTTPS, TXT on ActiveDoH, Xray SOCKS-routed TCP/TLS with original SNI and SAN verification, isolated Quad DoH for non-members."
+echo "Xray end-to-end passed: UDP/TCP port-53 interception, SRC A routing, local NODATA for every non-A IN QTYPE, Xray SOCKS-routed TCP/TLS with original SNI and SAN verification, isolated Quad DoH for non-members."
 
 echo "Rust runtime smoke passed: DNS/HTTP stress, DoH validation, bootstrap fallback, TLS verification, IPv6 AAAA bootstrap and pinned HTTPS, prompt SIGTERM cancellation, and Xray DNS/SmartDNS/Quad end-to-end."
