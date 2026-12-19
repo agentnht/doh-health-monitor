@@ -3026,6 +3026,9 @@ fn handle_dns_query_until(
     if let Some(response) = local_hosts::response(query, &settings.local_hosts) {
         return response;
     }
+    if let Some(response) = reserved_name_response(query) {
+        return response;
+    }
     let Some(_permit) = resolver.dns_gate.try_acquire() else {
         return dns_server::servfail_response(query);
     };
@@ -3272,6 +3275,41 @@ fn handle_dns_query_until(
         );
     }
     failure
+}
+
+/// Local and special-use DNS names must not be disclosed to public
+/// upstream resolvers. Explicit local-hosts entries are checked first.
+fn is_local_or_reserved_dns_name(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || !host.contains('.') {
+        return true;
+    }
+
+    const RESERVED_SUFFIXES: &[&str] = &[
+        "localhost",
+        "local",
+        "lan",
+        "home.arpa",
+        "internal",
+        "invalid",
+        "test",
+        "example",
+        "onion",
+        "in-addr.arpa",
+        "ip6.arpa",
+    ];
+
+    RESERVED_SUFFIXES.iter().any(|suffix| {
+        host == *suffix
+            || host
+                .strip_suffix(suffix)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
+}
+
+fn reserved_name_response(query: &[u8]) -> Option<Vec<u8>> {
+    let (host, _, _, _) = question_info(query)?;
+    is_local_or_reserved_dns_name(&host).then(|| dns_error_response(query, 3))
 }
 
 fn dns_nodata_response(query: &[u8]) -> Vec<u8> {
@@ -4075,6 +4113,47 @@ mod tests {
         assert_eq!(route_a_query(Some(false), true), AQueryRoute::QuadDoh);
         assert_eq!(route_a_query(Some(false), false), AQueryRoute::QuadDoh);
         assert_eq!(route_a_query(None, true), AQueryRoute::Unavailable);
+    }
+
+    #[test]
+    fn local_and_reserved_names_receive_local_nxdomain() {
+        for name in [
+            "localhost",
+            "api.localhost",
+            "printer.local",
+            "router.lan",
+            "nas.home.arpa",
+            "service.internal",
+            "bad.invalid",
+            "fixture.test",
+            "docs.example",
+            "hidden.onion",
+            "4.3.2.1.in-addr.arpa",
+            "host.ip6.arpa",
+            "singlelabel",
+        ] {
+            let query = smartdns_query(name, 1, false);
+            let response = reserved_name_response(&query)
+                .unwrap_or_else(|| panic!("{name} should be classified as local/reserved"));
+            assert_eq!(
+                u16::from_be_bytes([response[2], response[3]]) & 0x000f,
+                3,
+                "{name} must receive NXDOMAIN"
+            );
+        }
+
+        for name in [
+            "example.com",
+            "notlocal.example.com",
+            "local.attacker.example",
+            "in-addr.arpa.example.com",
+        ] {
+            let query = smartdns_query(name, 1, false);
+            assert!(
+                reserved_name_response(&query).is_none(),
+                "{name} must remain eligible for ordinary routing"
+            );
+        }
     }
 
     #[test]
