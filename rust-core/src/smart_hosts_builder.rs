@@ -267,6 +267,20 @@ pub fn load_source_specs(data_dir: &Path, initial_mode: &str) -> Result<Vec<Sour
         specs.push(SourceSpec { id, repository, path: path_value, format, default_branch, enabled, match_mode });
     }
     validate_source_specs(&specs)?;
+    // Migrate an untouched v1 built-in catalogue to the reviewed feed semantics.
+    // Any user-edited catalogue is preserved byte-for-byte at the semantic level.
+    let mut legacy_defaults = default_sources(initial_mode);
+    if let Some(root_feed) = legacy_defaults.iter_mut().find(|source| source.id == "immalware-root-domains") {
+        root_feed.match_mode = "exact".into();
+    }
+    if specs == legacy_defaults {
+        let mut migrated = specs;
+        if let Some(root_feed) = migrated.iter_mut().find(|source| source.id == "immalware-root-domains") {
+            root_feed.match_mode = "suffix".into();
+        }
+        save_source_specs(data_dir, &migrated)?;
+        return Ok(migrated);
+    }
     Ok(specs)
 }
 
