@@ -735,3 +735,13 @@ NODATA для не-A запросов должен формироваться в
 | R4 | Подтверждён. До SRC/Quad выполняется только lookup в пользовательском `local_hosts`; общего namespace classifier нет. Поэтому, например, `localhost` при отсутствии локальной записи может уйти в Quad. | `active_doh_service.rs`, `local_hosts.rs` | Ввести отдельный классификатор зарезервированных/локальных namespace до upstream. Не отправлять такие имена наружу. RCODE и границы списка namespace определить тестами; не применять blanket reverse-DNS блокировку без исключений. |
 
 **Порядок реализации:** R1 → R4 → R2 → R3. Каждый пункт отдельным кодовым изменением с targeted tests; после каждого изменения — fmt/Clippy и профильные тесты, после завершения связанного пакета — полный CI. На момент этой записи R1–R4 остаются открытыми.
+
+
+### 11.6. Ход реализации R1 и R4
+
+На кодовых commit `ff387ecb25478d369d80592435c7db9fc866c565` и `384852f5522749998e5b740269b768b63cd4315f` начаты исправления:
+
+- **R1 — реализация внесена:** добавлен `SrcMembershipState` с состояниями `Member`, `NonMember`, `SrcUnavailable`; DNS handler использует явный результат. Имя, не поддерживаемое SRC hostname matcher, при доступном SRC маршрутизируется как non-member в Quad. Добавлен unit test на unavailable → invalid-name/non-member → member.
+- **R4 — реализация внесена:** после явного local-hosts lookup и до upstream admission добавлена классификация одноуровневых и special-use имён; они получают локальный NXDOMAIN. Проверяются границы suffix matching; обычные имена и похожие строки не блокируются. Explicit local-hosts entries сохраняют приоритет.
+
+**Проверка:** полный workflow запущен на текущем кодовом HEAD `384852f5`, run [#3125](https://github.com/agentnht/doh-health-monitor/actions/runs/50493198255). На момент записи он выполняется; R1/R4 не закрывать до успешного завершения Rust fmt, tests, Clippy и runtime E2E. R2 и R3 ещё не реализовывались.
