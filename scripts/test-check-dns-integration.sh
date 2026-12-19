@@ -118,7 +118,7 @@ rm -f "$MOCK_CURL_CALLED"
 export DOH_STATUS_URL="http://status.attacker.example:18765/status"
 expect_pass "non-loopback status URL is never called with the bearer token"
 if [[ -e "$MOCK_CURL_CALLED" ]]; then
-  printf '[FAIL] bearer token was sent to a non-loopback status URL\\n' >&2
+  printf '[FAIL] bearer token was sent to a non-loopback status URL\n' >&2
   exit 1
 fi
 export DOH_STATUS_URL="http://127.0.0.1:18765/status"
@@ -132,7 +132,7 @@ grep -Fq "Quad DoH: доступен (dns.quad9.net); запросы/успех�
 grep -Fq "Smart Hosts: включён; source=120 доменов/145 IPv4-кандидатов; verified cache=3 доменов/4 IPv4" "$OUTPUT"
 grep -Fq "Smart Hosts probes: success=8 failure=2 active_operations=1 active_probes=2" "$OUTPUT"
 if grep -Eiq 'режим 1|DNS mode|dns_mode|active DoH server' "$OUTPUT"; then
-  printf '[FAIL] checker still reports the obsolete DNS mode model\\n' >&2
+  printf '[FAIL] checker still reports the obsolete DNS mode model\n' >&2
   exit 1
 fi
 
@@ -142,7 +142,7 @@ JSON
 export MOCK_STATUS_JSON="$TMP_DIR/status-legacy-only.json"
 expect_pass "legacy dns_mode is ignored rather than interpreted as a supported mode"
 if grep -Eiq 'режим 1|DNS mode|dns_mode|resolver mode' "$OUTPUT"; then
-  printf '[FAIL] legacy dns_mode leaked into checker output\\n' >&2
+  printf '[FAIL] legacy dns_mode leaked into checker output\n' >&2
   exit 1
 fi
 
