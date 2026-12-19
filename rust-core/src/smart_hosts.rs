@@ -1647,6 +1647,7 @@ fn parse_src_suffixes(
             })
             .collect::<Result<BTreeSet<_>, _>>()?,
         None => BTreeSet::new(),
+        Some(_) => return Err("SRC suffixes must be an array".into()),
     };
     let is_envelope = matches!(root.remove("domains"), Some(Json::Object(_)));
     if !is_envelope {
