@@ -745,3 +745,12 @@ NODATA для не-A запросов должен формироваться в
 - **R4 — реализация внесена:** после явного local-hosts lookup и до upstream admission добавлена классификация одноуровневых и special-use имён; они получают локальный NXDOMAIN. Проверяются границы suffix matching; обычные имена и похожие строки не блокируются. Explicit local-hosts entries сохраняют приоритет.
 
 **Проверка:** полный workflow запущен на текущем кодовом HEAD `384852f5`, run [#3125](https://github.com/agentnht/doh-health-monitor/actions/runs/50493198255). На момент записи он выполняется; R1/R4 не закрывать до успешного завершения Rust fmt, tests, Clippy и runtime E2E. R2 и R3 ещё не реализовывались.
+
+### 11.7. Реализация R2 — Exact/Suffix SRC membership (19.12.2026)
+
+- `SourceSpec.match_mode` теперь применяется при построении SRC. `exact` означает только точное совпадение; `suffix` включает корень и поддомены при обязательной границе DNS-метки.
+- Suffix roots сохраняются в metadata immutable SRC generation, учитываются в generation hash и восстанавливаются после restart. Старые generation с плоским provenance metadata остаются совместимыми и читаются как exact-only.
+- По умолчанию `suffix` включён только для `immalware-root-domains` (`lists/domains_with_subdomains.txt`); остальные предустановленные источники — `exact`. Нетронутый каталог v1, созданный предыдущей реализацией, мигрирует этот default; пользовательский каталог не перезаписывается.
+- Suffix не порождает поддомены в `src.txt`, SmartDNS candidate catalog или prewarm. Для suffix-only QNAME без собственной записи кандидатов Smart Hosts использует штатный fallback на текущий ActiveDoH endpoint; адрес родительского домена не наследуется.
+- Добавлены regression tests: label boundary, suffix persistence после reload, отсутствие синтетических доменов, default feed policy и migration.
+- **Приёмка открыта:** код внесён, но полный CI на финальном HEAD не прошёл. Предыдущий workflow #3140 остановился на `cargo fmt --check` из-за форматирования исходных изменений каталога. Требуется повторить fmt, Rust tests, Clippy и runtime E2E; до этого R2 не закрывать.
