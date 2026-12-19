@@ -2520,6 +2520,45 @@ mod tests {
     }
 
     #[test]
+    fn status_reports_independent_src_and_smartdns_list_generations_and_sentinels() {
+        let dir = temporary_directory();
+        let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| false));
+        let src = b"alpha.example\\nempty.example\\n";
+        let provenance = BTreeMap::from([
+            ("alpha.example".to_string(), vec!["source-a".to_string()]),
+            ("empty.example".to_string(), vec!["source-a".to_string()]),
+        ]);
+        manager
+            .publish_src_snapshot(&dir, src, &provenance)
+            .unwrap();
+        let src_generation = manager.source_hash();
+        manager
+            .publish_smartdns_list(
+                &dir,
+                &src_generation,
+                b"1.1.1.1 alpha.example\\n0.0.0.0 empty.example\\n",
+            )
+            .unwrap();
+
+        let status = manager.status();
+        assert_eq!(status.source_sha256, src_generation);
+        assert_eq!(status.source_domains, 2);
+        assert_eq!(status.smartdns_list_domains, 2);
+        assert_eq!(status.smartdns_candidate_domains, 1);
+        assert_eq!(status.smartdns_sentinel_domains, 1);
+        assert_eq!(status.source_ipv4_candidates, 1);
+        assert_eq!(
+            status.smartdns_list_generation,
+            sha256_hex(
+                format!("{}\\n{}", status.source_sha256, status.smartdns_list_sha256)
+                    .as_bytes()
+            )
+        );
+        assert!(!status.smartdns_list_generation.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn sha256_matches_standard_vector() {
         assert_eq!(
             sha256_hex(b"abc"),
