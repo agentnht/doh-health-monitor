@@ -148,7 +148,7 @@
       };
       addMetric("Состояние", labels[health] || health);
       if (smart.active) {
-        addMetric("IPv4 endpoint для клиентских A-ответов", smart.ipv4);
+        addMetric("IPv4 endpoint SmartDNS для A-ответов", smart.ipv4);
         addMetric("IPv6 endpoint (внутренние проверки)", smart.ipv6 || (smart.ipv6_enabled ? "нет подходящего" : "не используется"));
         addMetric("Активен с", when(smart.since));
         addMetric("Проверен", when(smart.updated_at) + " (" + number(smart.age_seconds) + " с назад)");
@@ -157,7 +157,7 @@
           addMetric("Источник адреса", "Last Known Good");
         }
       } else {
-        addMetric("Клиентские A-запросы SRC members", "SERVFAIL до восстановления проверенного endpoint");
+        addMetric("SmartDNS A-ветка", "нет endpoint; Smart Hosts отображается отдельно");
       }
     }
 
