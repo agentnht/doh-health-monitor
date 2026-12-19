@@ -88,6 +88,12 @@ pub struct BuilderStatus {
     pub mode: String,
     pub poll_interval_minutes: u64,
     pub last_build_at: String,
+    pub last_prewarm_attempt_at: String,
+    pub last_prewarm_error: String,
+    pub last_prewarm_domain_count: usize,
+    pub last_prewarm_candidate_domain_count: usize,
+    pub last_prewarm_checked_pairs: usize,
+    pub last_prewarm_resolver_count: usize,
     pub last_src_update_at: String,
     pub last_src_update_error: String,
     pub sources: Vec<SourceState>,
@@ -564,6 +570,12 @@ pub fn ensure_seed_src(
 pub struct PrewarmState {
     pub last_build_fingerprint: String,
     pub last_build_at: String,
+    pub last_attempt_at: String,
+    pub last_error: String,
+    pub last_domain_count: usize,
+    pub last_candidate_domain_count: usize,
+    pub last_checked_pairs: usize,
+    pub last_resolver_count: usize,
 }
 
 pub fn load_prewarm_state(data_dir: &Path) -> PrewarmState {
@@ -575,6 +587,7 @@ pub fn load_prewarm_state(data_dir: &Path) -> PrewarmState {
             return PrewarmState {
                 last_build_fingerprint: legacy.last_build_fingerprint,
                 last_build_at: legacy.last_build_at,
+                ..PrewarmState::default()
             };
         }
         Err(_) => return PrewarmState::default(),
@@ -589,17 +602,38 @@ pub fn load_prewarm_state(data_dir: &Path) -> PrewarmState {
         Some(Json::String(value)) => value,
         _ => String::new(),
     };
+    let take_count = |root: &mut BTreeMap<String, Json>, key: &str| match root.remove(key) {
+        Some(Json::Number(value)) if value >= 0 => usize::try_from(value).unwrap_or(usize::MAX),
+        _ => 0,
+    };
     PrewarmState {
         last_build_fingerprint: take(&mut root, "last_build_fingerprint"),
         last_build_at: take(&mut root, "last_build_at"),
+        last_attempt_at: take(&mut root, "last_attempt_at"),
+        last_error: take(&mut root, "last_error"),
+        last_domain_count: take_count(&mut root, "last_domain_count"),
+        last_candidate_domain_count: take_count(&mut root, "last_candidate_domain_count"),
+        last_checked_pairs: take_count(&mut root, "last_checked_pairs"),
+        last_resolver_count: take_count(&mut root, "last_resolver_count"),
     }
 }
 
 pub fn save_prewarm_state(data_dir: &Path, state: &PrewarmState) -> Result<(), String> {
     let json = format!(
-        "{{\n\"last_build_fingerprint\":{},\n\"last_build_at\":{}\n}}\n",
+        concat!(
+            "{{\n\"last_build_fingerprint\":{},\n\"last_build_at\":{},",
+            "\n\"last_attempt_at\":{},\n\"last_error\":{},",
+            "\n\"last_domain_count\":{},\n\"last_candidate_domain_count\":{},",
+            "\n\"last_checked_pairs\":{},\n\"last_resolver_count\":{}\n}}\n"
+        ),
         config::json_quote(&state.last_build_fingerprint),
         config::json_quote(&state.last_build_at),
+        config::json_quote(&state.last_attempt_at),
+        config::json_quote(&state.last_error),
+        state.last_domain_count,
+        state.last_candidate_domain_count,
+        state.last_checked_pairs,
+        state.last_resolver_count,
     );
     atomic_write(
         &data_dir.join(PREWARM_STATE_FILE),
@@ -665,11 +699,18 @@ pub fn status(
     } else {
         String::new()
     };
+    let prewarm = load_prewarm_state(data_dir);
     BuilderStatus {
         enabled,
         mode,
         poll_interval_minutes: normalize_poll_interval(poll_interval_minutes),
-        last_build_at: load_prewarm_state(data_dir).last_build_at,
+        last_build_at: prewarm.last_build_at,
+        last_prewarm_attempt_at: prewarm.last_attempt_at,
+        last_prewarm_error: prewarm.last_error,
+        last_prewarm_domain_count: prewarm.last_domain_count,
+        last_prewarm_candidate_domain_count: prewarm.last_candidate_domain_count,
+        last_prewarm_checked_pairs: prewarm.last_checked_pairs,
+        last_prewarm_resolver_count: prewarm.last_resolver_count,
         last_src_update_at,
         last_src_update_error: state.last_src_update_error,
         sources,
