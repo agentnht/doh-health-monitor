@@ -9,15 +9,15 @@ use crate::bootstrap_resolver::BootstrapResolver;
 use crate::doh_client;
 use reqwest::Url;
 use reqwest::blocking::{Client, Response};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_RESPONSE_BYTES: usize = 65_535;
@@ -27,6 +27,8 @@ const BOOTSTRAP_CACHE_FILE: &str = "quad-doh-bootstrap-cache.json";
 const MAX_BOOTSTRAP_CACHE_ENTRIES: usize = 256;
 const MAX_HTTP_CLIENTS: usize = 32;
 const QUAD_MAX_IN_FLIGHT: usize = 8;
+const QUAD_MAX_QUEUED: usize = 32;
+const QUAD_ADMISSION_MAX_WAIT: Duration = Duration::from_millis(150);
 const QUAD_CIRCUIT_FAILURE_THRESHOLD: u32 = 3;
 const QUAD_CIRCUIT_COOLDOWN: Duration = Duration::from_secs(5);
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -266,49 +268,160 @@ impl Drop for QuadCircuitPermit<'_> {
     }
 }
 
+struct QuadBulkheadState {
+    active: usize,
+    waiters: VecDeque<u64>,
+    next_waiter_id: u64,
+    rejected: u64,
+    queue_timeouts: u64,
+    queue_wait_samples: u64,
+    queue_wait_total_micros: u64,
+    queue_wait_max_micros: u64,
+}
+
 struct QuadBulkhead {
     limit: usize,
-    active: AtomicUsize,
-    rejected: AtomicU64,
+    max_waiters: usize,
+    max_wait: Duration,
+    state: Mutex<QuadBulkheadState>,
+    available: Condvar,
 }
 
 impl QuadBulkhead {
-    fn new(limit: usize) -> Self {
+    fn new(limit: usize, max_waiters: usize, max_wait: Duration) -> Self {
         Self {
             limit: limit.max(1),
-            active: AtomicUsize::new(0),
-            rejected: AtomicU64::new(0),
+            max_waiters,
+            max_wait,
+            state: Mutex::new(QuadBulkheadState {
+                active: 0,
+                waiters: VecDeque::new(),
+                next_waiter_id: 1,
+                rejected: 0,
+                queue_timeouts: 0,
+                queue_wait_samples: 0,
+                queue_wait_total_micros: 0,
+                queue_wait_max_micros: 0,
+            }),
+            available: Condvar::new(),
         }
     }
 
+    fn record_queue_wait(state: &mut QuadBulkheadState, started: Instant) {
+        let elapsed = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+        state.queue_wait_samples = state.queue_wait_samples.saturating_add(1);
+        state.queue_wait_total_micros = state.queue_wait_total_micros.saturating_add(elapsed);
+        state.queue_wait_max_micros = state.queue_wait_max_micros.max(elapsed);
+    }
+
+    fn remove_waiter(state: &mut QuadBulkheadState, waiter_id: u64) -> bool {
+        let Some(position) = state.waiters.iter().position(|candidate| *candidate == waiter_id)
+        else {
+            return false;
+        };
+        state.waiters.remove(position);
+        position == 0
+    }
+
     fn try_acquire(self: &Arc<Self>) -> Option<QuadBulkheadPermit> {
-        let mut active = self.active.load(Ordering::Acquire);
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.active >= self.limit || !state.waiters.is_empty() {
+            state.rejected = state.rejected.saturating_add(1);
+            return None;
+        }
+        state.active += 1;
+        Some(QuadBulkheadPermit {
+            bulkhead: Arc::clone(self),
+        })
+    }
+
+    fn acquire_until(
+        self: &Arc<Self>,
+        deadline: Instant,
+        shutdown: Option<&AtomicBool>,
+    ) -> Option<QuadBulkheadPermit> {
+        let started = Instant::now();
+        let wait_deadline = (started + self.max_wait).min(deadline);
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if started >= deadline {
+            state.rejected = state.rejected.saturating_add(1);
+            return None;
+        }
+        if state.waiters.is_empty() && state.active < self.limit {
+            state.active += 1;
+            return Some(QuadBulkheadPermit {
+                bulkhead: Arc::clone(self),
+            });
+        }
+        if self.max_waiters == 0 || state.waiters.len() >= self.max_waiters {
+            state.rejected = state.rejected.saturating_add(1);
+            return None;
+        }
+
+        let waiter_id = state.next_waiter_id;
+        state.next_waiter_id = state.next_waiter_id.wrapping_add(1).max(1);
+        state.waiters.push_back(waiter_id);
+
         loop {
-            if active >= self.limit {
-                self.rejected.fetch_add(1, Ordering::Relaxed);
+            if shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                let was_front = Self::remove_waiter(&mut state, waiter_id);
+                Self::record_queue_wait(&mut state, started);
+                drop(state);
+                if was_front {
+                    self.available.notify_all();
+                }
                 return None;
             }
-            match self.active.compare_exchange_weak(
-                active,
-                active + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    return Some(QuadBulkheadPermit {
-                        bulkhead: Arc::clone(self),
-                    });
+
+            if Instant::now() >= wait_deadline {
+                let was_front = Self::remove_waiter(&mut state, waiter_id);
+                state.rejected = state.rejected.saturating_add(1);
+                state.queue_timeouts = state.queue_timeouts.saturating_add(1);
+                Self::record_queue_wait(&mut state, started);
+                drop(state);
+                if was_front {
+                    self.available.notify_all();
                 }
-                Err(current) => active = current,
+                return None;
             }
+
+            if state.waiters.front() == Some(&waiter_id) && state.active < self.limit {
+                state.waiters.pop_front();
+                state.active += 1;
+                Self::record_queue_wait(&mut state, started);
+                drop(state);
+                self.available.notify_all();
+                return Some(QuadBulkheadPermit {
+                    bulkhead: Arc::clone(self),
+                });
+            }
+
+            let remaining = wait_deadline.saturating_duration_since(Instant::now());
+            let poll_interval = if shutdown.is_some() {
+                remaining.min(Duration::from_millis(10))
+            } else {
+                remaining
+            };
+            let (next_state, _) = self
+                .available
+                .wait_timeout(state, poll_interval)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = next_state;
         }
     }
 
     fn status(&self) -> QuadBulkheadStatus {
+        let state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         QuadBulkheadStatus {
             limit: self.limit,
-            active: self.active.load(Ordering::Acquire),
-            rejected: self.rejected.load(Ordering::Relaxed),
+            active: state.active,
+            queued: state.waiters.len(),
+            rejected: state.rejected,
+            queue_timeouts: state.queue_timeouts,
+            queue_wait_samples: state.queue_wait_samples,
+            queue_wait_total_ms: state.queue_wait_total_micros / 1_000,
+            queue_wait_max_ms: state.queue_wait_max_micros / 1_000,
         }
     }
 }
@@ -319,14 +432,26 @@ pub(crate) struct QuadBulkheadPermit {
 
 impl Drop for QuadBulkheadPermit {
     fn drop(&mut self) {
-        self.bulkhead.active.fetch_sub(1, Ordering::AcqRel);
+        let mut state = self
+            .bulkhead
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.active = state.active.saturating_sub(1);
+        drop(state);
+        self.bulkhead.available.notify_all();
     }
 }
 
 pub(crate) struct QuadBulkheadStatus {
     pub limit: usize,
     pub active: usize,
+    pub queued: usize,
     pub rejected: u64,
+    pub queue_timeouts: u64,
+    pub queue_wait_samples: u64,
+    pub queue_wait_total_ms: u64,
+    pub queue_wait_max_ms: u64,
 }
 
 pub(crate) struct QuadCircuitStatus {
@@ -403,7 +528,11 @@ impl QuadDohRuntime {
             bootstrap_cache_path: Mutex::new(None),
             clients: Mutex::new(HashMap::new()),
             timeout,
-            bulkhead: Arc::new(QuadBulkhead::new(QUAD_MAX_IN_FLIGHT)),
+            bulkhead: Arc::new(QuadBulkhead::new(
+                QUAD_MAX_IN_FLIGHT,
+                QUAD_MAX_QUEUED,
+                QUAD_ADMISSION_MAX_WAIT,
+            )),
             circuit_breaker: QuadCircuitBreaker::new(
                 QUAD_CIRCUIT_FAILURE_THRESHOLD,
                 QUAD_CIRCUIT_COOLDOWN,
@@ -586,6 +715,16 @@ impl QuadDohRuntime {
     pub(crate) fn try_acquire_request(&self) -> Option<QuadDohRequestPermit<'_>> {
         let circuit = self.circuit_breaker.try_acquire(Instant::now())?;
         let bulkhead = self.bulkhead.try_acquire()?;
+        Some(QuadDohRequestPermit { bulkhead, circuit })
+    }
+
+    pub(crate) fn try_acquire_request_until(
+        &self,
+        deadline: Instant,
+        shutdown: Option<&AtomicBool>,
+    ) -> Option<QuadDohRequestPermit<'_>> {
+        let circuit = self.circuit_breaker.try_acquire(Instant::now())?;
+        let bulkhead = self.bulkhead.acquire_until(deadline, shutdown)?;
         Some(QuadDohRequestPermit { bulkhead, circuit })
     }
 
