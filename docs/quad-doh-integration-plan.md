@@ -767,4 +767,24 @@ NODATA для не-A запросов должен формироваться в
 - Parser ограничивает цепочку восемью переходами, выявляет циклы, конфликтующие CNAME RR и некорректные wire names. Ошибочные цепочки завершаются локальным SERVFAIL без кэширования Quad answer. Изменение SRC generation во время обработки также приводит к fail-closed SERVFAIL.
 - Regression tests: CNAME depth 1/2/8, cycle, overlong chain, conflicting CNAME RR; runtime regression проверяет CNAME target в SRC, ответ для исходного QNAME и отсутствие Quad cache pollution.
 - **Приёмка закрыта:** полный CI [#3176](https://github.com/agentnht/doh-health-monitor/actions/runs/50512006720) завершился `success` на кодовом HEAD `64947f2d4deda9b7bad396e4c81a9568a18de2f6`. Rust Core — 411/411 tests; `cargo fmt`, сборка, Clippy, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, полный Xray → SmartDNS/Quad DoH E2E и upload artifact прошли.
-- **Итог пакета:** R1, R4, R2 и R3 приняты. Следующие открытые пункты по remediation-плану — R5–R12; они не входят в текущий этап.
+- **Итог пакета R1–R4:** все четыре пункта приняты. R5 принят отдельно в §11.9; R6–R12 остаются открытыми.
+
+
+### 11.9. Приёмка R5 — устойчивость Quad bootstrap cache (19.12.2026)
+
+Повторная проверка подтвердила, что до исправления любой non-cancelled Quad transport error удалял весь bootstrap address cache, включая HTTP status, Content-Type, response body и DNS wire validation failures. Это смешивало отказ endpoint/application response с доказанной непригодностью bootstrap IP.
+
+Реализовано:
+
+- Разделены ошибки Connection и ResponseRead. Ошибка установления соединения/TLS handshake классифицируется отдельно через reqwest::Error::is_connect(); ошибка чтения тела ответа не считается ошибкой адреса.
+- Bootstrap cache не инвалидируется при Timeout, generic Transport, HTTP status, invalid Content-Type, oversized body, response-read failure или invalid DNS response.
+- Только подтверждённые Connection и PeerMismatch удаляют конкретный проблемный IP из набора. Остальные адреса сохраняются; изменение атомарно отражается в persistent cache.
+- Добавлен endpoint-bound JSON cache quad-doh-bootstrap-cache.json, version 1. Содержимое привязано к полному Quad DoH URL. Запись выполняется через временный файл и atomic rename; на Unix устанавливаются права 0600. Cache с неверным форматом, другой endpoint, небезопасными permissions или истёкшим возрастом игнорируется без отказа запуска DNS Runtime.
+- Fresh TTL — 5 минут. Ограниченный stale lifetime — максимум 6 часов от успешного bootstrap resolution, без продления срока при повторном использовании. Если новый bootstrap lookup завершается ошибкой, но сохранённый адресный набор ещё в пределах stale lifetime, он используется как fallback. Отмена/shutdown stale fallback не включает.
+- Сохранены TLS hostname/SAN/chain validation, pinned peer validation, абсолютный deadline и независимость Quad от ActiveDoH/SRC cache.
+
+Regression tests проверяют классификацию cache invalidation и persistence round-trip с endpoint binding и Unix permissions.
+
+**Приёмка закрыта:** полный workflow [#3182](https://github.com/agentnht/doh-health-monitor/actions/runs/50522199714) завершился success на HEAD 48e2eb54682f4ddacea40322194a0f114ccf5119. Rust Core — 413/413 tests; fmt, Clippy, сборка и полный plugin ZIP build/verification прошли. Также успешны management broker checks, Xray DNS integration checker, runtime isolation guard, полный Xray → SmartDNS/Quad DoH E2E и upload artifact. Artifact ID 17323951089, SHA-256 b31239abaee3d74bfc2d9dede79efdade0ad027b5256f857e1ad4a9018b838a4.
+
+**Следующий пункт:** R6 — измеренная admission capacity strategy. R7 (SRC seed/completeness/shrink protection) остаётся отдельным открытым пунктом.
