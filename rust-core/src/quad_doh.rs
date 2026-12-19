@@ -1455,7 +1455,7 @@ mod tests {
             runtime: Arc<QuadDohRuntime>,
             gate: Arc<QuadBulkhead>,
             run_id: u16,
-        ) -> (usize, usize, usize, u64, u64, u64) {
+        ) -> (usize, usize, usize, usize, u64, u64) {
             let requests = 30;
             let barrier = Arc::new(Barrier::new(requests + 1));
             let max_active = Arc::new(AtomicUsize::new(0));
