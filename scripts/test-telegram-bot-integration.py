@@ -199,7 +199,17 @@ class BotBlackBoxTests(unittest.TestCase):
                     command = request["command"]
                     result = {"state": "running"}
                     if command == "settings.status":
-                        result = {"smart_hosts_enabled": True, "dns_subsystem": "active"}
+                        result = {
+                            "smart_hosts_enabled": True,
+                            "dns_subsystem": "active",
+                            "runtime_status_available": True,
+                            "smartdns_endpoint_health": "healthy",
+                            "smartdns_active": True,
+                            "src_updater_state": "healthy",
+                            "smartdns_prewarmer_state": "ready",
+                            "quad_doh_available": True,
+                            "quad_doh_hostname": "dns.quad9.net",
+                        }
                     response = {
                         "ok": True,
                         "request_id": request["request_id"],
@@ -234,7 +244,15 @@ class BotBlackBoxTests(unittest.TestCase):
         self.assertIn("Подтвердите остановку плагина командой /confirm_plugin_stop.", texts)
         self.assertIn("Подтвердите перезапуск плагина командой /confirm_plugin_restart.", texts)
         self.assertIn("Подтвердите отключение Smart Hosts командой /confirm_smart_hosts_off.", texts)
-        self.assertIn("Основная DNS-подсистема ActiveDoH + SmartDNS: активна\nSmart Hosts: включён", texts)
+        self.assertIn(
+            "Основная DNS-подсистема SmartDNS/ActiveDoH: активна\n"
+            "SmartDNS endpoint: healthy (адрес опубликован)\n"
+            "SRC updater: healthy\n"
+            "SmartDNS Prewarmer: ready\n"
+            "Quad DoH: доступен (dns.quad9.net)\n"
+            "Smart Hosts: включён",
+            texts,
+        )
         self.assertIn("Неизвестная команда. Отправьте /help.", texts)
         self.assertGreaterEqual(
             max(offset for offset in FakeTelegramHandler.poll_offsets if offset is not None),
