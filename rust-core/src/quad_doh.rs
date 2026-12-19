@@ -883,14 +883,14 @@ impl QuadDohRuntime {
             }
             exchange_addresses_until(&addresses, transport_deadline, shutdown, |ip, remaining| {
                 let result = self.exchange(ip, query, remaining);
-                if let Err(error) = &result {
-                    if should_invalidate_bootstrap_cache(error) {
-                        self.clients
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .remove(&ip.to_canonical());
-                        self.invalidate_bootstrap_address(ip);
-                    }
+                if let Err(error) = &result
+                    && should_invalidate_bootstrap_cache(error)
+                {
+                    self.clients
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .remove(&ip.to_canonical());
+                    self.invalidate_bootstrap_address(ip);
                 }
                 result
             })
