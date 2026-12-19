@@ -166,13 +166,7 @@
     <section class="panel dashboard-panel">
       <div class="dashboard-primary-grid">
         <section class="dashboard-primary-card">
-          <h2 class="heading-with-help"><span>Активный DoH endpoint</span><span class="help-tip" tabindex="0" role="img" aria-label="Глобальный endpoint, выбранный ActiveDoHSelector." data-tooltip="Это глобальный endpoint, выбранный ActiveDoHSelector и используемый DNS listener. В SmartDNS публикуется bootstrap IP самого этого endpoint-а, а не IP контрольных сайтов.">?</span></h2>
-          <div class="metric-list" id="active-doh">
-            <div class="metric"><span>Состояние:</span><strong>Загрузка…</strong></div>
-          </div>
-        </section>
-        <section class="dashboard-primary-card">
-          <h2 class="heading-with-help"><span>ActiveDoH + SmartDNS · основная DNS-подсистема</span><span class="help-tip" tabindex="0" role="img" aria-label="Единая обязательная DNS-подсистема." data-tooltip="ActiveDoH выбирает и проверяет DoH endpoint, а SmartDNS использует его для основной ветки запросов из SRC. Это единая подсистема без отдельного переключателя.">?</span></h2>
+          <h2 class="heading-with-help"><span>SmartDNS / ActiveDoH · единая основная DNS-подсистема</span><span class="help-tip" tabindex="0" role="img" aria-label="Единая обязательная DNS-подсистема." data-tooltip="ActiveDoH внутри SmartDNS выбирает и проверяет DoH upstream. SmartDNS использует проверенный endpoint для A-запросов доменов из SRC. Отдельного переключателя ActiveDoH нет.">?</span></h2>
           <div class="metric-list" id="smartdns">
             <div class="metric"><span>Состояние:</span><strong>Загрузка…</strong></div>
           </div>
@@ -225,7 +219,6 @@
       <section class="dashboard-resources">
         <h2>Запросы и ресурсы</h2>
         <div class="metric-list">
-          <div class="metric"><span>DNS mode:</span><strong id="dns-mode">—</strong></div>
           <div class="metric"><span>Запросы:</span><strong id="queries">—</strong></div>
           <div class="metric"><span>Ошибки:</span><strong id="failures">—</strong></div>
           <div class="metric"><span>Попадания в кеш:</span><strong id="cache-hits">—</strong></div>
@@ -255,7 +248,7 @@
 
     <section class="panel tab-page" data-page-panel="config" hidden>
       <h2>Конфигурация config.json</h2>
-      <p class="muted">Вверху — основные переключатели Smart Hosts и его источник. Изменения проверяются перед сохранением. Параметры listener и dns_max_concurrent требуют перезапуска плагина.</p>
+      <p class="muted">Основная DNS-подсистема SmartDNS/ActiveDoH и ветка Quad DoH работают без отдельного переключателя режима. Здесь настраиваются параметры, независимый Quad DoH и опциональный Smart Hosts.</p>
       <div class="config-block smart-hosts-config">
         <h3>Smart Hosts · IPv4-переопределения</h3>
         <p class="muted">Builder импортирует домены и проверяет их через прогретые DoH-серверы: успешный A-запрос дополняется HTTPS/TLS-проверкой доступности сайта с исходными Host/SNI и сертификатом (как в PR #44). В source записывается IP ответившего DoH-сервера, а не A-адрес сайта. Cache заполняется отдельно и только после клиентских DNS-запросов.</p>
@@ -267,7 +260,7 @@
       </div>
       <div class="config-block">
         <h3>DNS</h3>
-        <p class="muted">Единственный режим — ActiveDoH (режим 1): лучший upstream заранее выбирается периодическими проверками из doh-servers.txt по доменам tst-domen.txt и сохраняется до следующего цикла проверки. DNS-запросы не переключают сервер. Xray routing и firewall плагин не изменяет.</p>
+        <p class="muted">Основная DNS-подсистема работает постоянно: ActiveDoH проверяет и выбирает DoH upstream для SmartDNS. A-запросы маршрутизируются по SRC: member — в SmartDNS, non-member — в независимую ветку Quad DoH. Остальные IN-типы получают локальный NODATA. Отдельного режима или переключателя ActiveDoH нет.</p>
       </div>
       <div class="config-block">
         <div class="result-head"><h3>Health</h3><button class="secondary small" type="button" data-default-section="health">По умолчанию</button></div>
@@ -279,7 +272,7 @@
       </div>
       <div class="config-block">
         <div class="result-head"><h3>Bootstrap resolvers</h3><button class="secondary small" type="button" data-default-section="bootstrap_resolvers">По умолчанию</button></div>
-        <label class="field">IP-адреса ActiveDoH, по одному на строку<textarea id="config-bootstrap" rows="3" spellcheck="false"></textarea></label>
+        <label class="field">Bootstrap IP-адреса DoH upstream-ов основной DNS-подсистемы, по одному на строку<textarea id="config-bootstrap" rows="3" spellcheck="false"></textarea></label>
       </div>
       <div class="config-block">
         <div class="result-head"><h3>Quad DoH · независимый upstream</h3><button class="secondary small" type="button" data-default-section="quad_doh">По умолчанию</button></div>
