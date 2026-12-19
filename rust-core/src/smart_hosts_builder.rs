@@ -218,11 +218,22 @@ pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
 /// only on first run; changing the legacy mode afterwards never overwrites it.
 fn source_catalog_fingerprint(data_dir: &Path, mode: &str) -> Result<String, String> {
     let specs = load_source_specs(data_dir, mode)?;
-    let canonical = specs.iter().map(|spec| format!(
-        "{}|{}|{}|{}|{}|{}|{}",
-        spec.id, spec.repository, spec.path, spec.format, spec.default_branch,
-        spec.enabled, spec.match_mode
-    )).collect::<Vec<_>>().join("\n");
+    let canonical = specs
+        .iter()
+        .map(|spec| {
+            format!(
+                "{}|{}|{}|{}|{}|{}|{}",
+                spec.id,
+                spec.repository,
+                spec.path,
+                spec.format,
+                spec.default_branch,
+                spec.enabled,
+                spec.match_mode
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     Ok(sha256_hex(canonical.as_bytes()))
 }
 
@@ -249,25 +260,47 @@ pub fn load_source_specs(data_dir: &Path, initial_mode: &str) -> Result<Vec<Sour
     let Some(Json::Array(items)) = root.remove("sources") else {
         return Err("source catalogue sources must be an array".into());
     };
-    if !root.is_empty() { return Err("source catalogue has unknown fields".into()); }
+    if !root.is_empty() {
+        return Err("source catalogue has unknown fields".into());
+    }
     if items.len() > MAX_CONFIGURED_SOURCES {
-        return Err(format!("source catalogue exceeds {MAX_CONFIGURED_SOURCES} entries"));
+        return Err(format!(
+            "source catalogue exceeds {MAX_CONFIGURED_SOURCES} entries"
+        ));
     }
     let mut specs = Vec::with_capacity(items.len());
     for item in items {
-        let Json::Object(mut row) = item else { return Err("source entry must be an object".into()); };
+        let Json::Object(mut row) = item else {
+            return Err("source entry must be an object".into());
+        };
         let take_string = |row: &mut BTreeMap<String, Json>, key: &str| -> Result<String, String> {
-            match row.remove(key) { Some(Json::String(value)) => Ok(value), _ => Err(format!("source {key} must be a string")) }
+            match row.remove(key) {
+                Some(Json::String(value)) => Ok(value),
+                _ => Err(format!("source {key} must be a string")),
+            }
         };
         let id = take_string(&mut row, "id")?;
         let repository = take_string(&mut row, "repository")?;
         let path_value = take_string(&mut row, "path")?;
         let format = take_string(&mut row, "format")?;
         let default_branch = take_string(&mut row, "default_branch")?;
-        let enabled = match row.remove("enabled") { Some(Json::Bool(value)) => value, _ => return Err("source enabled must be boolean".into()) };
+        let enabled = match row.remove("enabled") {
+            Some(Json::Bool(value)) => value,
+            _ => return Err("source enabled must be boolean".into()),
+        };
         let match_mode = take_string(&mut row, "match_mode")?;
-        if !row.is_empty() { return Err(format!("source {id} has unknown fields")); }
-        specs.push(SourceSpec { id, repository, path: path_value, format, default_branch, enabled, match_mode });
+        if !row.is_empty() {
+            return Err(format!("source {id} has unknown fields"));
+        }
+        specs.push(SourceSpec {
+            id,
+            repository,
+            path: path_value,
+            format,
+            default_branch,
+            enabled,
+            match_mode,
+        });
     }
     validate_source_specs(&specs)?;
     // Migrate an untouched v1 built-in catalogue to the reviewed feed semantics.
@@ -303,7 +336,11 @@ pub fn save_source_specs(data_dir: &Path, specs: &[SourceSpec]) -> Result<(), St
         config::json_quote(&spec.match_mode)
     )).collect::<Vec<_>>().join(",\n");
     let json = format!("{{\n\"version\":1,\n\"sources\":[\n{}\n]\n}}\n", rows);
-    atomic_write(&data_dir.join(SOURCE_CATALOG_FILE), json.as_bytes(), MAX_STATE_BYTES)
+    atomic_write(
+        &data_dir.join(SOURCE_CATALOG_FILE),
+        json.as_bytes(),
+        MAX_STATE_BYTES,
+    )
 }
 
 fn validate_source_specs(specs: &[SourceSpec]) -> Result<(), String> {
@@ -315,22 +352,38 @@ fn validate_source_specs(specs: &[SourceSpec]) -> Result<(), String> {
     }
     let mut ids = BTreeSet::new();
     for spec in specs {
-        if spec.id.is_empty() || spec.id.len() > 64 || !spec.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        if spec.id.is_empty()
+            || spec.id.len() > 64
+            || !spec
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
             return Err(format!("invalid source ID {:?}", spec.id));
         }
-        if !ids.insert(spec.id.clone()) { return Err(format!("duplicate source ID {:?}", spec.id)); }
+        if !ids.insert(spec.id.clone()) {
+            return Err(format!("duplicate source ID {:?}", spec.id));
+        }
         if spec.repository.split('/').count() != 2
-            || spec
-                .repository
-                .bytes()
-                .any(|b| !(b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'/'))
+            || spec.repository.bytes().any(|b| {
+                !(b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'/')
+            })
         {
             return Err(format!("invalid GitHub repository for source {}", spec.id));
         }
-        if spec.path.is_empty() || spec.path.starts_with('/') || spec.path.split('/').any(|part| part == ".." || part.is_empty()) {
+        if spec.path.is_empty()
+            || spec.path.starts_with('/')
+            || spec
+                .path
+                .split('/')
+                .any(|part| part == ".." || part.is_empty())
+        {
             return Err(format!("invalid repository path for source {}", spec.id));
         }
-        if spec.default_branch.is_empty() || spec.default_branch.len() > 128 || spec.default_branch.contains("..") {
+        if spec.default_branch.is_empty()
+            || spec.default_branch.len() > 128
+            || spec.default_branch.contains("..")
+        {
             return Err(format!("invalid default branch for source {}", spec.id));
         }
         if !matches!(spec.format.as_str(), "hosts" | "domains" | "json") {
@@ -2456,7 +2509,8 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let mut legacy = default_sources(MODE_MULTI_SOURCE);
-        legacy.iter_mut()
+        legacy
+            .iter_mut()
             .find(|source| source.id == "immalware-root-domains")
             .unwrap()
             .match_mode = "exact".into();
@@ -2464,7 +2518,11 @@ mod tests {
 
         let migrated = load_source_specs(&root, MODE_MULTI_SOURCE).unwrap();
         assert_eq!(
-            migrated.iter().find(|source| source.id == "immalware-root-domains").unwrap().match_mode,
+            migrated
+                .iter()
+                .find(|source| source.id == "immalware-root-domains")
+                .unwrap()
+                .match_mode,
             "suffix"
         );
         assert_eq!(
@@ -2819,7 +2877,10 @@ mod tests {
         let domains = parse_imported_domains(b"example.com\n*.wild.example\n", "domains").unwrap();
         let mut domain_sources = BTreeMap::<String, BTreeSet<String>>::new();
         for domain in domains {
-            domain_sources.entry(domain).or_default().insert(suffix_spec.id.clone());
+            domain_sources
+                .entry(domain)
+                .or_default()
+                .insert(suffix_spec.id.clone());
         }
         let suffix_ids = BTreeSet::from([suffix_spec.id.as_str()]);
         let suffixes = domain_sources
