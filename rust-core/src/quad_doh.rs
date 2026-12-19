@@ -326,6 +326,7 @@ impl QuadBulkhead {
         position == 0
     }
 
+    #[cfg(test)]
     fn try_acquire(self: &Arc<Self>) -> Option<QuadBulkheadPermit> {
         let mut state = self
             .state
@@ -724,6 +725,7 @@ impl QuadDohRuntime {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn try_acquire_request(&self) -> Option<QuadDohRequestPermit<'_>> {
         let circuit = self.circuit_breaker.try_acquire(Instant::now())?;
         let bulkhead = self.bulkhead.try_acquire()?;
