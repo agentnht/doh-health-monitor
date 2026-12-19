@@ -16,6 +16,7 @@ on:
       - "scripts/check-dns-integration.sh"
       - "scripts/test-check-dns-integration.sh"
       - "scripts/test-management-ui-contract.py"
+      - "scripts/test-rust-core-runtime.sh"
       - "webui/**"
       - "rust-core/src/active_doh_service.rs"
       - "rust-core/src/main.rs"
