@@ -107,10 +107,10 @@ export LUCX_PLUGIN_DATA="$TMP_DIR/status-data"
 mkdir -p "$LUCX_PLUGIN_DATA"
 printf '%s\n' "$MOCK_STATUS_TOKEN" > "$LUCX_PLUGIN_DATA/status-api.token"
 chmod 0600 "$LUCX_PLUGIN_DATA/status-api.token"
-cat >"$TMP_DIR/status-mode1.json" <<'JSON'
-{"dns_mode":"endpoint_ip","active_doh":{"server_id":"active-test","hostname":"doh.example.net","ipv4":["192.0.2.10"],"ipv6":["2001:db8::10"],"score":6,"check_count":7},"smartdns":{"enabled":true,"ipv6_enabled":true,"active":true,"ipv4":"192.0.2.20","ipv6":"2001:db8::20","last_known_good":true},"smart_hosts":{"enabled":true,"source_domains":120,"source_ipv4_candidates":145,"cache_domains":3,"cache_ipv4":4,"probe_successes":8,"probe_failures":2,"active_operations":1,"active_probes":2,"last_success":"2026-12-03T08:00:00Z","last_error":""}}
+cat >"$TMP_DIR/status-current.json" <<'JSON'
+{"dns_mode":"endpoint_ip","smartdns":{"enabled":true,"ipv6_enabled":true,"active":true,"endpoint_health":"healthy","ipv4":"192.0.2.20","ipv6":"2001:db8::20","last_known_good":false},"src_updater":{"state":"healthy","generation":"src-generation-test","domain_count":120,"source_count":4,"source_errors":0},"smartdns_prewarmer":{"state":"partial","domain_count":120,"candidate_domains":115,"sentinel_domains":5,"candidate_ips":145},"quad_doh":{"enabled":true,"hostname":"dns.quad9.net","available":true,"requests":10,"successes":9,"failures":1},"smart_hosts":{"enabled":true,"source_domains":120,"source_ipv4_candidates":145,"cache_domains":3,"cache_ipv4":4,"probe_successes":8,"probe_failures":2,"active_operations":1,"active_probes":2,"last_error":""}}
 JSON
-export MOCK_STATUS_JSON="$TMP_DIR/status-mode1.json"
+export MOCK_STATUS_JSON="$TMP_DIR/status-current.json"
 
 # A caller-controlled external status URL must never receive the bearer token.
 write_approved_config
@@ -123,35 +123,47 @@ if [[ -e "$MOCK_CURL_CALLED" ]]; then
 fi
 export DOH_STATUS_URL="http://127.0.0.1:18765/status"
 
-# There is geoip:private, but no xui-dns-allow, no finalRules localhost
-# exception and no 127.0.0.1:5355 entry in dns.servers: this is intentional.
 write_approved_config
-expect_pass "approved Geosite config passes without legacy localhost exception"
-grep -Fq "Текущий DNS mode: endpoint_ip (режим 1)" "$OUTPUT"
-grep -Fq "Активный DoH server: active-test (doh.example.net), score=6/7" "$OUTPUT"
-grep -Fq "Active endpoint IPv4: 192.0.2.10" "$OUTPUT"
-grep -Fq "Active endpoint IPv6: 2001:db8::10" "$OUTPUT"
-grep -Fq "SmartDNS: включён" "$OUTPUT"
-grep -Fq "active IPv4=192.0.2.20" "$OUTPUT"
+expect_pass "approved Geosite config passes with the current subsystem status contract"
+grep -Fq "SmartDNS/ActiveDoH: endpoint проверен; клиентский IPv4 endpoint=192.0.2.20" "$OUTPUT"
+grep -Fq "SRC updater: healthy; доменов=120; ошибок источников=0" "$OUTPUT"
+grep -Fq "SmartDNS Prewarmer: partial; доменов=120; sentinel=5" "$OUTPUT"
+grep -Fq "Quad DoH: доступен (dns.quad9.net); запросы/успехи/ошибки=10/9/1" "$OUTPUT"
 grep -Fq "Smart Hosts: включён; source=120 доменов/145 IPv4-кандидатов; verified cache=3 доменов/4 IPv4" "$OUTPUT"
 grep -Fq "Smart Hosts probes: success=8 failure=2 active_operations=1 active_probes=2" "$OUTPUT"
+if grep -Eiq 'режим 1|DNS mode|dns_mode|active DoH server' "$OUTPUT"; then
+  printf '[FAIL] checker still reports the obsolete DNS mode model\\n' >&2
+  exit 1
+fi
 
-cat >"$TMP_DIR/status-removed-mode.json" <<'JSON'
+cat >"$TMP_DIR/status-legacy-only.json" <<'JSON'
 {"dns_mode":"resolver"}
 JSON
-export MOCK_STATUS_JSON="$TMP_DIR/status-removed-mode.json"
-expect_pass "removed resolver mode is reported as unsupported"
-grep -Fq "Текущий DNS mode не распознан: resolver" "$OUTPUT"
-export MOCK_STATUS_JSON="$TMP_DIR/status-mode1.json"
+export MOCK_STATUS_JSON="$TMP_DIR/status-legacy-only.json"
+expect_pass "legacy dns_mode is ignored rather than interpreted as a supported mode"
+if grep -Eiq 'режим 1|DNS mode|dns_mode|resolver mode' "$OUTPUT"; then
+  printf '[FAIL] legacy dns_mode leaked into checker output\\n' >&2
+  exit 1
+fi
 
 cat >"$TMP_DIR/status-smart-hosts-off.json" <<'JSON'
-{"dns_mode":"endpoint_ip","smartdns":{"enabled":true,"active":true,"ipv4":"1.1.1.1","ipv6_enabled":false},"smart_hosts":{"enabled":false}}
+{"smartdns":{"active":true,"endpoint_health":"healthy","ipv4":"1.1.1.1"},"src_updater":{"state":"healthy","domain_count":10},"smartdns_prewarmer":{"state":"disabled"},"quad_doh":{"available":false,"hostname":"dns.quad9.net"},"smart_hosts":{"enabled":false}}
 JSON
 export MOCK_STATUS_JSON="$TMP_DIR/status-smart-hosts-off.json"
-expect_pass "mandatory SmartDNS and disabled optional Smart Hosts are reported without failing the checker"
-grep -Fq "SmartDNS: включён" "$OUTPUT"
+expect_pass "mandatory SmartDNS, independent SRC, Quad DoH and disabled optional Smart Hosts are reported"
+grep -Fq "SmartDNS/ActiveDoH: endpoint проверен; клиентский IPv4 endpoint=1.1.1.1" "$OUTPUT"
+grep -Fq "SmartDNS Prewarmer: выключен вместе со Smart Hosts" "$OUTPUT"
+grep -Fq "Quad DoH: пока нет подтверждённого успешного ответа (dns.quad9.net)" "$OUTPUT"
 grep -Fq "Smart Hosts: выключен" "$OUTPUT"
-export MOCK_STATUS_JSON="$TMP_DIR/status-mode1.json"
+
+cat >"$TMP_DIR/status-smartdns-degraded.json" <<'JSON'
+{"smartdns":{"active":true,"endpoint_health":"degraded","ipv4":"192.0.2.30","last_known_good":true},"src_updater":{"state":"healthy"},"smartdns_prewarmer":{"state":"ready"},"quad_doh":{"available":true},"smart_hosts":{"enabled":true}}
+JSON
+export MOCK_STATUS_JSON="$TMP_DIR/status-smartdns-degraded.json"
+expect_pass "SmartDNS Last Known Good is reported as degraded, not as a separate mode"
+grep -Fq "SmartDNS/ActiveDoH: используется Last Known Good; IPv4=192.0.2.30" "$OUTPUT"
+
+export MOCK_STATUS_JSON="$TMP_DIR/status-current.json"
 
 write_approved_config
 jq '(.outbounds[] | select(.tag == "dns-out") | .settings.rules[0].domain) = ["geosite:cn", "domain:example.org"]' "$CONFIG" >"$TMP_DIR/mutated.json"
