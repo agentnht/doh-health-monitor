@@ -4378,8 +4378,7 @@ mod tests {
 
         let dir = temp_dir();
         fs::create_dir_all(&dir).unwrap();
-        let provenance =
-            BTreeMap::from([("member.com".to_owned(), vec!["source-a".to_owned()])]);
+        let provenance = BTreeMap::from([("member.com".to_owned(), vec!["source-a".to_owned()])]);
         service
             .resolver
             .smart_hosts
@@ -4498,8 +4497,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
 
         let src_a = b"member.com\n";
-        let provenance_a =
-            BTreeMap::from([("member.com".to_owned(), vec!["source-a".to_owned()])]);
+        let provenance_a = BTreeMap::from([("member.com".to_owned(), vec!["source-a".to_owned()])]);
         service
             .resolver
             .smart_hosts
