@@ -3211,6 +3211,43 @@ mod tests {
     }
 
     #[test]
+    fn failed_prewarm_attempt_is_persisted_without_overwriting_last_success() {
+        let dir = std::env::temp_dir().join(format!(
+            "builder-prewarm-failure-{}-{}",
+            std::process::id(),
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let manager = crate::smart_hosts::SmartHostsRuntime::new(std::sync::Arc::new(
+            |_, _, _| false,
+        ));
+        let src = b"alpha.example\n";
+        let provenance = BTreeMap::from([(
+            "alpha.example".to_string(),
+            vec!["source-a".to_string()],
+        )]);
+        manager
+            .publish_src_snapshot(&dir, src, &provenance)
+            .unwrap();
+        manager.reload(&dir, true).unwrap();
+
+        let result = run_cycle(
+            &dir,
+            &manager,
+            ResolverPool::default(),
+            ResolverPool::default,
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+        assert!(result.is_err());
+        let status = load_prewarm_state(&dir);
+        assert!(!status.last_attempt_at.is_empty());
+        assert!(status.last_error.contains("ActiveDoH pool"));
+        assert!(status.last_build_at.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn prewarm_rebuild_triggers_on_schedule_incomplete_or_fingerprint_change() {
         let state = PrewarmState {
             last_build_fingerprint: "same-fingerprint".into(),
