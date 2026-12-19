@@ -655,7 +655,7 @@
         method: "POST",
         body: JSON.stringify(payload)
       });
-      $("builder-sources-json").value = JSON.stringify(result.sources, null, 2);
+      $("builder-sources-json").value = JSON.stringify({ sources: (result.sources && result.sources.sources) || [] }, null, 2);
       notice("builder-sources-note", "Каталог сохранён. SRC updater подхватит изменения автоматически.", true);
     } catch (error) {
       notice("builder-sources-note", error.message, false);
