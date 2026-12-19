@@ -26,6 +26,7 @@ checker = read("scripts/check-dns-integration.sh")
 management = read("scripts/plugin-management.sh")
 telegram = read("telegram-bot/src/main.rs")
 broker = read("rust-core/src/bin/management-broker.rs")
+cli = read("rust-core/src/main.rs")
 
 for label, source in (
     ("Web HTML", html),
@@ -67,5 +68,9 @@ require_contains(telegram, "/smart_hosts_on", "Telegram Smart Hosts command")
 require_contains(telegram, "/smart_hosts_off", "Telegram Smart Hosts command")
 require_contains(telegram, 'assert_eq!(BotCommand::parse("/smartdns_on"), None);', "Telegram rejects legacy SmartDNS enable command")
 require_contains(telegram, 'assert_eq!(BotCommand::parse("/smartdns_off"), None);', "Telegram rejects legacy SmartDNS disable command")
+require_contains(cli, '"runtime_status_available"', "CLI exposes live runtime availability")
+require_contains(broker, '"quad_doh_available"', "Broker forwards Quad DoH status")
+require_contains(telegram, "Quad DoH:", "Telegram reports Quad DoH health")
+require_contains(telegram, "SmartDNS Prewarmer:", "Telegram reports Prewarmer health")
 
 print("Management UI contract checks passed.")
