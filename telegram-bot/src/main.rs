@@ -332,11 +332,10 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
             else {
                 return "Broker вернул неполный статус настроек.".into();
             };
-            let Some(runtime_available) =
-                result.get("runtime_status_available").and_then(Value::as_bool)
-            else {
-                return "Broker вернул неполный статус runtime.".into();
-            };
+            let runtime_available = result
+                .get("runtime_status_available")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if !runtime_available {
                 return format!(
                     "Основная DNS-подсистема SmartDNS/ActiveDoH: активна\nRuntime status: недоступен\nSmart Hosts: {}",
@@ -893,6 +892,17 @@ mod tests {
         let fallback = format_broker_result(BotCommand::Settings, &unavailable);
         assert!(fallback.contains("Runtime status: недоступен"));
         assert!(fallback.contains("Smart Hosts: выключен"));
+
+        let legacy = json!({
+            "ok": true,
+            "result": {
+                "smart_hosts_enabled": true,
+                "dns_subsystem": "active"
+            }
+        });
+        let legacy_fallback = format_broker_result(BotCommand::Settings, &legacy);
+        assert!(legacy_fallback.contains("Runtime status: недоступен"));
+        assert!(legacy_fallback.contains("Smart Hosts: включён"));
     }
 
     #[test]
