@@ -2451,6 +2451,30 @@ mod tests {
     }
 
     #[test]
+    fn untouched_v1_default_catalog_migrates_root_feed_to_suffix() {
+        let root = std::env::temp_dir().join(format!("src-catalog-migrate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut legacy = default_sources(MODE_MULTI_SOURCE);
+        legacy.iter_mut()
+            .find(|source| source.id == "immalware-root-domains")
+            .unwrap()
+            .match_mode = "exact".into();
+        save_source_specs(&root, &legacy).unwrap();
+
+        let migrated = load_source_specs(&root, MODE_MULTI_SOURCE).unwrap();
+        assert_eq!(
+            migrated.iter().find(|source| source.id == "immalware-root-domains").unwrap().match_mode,
+            "suffix"
+        );
+        assert_eq!(
+            load_source_specs(&root, MODE_MULTI_SOURCE).unwrap(),
+            migrated
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn source_catalog_is_persisted_and_does_not_follow_legacy_mode_changes() {
         let root = std::env::temp_dir().join(format!("src-catalog-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
