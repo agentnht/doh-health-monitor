@@ -117,6 +117,9 @@ jobs:
         run: bash scripts/install-musl-tools.sh
       - name: Build and test complete plugin ZIP
         run: bash scripts/build-rust-core-release.sh
+      - name: Measure live Quad9 admission under unique-QNAME burst
+        if: github.ref == 'refs/heads/experiment/rust-quad-doh-integration'
+        run: cargo test --manifest-path rust-core/Cargo.toml --bin doh-health-monitor -- --ignored quad9_live_burst_benchmark --nocapture
       - name: Test Xray DNS integration checker
         run: bash scripts/test-check-dns-integration.sh
       - name: Test Rust runtime CI isolation guard
