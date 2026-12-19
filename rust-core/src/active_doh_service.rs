@@ -3281,7 +3281,10 @@ fn handle_dns_query_until(
 /// upstream resolvers. Explicit local-hosts entries are checked first.
 fn is_local_or_reserved_dns_name(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() || !host.contains('.') {
+    if host.is_empty() {
+        return false;
+    }
+    if !host.contains('.') {
         return true;
     }
 
