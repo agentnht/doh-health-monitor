@@ -234,12 +234,18 @@ fn feature_status_json(
         "smart_hosts_enabled": config.smart_hosts_enabled,
         "dns_subsystem": "active",
         "runtime_status_available": runtime.is_some(),
-        "smartdns_endpoint_health": runtime_field("/smartdns/endpoint_health").and_then(serde_json::Value::as_str),
-        "smartdns_active": runtime_field("/smartdns/active").and_then(serde_json::Value::as_bool),
-        "src_updater_state": runtime_field("/src_updater/state").and_then(serde_json::Value::as_str),
-        "smartdns_prewarmer_state": runtime_field("/smartdns_prewarmer/state").and_then(serde_json::Value::as_str),
-        "quad_doh_available": runtime_field("/quad_doh/available").and_then(serde_json::Value::as_bool),
-        "quad_doh_hostname": runtime_field("/quad_doh/hostname").and_then(serde_json::Value::as_str)
+        "smartdns_endpoint_health": runtime_field("/smartdns/endpoint_health")
+            .and_then(serde_json::Value::as_str),
+        "smartdns_active": runtime_field("/smartdns/active")
+            .and_then(serde_json::Value::as_bool),
+        "src_updater_state": runtime_field("/src_updater/state")
+            .and_then(serde_json::Value::as_str),
+        "smartdns_prewarmer_state": runtime_field("/smartdns_prewarmer/state")
+            .and_then(serde_json::Value::as_str),
+        "quad_doh_available": runtime_field("/quad_doh/available")
+            .and_then(serde_json::Value::as_bool),
+        "quad_doh_hostname": runtime_field("/quad_doh/hostname")
+            .and_then(serde_json::Value::as_str)
     })
 }
 
