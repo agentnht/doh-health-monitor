@@ -328,22 +328,23 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
             "Команда перезапуска плагина выполнена.".into()
         }
         BotCommand::Settings => {
-            let Some(smart_hosts) = result
-                .get("smart_hosts_enabled")
-                .and_then(Value::as_bool)
+            let Some(smart_hosts) = result.get("smart_hosts_enabled").and_then(Value::as_bool)
             else {
                 return "Broker вернул неполный статус настроек.".into();
             };
-            let Some(runtime_available) = result
-                .get("runtime_status_available")
-                .and_then(Value::as_bool)
+            let Some(runtime_available) =
+                result.get("runtime_status_available").and_then(Value::as_bool)
             else {
                 return "Broker вернул неполный статус runtime.".into();
             };
             if !runtime_available {
                 return format!(
                     "Основная DNS-подсистема SmartDNS/ActiveDoH: активна\nRuntime status: недоступен\nSmart Hosts: {}",
-                    if smart_hosts { "включён" } else { "выключен" }
+                    if smart_hosts {
+                        "включён"
+                    } else {
+                        "выключен"
+                    }
                 );
             }
             let health = result
@@ -386,7 +387,11 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
                     "нет подтверждённого ответа"
                 },
                 quad_host,
-                if smart_hosts { "включён" } else { "выключен" }
+                if smart_hosts {
+                    "включён"
+                } else {
+                    "выключен"
+                }
             )
         }
         BotCommand::SmartHostsEnable => "Smart Hosts включён.".into(),
