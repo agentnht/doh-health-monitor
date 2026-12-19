@@ -1432,6 +1432,157 @@ mod tests {
         );
     }
 
+    fn query_for_name(name: &str, identifier: u16) -> Vec<u8> {
+        let mut packet = Vec::with_capacity(name.len() + 18);
+        packet.extend_from_slice(&identifier.to_be_bytes());
+        packet.extend_from_slice(&[0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]);
+        for label in name.split('.') {
+            packet.push(label.len() as u8);
+            packet.extend_from_slice(label.as_bytes());
+        }
+        packet.push(0);
+        packet.extend_from_slice(&[0, 1, 0, 1]);
+        packet
+    }
+
+    #[test]
+    #[ignore = "requires outbound HTTPS connectivity to the real Quad9 service"]
+    fn quad9_live_burst_benchmark_compares_immediate_and_bounded_admission() {
+        use std::sync::Barrier;
+        use std::sync::atomic::AtomicUsize;
+
+        fn run_burst(
+            runtime: Arc<QuadDohRuntime>,
+            gate: Arc<QuadBulkhead>,
+            run_id: u16,
+        ) -> (usize, usize, usize, u64, u64, u64) {
+            let requests = 30;
+            let barrier = Arc::new(Barrier::new(requests + 1));
+            let max_active = Arc::new(AtomicUsize::new(0));
+            let mut workers = Vec::with_capacity(requests);
+            for index in 0..requests {
+                let runtime = Arc::clone(&runtime);
+                let gate = Arc::clone(&gate);
+                let barrier = Arc::clone(&barrier);
+                let max_active = Arc::clone(&max_active);
+                workers.push(std::thread::spawn(move || {
+                    let query_name = format!("r{run_id}q{index}.example.com");
+                    let query = query_for_name(&query_name, 0x5000 + index as u16);
+                    barrier.wait();
+                    let started = Instant::now();
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    let Some(permit) = gate.acquire_until(deadline, None) else {
+                        return Err(None);
+                    };
+                    max_active.fetch_max(gate.status().active, Ordering::Relaxed);
+                    let result = runtime.resolve_query_until(&query, None, deadline);
+                    let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                    drop(permit);
+                    result.map(|_| elapsed_ms).map_err(Some)
+                }));
+            }
+            barrier.wait();
+            let mut latencies = Vec::new();
+            let mut rejected = 0usize;
+            let mut errors = 0usize;
+            for worker in workers {
+                match worker.join().unwrap() {
+                    Ok(latency) => latencies.push(latency),
+                    Err(None) => rejected += 1,
+                    Err(Some(_error)) => errors += 1,
+                }
+            }
+            latencies.sort_unstable();
+            let p50 = latencies
+                .get(latencies.len().saturating_sub(1) / 2)
+                .copied()
+                .unwrap_or_default();
+            let p95 = latencies
+                .get(((latencies.len() * 95).div_ceil(100)).saturating_sub(1))
+                .copied()
+                .unwrap_or_default();
+            (
+                latencies.len(),
+                rejected,
+                errors,
+                max_active.load(Ordering::Relaxed),
+                p50,
+                p95,
+            )
+        }
+
+        let runtime = Arc::new(
+            QuadDohRuntime::new(
+                "https://dns.quad9.net/dns-query",
+                vec!["9.9.9.9:53".parse().unwrap()],
+                Duration::from_secs(5),
+            )
+            .unwrap(),
+        );
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        runtime
+            .bootstrap_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                "dns.quad9.net".into(),
+                BootstrapCacheEntry {
+                    addresses: vec![
+                        "9.9.9.9".parse().unwrap(),
+                        "149.112.112.112".parse().unwrap(),
+                    ],
+                    fetched_at_unix: now_unix,
+                    expires: Instant::now() + BOOTSTRAP_CACHE_TTL,
+                    stale_until: Instant::now() + BOOTSTRAP_CACHE_MAX_STALE,
+                },
+            );
+
+        let warmup = query_for_name("www.example.com", 0x4fff);
+        runtime
+            .resolve_query_until(
+                &warmup,
+                None,
+                Instant::now() + Duration::from_secs(5),
+            )
+            .expect("live Quad9 warm-up request must succeed before benchmarking");
+
+        let immediate = run_burst(
+            Arc::clone(&runtime),
+            Arc::new(QuadBulkhead::new(8, 0, Duration::ZERO)),
+            1,
+        );
+        let queued = run_burst(
+            Arc::clone(&runtime),
+            Arc::new(QuadBulkhead::new(8, 32, Duration::from_millis(150))),
+            2,
+        );
+
+        eprintln!(
+            "REAL Quad9 burst (30 unique QNAMEs): immediate success={} reject={} errors={} max_in_flight={} p50={}ms p95={}ms; bounded-150ms success={} reject={} errors={} max_in_flight={} p50={}ms p95={}ms",
+            immediate.0,
+            immediate.1,
+            immediate.2,
+            immediate.3,
+            immediate.4,
+            immediate.5,
+            queued.0,
+            queued.1,
+            queued.2,
+            queued.3,
+            queued.4,
+            queued.5,
+        );
+        assert_eq!(immediate.2, 0, "immediate admission must reach healthy Quad9");
+        assert_eq!(queued.2, 0, "queued admission must reach healthy Quad9");
+        assert!(immediate.0 > 0);
+        assert!(queued.0 > immediate.0);
+        assert!(immediate.3 <= 8);
+        assert!(queued.3 <= 8);
+    }
+
     #[test]
     fn validates_actual_http_status_content_type_size_and_dns_body() {
         let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
