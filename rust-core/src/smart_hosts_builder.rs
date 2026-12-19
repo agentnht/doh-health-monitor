@@ -33,6 +33,8 @@ pub const MAX_CANDIDATES_PER_DOMAIN: usize = 16;
 pub const MAX_LOOKUP_WORKERS: usize = 24;
 pub const VERIFICATION_VERSION: &str = "dns-https-access-v2-domain-catalog";
 pub const STATE_FILE: &str = "smart-hosts-builder-state.json";
+pub const SOURCE_CATALOG_FILE: &str = "smart-hosts-sources.json";
+pub const MAX_CONFIGURED_SOURCES: usize = 64;
 pub const SOURCES_DIR: &str = "smart-hosts-builder-sources";
 pub const PREWARM_STATE_FILE: &str = "smartdns-prewarmer-state.json";
 pub const SRC_UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -45,6 +47,8 @@ pub struct SourceSpec {
     pub path: String,
     pub format: String,
     pub default_branch: String,
+    pub enabled: bool,
+    pub match_mode: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -130,6 +134,8 @@ pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
             path: path.into(),
             format: format.into(),
             default_branch: default_branch.into(),
+            enabled: true,
+            match_mode: "exact".into(),
         };
     if normalize_mode(mode) == MODE_RUSSIA_FANCY_LISTS {
         return vec![make(
@@ -198,6 +204,98 @@ pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
             "main",
         ),
     ]
+}
+
+
+/// Returns the persisted, user-editable source catalogue. Defaults are written
+/// only on first run; changing the legacy mode afterwards never overwrites it.
+pub fn load_source_specs(data_dir: &Path, initial_mode: &str) -> Result<Vec<SourceSpec>, String> {
+    let path = data_dir.join(SOURCE_CATALOG_FILE);
+    let bytes = match read_regular_file(&path, MAX_STATE_BYTES) {
+        Ok(bytes) => bytes,
+        Err(error) if error.contains("No such file or directory") => {
+            let defaults = default_sources(initial_mode);
+            save_source_specs(data_dir, &defaults)?;
+            return Ok(defaults);
+        }
+        Err(error) => return Err(format!("read source catalogue: {error}")),
+    };
+    let text = std::str::from_utf8(&bytes).map_err(|_| "source catalogue is not UTF-8")?;
+    let Json::Object(mut root) = config::parse_json_value(text)? else {
+        return Err("source catalogue root must be an object".into());
+    };
+    let version = match root.remove("version") {
+        Some(Json::Number(1)) => 1,
+        _ => return Err("unsupported source catalogue version".into()),
+    };
+    let _ = version;
+    let Some(Json::Array(items)) = root.remove("sources") else {
+        return Err("source catalogue sources must be an array".into());
+    };
+    if !root.is_empty() { return Err("source catalogue has unknown fields".into()); }
+    if items.len() > MAX_CONFIGURED_SOURCES {
+        return Err(format!("source catalogue exceeds {MAX_CONFIGURED_SOURCES} entries"));
+    }
+    let mut specs = Vec::with_capacity(items.len());
+    for item in items {
+        let Json::Object(mut row) = item else { return Err("source entry must be an object".into()); };
+        let take_string = |row: &mut BTreeMap<String, Json>, key: &str| -> Result<String, String> {
+            match row.remove(key) { Some(Json::String(value)) => Ok(value), _ => Err(format!("source {key} must be a string")) }
+        };
+        let id = take_string(&mut row, "id")?;
+        let repository = take_string(&mut row, "repository")?;
+        let path_value = take_string(&mut row, "path")?;
+        let format = take_string(&mut row, "format")?;
+        let default_branch = take_string(&mut row, "default_branch")?;
+        let enabled = match row.remove("enabled") { Some(Json::Bool(value)) => value, _ => return Err("source enabled must be boolean".into()) };
+        let match_mode = take_string(&mut row, "match_mode")?;
+        if !row.is_empty() { return Err(format!("source {id} has unknown fields")); }
+        specs.push(SourceSpec { id, repository, path: path_value, format, default_branch, enabled, match_mode });
+    }
+    validate_source_specs(&specs)?;
+    Ok(specs)
+}
+
+pub fn save_source_specs(data_dir: &Path, specs: &[SourceSpec]) -> Result<(), String> {
+    validate_source_specs(specs)?;
+    let rows = specs.iter().map(|spec| format!(
+        "{{\"id\":{},\"repository\":{},\"path\":{},\"format\":{},\"default_branch\":{},\"enabled\":{},\"match_mode\":{}}}",
+        config::json_quote(&spec.id), config::json_quote(&spec.repository),
+        config::json_quote(&spec.path), config::json_quote(&spec.format),
+        config::json_quote(&spec.default_branch), spec.enabled,
+        config::json_quote(&spec.match_mode)
+    )).collect::<Vec<_>>().join(",\n");
+    let json = format!("{{\n\"version\":1,\n\"sources\":[\n{}\n]\n}}\n", rows);
+    atomic_write(&data_dir.join(SOURCE_CATALOG_FILE), json.as_bytes(), MAX_STATE_BYTES)
+}
+
+fn validate_source_specs(specs: &[SourceSpec]) -> Result<(), String> {
+    if specs.len() > MAX_CONFIGURED_SOURCES {
+        return Err(format!("source catalogue exceeds {MAX_CONFIGURED_SOURCES} entries"));
+    }
+    let mut ids = BTreeSet::new();
+    for spec in specs {
+        if spec.id.is_empty() || spec.id.len() > 64 || !spec.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+            return Err(format!("invalid source ID {:?}", spec.id));
+        }
+        if !ids.insert(spec.id.clone()) { return Err(format!("duplicate source ID {:?}", spec.id)); }
+        if spec.repository.split('/').count() != 2 || spec.repository.bytes().any(|b| !(b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'/')) {
+            return Err(format!("invalid GitHub repository for source {}", spec.id));
+        }
+        if spec.path.is_empty() || spec.path.starts_with('/') || spec.path.split('/').any(|part| part == ".." || part.is_empty()) {
+            return Err(format!("invalid repository path for source {}", spec.id));
+        }
+        if spec.default_branch.is_empty() || spec.default_branch.len() > 128 || spec.default_branch.contains("..") {
+            return Err(format!("invalid default branch for source {}", spec.id));
+        }
+        if !matches!(spec.format.as_str(), "hosts" | "domains" | "json") {
+            return Err(format!("unsupported format for source {}", spec.id));
+        }
+        if !matches!(spec.match_mode.as_str(), "exact" | "suffix") {
+            return Err(format!("source {} match_mode must be exact or suffix", spec.id));
+        }
+    }
+    Ok(())
 }
 
 pub fn parse_imported_domains(data: &[u8], format: &str) -> Result<Vec<String>, String> {
@@ -662,7 +760,8 @@ pub fn status(
 ) -> BuilderStatus {
     let state = load_state(data_dir);
     let mode = normalize_mode(mode);
-    let sources = default_sources(&mode)
+    let specs = load_source_specs(data_dir, &mode).unwrap_or_default();
+    let sources = specs
         .into_iter()
         .map(|spec| {
             let mut source = state
@@ -1548,7 +1647,8 @@ pub fn run_src_update_cycle(
     if stop.load(std::sync::atomic::Ordering::Acquire) {
         return Err("SRC update cancelled".into());
     }
-    let specs = default_sources(mode);
+    let specs = load_source_specs(data_dir, mode)?
+        .into_iter().filter(|spec| spec.enabled).collect::<Vec<_>>();
     let started = std::time::Instant::now();
     const CYCLE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
     let (mut state, checkpoint_format) = load_state_detailed(data_dir);
@@ -2257,6 +2357,8 @@ mod tests {
             path: "domains.txt".into(),
             format: "domains".into(),
             default_branch: "main".into(),
+            enabled: true,
+            match_mode: "exact".into(),
         };
         let result = refresh_source(
             Path::new("/nonexistent"),
