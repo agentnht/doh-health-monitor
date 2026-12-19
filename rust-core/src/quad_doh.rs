@@ -315,7 +315,10 @@ impl QuadBulkhead {
     }
 
     fn remove_waiter(state: &mut QuadBulkheadState, waiter_id: u64) -> bool {
-        let Some(position) = state.waiters.iter().position(|candidate| *candidate == waiter_id)
+        let Some(position) = state
+            .waiters
+            .iter()
+            .position(|candidate| *candidate == waiter_id)
         else {
             return false;
         };
@@ -324,7 +327,10 @@ impl QuadBulkhead {
     }
 
     fn try_acquire(self: &Arc<Self>) -> Option<QuadBulkheadPermit> {
-        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if state.active >= self.limit || !state.waiters.is_empty() {
             state.rejected = state.rejected.saturating_add(1);
             return None;
@@ -342,7 +348,10 @@ impl QuadBulkhead {
     ) -> Option<QuadBulkheadPermit> {
         let started = Instant::now();
         let wait_deadline = (started + self.max_wait).min(deadline);
-        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         if started >= deadline {
             state.rejected = state.rejected.saturating_add(1);
@@ -412,7 +421,10 @@ impl QuadBulkhead {
     }
 
     fn status(&self) -> QuadBulkheadStatus {
-        let state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         QuadBulkheadStatus {
             limit: self.limit,
             active: state.active,
@@ -1267,19 +1279,15 @@ mod tests {
 
     #[test]
     fn bulkhead_queue_waits_for_capacity_and_obeys_the_original_deadline() {
-        let bulkhead = Arc::new(QuadBulkhead::new(
-            1,
-            1,
-            Duration::from_millis(100),
-        ));
-        let first = bulkhead.try_acquire().expect("first slot must be available");
+        let bulkhead = Arc::new(QuadBulkhead::new(1, 1, Duration::from_millis(100)));
+        let first = bulkhead
+            .try_acquire()
+            .expect("first slot must be available");
         let waiter_bulkhead = Arc::clone(&bulkhead);
         let waiter = std::thread::spawn(move || {
             let started = Instant::now();
-            let permit = waiter_bulkhead.acquire_until(
-                Instant::now() + Duration::from_millis(250),
-                None,
-            );
+            let permit =
+                waiter_bulkhead.acquire_until(Instant::now() + Duration::from_millis(250), None);
             (permit, started.elapsed())
         });
 
@@ -1288,7 +1296,10 @@ mod tests {
         drop(first);
 
         let (permit, waited) = waiter.join().unwrap();
-        assert!(permit.is_some(), "queued request should receive the released slot");
+        assert!(
+            permit.is_some(),
+            "queued request should receive the released slot"
+        );
         assert!(waited >= Duration::from_millis(10));
         drop(permit);
 
@@ -1301,12 +1312,10 @@ mod tests {
 
     #[test]
     fn bulkhead_queue_is_bounded_by_deadline_and_shutdown() {
-        let bulkhead = Arc::new(QuadBulkhead::new(
-            1,
-            1,
-            Duration::from_millis(150),
-        ));
-        let first = bulkhead.try_acquire().expect("first slot must be available");
+        let bulkhead = Arc::new(QuadBulkhead::new(1, 1, Duration::from_millis(150)));
+        let first = bulkhead
+            .try_acquire()
+            .expect("first slot must be available");
 
         let started = Instant::now();
         assert!(
@@ -1326,10 +1335,7 @@ mod tests {
         });
         assert!(
             bulkhead
-                .acquire_until(
-                    Instant::now() + Duration::from_millis(500),
-                    Some(&shutdown),
-                )
+                .acquire_until(Instant::now() + Duration::from_millis(500), Some(&shutdown))
                 .is_none()
         );
         signal.join().unwrap();
@@ -1357,10 +1363,7 @@ mod tests {
             workers.push(std::thread::spawn(move || {
                 barrier.wait();
                 let started = Instant::now();
-                let permit = bulkhead.acquire_until(
-                    Instant::now() + Duration::from_secs(2),
-                    None,
-                );
+                let permit = bulkhead.acquire_until(Instant::now() + Duration::from_secs(2), None);
                 let Some(permit) = permit else {
                     return None;
                 };
@@ -1542,11 +1545,7 @@ mod tests {
 
         let warmup = query_for_name("www.example.com", 0x4fff);
         runtime
-            .resolve_query_until(
-                &warmup,
-                None,
-                Instant::now() + Duration::from_secs(5),
-            )
+            .resolve_query_until(&warmup, None, Instant::now() + Duration::from_secs(5))
             .expect("live Quad9 warm-up request must succeed before benchmarking");
 
         let immediate = run_burst(
@@ -1575,7 +1574,10 @@ mod tests {
             queued.4,
             queued.5,
         );
-        assert_eq!(immediate.2, 0, "immediate admission must reach healthy Quad9");
+        assert_eq!(
+            immediate.2, 0,
+            "immediate admission must reach healthy Quad9"
+        );
         assert_eq!(queued.2, 0, "queued admission must reach healthy Quad9");
         assert!(immediate.0 > 0);
         assert!(queued.0 > immediate.0);
