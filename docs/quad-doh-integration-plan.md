@@ -734,7 +734,7 @@ NODATA для не-A запросов должен формироваться в
 | R3 | Подтверждён. Маршрут определяется до Quad только по QNAME; Quad response принимается/кэшируется без SRC-проверки CNAME targets. Наличие CNAME helper в DNS cache не реализует routing. | `active_doh_service.rs`, `dns_cache.rs`, `quad_doh.rs` | Разобрать валидированный CNAME chain в ответе Quad, ограничить глубину и обнаруживать циклы; при попадании target в SRC выбрать SmartDNS ответ для исходного QNAME. Проверить кэш и поколения SRC/Quad. |
 | R4 | Подтверждён. До SRC/Quad выполняется только lookup в пользовательском `local_hosts`; общего namespace classifier нет. Поэтому, например, `localhost` при отсутствии локальной записи может уйти в Quad. | `active_doh_service.rs`, `local_hosts.rs` | Ввести отдельный классификатор зарезервированных/локальных namespace до upstream. Не отправлять такие имена наружу. RCODE и границы списка namespace определить тестами; не применять blanket reverse-DNS блокировку без исключений. |
 
-**Порядок реализации:** R1 → R4 → R2 → R3. Каждый пункт отдельным кодовым изменением с targeted tests; после каждого изменения — fmt/Clippy и профильные тесты, после завершения связанного пакета — полный CI. На момент этой записи R1–R4 остаются открытыми.
+**Порядок реализации:** R1 → R4 → R2 → R3. R1, R4 и R2 реализованы и приняты по полному CI #3165 на HEAD `281f966a44fadb76b1d1c6bac4e39594167ac9b0`; R3 — следующий открытый кодовый этап. Каждый пункт закрывается targeted tests и полным CI на финальном HEAD.
 
 
 ### 11.6. Ход реализации R1 и R4
@@ -744,7 +744,7 @@ NODATA для не-A запросов должен формироваться в
 - **R1 — реализация внесена:** добавлен `SrcMembershipState` с состояниями `Member`, `NonMember`, `SrcUnavailable`; DNS handler использует явный результат. Имя, не поддерживаемое SRC hostname matcher, при доступном SRC маршрутизируется как non-member в Quad. Добавлен unit test на unavailable → invalid-name/non-member → member.
 - **R4 — реализация внесена:** после явного local-hosts lookup и до upstream admission добавлена классификация одноуровневых и special-use имён; они получают локальный NXDOMAIN. Проверяются границы suffix matching; обычные имена и похожие строки не блокируются. Explicit local-hosts entries сохраняют приоритет.
 
-**Проверка:** полный workflow запущен на текущем кодовом HEAD `384852f5`, run [#3125](https://github.com/agentnht/doh-health-monitor/actions/runs/50493198255). На момент записи он выполняется; R1/R4 не закрывать до успешного завершения Rust fmt, tests, Clippy и runtime E2E. R2 и R3 ещё не реализовывались.
+**Приёмка R1/R4:** подтверждена полным CI #3165 (run ID `50508721506`) на HEAD `281f966a44fadb76b1d1c6bac4e39594167ac9b0`: Rust fmt/build/tests, Clippy, runtime isolation guard и полный Xray → SmartDNS/Quad DoH E2E прошли. R4 сохраняет приоритет явного local-hosts и локальный NXDOMAIN для reserved/single-label имён. Тестовые домены переведены с `.test` на `.com`, чтобы E2E проверял upstream routing, не обходя namespace policy.
 
 ### 11.7. Реализация R2 — Exact/Suffix SRC membership (19.12.2026)
 
@@ -753,4 +753,4 @@ NODATA для не-A запросов должен формироваться в
 - По умолчанию `suffix` включён только для `immalware-root-domains` (`lists/domains_with_subdomains.txt`); остальные предустановленные источники — `exact`. Нетронутый каталог v1, созданный предыдущей реализацией, мигрирует этот default; пользовательский каталог не перезаписывается.
 - Suffix не порождает поддомены в `src.txt`, SmartDNS candidate catalog или prewarm. Для suffix-only QNAME без собственной записи кандидатов Smart Hosts использует штатный fallback на текущий ActiveDoH endpoint; адрес родительского домена не наследуется.
 - Добавлены regression tests: label boundary, suffix persistence после reload, отсутствие синтетических доменов, default feed policy и migration.
-- **Приёмка открыта:** код внесён, но полный CI на финальном HEAD не прошёл. Предыдущий workflow #3140 остановился на `cargo fmt --check` из-за форматирования исходных изменений каталога. Требуется повторить fmt, Rust tests, Clippy и runtime E2E; до этого R2 не закрывать.
+- **Приёмка закрыта:** полный CI [#3165](https://github.com/agentnht/doh-health-monitor/actions/runs/50508721506) завершился `success` на HEAD `281f966a44fadb76b1d1c6bac4e39594167ac9b0`. `cargo fmt`, сборка, Clippy, 408/408 Rust tests, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, полный Xray → SmartDNS/Quad DoH E2E и upload artifact прошли. В ходе приёмки исправлены исчерпывающий match при чтении suffix metadata и устаревшие runtime fixtures, использовавшие зарезервированную `.test`; production policy не ослаблялась. Следующий этап — R3: CNAME-chain-aware routing.
