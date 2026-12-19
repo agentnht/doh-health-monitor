@@ -3,9 +3,9 @@
 **Назначение:** рабочий реестр решений, этапов, проверок и доказательств. Исходные формулировки и результаты аудита сохранены в docs/rust-quad-doh-audit-da6dcd4.md; этот документ не заменяет и не переписывает аудит.
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
-**Последняя ревизия с подтверждённым полным CI этапов 7–8:** `450080a63a91d00e92ce0ed84163e53f88524580` (19.12.2026; CI #50452183901, success). Полный workflow подтвердил A-only DNS QTYPE-политику, независимые runtime status/metrics, runtime E2E и Xray DNS → TCP → TLS/SNI.  
-**Последние кодовые изменения:** A-only DNS policy — `3d1667431fbb75a545827af1b34cc0732e2ba70a`; runtime E2E harness — `11ebd760f892144baea7dd4d165ceccabe18a6d5`; stage 8 status/metrics и Prewarmer persistence — ветка до `450080a63a91d00e92ce0ed84163e53f88524580`. Полный CI #50452183901 успешно прошёл на этом HEAD.  
-**Статус:** этапы A–F и исходный этап 7 подтверждены успешными полными CI; A-only DNS policy и повторная интеграционная проверка исходного этапа 7 закрыты полным CI #50450098790 на `008cd4f2cc8c01a4de481e401313543761963840`. Исходный этап 8 закрыт полным CI #50452183901 на `450080a63a91d00e92ce0ed84163e53f88524580`; исходный этап 9 остаётся открытым. Этап 7 ранее подтвердил полный Xray DNS → TCP → TLS/SNI путь. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`.
+**Последняя ревизия с подтверждённым полным CI этапов 7–9:** `24f4dde988f2f0f429f243687db8b9f736d29e01` (19.12.2026; CI #50455629621 / #3109, success). Полный workflow подтвердил A-only DNS QTYPE-политику, независимые runtime status/metrics, согласованный управляющий слой, runtime E2E и Xray DNS → TCP → TLS/SNI.  
+**Последние кодовые изменения:** A-only DNS policy — `3d1667431fbb75a545827af1b34cc0732e2ba70a`; runtime E2E harness — `11ebd760f892144baea7dd4d165ceccabe18a6d5`; stage 8 status/metrics и Prewarmer persistence — до `450080a63a91d00e92ce0ed84163e53f88524580`; stage 9 management layer — до `24f4dde988f2f0f429f243687db8b9f736d29e01`. Полный CI #50455629621 успешно прошёл на этом HEAD.  
+**Статус:** этапы A–F и исходный этап 7 подтверждены успешными полными CI; A-only DNS policy и повторная интеграционная проверка исходного этапа 7 закрыты полным CI #50450098790 на `008cd4f2cc8c01a4de481e401313543761963840`. Исходный этап 8 закрыт полным CI #50452183901 на `450080a63a91d00e92ce0ed84163e53f88524580`; исходный этап 9 закрыт полным CI #50455629621 на `24f4dde988f2f0f429f243687db8b9f736d29e01`. Этап 7 ранее подтвердил полный Xray DNS → TCP → TLS/SNI путь. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`.
 
 ## 1. Зафиксированная очередность
 
@@ -308,4 +308,12 @@ Run #2879 проверяет более позднее состояние C, в�
 
 **Закрытие этапа 8:** полный GitHub Actions workflow [#3056](https://github.com/agentnht/doh-health-monitor/actions/runs/50452183901) завершился `success` на commit `450080a63a91d00e92ce0ed84163e53f88524580`; job и все шаги завершились успешно. Rust Core — 400/400; package ZIP build/validation — passed; Xray DNS checker — passed; runtime black-box emulator, Xray DNS → SmartDNS/Quad DoH E2E и runtime smoke — passed. Artifact `doh-health-monitor-v3.2.0-linux-amd64`, ID `17295546474`, размер 4,896,923 bytes, SHA-256 `bda1a03f30ffa394553310483b5d2ac439bdb1c91dfe06edb631909f2ff3949a`.
 
-**Открыт:** исходный этап 9 (управляющий слой).
+## 14. Исходный этап 9 — управляющий слой: scripts, Web, Telegram
+
+- Удалено поле `dns_mode` из Status API; checker и Web UI больше не интерпретируют «режим 1».
+- Web UI показывает одну карточку SmartDNS/ActiveDoH, в которой выбранный upstream является внутренней диагностикой обязательной подсистемы, а не отдельным режимом.
+- CLI/Broker передают нормализованные live statuses SRC updater, SmartDNS Prewarmer, SmartDNS endpoint и Quad DoH в Telegram `/settings`. Runtime API недоступен — состояние явно помечается unavailable.
+- SSH activation option 1 теперь является install/update path: копирует новые host-level binaries/units и перезапускает broker и bot. Документировано повторное выполнение после обновления ZIP.
+- Package tests проверяют uninstall guard, шестикратное подтверждение отсутствия plugin directory, удаление только integration-owned units/registration/accounts и отсутствие удаления общих системных пакетов.
+
+**Закрытие этапа 9:** полный GitHub Actions workflow [#3109](https://github.com/agentnht/doh-health-monitor/actions/runs/50455629621) завершился `success` на commit `24f4dde988f2f0f429f243687db8b9f736d29e01`; все шаги job `telegram-bot` завершились успешно. Telegram unit/black-box integration, Broker tests/Clippy, package ZIP build/validation, Xray DNS checker и runtime E2E — passed. Artifact `doh-health-monitor-v3.2.0-linux-amd64`, ID `17296743033`, размер 4,919,479 bytes, SHA-256 `2e9e121fa0efb26f5d8e5e905fb1ec7afebd834f29c6409a0ca50cb511246541`.
