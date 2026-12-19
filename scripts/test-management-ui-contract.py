@@ -26,7 +26,6 @@ checker = read("scripts/check-dns-integration.sh")
 management = read("scripts/plugin-management.sh")
 telegram = read("telegram-bot/src/main.rs")
 broker = read("rust-core/src/bin/management-broker.rs")
-status = read("rust-core/src/active_doh_service.rs")
 
 for label, source in (
     ("Web HTML", html),
