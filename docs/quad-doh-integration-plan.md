@@ -335,9 +335,19 @@ DNS response cache находится только в Runtime, отдельно 
 
 **Готово, когда:** в скриптах, Web и Telegram отсутствуют действующие ссылки на «режим 1» и самостоятельный ActiveDoH; все три слоя управляют и отображают одну и ту же модель SmartDNS/ActiveDoH + Quad DoH; установка, обновление, перезапуск и удаление проверены тестами/чек-листом.
 
+**Реализация и подтверждение исходного этапа 9 — закрыт полным CI [#3109](https://github.com/agentnht/doh-health-monitor/actions/runs/50455629621) на commit `24f4dde988f2f0f429f243687db8b9f736d29e01`:**
+- Из Status API удалено устаревшее поле `dns_mode`. DNS checker больше не читает «режим 1» или отдельный active DoH server; он диагностирует независимые `smartdns.endpoint_health`, `src_updater`, `smartdns_prewarmer`, `quad_doh` и опциональный `smart_hosts`.
+- Web UI объединяет выбранный ActiveDoH upstream и SmartDNS endpoint в одну карточку SmartDNS/ActiveDoH; отдельная карточка и строка DNS mode удалены. Описание A-only маршрутизации учитывает приоритет Smart Hosts; IPv6 настройка обозначена как внутренняя upstream-проверка, а не клиентский AAAA.
+- `features status --json` получает runtime-состояния через loopback bearer-authenticated `/status`. Management Broker валидирует enum/boolean поля и передаёт их Telegram; при недоступном Runtime API или старом CLI статусы помечаются недоступными, не подменяются предположениями.
+- Telegram `/settings` показывает состояние SmartDNS endpoint, SRC updater, SmartDNS Prewarmer, Quad DoH и Smart Hosts. Команд включения/выключения самостоятельного SmartDNS/ActiveDoH нет.
+- Повторная активация Telegram Bot после обновления ZIP обновляет staged host-level bot/broker binaries и перезапускает обе службы. README описывает этот update path; package test проверяет guard от ошибочного удаления при обновлении и удаление только принадлежащих интеграции ресурсов.
+- Добавлены management contract checks, расширены status checker tests, Telegram unit/black-box tests, Broker parser tests и runtime-проверка `features status --json`.
+
+**Результаты CI #3109:** Telegram unit/Clippy/black-box integration и production build — passed; Management Broker formatting/tests/Clippy/build — passed; package build/validation — passed; Xray DNS integration checker — passed; полный runtime Xray DNS → SmartDNS/Quad DoH E2E — passed. Artifact `doh-health-monitor-v3.2.0-linux-amd64`, ID `17296743033`, размер 4,919,479 bytes, SHA-256 `2e9e121fa0efb26f5d8e5e905fb1ec7afebd834f29c6409a0ca50cb511246541`.
+
 ## Runtime emulator tests в CI
 
-`script/build-rust-core-release.sh` не запускает runtime smoke внутри package build, но полный GitHub Actions workflow отдельно запускает `scripts/test-rust-core-runtime.sh` на собранном release-бинарнике в шаге **Test Xray DNS to SmartDNS and Quad DoH end-to-end**. Вызов не исключён из CI: он выполняется после Xray DNS integration checker. Полный runtime smoke и локальные DNS/HTTPS эмуляторы сохранены; успешное прохождение подтверждено workflow [#50417110553](https://github.com/agentnht/doh-health-monitor/actions/runs/50417110553).
+`script/build-rust-core-release.sh` не запускает runtime smoke внутри package build, но полный GitHub Actions workflow отдельно запускает `scripts/test-rust-core-runtime.sh` на собранном release-бинарнике в шаге **Test Xray DNS to SmartDNS and Quad DoH end-to-end**. Вызов не исключён из CI: он выполняется после Xray DNS integration checker. Полный runtime smoke и локальные DNS/HTTPS эмуляторы сохранены; повторное полное прохождение подтверждено workflow [#3109](https://github.com/agentnht/doh-health-monitor/actions/runs/50455629621).
 
 ## 4. Обязательные тесты
 
