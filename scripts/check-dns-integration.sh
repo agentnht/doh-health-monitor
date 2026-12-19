@@ -143,7 +143,7 @@ if status_api_request "$status_file" &&
     if [[ "$quad_available" == "true" ]]; then
       pass "Quad DoH: доступен ($quad_host); запросы/успехи/ошибки=$quad_requests/$quad_successes/$quad_failures"
     else
-      warning "Quad DoH: пока нет подтверждённого успешного ответа ($quad_host)"
+      warning "Quad DoH: последний запрос неуспешен или ещё не выполнялся ($quad_host)"
     fi
   else
     warning "Quad DoH status отсутствует в ответе Status API"
