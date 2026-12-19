@@ -1913,9 +1913,8 @@ fn src_shrink_rejection_reasons(
             (id.clone(), count)
         })
         .collect::<BTreeMap<_, _>>();
-    let baseline_aggregate_count = if previous.domain_sources.is_empty()
-        && comparable_source_ids.len() == specs.len()
-    {
+    let baseline_aggregate_count =
+        if previous.domain_sources.is_empty() && comparable_source_ids.len() == specs.len() {
         previous.src_generation_domain_count
     } else {
         previous
@@ -1944,8 +1943,7 @@ fn src_shrink_rejection_reasons(
         }
     }
     let aggregate_shrink = baseline_aggregate_count > 0
-        && candidate.len().saturating_mul(100)
-            < baseline_aggregate_count.saturating_mul(70);
+        && candidate.len().saturating_mul(100) < baseline_aggregate_count.saturating_mul(70);
     let aggregate_shrink_approved = !changed_ids.is_empty()
         && changed_ids.iter().all(|id| {
             specs
@@ -1986,7 +1984,9 @@ fn rollback_source_snapshots(
                 {
                     crate::logging::emit(
                         "ERROR",
-                        format_args!("SRC_UPDATER failed to remove uncommitted snapshot id={id}: {error}"),
+                        format_args!(
+                            "SRC_UPDATER failed to remove uncommitted snapshot id={id}: {error}"
+                        ),
                     );
                 }
             }
@@ -2238,7 +2238,12 @@ pub fn run_src_update_cycle(
         let _ = save_state(data_dir, &original_state);
         return Err("SRC update cancelled before publication".into());
     }
-    let published = match manager.publish_src_snapshot_with_suffixes(data_dir, &raw_src, &provenance, &suffixes) {
+    let published = match manager.publish_src_snapshot_with_suffixes(
+        data_dir,
+        &raw_src,
+        &provenance,
+        &suffixes,
+    ) {
         Ok(published) => published,
         Err(error) => {
             rollback_source_snapshots(data_dir, &previous_snapshots, &written_snapshot_ids);
@@ -2877,22 +2882,35 @@ mod tests {
         ];
         let mut previous = BuilderState::default();
         for (id, repo) in [("source-a", "owner/a"), ("source-b", "owner/b")] {
-            previous.source_files.insert(id.into(), SourceState {
-                source_id: id.into(),
-                repository: repo.into(),
-                file_path: "domains.txt".into(),
-                ..SourceState::default()
-            });
+            previous.source_files.insert(
+                id.into(),
+                SourceState {
+                    source_id: id.into(),
+                    repository: repo.into(),
+                    file_path: "domains.txt".into(),
+                    ..SourceState::default()
+                },
+            );
         }
         for index in 0..50 {
-            previous.domain_sources.insert(format!("a-{index}.example"), vec!["source-a".into()]);
-            previous.domain_sources.insert(format!("b-{index}.example"), vec!["source-b".into()]);
+            previous
+                .domain_sources
+                .insert(format!("a-{index}.example"), vec!["source-a".into()]);
+            previous
+                .domain_sources
+                .insert(format!("b-{index}.example"), vec!["source-b".into()]);
         }
         previous.src_generation_domain_count = 100;
         let mut candidate = BTreeMap::new();
         for index in 0..30 {
-            candidate.insert(format!("a-{index}.example"), BTreeSet::from(["source-a".into()]));
-            candidate.insert(format!("b-{index}.example"), BTreeSet::from(["source-b".into()]));
+            candidate.insert(
+                format!("a-{index}.example"),
+                BTreeSet::from(["source-a".into()]),
+            );
+            candidate.insert(
+                format!("b-{index}.example"),
+                BTreeSet::from(["source-b".into()]),
+            );
         }
         let fetched = BTreeSet::from(["source-a".into(), "source-b".into()]);
         let reasons = src_shrink_rejection_reasons(&previous, &candidate, &specs, &fetched);
@@ -2900,8 +2918,12 @@ mod tests {
         assert!(reasons[0].contains("aggregate SRC shrank from 100 to 60"));
 
         let mut approved = specs.clone();
-        approved.iter_mut().for_each(|spec| spec.allow_large_shrink = true);
-        assert!(src_shrink_rejection_reasons(&previous, &candidate, &approved, &fetched).is_empty());
+        approved
+            .iter_mut()
+            .for_each(|spec| spec.allow_large_shrink = true);
+        assert!(
+            src_shrink_rejection_reasons(&previous, &candidate, &approved, &fetched).is_empty()
+        );
     }
 
     #[test]
@@ -2930,30 +2952,48 @@ mod tests {
         ];
         let mut previous = BuilderState::default();
         for (id, repo) in [("source-a", "owner/a"), ("source-b", "owner/b")] {
-            previous.source_files.insert(id.into(), SourceState {
-                source_id: id.into(),
-                repository: repo.into(),
-                file_path: "domains.txt".into(),
-                ..SourceState::default()
-            });
+            previous.source_files.insert(
+                id.into(),
+                SourceState {
+                    source_id: id.into(),
+                    repository: repo.into(),
+                    file_path: "domains.txt".into(),
+                    ..SourceState::default()
+                },
+            );
         }
         for index in 0..50 {
-            previous.domain_sources.insert(format!("a-{index}.example"), vec!["source-a".into()]);
-            previous.domain_sources.insert(format!("b-{index}.example"), vec!["source-b".into()]);
+            previous
+                .domain_sources
+                .insert(format!("a-{index}.example"), vec!["source-a".into()]);
+            previous
+                .domain_sources
+                .insert(format!("b-{index}.example"), vec!["source-b".into()]);
         }
         let candidate = (0..35)
-            .flat_map(|index| [
-                (format!("a-{index}.example"), BTreeSet::from(["source-a".into()])),
-                (format!("b-{index}.example"), BTreeSet::from(["source-b".into()])),
-            ])
+            .flat_map(|index| {
+                [
+                    (
+                        format!("a-{index}.example"),
+                        BTreeSet::from(["source-a".into()]),
+                    ),
+                    (
+                        format!("b-{index}.example"),
+                        BTreeSet::from(["source-b".into()]),
+                    ),
+                ]
+            })
             .collect::<BTreeMap<_, _>>();
         let changed = BTreeSet::from(["source-a".into(), "source-b".into()]);
-        assert!(src_shrink_rejection_reasons(&previous, &candidate, &specs, &changed).is_empty());
+        assert!(
+            src_shrink_rejection_reasons(&previous, &candidate, &specs, &changed).is_empty()
+        );
     }
 
     #[test]
     fn rollback_source_snapshots_restores_lkg_and_removes_new_snapshot() {
-        let root = std::env::temp_dir().join(format!("src-snapshot-rollback-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("src-snapshot-rollback-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join(SOURCES_DIR)).unwrap();
         let old_path = source_snapshot_path(&root, "source-a").unwrap();
@@ -2966,12 +3006,11 @@ mod tests {
         ]);
         atomic_write(&old_path, b"candidate.example\n", MAX_SOURCE_FILE_BYTES).unwrap();
         atomic_write(&new_path, b"new.example\n", MAX_SOURCE_FILE_BYTES).unwrap();
-        rollback_source_snapshots(
-            &root,
-            &backups,
-            &["source-a".into(), "source-new".into()],
+        rollback_source_snapshots(&root, &backups, &["source-a".into(), "source-new".into()]);
+        assert_eq!(
+            read_regular_file(&old_path, MAX_SOURCE_FILE_BYTES).unwrap(),
+            old_bytes
         );
-        assert_eq!(read_regular_file(&old_path, MAX_SOURCE_FILE_BYTES).unwrap(), old_bytes);
         assert!(!new_path.exists());
         fs::remove_dir_all(root).unwrap();
     }
@@ -2989,17 +3028,27 @@ mod tests {
             allow_large_shrink: false,
         };
         let mut previous = BuilderState::default();
-        previous.source_files.insert("source-a".into(), SourceState {
-            source_id: "source-a".into(),
-            repository: "owner/a".into(),
-            file_path: "domains.txt".into(),
-            ..SourceState::default()
-        });
+        previous.source_files.insert(
+            "source-a".into(),
+            SourceState {
+                source_id: "source-a".into(),
+                repository: "owner/a".into(),
+                file_path: "domains.txt".into(),
+                ..SourceState::default()
+            },
+        );
         for index in 0..100 {
-            previous.domain_sources.insert(format!("d-{index}.example"), vec!["source-a".into()]);
+            previous
+                .domain_sources
+                .insert(format!("d-{index}.example"), vec!["source-a".into()]);
         }
         let candidate = (0..40)
-            .map(|index| (format!("d-{index}.example"), BTreeSet::from(["source-a".into()])))
+            .map(|index| {
+                (
+                    format!("d-{index}.example"),
+                    BTreeSet::from(["source-a".into()]),
+                )
+            })
             .collect::<BTreeMap<_, _>>();
         let reasons = src_shrink_rejection_reasons(
             &previous,
@@ -3007,7 +3056,11 @@ mod tests {
             &[spec],
             &BTreeSet::from(["source-a".into()]),
         );
-        assert!(reasons.iter().any(|reason| reason.contains("source source-a shrank from 100 to 40")));
+        assert!(
+            reasons
+                .iter()
+                .any(|reason| reason.contains("source source-a shrank from 100 to 40"))
+        );
     }
 
     #[test]
@@ -3024,14 +3077,27 @@ mod tests {
         };
         let mut previous = BuilderState::default();
         for index in 0..20 {
-            previous.domain_sources.insert(format!("kept-{index}.example"), vec!["kept-source".into()]);
-            previous.domain_sources.insert(format!("removed-{index}.example"), vec!["removed-source".into()]);
+            previous
+                .domain_sources
+                .insert(format!("kept-{index}.example"), vec!["kept-source".into()]);
+            previous.domain_sources.insert(
+                format!("removed-{index}.example"),
+                vec!["removed-source".into()],
+            );
         }
         previous.src_generation_domain_count = 40;
         let candidate = (0..20)
-            .map(|index| (format!("kept-{index}.example"), BTreeSet::from(["kept-source".into()])))
+            .map(|index| {
+                (
+                    format!("kept-{index}.example"),
+                    BTreeSet::from(["kept-source".into()]),
+                )
+            })
             .collect::<BTreeMap<_, _>>();
-        assert!(src_shrink_rejection_reasons(&previous, &candidate, &[spec], &BTreeSet::new()).is_empty());
+        assert!(
+            src_shrink_rejection_reasons(&previous, &candidate, &[spec], &BTreeSet::new())
+                .is_empty()
+        );
     }
 
     #[test]

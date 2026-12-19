@@ -1086,7 +1086,12 @@ fn save_builder_sources(data_dir: &Path, body: &[u8]) -> Result<String, String> 
         let allow_large_shrink = match fields.remove("allow_large_shrink") {
             None => false,
             Some(Json::Bool(value)) => value,
-            _ => return Err(format!("source {}: allow_large_shrink must be boolean", index + 1)),
+            _ => {
+                return Err(format!(
+                    "source {}: allow_large_shrink must be boolean",
+                    index + 1
+                ));
+            }
         };
         let spec = crate::smart_hosts_builder::SourceSpec {
             id: string(&mut fields, "id")?,
