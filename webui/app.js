@@ -133,46 +133,49 @@
     root.append(row);
   }
 
-  function renderActiveDoH(active) {
-    const root = $("active-doh");
-    root.replaceChildren();
-    const addMetric = (label, value, helpText) => appendMetric(root, label, value, helpText);
-    if (!active) {
-      addMetric("Состояние", "Нет актуального выбранного endpoint");
-      return;
-    }
-    addMetric("Server ID", active.server_id);
-    addMetric("Hostname", active.hostname);
-    addMetric("IPv4", (active.ipv4 || []).join(", "));
-    addMetric("IPv6", (active.ipv6 || []).join(", "));
-    addMetric("Score", number(active.score) + "/" + number(active.check_count));
-    addMetric("EWMA probe latency", active.latency_ms > 0 ? number(active.latency_ms) + " ms" : "—");
-    addMetric("Generation", number(active.generation));
-    addMetric("Выбран", when(active.selected_at));
-    addMetric("Актуален до", when(active.fresh_until),
-      "Это срок актуальности текущего набора bootstrap IP: время разрешения hostname плюс максимальный возраст endpoint (по умолчанию 6 часов). Это не таймер, до которого сервер гарантированно останется активным, и не запланированная дата переключения. После истечения срока адреса считаются устаревшими; selector должен получить и проверить актуальные данные.");
-  }
-
-  function renderSmartDNS(smart) {
+  function renderSmartDNS(smart, upstream) {
     const root = $("smartdns");
     root.replaceChildren();
     const addMetric = (label, value, helpText) => appendMetric(root, label, value, helpText);
     if (!smart) {
       addMetric("Состояние", "Статус недоступен");
+    } else {
+      const health = smart.endpoint_health || (smart.active ? "healthy" : "unavailable");
+      const labels = {
+        healthy: "Активен",
+        degraded: "Работает на последнем известном адресе",
+        unavailable: "Нет доступного проверенного endpoint"
+      };
+      addMetric("Состояние", labels[health] || health);
+      if (smart.active) {
+        addMetric("IPv4 endpoint для клиентских A-ответов", smart.ipv4);
+        addMetric("IPv6 endpoint (внутренние проверки)", smart.ipv6 || (smart.ipv6_enabled ? "нет подходящего" : "не используется"));
+        addMetric("Активен с", when(smart.since));
+        addMetric("Проверен", when(smart.updated_at) + " (" + number(smart.age_seconds) + " с назад)");
+        addMetric("TTL A-ответа", number(smart.answer_ttl_seconds) + " с");
+        if (smart.last_known_good) {
+          addMetric("Источник адреса", "Last Known Good");
+        }
+      } else {
+        addMetric("Клиентские A-запросы SRC members", "SERVFAIL до восстановления проверенного endpoint");
+      }
+    }
+
+    // ActiveDoH is an internal upstream selector of the mandatory SmartDNS
+    // subsystem, not a separately managed DNS mode.
+    if (!upstream) {
+      addMetric("Выбранный DoH upstream", "Пока не выбран");
       return;
     }
-    if (!smart.active) {
-      addMetric("Состояние", "Нет адреса: клиенты получают SERVFAIL",
-        "Включён SmartDNS, но нет выбранного endpoint или ни один адрес не прошёл все обязательные проверки. Пока выбор не восстановится, A/AAAA-запросы получают SERVFAIL.");
-      return;
-    }
-    addMetric("Состояние", smart.endpoint_health === "degraded" ? "Последний известный адрес" : "Активен",
-      "«Последний известный адрес» означает, что свежий цикл проб не нашёл адрес, прошедший все обязательные проверки; прежний адрес отдаётся, пока селектор не принял решение (не дольше 30 минут).");
-    addMetric("IPv4", smart.ipv4);
-    addMetric("IPv6", smart.ipv6 || (smart.ipv6_enabled ? "нет подходящего" : "выключен"));
-    addMetric("Активен с", when(smart.since));
-    addMetric("Проверен", when(smart.updated_at) + " (" + number(smart.age_seconds) + " с назад)");
-    addMetric("TTL ответа", number(smart.answer_ttl_seconds) + " с");
+    addMetric("Выбранный DoH upstream", upstream.server_id + " (" + upstream.hostname + ")");
+    addMetric("Bootstrap IPv4 upstream", (upstream.ipv4 || []).join(", ") || "нет");
+    addMetric("Bootstrap IPv6 upstream", (upstream.ipv6 || []).join(", ") || "нет");
+    addMetric("Результат проверок upstream", number(upstream.score) + "/" + number(upstream.check_count));
+    addMetric("EWMA probe latency", upstream.latency_ms > 0 ? number(upstream.latency_ms) + " ms" : "—");
+    addMetric("Поколение upstream", number(upstream.generation));
+    addMetric("Upstream выбран", when(upstream.selected_at));
+    addMetric("Bootstrap IP актуальны до", when(upstream.fresh_until),
+      "Это срок актуальности текущего набора bootstrap IP, а не время гарантированной доступности или запланированного переключения.");
   }
 
   function renderSmartHosts(smart) {
@@ -260,7 +263,6 @@
       text("started", when(status.started_at));
       text("dns-udp", status.dns_udp);
       text("dns-tcp", status.dns_tcp);
-      text("dns-mode", status.dns_mode || "unknown");
       text("queries", number(status.queries));
       text("failures", number(status.failures));
       text("cache-hits", number(status.cache_hits));
@@ -277,8 +279,7 @@
         : "Выключен");
       text("gemini", status.gemini_api);
       text("updated", when(status.updated_at));
-      renderActiveDoH(status.active_doh);
-      renderSmartDNS(status.smartdns);
+      renderSmartDNS(status.smartdns, status.active_doh);
       renderSmartHosts(status.smart_hosts);
       renderSrcUpdater(status.src_updater);
       renderSmartDNSPrewarmer(status.smartdns_prewarmer);
