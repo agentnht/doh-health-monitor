@@ -21,7 +21,7 @@ Telegram-бот должен работать независимо от DNS side
 
 Это endpoint чтения состояния, а не полноценный management API. Временный Web UI process имеет session-authenticated endpoints конфигурации, но его bootstrap/session lifecycle предназначен для интерактивной Web UI-сессии и не является подходящим API для фонового Telegram-бота.
 
-CLI Rust executable имеет ограниченные операции `features status` и `features smart-hosts enable|disable`. Основная подсистема ActiveDoH + SmartDNS не имеет отдельного переключателя. Legacy `smartdns_enabled` принимается только при чтении старых конфигураций и не влияет на работу DNS.
+CLI Rust executable имеет ограниченные операции `features status`, `features status --json` и `features smart-hosts enable|disable`. Основная подсистема SmartDNS/ActiveDoH не имеет отдельного переключателя. JSON-вариант статуса объединяет конфигурационный флаг Smart Hosts с проверенными полями runtime Status API; он не создаёт независимое состояние DNS-подсистемы. Legacy `smartdns_enabled` принимается только при чтении старых конфигураций и не влияет на работу DNS.
 
 В `scripts/plugin-management.sh` реализован root-only механизм временной авторизации в LucX-UI API для `start/stop/restart` и проверки состояния плагина. Он дополнен неинтерактивным CLI-контрактом: `--plugin-api-status`, `--plugin-api-start`, `--plugin-api-stop`, `--plugin-api-restart`. Команды не открывают меню, не принимают дополнительных аргументов и возвращают JSON с подтверждённым состоянием; ошибки завершаются ненулевым кодом. Секреты и временный admin token не входят в stdout.
 
@@ -122,7 +122,7 @@ Broker должен отвергать неизвестные поля, чтоб
 - `settings.smart_hosts.enable`, `settings.smart_hosts.disable`;
 - `(удалено)`, `(удалено)`.
 
-Операции настроек запускают только фиксированные подкоманды существующего Rust CLI `features`. Для чтения возвращаются два типизированных boolean-поля; для записи — фиксированное имя функции и итоговое значение. Полный `config.set`, произвольное редактирование конфигурации, пользовательские пути/аргументы и операции с другими разделами конфигурации запрещены. Следующие кандидаты (`dns.status`, `runtime.health`, `upstreams.list`, изменение upstream/check/hosts) требуют отдельного контракта и тестов.
+Операции настроек запускают только фиксированные подкоманды существующего Rust CLI `features`. `settings.status` возвращает конфигурационный `smart_hosts_enabled`, постоянный `dns_subsystem: "active"` и нормализованные runtime-поля: `runtime_status_available`, `smartdns_endpoint_health`, `smartdns_active`, `src_updater_state`, `smartdns_prewarmer_state`, `quad_doh_available`, `quad_doh_hostname`. CLI получает runtime-поля через loopback bearer-authenticated `/status`; broker проверяет типы и допустимые значения enum. Если runtime API недоступен, конфигурационный статус сохраняется, а runtime-поля возвращаются как недоступные/null — брокер и Telegram не подменяют их предположениями. Для записи остаются только фиксированные Smart Hosts enable/disable операции. Полный `config.set`, произвольное редактирование конфигурации, пользовательские пути/аргументы и операции с другими разделами конфигурации запрещены.
 
 Операции `bot.start/stop/restart` через этот socket на первом этапе не предоставлять: бот не должен иметь возможность отключить сам себя командой, пришедшей через тот же канал. Управление ботом остаётся за локальным `plugin-management.sh`.
 
