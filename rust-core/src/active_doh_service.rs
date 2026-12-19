@@ -3040,11 +3040,14 @@ fn handle_dns_query_until(
         } else {
             None
         };
-        let membership_value = membership.as_ref().map(|state| match state {
-            SrcMembershipState::Member { .. } => true,
-            SrcMembershipState::NonMember { .. } => false,
-            SrcMembershipState::SrcUnavailable => return dns_server::servfail_response(query),
-        });
+        let membership_value = match membership.as_ref() {
+            Some(SrcMembershipState::Member { .. }) => Some(true),
+            Some(SrcMembershipState::NonMember { .. }) => Some(false),
+            Some(SrcMembershipState::SrcUnavailable) => {
+                return dns_server::servfail_response(query);
+            }
+            None => None,
+        };
         match route_dns_query(
             qtype,
             qclass,
