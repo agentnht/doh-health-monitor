@@ -6744,6 +6744,10 @@ mod tests {
         assert!(status.contains("\"last_check\":null") || status.contains("\"last_check\":\""));
         assert!(status.contains("\"groups\":{\"google\":"));
         assert!(status.contains("\"upstreams\""));
+        assert!(status.contains("\"src_updater\":{\"state\":\"pending\""));
+        assert!(status.contains("\"smartdns_prewarmer\":{\"state\":\"disabled\""));
+        assert!(status.contains("\"endpoint_health\":\"unavailable\""));
+        assert!(crate::config::parse_json_value(&status).is_ok());
         assert!(!status.contains("\"active_doh\""));
         assert!(!status.contains("private"));
         assert!(!status.contains("secret"));
@@ -7039,6 +7043,7 @@ mod tests {
         settings.ipv6_enabled = true;
         let status = smartdns_status_json(&settings, Some(&active), now);
         assert!(status.contains("\"active\":true"));
+        assert!(status.contains("\"endpoint_health\":\"degraded\""));
         assert!(status.contains("\"generation\":9"));
         assert!(status.contains("\"last_known_good\":true"));
         assert!(status.contains("\"ipv4\":\"8.8.8.8\""));
