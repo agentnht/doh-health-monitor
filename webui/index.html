@@ -240,6 +240,7 @@
       <button class="tab-button" type="button" data-page="doh" aria-selected="false" aria-expanded="false">DoH-сервера</button>
       <button class="tab-button" type="button" data-page="domains" aria-selected="false" aria-expanded="false">Домены</button>
       <button class="tab-button" type="button" data-page="hosts" aria-selected="false" aria-expanded="false">Local hosts</button>
+      <button class="tab-button" type="button" data-page="builder-sources" aria-selected="false" aria-expanded="false">SRC sources</button>
       <button class="tab-button" type="button" data-page="tests" aria-selected="false" aria-expanded="false">Проверка состояния</button>
       <button class="tab-button" type="button" data-page="logs" aria-selected="false" aria-expanded="false">Логи</button>
     </nav>
@@ -330,6 +331,19 @@
         <table class="source-table"><thead><tr><th>Вкл.</th><th>Hostname</th><th>IPv4 (через запятую)</th><th>IPv6 (через запятую)</th><th></th></tr></thead><tbody id="hosts-rows"></tbody></table>
       </div>
       <div class="row-actions"><button class="secondary" id="hosts-add" type="button">+ Добавить hostname</button><button id="hosts-save" type="button">Сохранить hosts</button><span id="hosts-note" class="muted" role="status"></span></div>
+    </section>
+
+    <section class="panel tab-page" data-page-panel="builder-sources" hidden>
+      <h2>Внешние источники SRC</h2>
+      <p class="muted">Это изменяемый каталог источников, а не список, зашитый в программу. Добавляйте, редактируйте, отключайте или удаляйте записи. Изменения автоматически подхватит SRC updater. Форматы: hosts, domains, json; режим сопоставления: exact или suffix.</p>
+      <label class="field">Каталог источников (JSON)
+        <textarea id="builder-sources-json" rows="18" spellcheck="false" autocapitalize="off"></textarea>
+      </label>
+      <div class="row-actions">
+        <button class="secondary" id="builder-sources-reload" type="button">Перечитать</button>
+        <button id="builder-sources-save" type="button">Проверить и сохранить</button>
+        <span id="builder-sources-note" class="muted" role="status"></span>
+      </div>
     </section>
 
     <section class="panel tab-page" data-page-panel="logs" hidden>
