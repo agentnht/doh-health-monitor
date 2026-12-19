@@ -10,14 +10,20 @@ use crate::doh_client;
 use reqwest::Url;
 use reqwest::blocking::{Client, Response};
 use std::collections::HashMap;
-use std::io::Read;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 
 const MAX_RESPONSE_BYTES: usize = 65_535;
 const BOOTSTRAP_CACHE_TTL: Duration = Duration::from_secs(300);
+const BOOTSTRAP_CACHE_MAX_STALE: Duration = Duration::from_secs(6 * 60 * 60);
+const BOOTSTRAP_CACHE_FILE: &str = "quad-doh-bootstrap-cache.json";
 const MAX_BOOTSTRAP_CACHE_ENTRIES: usize = 256;
 const MAX_HTTP_CLIENTS: usize = 32;
 const QUAD_MAX_IN_FLIGHT: usize = 8;
@@ -31,6 +37,8 @@ pub enum QuadDohError {
     InvalidQuery,
     Bootstrap,
     Transport,
+    Connection,
+    ResponseRead,
     PeerMismatch,
     HttpStatus(u16),
     InvalidContentType,
@@ -49,7 +57,13 @@ struct Endpoint {
 
 struct BootstrapCacheEntry {
     addresses: Vec<IpAddr>,
+    fetched_at_unix: u64,
     expires: Instant,
+    stale_until: Instant,
+}
+
+fn should_invalidate_bootstrap_cache(error: &QuadDohError) -> bool {
+    matches!(error, QuadDohError::Connection | QuadDohError::PeerMismatch)
 }
 
 fn is_dns_message_content_type(value: &str) -> bool {
@@ -336,6 +350,7 @@ pub struct QuadDohRuntime {
     endpoint: Endpoint,
     bootstrap: BootstrapResolver,
     bootstrap_cache: Mutex<HashMap<String, BootstrapCacheEntry>>,
+    bootstrap_cache_path: Mutex<Option<PathBuf>>,
     clients: Mutex<HashMap<IpAddr, Arc<Client>>>,
     timeout: Duration,
     bulkhead: Arc<QuadBulkhead>,
@@ -385,6 +400,7 @@ impl QuadDohRuntime {
             },
             bootstrap,
             bootstrap_cache: Mutex::new(HashMap::new()),
+            bootstrap_cache_path: Mutex::new(None),
             clients: Mutex::new(HashMap::new()),
             timeout,
             bulkhead: Arc::new(QuadBulkhead::new(QUAD_MAX_IN_FLIGHT)),
@@ -399,6 +415,170 @@ impl QuadDohRuntime {
             available: std::sync::atomic::AtomicBool::new(false),
             last_error: Mutex::new(None),
         })
+    }
+
+    /// Configure the private, endpoint-bound on-disk bootstrap cache.
+    /// Invalid or stale files are ignored; they never prevent DNS startup.
+    pub(crate) fn configure_bootstrap_cache(&self, data_dir: &Path) {
+        let path = data_dir.join(BOOTSTRAP_CACHE_FILE);
+        *self
+            .bootstrap_cache_path
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path.clone());
+
+        match self.load_persisted_bootstrap_cache(&path) {
+            Ok(Some(entry)) => {
+                self.bootstrap_cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(self.endpoint.host.clone(), entry);
+            }
+            Ok(None) => {}
+            Err(error) => crate::logging::emit(
+                "WARN",
+                format_args!("Ignoring Quad bootstrap cache file: {error}"),
+            ),
+        }
+    }
+
+    fn load_persisted_bootstrap_cache(
+        &self,
+        path: &Path,
+    ) -> Result<Option<BootstrapCacheEntry>, String> {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("cannot inspect cache: {error}")),
+        };
+        if !metadata.file_type().is_file() {
+            return Err("cache path is not a regular file".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err("cache permissions are broader than 0600".into());
+            }
+        }
+
+        let bytes = fs::read(path).map_err(|error| format!("cannot read cache: {error}"))?;
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|error| format!("invalid JSON: {error}"))?;
+        if value.get("version").and_then(serde_json::Value::as_u64) != Some(1)
+            || value.get("endpoint").and_then(serde_json::Value::as_str)
+                != Some(self.endpoint.url.as_str())
+        {
+            return Err("cache version or endpoint identity does not match".into());
+        }
+        let fetched_at_unix = value
+            .get("fetched_at_unix")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| "cache timestamp is missing".to_string())?;
+        let addresses = value
+            .get("addresses")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| "cache addresses are missing".to_string())?
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .filter_map(|value| value.parse::<IpAddr>().ok())
+            .map(IpAddr::to_canonical)
+            .collect::<Vec<_>>();
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let age = now_unix.saturating_sub(fetched_at_unix);
+        if addresses.is_empty() || age > BOOTSTRAP_CACHE_MAX_STALE.as_secs() {
+            return Ok(None);
+        }
+        let now = Instant::now();
+        let remaining_fresh = BOOTSTRAP_CACHE_TTL.saturating_sub(Duration::from_secs(age));
+        Ok(Some(BootstrapCacheEntry {
+            addresses,
+            fetched_at_unix,
+            expires: now + remaining_fresh,
+            stale_until: now + BOOTSTRAP_CACHE_MAX_STALE.saturating_sub(Duration::from_secs(age)),
+        }))
+    }
+
+    fn persist_bootstrap_cache(&self, entry: &BootstrapCacheEntry) {
+        let path = self
+            .bootstrap_cache_path
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let Some(path) = path else {
+            return;
+        };
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        let value = serde_json::json!({
+            "version": 1,
+            "endpoint": self.endpoint.url.as_str(),
+            "fetched_at_unix": entry.fetched_at_unix,
+            "addresses": entry.addresses.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        });
+        let Ok(bytes) = serde_json::to_vec(&value) else {
+            return;
+        };
+        let temporary = parent.join(format!(
+            ".{BOOTSTRAP_CACHE_FILE}.tmp-{}-{}",
+            std::process::id(),
+            self.generation
+        ));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let write_result = (|| -> std::io::Result<()> {
+            let mut file = options.open(&temporary)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            fs::rename(&temporary, &path)?;
+            Ok(())
+        })();
+        if let Err(error) = write_result {
+            let _ = fs::remove_file(&temporary);
+            crate::logging::emit(
+                "WARN",
+                format_args!("Could not persist Quad bootstrap cache: {error}"),
+            );
+        }
+    }
+
+    fn invalidate_bootstrap_address(&self, ip: IpAddr) {
+        let updated = {
+            let mut cache = self
+                .bootstrap_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(entry) = cache.get_mut(&self.endpoint.host) else {
+                return;
+            };
+            entry.addresses.retain(|address| address.to_canonical() != ip.to_canonical());
+            if entry.addresses.is_empty() {
+                cache.remove(&self.endpoint.host);
+                None
+            } else {
+                Some(BootstrapCacheEntry {
+                    addresses: entry.addresses.clone(),
+                    fetched_at_unix: entry.fetched_at_unix,
+                    expires: entry.expires,
+                    stale_until: entry.stale_until,
+                })
+            }
+        };
+        if let Some(entry) = updated {
+            self.persist_bootstrap_cache(&entry);
+        } else if let Some(path) = self
+            .bootstrap_cache_path
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            let _ = fs::remove_file(path);
+        }
     }
 
     pub(crate) fn try_acquire_request(&self) -> Option<QuadDohRequestPermit<'_>> {
@@ -465,31 +645,68 @@ impl QuadDohRuntime {
             return Ok(vec![ip]);
         }
         let now = Instant::now();
-        {
+        let stale_entry = {
             let mut cache = self
                 .bootstrap_cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cache.retain(|_, entry| entry.expires > now);
+            cache.retain(|_, entry| entry.stale_until > now);
             if let Some(entry) = cache.get(&self.endpoint.host) {
-                return Ok(entry.addresses.clone());
+                if entry.expires > now {
+                    return Ok(entry.addresses.clone());
+                }
+                Some(BootstrapCacheEntry {
+                    addresses: entry.addresses.clone(),
+                    fetched_at_unix: entry.fetched_at_unix,
+                    expires: entry.expires,
+                    stale_until: entry.stale_until,
+                })
+            } else {
+                None
             }
-        }
+        };
+
         let resolution = self
             .bootstrap
-            .resolve_detailed_until_deadline(&self.endpoint.host, shutdown, deadline)
-            .map_err(|error| match error {
-                crate::bootstrap_resolver::BootstrapError::Cancelled => QuadDohError::Cancelled,
-                crate::bootstrap_resolver::BootstrapError::Timeout => QuadDohError::Timeout,
-                _ => QuadDohError::Bootstrap,
-            })?;
+            .resolve_detailed_until_deadline(&self.endpoint.host, shutdown, deadline);
+        let addresses = match resolution {
+            Ok(resolution) if !resolution.addresses.is_empty() => resolution.addresses,
+            Ok(_) => {
+                return stale_entry
+                    .filter(|entry| entry.stale_until > Instant::now())
+                    .map(|entry| entry.addresses)
+                    .ok_or(QuadDohError::Bootstrap);
+            }
+            Err(crate::bootstrap_resolver::BootstrapError::Cancelled) => {
+                return Err(QuadDohError::Cancelled);
+            }
+            Err(crate::bootstrap_resolver::BootstrapError::Timeout) => {
+                if let Some(entry) = stale_entry.filter(|entry| entry.stale_until > Instant::now()) {
+                    return Ok(entry.addresses);
+                }
+                return Err(QuadDohError::Timeout);
+            }
+            Err(_) => {
+                if let Some(entry) = stale_entry.filter(|entry| entry.stale_until > Instant::now()) {
+                    return Ok(entry.addresses);
+                }
+                return Err(QuadDohError::Bootstrap);
+            }
+        };
         if Instant::now() >= deadline {
             return Err(QuadDohError::Timeout);
         }
-        let addresses = resolution.addresses;
-        if addresses.is_empty() {
-            return Err(QuadDohError::Bootstrap);
-        }
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let now = Instant::now();
+        let entry = BootstrapCacheEntry {
+            addresses: addresses.clone(),
+            fetched_at_unix: now_unix,
+            expires: now + BOOTSTRAP_CACHE_TTL,
+            stale_until: now + BOOTSTRAP_CACHE_MAX_STALE,
+        };
         let mut cache = self
             .bootstrap_cache
             .lock()
@@ -497,13 +714,14 @@ impl QuadDohRuntime {
         if cache.len() >= MAX_BOOTSTRAP_CACHE_ENTRIES {
             cache.clear();
         }
-        cache.insert(
-            self.endpoint.host.clone(),
-            BootstrapCacheEntry {
-                addresses: addresses.clone(),
-                expires: Instant::now() + BOOTSTRAP_CACHE_TTL,
-            },
-        );
+        cache.insert(self.endpoint.host.clone(), BootstrapCacheEntry {
+            addresses: entry.addresses.clone(),
+            fetched_at_unix: entry.fetched_at_unix,
+            expires: entry.expires,
+            stale_until: entry.stale_until,
+        });
+        drop(cache);
+        self.persist_bootstrap_cache(&entry);
         Ok(addresses)
     }
 
@@ -580,7 +798,7 @@ impl QuadDohRuntime {
             .by_ref()
             .take(MAX_RESPONSE_BYTES.saturating_add(1) as u64)
             .read_to_end(&mut body)
-            .map_err(|_| QuadDohError::Transport)?;
+            .map_err(|_| QuadDohError::ResponseRead)?;
         validate_dns_body(query, &body)?;
         Ok(body)
     }
@@ -602,6 +820,8 @@ impl QuadDohRuntime {
             .map_err(|error| {
                 if error.is_timeout() {
                     QuadDohError::Timeout
+                } else if error.is_connect() {
+                    QuadDohError::Connection
                 } else {
                     QuadDohError::Transport
                 }
@@ -656,16 +876,14 @@ impl QuadDohRuntime {
             }
             exchange_addresses_until(&addresses, transport_deadline, shutdown, |ip, remaining| {
                 let result = self.exchange(ip, query, remaining);
-                if matches!(
-                    &result,
-                    Err(QuadDohError::Transport
-                        | QuadDohError::Timeout
-                        | QuadDohError::PeerMismatch)
-                ) {
-                    self.clients
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .remove(&ip.to_canonical());
+                if let Err(error) = &result {
+                    if should_invalidate_bootstrap_cache(error) {
+                        self.clients
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .remove(&ip.to_canonical());
+                        self.invalidate_bootstrap_address(ip);
+                    }
                 }
                 result
             })
@@ -683,12 +901,8 @@ impl QuadDohRuntime {
             }
             Err(error) => {
                 self.available.store(false, Ordering::Release);
-                if self.endpoint.literal_ip.is_none() && error != QuadDohError::Cancelled {
-                    self.bootstrap_cache
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .remove(&self.endpoint.host);
-                }
+                // Address-level invalidation happens at the failing peer. A
+                // later HTTP/DNS/response error must not evict other addresses.
                 *self
                     .last_error
                     .lock()
