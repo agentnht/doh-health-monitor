@@ -1515,6 +1515,7 @@ impl ActiveDohService {
                     )
                 })
                 .unwrap_or_default();
+            let smart_hosts_status = resolver.smart_hosts.status();
             let builder_sources = builder_status.sources.iter().map(|source| format!(
                 "{{\"source_id\":{},\"repository\":{},\"file_path\":{},\"last_commit_sha\":{},\"content_hash\":{},\"last_successful_fetch\":{},\"last_checked_at\":{},\"last_error\":{}}}",
                 json_quote(&source.source_id), json_quote(&source.repository), json_quote(&source.file_path),
@@ -1522,14 +1523,73 @@ impl ActiveDohService {
                 json_quote(&source.last_successful_fetch), json_quote(&source.last_checked_at),
                 json_quote(&source.last_error),
             )).collect::<Vec<_>>().join(",");
+            let src_source_errors = builder_status.sources.iter()
+                .filter(|source| !source.last_error.is_empty())
+                .count();
+            let src_state = if builder_status.last_src_update_at.is_empty() {
+                "pending"
+            } else if !builder_status.last_src_update_error.is_empty() || src_source_errors > 0 {
+                "degraded"
+            } else {
+                "healthy"
+            };
+            let src_generation = if smart_hosts_status.source_sha256.is_empty() {
+                "null".to_string()
+            } else {
+                json_quote(&smart_hosts_status.source_sha256)
+            };
+            let src_updater_json = format!(
+                "{{\"state\":{},\"enabled\":true,\"mode\":{},\"generation\":{},\"domain_count\":{},\"source_count\":{},\"source_errors\":{},\"poll_interval_hours\":24,\"last_update_at\":{},\"last_error\":{},\"sources\":[{}]}}",
+                json_quote(src_state),
+                json_quote(&builder_status.mode),
+                src_generation,
+                smart_hosts_status.source_domains,
+                builder_status.sources.len(),
+                src_source_errors,
+                json_quote(&builder_status.last_src_update_at),
+                json_quote(&builder_status.last_src_update_error),
+                builder_sources,
+            );
+            let prewarmer_state = if !smart_hosts_status.enabled {
+                "disabled"
+            } else if !builder_status.last_prewarm_error.is_empty() {
+                "degraded"
+            } else if builder_status.last_build_at.is_empty() {
+                "pending"
+            } else if smart_hosts_status.smartdns_sentinel_domains > 0 {
+                "partial"
+            } else {
+                "ready"
+            };
+            let smartdns_prewarmer_json = format!(
+                "{{\"state\":{},\"enabled\":{},\"src_generation\":{},\"list_generation\":{},\"list_sha256\":{},\"domain_count\":{},\"candidate_domains\":{},\"sentinel_domains\":{},\"candidate_ips\":{},\"last_attempt_at\":{},\"last_success_at\":{},\"last_error\":{},\"last_domain_count\":{},\"last_candidate_domain_count\":{},\"last_checked_pairs\":{},\"last_resolver_count\":{}}}",
+                json_quote(prewarmer_state),
+                smart_hosts_status.enabled,
+                src_generation,
+                if smart_hosts_status.smartdns_list_generation.is_empty() { "null".to_string() } else { json_quote(&smart_hosts_status.smartdns_list_generation) },
+                if smart_hosts_status.smartdns_list_sha256.is_empty() { "null".to_string() } else { json_quote(&smart_hosts_status.smartdns_list_sha256) },
+                smart_hosts_status.smartdns_list_domains,
+                smart_hosts_status.smartdns_candidate_domains,
+                smart_hosts_status.smartdns_sentinel_domains,
+                smart_hosts_status.source_ipv4_candidates,
+                json_quote(&builder_status.last_prewarm_attempt_at),
+                json_quote(&builder_status.last_build_at),
+                json_quote(&builder_status.last_prewarm_error),
+                builder_status.last_prewarm_domain_count,
+                builder_status.last_prewarm_candidate_domain_count,
+                builder_status.last_prewarm_checked_pairs,
+                builder_status.last_prewarm_resolver_count,
+            );
             let builder_json = format!(
-                "{{\"enabled\":{},\"mode\":{},\"poll_interval_minutes\":{},\"last_src_update_at\":{},\"last_src_update_error\":{},\"last_build_at\":{},\"sources\":[{}]}}",
+                "{{\"enabled\":{},\"mode\":{},\"poll_interval_minutes\":{},\"last_src_update_at\":{},\"last_src_update_error\":{},\"last_build_at\":{},\"last_prewarm_attempt_at\":{},\"last_prewarm_error\":{},\"sources\":[{}]}}",
                 builder_status.enabled,
                 json_quote(&builder_status.mode),
                 builder_status.poll_interval_minutes,
                 json_quote(&builder_status.last_src_update_at),
                 json_quote(&builder_status.last_src_update_error),
                 json_quote(&builder_status.last_build_at),
+                json_quote(&builder_status.last_prewarm_attempt_at),
+                json_quote(&builder_status.last_prewarm_error),
                 builder_sources,
             );
             let active = snapshot.selected.as_ref().map(|candidate| format!(
@@ -1583,12 +1643,16 @@ impl ActiveDohService {
                 quad_doh.bootstrap_cache_entries(),
                 quad_last_error,
             );
-            let smart_hosts_status = resolver.smart_hosts.status();
             let smart_hosts_json = format!(
-                "{{\"enabled\":{},\"source_sha256\":{},\"source_domains\":{},\"source_ipv4_candidates\":{},\"cache_domains\":{},\"cache_ipv4\":{},\"probe_successes\":{},\"probe_failures\":{},\"active_operations\":{},\"active_probes\":{},\"last_error\":{}}}",
+                "{{\"enabled\":{},\"source_sha256\":{},\"source_domains\":{},\"smartdns_list_sha256\":{},\"smartdns_list_generation\":{},\"smartdns_list_domains\":{},\"smartdns_candidate_domains\":{},\"smartdns_sentinel_domains\":{},\"source_ipv4_candidates\":{},\"cache_domains\":{},\"cache_ipv4\":{},\"probe_successes\":{},\"probe_failures\":{},\"active_operations\":{},\"active_probes\":{},\"last_error\":{}}}",
                 smart_hosts_status.enabled,
                 json_quote(&smart_hosts_status.source_sha256),
                 smart_hosts_status.source_domains,
+                json_quote(&smart_hosts_status.smartdns_list_sha256),
+                json_quote(&smart_hosts_status.smartdns_list_generation),
+                smart_hosts_status.smartdns_list_domains,
+                smart_hosts_status.smartdns_candidate_domains,
+                smart_hosts_status.smartdns_sentinel_domains,
                 smart_hosts_status.source_ipv4_candidates,
                 smart_hosts_status.cache_domains,
                 smart_hosts_status.cache_ipv4,
@@ -1614,6 +1678,7 @@ impl ActiveDohService {
                     "\"dns_server\":{},",
                     "\"groups\":{},\"doh_bootstrap\":{},",
                     "\"smartdns\":{},\"quad_doh\":{},",
+                    "\"src_updater\":{},\"smartdns_prewarmer\":{},",
                     "\"smart_hosts\":{},\"smart_hosts_builder\":{},",
                     "\"gemini_api\":{},\"queries\":{},\"cache_hits\":{},\"dns_coalesced\":{},\"stale_cache_hits\":{},",
                     "\"failures\":{},\"bootstrap_extra_attempts\":{},\"hedge_wins\":{},\"dns_quality_rejections\":{},",
@@ -1635,6 +1700,8 @@ impl ActiveDohService {
                 doh_bootstrap_json,
                 smartdns,
                 quad_doh_json,
+                src_updater_json,
+                smartdns_prewarmer_json,
                 smart_hosts_json,
                 builder_json,
                 json_quote(if settings.gemini_enabled {
