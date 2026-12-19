@@ -166,7 +166,7 @@
         "Включён SmartDNS, но нет выбранного endpoint или ни один адрес не прошёл все обязательные проверки. Пока выбор не восстановится, A/AAAA-запросы получают SERVFAIL.");
       return;
     }
-    addMetric("Состояние", smart.last_known_good ? "Последний известный адрес" : "Активен",
+    addMetric("Состояние", smart.endpoint_health === "degraded" ? "Последний известный адрес" : "Активен",
       "«Последний известный адрес» означает, что свежий цикл проб не нашёл адрес, прошедший все обязательные проверки; прежний адрес отдаётся, пока селектор не принял решение (не дольше 30 минут).");
     addMetric("IPv4", smart.ipv4);
     addMetric("IPv6", smart.ipv6 || (smart.ipv6_enabled ? "нет подходящего" : "выключен"));
@@ -175,36 +175,79 @@
     addMetric("TTL ответа", number(smart.answer_ttl_seconds) + " с");
   }
 
-  function renderSmartHosts(smart, builder) {
+  function renderSmartHosts(smart) {
     const root = $("smart-hosts");
     root.replaceChildren();
     const addMetric = (label, value) => appendMetric(root, label, value);
-    if (!smart || !smart.enabled) { addMetric("Состояние", "Выключен"); return; }
-    addMetric("Состояние", smart.last_error ? "Работает с предупреждением" : "Активен");
-    addMetric("Домены источника", number(smart.source_domains));
-    addMetric("IP DoH-серверов в source", number(smart.source_ipv4_candidates));
-    addMetric("Кэшированные домены", number(smart.cache_domains));
-    addMetric("IP DoH-серверов в cache", number(smart.cache_ipv4));
-    addMetric("Успешные / неуспешные пробы", number(smart.probe_successes) + " / " + number(smart.probe_failures));
-    addMetric("Последнее обновление", when(smart.last_success));
-    if (smart.last_error) addMetric("Последняя ошибка", smart.last_error);
-    if (builder) {
-      addMetric("Обновление SRC", "раз в 24 часа");
-      addMetric("Последнее обновление SRC", when(builder.last_src_update_at));
-      if (builder.last_src_update_error) addMetric("Ошибка обновления SRC", builder.last_src_update_error);
-      addMetric("Подогрев SmartDNS", "каждые " + number(builder.poll_interval_minutes) + " мин.");
-      addMetric("Последний подогрев SmartDNS", when(builder.last_build_at));
-      for (const source of (builder.sources || [])) {
-        const sha = source.last_commit_sha ? source.last_commit_sha.slice(0, 12) : "ещё не получен";
-        const contentHash = source.content_hash ? source.content_hash.slice(0, 12) : "нет";
-        const fetched = source.last_successful_fetch ? when(source.last_successful_fetch) : "нет успешной загрузки";
-        const checked = source.last_checked_at ? when(source.last_checked_at) : "не проверялся";
-        addMetric("Источник " + source.source_id, sha + " · " + fetched);
-        addMetric("Файл " + source.source_id, (source.repository || "") + "/" + (source.file_path || ""));
-        addMetric("Проверка " + source.source_id, checked + " · SHA256 " + contentHash);
-        if (source.last_error) addMetric("Ошибка " + source.source_id, source.last_error);
-      }
+    if (!smart || !smart.enabled) {
+      addMetric("Состояние", "Выключен");
+      return;
     }
+    addMetric("Состояние", smart.last_error ? "Работает с предупреждением" : "Активен");
+    addMetric("Домены SRC", number(smart.source_domains));
+    addMetric("IP-кандидаты SmartDNS", number(smart.source_ipv4_candidates));
+    addMetric("Кэшированные домены / IP", number(smart.cache_domains) + " / " + number(smart.cache_ipv4));
+    addMetric("Успешные / неуспешные пробы", number(smart.probe_successes) + " / " + number(smart.probe_failures));
+    if (smart.last_error) addMetric("Последняя ошибка Smart Hosts", smart.last_error);
+  }
+
+  function renderSrcUpdater(src) {
+    const root = $("src-updater");
+    root.replaceChildren();
+    const addMetric = (label, value) => appendMetric(root, label, value);
+    if (!src) { addMetric("Состояние", "Статус недоступен"); return; }
+    const labels = { healthy: "Работает", degraded: "Есть ошибки источников", pending: "Ожидает первого обновления" };
+    addMetric("Состояние", labels[src.state] || src.state || "Неизвестно");
+    addMetric("Домены SRC", number(src.domain_count));
+    addMetric("Источники: ошибки / всего", number(src.source_errors) + " / " + number(src.source_count));
+    addMetric("Поколение SRC", src.generation ? String(src.generation).slice(0, 16) : "ещё не опубликовано");
+    addMetric("Последнее обновление", when(src.last_update_at));
+    addMetric("Следующее плановое обновление", "через 24 часа после завершения цикла");
+    if (src.last_error) addMetric("Ошибка SRC", src.last_error);
+    for (const source of (src.sources || [])) {
+      const sha = source.last_commit_sha ? source.last_commit_sha.slice(0, 12) : "ещё не получен";
+      const contentHash = source.content_hash ? source.content_hash.slice(0, 12) : "нет";
+      const fetched = source.last_successful_fetch ? when(source.last_successful_fetch) : "нет успешной загрузки";
+      const checked = source.last_checked_at ? when(source.last_checked_at) : "не проверялся";
+      addMetric("Источник " + source.source_id, sha + " · " + fetched);
+      addMetric("Проверка " + source.source_id, checked + " · SHA256 " + contentHash);
+      if (source.last_error) addMetric("Ошибка " + source.source_id, source.last_error);
+    }
+  }
+
+  function renderSmartDNSPrewarmer(prewarmer) {
+    const root = $("smartdns-prewarmer");
+    root.replaceChildren();
+    const addMetric = (label, value) => appendMetric(root, label, value);
+    if (!prewarmer) { addMetric("Состояние", "Статус недоступен"); return; }
+    const labels = { ready: "Готов", partial: "Есть домены без IP-кандидатов", degraded: "Ошибка последнего цикла", pending: "Ожидает первого подогрева", disabled: "Выключен вместе со Smart Hosts" };
+    addMetric("Состояние", labels[prewarmer.state] || prewarmer.state || "Неизвестно");
+    addMetric("Поколение SRC", prewarmer.src_generation ? String(prewarmer.src_generation).slice(0, 16) : "нет");
+    addMetric("Поколение списка", prewarmer.list_generation ? String(prewarmer.list_generation).slice(0, 16) : "не опубликовано");
+    addMetric("Домены списка", number(prewarmer.domain_count));
+    addMetric("Домены с кандидатами", number(prewarmer.candidate_domains));
+    addMetric("Sentinel-домены без кандидатов", number(prewarmer.sentinel_domains));
+    addMetric("IPv4-кандидаты", number(prewarmer.candidate_ips));
+    addMetric("Последняя попытка", when(prewarmer.last_attempt_at));
+    addMetric("Последний успешный подогрев", when(prewarmer.last_success_at));
+    addMetric("Проверено пар / резолверов", number(prewarmer.last_checked_pairs) + " / " + number(prewarmer.last_resolver_count));
+    if (prewarmer.last_error) addMetric("Ошибка Prewarmer", prewarmer.last_error);
+  }
+
+  function renderQuadDoH(quad) {
+    const root = $("quad-doh");
+    root.replaceChildren();
+    const addMetric = (label, value) => appendMetric(root, label, value);
+    if (!quad) { addMetric("Состояние", "Статус недоступен"); return; }
+    addMetric("Доступность", quad.available ? "Есть успешный ответ" : "Нет подтверждённого успешного ответа");
+    addMetric("Endpoint", quad.hostname);
+    addMetric("Запросы / успехи / ошибки", number(quad.requests) + " / " + number(quad.successes) + " / " + number(quad.failures));
+    addMetric("Circuit breaker", quad.circuit_breaker ? quad.circuit_breaker.state : "—");
+    addMetric("Повторная проверка через", number(quad.circuit_breaker && quad.circuit_breaker.retry_in_ms) + " ms");
+    addMetric("Bulkhead: активно / лимит", number(quad.bulkhead_active) + " / " + number(quad.bulkhead_limit));
+    addMetric("Отказы bulkhead", number(quad.bulkhead_rejected));
+    addMetric("Кэш: записи / попадания", number(quad.cache_entries) + " / " + number(quad.cache_hits));
+    if (quad.last_error) addMetric("Последняя ошибка Quad DoH", quad.last_error);
   }
 
   async function loadStatus() {
@@ -236,7 +279,10 @@
       text("updated", when(status.updated_at));
       renderActiveDoH(status.active_doh);
       renderSmartDNS(status.smartdns);
-      renderSmartHosts(status.smart_hosts, status.smart_hosts_builder);
+      renderSmartHosts(status.smart_hosts);
+      renderSrcUpdater(status.src_updater);
+      renderSmartDNSPrewarmer(status.smartdns_prewarmer);
+      renderQuadDoH(status.quad_doh);
       renderGroups(status.groups);
       $("error").textContent = "";
     } catch (error) {
