@@ -385,3 +385,12 @@ Run #2879 проверяет более позднее состояние C, в�
 **Порядок исправлений:** R1 → R4 → R2 → R3. Каждый пункт — отдельный кодовый scope и regression tests. Нельзя считать пункт закрытым до прохождения targeted tests и полного CI на финальном commit. При реализации сохраняются A-only IN policy, существующие DNS wire validation, local-hosts precedence, Quad cache/generation/deadline и TLS validation.
 
 **Статус на момент записи:** R1–R4 — проверены, исправления начаты, но не закрыты. R5–R12 — без изменений, открыты.
+
+
+### 15.6. Прогресс реализации R1/R4 (19.12.2026)
+
+- **R1 — код внесён, приёмка ожидает CI.** Добавлен трёхсостоянийный API SRC membership. Для загруженного SRC имя, не подходящее под SRC hostname matcher, теперь классифицируется как `NonMember` и может идти в Quad; отсутствие SRC остаётся `SrcUnavailable`/SERVFAIL. Добавлен unit test.
+- **R4 — код внесён, приёмка ожидает CI.** Перед upstream admission добавлен фильтр одноуровневых и special-use DNS имён с локальным NXDOMAIN; явные local-hosts ответы имеют приоритет. Добавлены позитивные и negative boundary tests.
+- Кодовый HEAD: `384852f5522749998e5b740269b768b63cd4315f`.
+- Полный workflow [#3125](https://github.com/agentnht/doh-health-monitor/actions/runs/50493198255) запущен, на момент записи ещё выполняется. Никакой пункт не закрывается до проверки всех шагов.
+- **R2/R3:** реализация ещё не начата. R5–R12 без изменений.
