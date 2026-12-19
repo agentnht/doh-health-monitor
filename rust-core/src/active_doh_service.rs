@@ -1611,11 +1611,6 @@ impl ActiveDohService {
                 json_quote(&snapshot.fresh_until.map(rfc3339_utc).unwrap_or_default()),
                 snapshot.selection_generation, snapshot.score, snapshot.check_count, snapshot.latency_ms,
             )).unwrap_or_default();
-            let dns_mode = if snapshot.selected.is_none() {
-                "unavailable"
-            } else {
-                "endpoint_ip"
-            };
             let smartdns =
                 smartdns_status_json(&settings, snapshot.smartdns.as_ref(), SystemTime::now());
             let quad_doh = resolver
@@ -1683,7 +1678,7 @@ impl ActiveDohService {
             format!(
                 concat!(
                     "{{\"id\":{},\"version\":{},\"started_at\":{},\"updated_at\":{},",
-                    "\"dns_udp\":{},\"dns_tcp\":{},\"dns_mode\":{},\"http\":{},\"config\":\"ok\",",
+                    "\"dns_udp\":{},\"dns_tcp\":{},\"http\":{},\"config\":\"ok\",",
                     "\"cache\":{},{}",
                     "\"dns_server\":{},",
                     "\"groups\":{},\"doh_bootstrap\":{},",
@@ -1701,7 +1696,6 @@ impl ActiveDohService {
                 json_quote(&rfc3339_utc(updated_at)),
                 json_quote(&settings.dns_listen_udp),
                 json_quote(&settings.dns_listen_tcp),
-                json_quote(dns_mode),
                 json_quote(&settings.http_listen),
                 cache_json,
                 active,
@@ -6754,7 +6748,7 @@ mod tests {
             .collect();
         let service = ActiveDohService::from_snapshot(config, urls).unwrap();
         let status = (service.status_handler())();
-        assert!(status.contains("\"dns_mode\":\"unavailable\""));
+        assert!(!status.contains("\"dns_mode\""));
         assert!(status.contains("\"last_check\":null") || status.contains("\"last_check\":\""));
         assert!(status.contains("\"groups\":{\"google\":"));
         assert!(status.contains("\"upstreams\""));
