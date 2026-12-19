@@ -903,7 +903,7 @@ import struct
 import sys
 
 port = int(sys.argv[1])
-labels = ("slow-shutdown", "audit", "test")
+labels = ("slow-shutdown", "audit", "com")
 qname = b"".join(bytes((len(label),)) + label.encode("ascii") for label in labels) + b"\x00"
 query = struct.pack("!HHHHHH", 0xD055, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 1, 1)
 udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1150,7 +1150,7 @@ import struct
 import sys
 
 port = int(sys.argv[1])
-labels = ("ipv6-connect", "audit", "test")
+labels = ("ipv6-connect", "audit", "com")
 qname = b"".join(bytes((len(label),)) + label.encode("ascii") for label in labels) + b"\x00"
 
 
