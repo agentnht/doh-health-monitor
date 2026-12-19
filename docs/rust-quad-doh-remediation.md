@@ -413,4 +413,16 @@ Run #2879 проверяет более позднее состояние C, в�
 - Добавлен parser Answer-section CNAME-цепочки с ограничением в восемь переходов, проверкой конфликтующих alias RR и обнаружением циклов. Некорректная/циклическая/слишком длинная цепочка должна завершаться SERVFAIL и не кэшироваться.
 - Интегрирована проверка каждого target против захваченной SRC generation. При обнаружении SRC member запрос исходного QNAME передаётся в Smart Hosts или SmartDNS/ActiveDoH в зависимости от настройки; такой ответ не попадает в Quad cache.
 - Добавлены unit tests для цепочек 1/2/8, цикла, превышения лимита и конфликтующих CNAME RR, а также runtime-level regression test для CNAME target в SRC и изоляции Quad cache.
-- **Статус: реализация и CI-проверка продолжаются; R3 не закрыт.** Требуются форматирование, сборка, targeted tests, полный CI и проверка всех job/steps на финальном HEAD.
+- **Статус: принят по полному CI #3176.** Кодовый HEAD `64947f2d4deda9b7bad396e4c81a9568a18de2f6`; run [#3176](https://github.com/agentnht/doh-health-monitor/actions/runs/50512006720), conclusion `success`. Rust Core — 411/411 tests; `cargo fmt`, сборка, Clippy, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, полный runtime Xray → SmartDNS/Quad DoH E2E и upload artifact прошли. Тест `quad_cname_into_src_uses_active_doh_answer_for_original_qname` подтверждает маршрутизацию исходного QNAME при CNAME target в SRC и отсутствие Quad cache pollution. Ошибка fixture с двойным экранированием newline исправлена до успешного запуска; тестовый SRC использует валидное имя `member.com`.
+
+
+### 15.9. Сводный статус R1–R4 после приёмки R3 (19.12.2026)
+
+| Пункт | Итог | Evidence |
+|---|---|---|
+| R1 | Принят | Полный CI #3165; трёхсостоянийный SRC membership |
+| R4 | Принят | Полный CI #3165; local/reserved namespace filter с local-hosts precedence |
+| R2 | Принят | Полный CI #3165; Exact/Suffix source match mode и редактируемый source catalog |
+| R3 | Принят | Полный CI #3176; CNAME-aware SRC routing, bounded chain и cache isolation |
+
+R5–R12 остаются открытыми; они не входят в завершённый пакет R1–R4. L5 остаётся отдельной низкоприоритетной задачей.
