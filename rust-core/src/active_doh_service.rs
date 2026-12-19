@@ -3549,7 +3549,10 @@ where
             };
             for target in targets {
                 match resolver.smart_hosts.src_membership_state_with_generation(&target) {
-                    SrcMembershipState::Member { generation } if generation == src_generation => {
+                    SrcMembershipState::Member { generation } => {
+                        if generation != src_generation {
+                            return dns_server::servfail_response(query);
+                        }
                         if let Some(key) = key.as_deref() {
                             resolver.quad_failure_cache.remove(key);
                         }
@@ -3566,17 +3569,13 @@ where
                             settings.ipv6_enabled,
                         );
                     }
-                    SrcMembershipState::Member { .. }
-                    | SrcMembershipState::NonMember { .. }
-                    | SrcMembershipState::SrcUnavailable => {
-                        let current_generation = match resolver.smart_hosts.src_membership_state_with_generation(&target) {
-                            SrcMembershipState::Member { generation }
-                            | SrcMembershipState::NonMember { generation } => generation,
-                            SrcMembershipState::SrcUnavailable => return dns_server::servfail_response(query),
-                        };
-                        if current_generation != src_generation {
+                    SrcMembershipState::NonMember { generation } => {
+                        if generation != src_generation {
                             return dns_server::servfail_response(query);
                         }
+                    }
+                    SrcMembershipState::SrcUnavailable => {
+                        return dns_server::servfail_response(query);
                     }
                 }
             }
