@@ -5615,5 +5615,4 @@ mod tests {
         assert_eq!(after_rejection, loaded);
         std::fs::remove_dir_all(data_dir).unwrap();
     }
-
 }
