@@ -2864,8 +2864,10 @@ enum DnsQueryRoute {
     ActiveDoh,
 }
 
-// SRC membership selects only the A-record branch. AAAA, SVCB and
-// HTTPS are answered locally with NODATA; all other types use ActiveDoH.
+// This classifier applies to client queries only: AAAA, SVCB and HTTPS
+// receive local NODATA, while TXT and other types use ActiveDoH. The separate
+// internal bootstrap resolver may still resolve AAAA for upstream endpoints.
+// SRC membership selects only the A-record branch.
 fn route_dns_query(
     qtype: u16,
     qclass: u16,
