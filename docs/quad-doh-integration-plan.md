@@ -285,7 +285,7 @@ DNS response cache находится только в Runtime, отдельно 
 
 **Подтверждение закрытия:** полный GitHub Actions workflow [#50409151420](https://github.com/agentnht/doh-health-monitor/actions/runs/50409151420) успешно прошёл на code commit `3e9f6a965efff068aa4e36d5ad596beac12253a4`: Rust Core 397/397, Telegram, Broker, Clippy, package validation, Xray DNS integration checker и полный runtime DNS → SmartDNS/Quad DoH E2E. Артефакт `doh-health-monitor-v3.2.0-linux-amd64` загружен.
 
-**Результат:** legacy SmartDNS-off не меняет работу DNS; A/AAAA/non-A имеют явную, документированную и проверенную семантику.
+**Результат:** legacy SmartDNS-off не меняет работу DNS; A маршрутизируется по SRC, AAAA/SVCB/HTTPS получают локальный NODATA, TXT и остальные типы сохраняют ActiveDoH forwarding.
 
 **Правило прохождения remediation A–F:** каждый этап закрывается отдельным коммитом или явно выделенной логической серией коммитов, тестами на конкретные сценарии отказа и успешным полным GitHub Actions workflow. Успешный CI на предыдущем коммите не закрывает новый этап. После A–F выполнить полный набор Runtime emulator tests; он не заменяет Rust unit/integration tests. Этапы исходного плана 7–9 выполняются после A–F и сохраняют свои исходные цели.
 
@@ -294,7 +294,8 @@ DNS response cache находится только в Runtime, отдельно 
 - Проверить перехват клиентских UDP/TCP запросов на порт 53 и передачу в DNS Runtime.
 - Проверить последующее TCP/TLS-соединение клиента через Xray к возвращённому SmartDNS endpoint IP (включая SOCKS/TCP путь).
 - Подтвердить сохранение исходного hostname в TLS SNI, проверку SAN/цепочки сертификата и HTTP Host при pinning TCP peer на IP.
-- Проверить UDP и TCP DNS для AAAA/SVCB/HTTPS: локальный NODATA для SRC members и non-members, отсутствие запросов этих типов в ActiveDoH/Quad DoH.
+- Проверить UDP и TCP DNS для AAAA/SVCB/HTTPS: локальный NODATA для SRC members и non-members, отсутствие запросов этих типов в ActiveDoH/Quad DoH и отсутствие HTTPS/SVCB/ECH hints в ответах.
+- Проверить TXT для SRC members и non-members: обычный ActiveDoH forwarding/cache path, без Quad DoH.
 - Проверить несколько IP endpoint-а и исключить попадание обычного Quad DoH трафика в SmartDNS маршрут.
 - Не удалять per-domain DNS routing rules и иные существующие правила до успешного интеграционного теста полного пути DNS → TCP → TLS.
 

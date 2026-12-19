@@ -1510,6 +1510,8 @@ def parse_records(packet, identifier, qtype):
     flags, qdcount, ancount = struct.unpack_from("!HHH", packet, 2)
     assert flags & 0x8000 and flags & 0x000F == 0, packet.hex()
     assert qdcount == 1, packet.hex()
+    if qtype in (28, 64, 65):
+        assert ancount == 0, f"disabled qtype={qtype} returned answer records: {packet.hex()}"
     offset = skip_name(packet, 12) + 4
     addresses = []
     for _ in range(ancount):
