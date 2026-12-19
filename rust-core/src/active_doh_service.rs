@@ -4379,26 +4379,26 @@ mod tests {
         let dir = temp_dir();
         fs::create_dir_all(&dir).unwrap();
         let provenance =
-            BTreeMap::from([("member.example".to_owned(), vec!["source-a".to_owned()])]);
+            BTreeMap::from([("member.com".to_owned(), vec!["source-a".to_owned()])]);
         service
             .resolver
             .smart_hosts
-            .publish_src_snapshot(&dir, b"member.example\\n", &provenance)
+            .publish_src_snapshot(&dir, b"member.com\\n", &provenance)
             .unwrap();
         let (_, src_generation) = service
             .resolver
             .smart_hosts
-            .src_membership_with_generation("alias.example")
+            .src_membership_with_generation("alias.com")
             .unwrap();
-        let query = smartdns_query("alias.example", 1, false);
+        let query = smartdns_query("alias.com", 1, false);
         let mut quad_answer = query.clone();
         quad_answer[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
         quad_answer[6..8].copy_from_slice(&2u16.to_be_bytes());
-        // alias.example CNAME member.example
+        // alias.com CNAME member.com
         quad_answer.extend_from_slice(&[0xc0, 0x0c, 0, 5, 0, 1]);
         quad_answer.extend_from_slice(&30u32.to_be_bytes());
         let target = [
-            6, b'm', b'e', b'm', b'b', b'e', b'r', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0,
+            6, b'm', b'e', b'm', b'b', b'e', b'r', 3, b'c', b'o', b'm', 0,
         ];
         quad_answer.extend_from_slice(&(target.len() as u16).to_be_bytes());
         quad_answer.extend_from_slice(&target);
@@ -4419,7 +4419,7 @@ mod tests {
             None,
             move |_runtime, _query, _deadline, _shutdown, _bulkhead| Ok(quad_answer),
         );
-        assert_eq!(question_info(&response).unwrap().0, "alias.example");
+        assert_eq!(question_info(&response).unwrap().0, "alias.com");
         assert_eq!(u16::from_be_bytes(response[6..8].try_into().unwrap()), 1);
         assert_eq!(&response[response.len() - 4..], &[1, 2, 3, 4]);
         let runtime_generation = service
@@ -4497,9 +4497,9 @@ mod tests {
         let dir = temp_dir();
         fs::create_dir_all(&dir).unwrap();
 
-        let src_a = b"member.example\n";
+        let src_a = b"member.com\n";
         let provenance_a =
-            BTreeMap::from([("member.example".to_owned(), vec!["source-a".to_owned()])]);
+            BTreeMap::from([("member.com".to_owned(), vec!["source-a".to_owned()])]);
         service
             .resolver
             .smart_hosts
@@ -4556,9 +4556,9 @@ mod tests {
                 .expect("old SRC generation request must enter transport");
 
             // Publish a new SRC generation while the old Quad request is blocked.
-            let src_b = b"member.example\nother.example\n";
+            let src_b = b"member.com\nother.example\n";
             let provenance_b = BTreeMap::from([
-                ("member.example".to_owned(), vec!["source-a".to_owned()]),
+                ("member.com".to_owned(), vec!["source-a".to_owned()]),
                 ("other.example".to_owned(), vec!["source-b".to_owned()]),
             ]);
             service
@@ -4592,9 +4592,9 @@ mod tests {
             assert_eq!(&new_response[new_response.len() - 4..], &[203, 0, 113, 20]);
 
             // Change membership while request A is still in flight. Its captured route remains Quad.
-            let src_c = b"member.example\nother.example\noutside.example\n";
+            let src_c = b"member.com\nother.example\noutside.example\n";
             let provenance_c = BTreeMap::from([
-                ("member.example".to_owned(), vec!["source-a".to_owned()]),
+                ("member.com".to_owned(), vec!["source-a".to_owned()]),
                 ("other.example".to_owned(), vec!["source-b".to_owned()]),
                 ("outside.example".to_owned(), vec!["source-c".to_owned()]),
             ]);
