@@ -2548,7 +2548,9 @@ mod tests {
         assert_eq!(status.source_ipv4_candidates, 1);
         assert_eq!(
             status.smartdns_list_generation,
-            sha256_hex(format!("{}\n{}", status.source_sha256, status.smartdns_list_sha256).as_bytes())
+            sha256_hex(
+                format!("{}\n{}", status.source_sha256, status.smartdns_list_sha256).as_bytes()
+            )
         );
         assert!(!status.smartdns_list_generation.is_empty());
         fs::remove_dir_all(dir).unwrap();
