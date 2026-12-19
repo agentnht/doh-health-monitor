@@ -2995,9 +2995,7 @@ mod tests {
             })
             .collect::<BTreeMap<_, _>>();
         let changed = BTreeSet::from(["source-a".into(), "source-b".into()]);
-        assert!(
-            src_shrink_rejection_reasons(&previous, &candidate, &specs, &changed).is_empty()
-        );
+        assert!(src_shrink_rejection_reasons(&previous, &candidate, &specs, &changed).is_empty());
     }
 
     #[test]
