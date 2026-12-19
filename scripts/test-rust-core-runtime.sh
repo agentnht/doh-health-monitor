@@ -1137,7 +1137,7 @@ qname = b"".join(bytes((len(label),)) + label.encode("ascii") for label in label
 
 
 def make_query(identifier):
-    # AAAA stays on the unified SmartDNS/ActiveDoH endpoint-answer path; only A queries are split by SRC.
+    # Client AAAA is deliberately local NODATA; the internal bootstrap resolver must still resolve the IPv6 DoH endpoint.
     return struct.pack("!HHHHHH", identifier, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 28, 1)
 
 
@@ -1145,22 +1145,7 @@ def check_response(response, identifier):
     assert response[:2] == struct.pack("!H", identifier), "IPv6 DNS transaction ID mismatch"
     flags, qdcount, ancount = struct.unpack_from("!HHH", response, 2)
     assert flags & 0x8000 and (flags & 0x000F) == 0, response.hex()
-    assert qdcount == 1 and ancount == 1, response.hex()
-    offset = 12
-    while response[offset]:
-        offset += response[offset] + 1
-    offset += 5
-    if response[offset] & 0xC0 == 0xC0:
-        offset += 2
-    else:
-        while response[offset]:
-            offset += response[offset] + 1
-        offset += 1
-    rtype, rclass, _ttl, rdlength = struct.unpack_from("!HHIH", response, offset)
-    offset += 10
-    assert rtype == 28 and rclass == 1 and rdlength == 16, response.hex()
-    expected = socket.inet_pton(socket.AF_INET6, "2606:4700:4700::1111")
-    assert response[offset:offset + 16] == expected, response.hex()
+    assert qdcount == 1 and ancount == 0, response.hex()
 
 
 udp_query = make_query(0xD066)
@@ -1196,7 +1181,7 @@ grep -Fq 'GET host=ipv6.bootstrap-audit.invalid path=/ status=200' "$TMP/ipv6-do
 }
 if grep -Fq 'POST host=ipv6.bootstrap-audit.invalid qname=ipv6-connect.audit.test qtype=28' "$TMP/ipv6-doh-https.log"; then
     cat "$TMP/ipv6-doh-https.log" >&2
-    echo "client AAAA query was forwarded instead of using the unified SmartDNS/ActiveDoH endpoint answer" >&2
+    echo "client AAAA query was forwarded instead of receiving local NODATA" >&2
     exit 1
 fi
 if ! kill -TERM "$IPV6_DAEMON_PID"; then
