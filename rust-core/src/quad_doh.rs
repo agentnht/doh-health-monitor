@@ -1693,8 +1693,8 @@ mod tests {
         assert!(queued_75.3 <= 8);
         assert!(queued_50.6 <= 32);
         assert!(queued_75.6 <= 32);
-        assert!(queued_50.7 <= 50, "50ms queue wait must remain bounded");
-        assert!(queued_75.7 <= 75, "75ms queue wait must remain bounded");
+        assert!(queued_50.8 <= 50, "50ms queue wait must remain bounded");
+        assert!(queued_75.8 <= 75, "75ms queue wait must remain bounded");
         assert!(queued_50.9 <= queued_50.6);
         assert!(queued_75.9 <= queued_75.6);
     }
