@@ -3217,7 +3217,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "builder-prewarm-failure-{}-{}",
             std::process::id(),
-            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -3230,6 +3230,12 @@ mod tests {
             .publish_src_snapshot(&dir, src, &provenance)
             .unwrap();
         manager.reload(&dir, true).unwrap();
+        let previous_success = PrewarmState {
+            last_build_fingerprint: "last-good-generation".into(),
+            last_build_at: "2026-12-18T12:00:00Z".into(),
+            ..PrewarmState::default()
+        };
+        save_prewarm_state(&dir, &previous_success).unwrap();
 
         let result = run_cycle(
             &dir,
@@ -3242,7 +3248,11 @@ mod tests {
         let status = load_prewarm_state(&dir);
         assert!(!status.last_attempt_at.is_empty());
         assert!(status.last_error.contains("ActiveDoH pool"));
-        assert!(status.last_build_at.is_empty());
+        assert_eq!(status.last_build_at, previous_success.last_build_at);
+        assert_eq!(
+            status.last_build_fingerprint,
+            previous_success.last_build_fingerprint
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
