@@ -151,6 +151,8 @@ else
   warning "Не удалось получить актуальные статусы DNS-подсистем из Status API"
 fi
 
+rm -f "$status_file"
+
 
 
 if [[ ! -r "$XRAY_CONFIG" ]]; then
