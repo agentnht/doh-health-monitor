@@ -118,7 +118,7 @@ Daemon предоставляет loopback-only HTTP endpoints:
 | /plugin_start | запуск плагина через LucX-UI Plugin Manager |
 | /plugin_stop | остановка плагина через LucX-UI Plugin Manager |
 | /plugin_restart | перезапуск плагина через LucX-UI Plugin Manager |
-| /settings | состояние основной DNS-подсистемы и Smart Hosts |
+| /settings | состояние SmartDNS/ActiveDoH, SRC updater, SmartDNS Prewarmer, Quad DoH и Smart Hosts |
 | /smart_hosts_on, /smart_hosts_off | включить/выключить Smart Hosts |
 | /help | справка |
 
