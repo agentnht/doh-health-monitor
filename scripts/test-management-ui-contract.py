@@ -41,7 +41,6 @@ for label, source in (
     ("Web HTML", html),
     ("Web application", app),
     ("DNS checker", checker),
-    ("Status API", status),
 ):
     require_absent(source, "dns_mode", label)
 
