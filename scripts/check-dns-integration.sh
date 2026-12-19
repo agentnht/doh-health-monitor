@@ -71,81 +71,87 @@ if [[ "${DOH_SKIP_PLUGIN_HEALTH_CHECK:-0}" != "1" ]]; then
   rm -f "$status_file"
 fi
 
-# Report the plugin's effective DNS mode and active endpoint from its read-only status API.
+# Report the current subsystem contract. ActiveDoH is an internal SmartDNS
+# upstream selector; it is not a separate DNS mode or a user-managed feature.
 status_file="$(mktemp)"
 if status_api_request "$status_file" &&
    jq -e . "$status_file" >/dev/null 2>&1; then
-  dns_mode="$(jq -r '.dns_mode // "unknown"' "$status_file")"
-  case "$dns_mode" in
-    endpoint_ip)
-      pass "Текущий DNS mode: endpoint_ip (режим 1)"
-      active_id="$(jq -r '.active_doh.server_id // empty' "$status_file")"
-      if [[ -n "$active_id" ]]; then
-        active_host="$(jq -r '.active_doh.hostname // "unknown"' "$status_file")"
-        active_ipv4="$(jq -r '(.active_doh.ipv4 // []) | join(", ")' "$status_file")"
-        active_ipv6="$(jq -r '(.active_doh.ipv6 // []) | join(", ")' "$status_file")"
-        active_score="$(jq -r 'if .active_doh.score != null and .active_doh.check_count != null then "\(.active_doh.score)/\(.active_doh.check_count)" else "unknown" end' "$status_file")"
-        pass "Активный DoH server: $active_id ($active_host), score=$active_score"
-        printf '[INFO]   Active endpoint IPv4: %s\n' "${active_ipv4:-нет}"
-        printf '[INFO]   Active endpoint IPv6: %s\n' "${active_ipv6:-нет}"
-      else
-        warning "DNS mode 1 активен, но актуальный DoH endpoint пока не выбран"
-      fi
-      ;;
-    *)
-      warning "Текущий DNS mode не распознан: $dns_mode"
-      ;;
-  esac
-else
-  warning "Не удалось получить DNS mode и active DoH server из Status API"
-fi
-
-# Mandatory ActiveDoH + SmartDNS and optional Smart Hosts are reported from aggregate status fields only.
-if jq -e '.smartdns | type == "object"' "$status_file" >/dev/null 2>&1; then
-  smartdns_enabled="$(jq -r '.smartdns.enabled // false' "$status_file")"
-  smartdns_ipv6_enabled="$(jq -r '.smartdns.ipv6_enabled // false' "$status_file")"
-  if [[ "$smartdns_enabled" == "true" ]]; then
+  if jq -e '.smartdns | type == "object"' "$status_file" >/dev/null 2>&1; then
+    smartdns_health="$(jq -r '.smartdns.endpoint_health // "unknown"' "$status_file")"
     smartdns_active="$(jq -r '.smartdns.active // false' "$status_file")"
-    if [[ "$smartdns_active" == "true" ]]; then
-      smartdns_ipv4="$(jq -r '.smartdns.ipv4 // "нет"' "$status_file")"
-      smartdns_ipv6="$(jq -r '.smartdns.ipv6 // "нет"' "$status_file")"
-      smartdns_lkg="$(jq -r '.smartdns.last_known_good // false' "$status_file")"
-      if [[ "$smartdns_ipv6_enabled" == "true" ]]; then smartdns_ipv6_mode="включён"; else smartdns_ipv6_mode="выключен"; fi
-      pass "SmartDNS: включён; IPv6=$smartdns_ipv6_mode; active IPv4=$smartdns_ipv4; active IPv6=$smartdns_ipv6; Last Known Good=$smartdns_lkg"
+    smartdns_ipv4="$(jq -r '.smartdns.ipv4 // "нет"' "$status_file")"
+    smartdns_lkg="$(jq -r '.smartdns.last_known_good // false' "$status_file")"
+    case "$smartdns_health" in
+      healthy)
+        pass "SmartDNS/ActiveDoH: endpoint проверен; клиентский IPv4 endpoint=$smartdns_ipv4"
+        ;;
+      degraded)
+        warning "SmartDNS/ActiveDoH: используется Last Known Good; IPv4=$smartdns_ipv4"
+        ;;
+      unavailable)
+        warning "SmartDNS/ActiveDoH: проверенный endpoint недоступен; SRC member A-запросы не могут быть обслужены"
+        ;;
+      *)
+        warning "SmartDNS/ActiveDoH: неизвестное состояние endpoint_health=$smartdns_health"
+        ;;
+    esac
+    [[ "$smartdns_active" == "true" ]] || warning "SmartDNS/ActiveDoH: адрес endpoint-а не опубликован"
+  else
+    warning "SmartDNS status отсутствует в ответе Status API"
+  fi
+
+  if jq -e '.src_updater | type == "object"' "$status_file" >/dev/null 2>&1; then
+    src_state="$(jq -r '.src_updater.state // "unknown"' "$status_file")"
+    src_domains="$(jq -r '.src_updater.domain_count // 0' "$status_file")"
+    src_generation="$(jq -r '.src_updater.generation // "нет"' "$status_file")"
+    src_errors="$(jq -r '.src_updater.source_errors // 0' "$status_file")"
+    case "$src_state" in
+      healthy) pass "SRC updater: healthy; доменов=$src_domains; ошибок источников=$src_errors" ;;
+      degraded) warning "SRC updater: degraded; доменов=$src_domains; ошибок источников=$src_errors" ;;
+      pending) warning "SRC updater: ожидает первой публикации; доменов=$src_domains" ;;
+      *) warning "SRC updater: неизвестное состояние=$src_state" ;;
+    esac
+    printf '  SRC generation: %s\n' "$src_generation"
+  else
+    warning "SRC updater status отсутствует в ответе Status API"
+  fi
+
+  if jq -e '.smartdns_prewarmer | type == "object"' "$status_file" >/dev/null 2>&1; then
+    prewarmer_state="$(jq -r '.smartdns_prewarmer.state // "unknown"' "$status_file")"
+    prewarmer_domains="$(jq -r '.smartdns_prewarmer.domain_count // 0' "$status_file")"
+    prewarmer_candidates="$(jq -r '.smartdns_prewarmer.candidate_domains // 0' "$status_file")"
+    prewarmer_sentinels="$(jq -r '.smartdns_prewarmer.sentinel_domains // 0' "$status_file")"
+    case "$prewarmer_state" in
+      ready) pass "SmartDNS Prewarmer: ready; доменов=$prewarmer_domains; с кандидатами=$prewarmer_candidates" ;;
+      partial) warning "SmartDNS Prewarmer: partial; доменов=$prewarmer_domains; sentinel=$prewarmer_sentinels" ;;
+      degraded) warning "SmartDNS Prewarmer: degraded; sentinel=$prewarmer_sentinels" ;;
+      pending) warning "SmartDNS Prewarmer: ожидает первого подогрева" ;;
+      disabled) pass "SmartDNS Prewarmer: выключен вместе со Smart Hosts" ;;
+      *) warning "SmartDNS Prewarmer: неизвестное состояние=$prewarmer_state" ;;
+    esac
+  else
+    warning "SmartDNS Prewarmer status отсутствует в ответе Status API"
+  fi
+
+  if jq -e '.quad_doh | type == "object"' "$status_file" >/dev/null 2>&1; then
+    quad_available="$(jq -r '.quad_doh.available // false' "$status_file")"
+    quad_host="$(jq -r '.quad_doh.hostname // "unknown"' "$status_file")"
+    quad_requests="$(jq -r '.quad_doh.requests // 0' "$status_file")"
+    quad_successes="$(jq -r '.quad_doh.successes // 0' "$status_file")"
+    quad_failures="$(jq -r '.quad_doh.failures // 0' "$status_file")"
+    if [[ "$quad_available" == "true" ]]; then
+      pass "Quad DoH: доступен ($quad_host); запросы/успехи/ошибки=$quad_requests/$quad_successes/$quad_failures"
     else
-      warning "SmartDNS включён, но проверенный адрес пока не опубликован"
+      warning "Quad DoH: пока нет подтверждённого успешного ответа ($quad_host)"
     fi
   else
-    warning "Обязательная подсистема ActiveDoH + SmartDNS сообщает выключенное состояние"
+    warning "Quad DoH status отсутствует в ответе Status API"
   fi
 else
-  warning "SmartDNS status отсутствует в ответе Status API"
+  warning "Не удалось получить актуальные статусы DNS-подсистем из Status API"
 fi
 
-if jq -e '.smart_hosts | type == "object"' "$status_file" >/dev/null 2>&1; then
-  smart_hosts_enabled="$(jq -r '.smart_hosts.enabled // false' "$status_file")"
-  if [[ "$smart_hosts_enabled" == "true" ]]; then
-    source_domains="$(jq -r '.smart_hosts.source_domains // 0' "$status_file")"
-    source_candidates="$(jq -r '.smart_hosts.source_ipv4_candidates // 0' "$status_file")"
-    cache_domains="$(jq -r '.smart_hosts.cache_domains // 0' "$status_file")"
-    cache_ipv4="$(jq -r '.smart_hosts.cache_ipv4 // 0' "$status_file")"
-    probe_successes="$(jq -r '.smart_hosts.probe_successes // 0' "$status_file")"
-    probe_failures="$(jq -r '.smart_hosts.probe_failures // 0' "$status_file")"
-    active_operations="$(jq -r '.smart_hosts.active_operations // 0' "$status_file")"
-    active_probes="$(jq -r '.smart_hosts.active_probes // 0' "$status_file")"
-    last_success="$(jq -r '.smart_hosts.last_success // empty' "$status_file")"
-    last_error="$(jq -r '.smart_hosts.last_error // empty' "$status_file")"
-    pass "Smart Hosts: включён; source=${source_domains} доменов/${source_candidates} IPv4-кандидатов; verified cache=${cache_domains} доменов/${cache_ipv4} IPv4"
-    printf '  Smart Hosts probes: success=%s failure=%s active_operations=%s active_probes=%s\n' "$probe_successes" "$probe_failures" "$active_operations" "$active_probes"
-    [[ -z "$last_success" ]] || printf '  Smart Hosts last_success: %s\n' "$last_success"
-    [[ -z "$last_error" ]] || warning "Последняя ошибка Smart Hosts: $last_error"
-  else
-    pass "Smart Hosts: выключен (динамический source/cache не используется)"
-  fi
-else
-  warning "Smart Hosts status отсутствует; для него нужен daemon версии 3.1.0+"
-fi
-rm -f "$status_file"
+
 
 if [[ ! -r "$XRAY_CONFIG" ]]; then
   error "Не найден доступный для чтения Xray config: $XRAY_CONFIG"
