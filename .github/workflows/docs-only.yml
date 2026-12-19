@@ -5,10 +5,12 @@ on:
     branches: [experiment/rust-isolated, experiment/rust-quad-doh-integration]
     paths:
       - "**/*.md"
+      - ".github/workflows/docs-only.yml"
   pull_request:
     branches: [main]
     paths:
       - "**/*.md"
+      - ".github/workflows/docs-only.yml"
   workflow_dispatch:
 
 permissions:
