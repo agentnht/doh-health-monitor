@@ -18,6 +18,8 @@ on:
       - "scripts/test-management-ui-contract.py"
       - "webui/**"
       - "rust-core/src/active_doh_service.rs"
+      - "rust-core/src/main.rs"
+      - "rust-core/src/bin/management-broker.rs"
       - "scripts/telegram-bot-cleanup.sh"
       - "scripts/build-rust-core-release.sh"
       - "scripts/install-musl-tools.sh"
