@@ -759,6 +759,22 @@ grep -q 'Конфигурация config.json:' <<<"$FEATURE_STATUS"
 grep -q 'Фактическое состояние демона:' <<<"$FEATURE_STATUS"
 grep -q '"smartdns"' <<<"$FEATURE_STATUS"
 
+FEATURE_STATUS_JSON="$(LUCX_PLUGIN_DATA="$DATA" "$BIN" features status --json)"
+jq -e '
+  .ok == true and
+  .dns_subsystem == "active" and
+  .runtime_status_available == true and
+  (.smartdns_endpoint_health | IN("healthy", "degraded", "unavailable")) and
+  (.smartdns_active | type == "boolean") and
+  (.src_updater_state | IN("pending", "healthy", "degraded")) and
+  (.smartdns_prewarmer_state | IN("disabled", "pending", "ready", "partial", "degraded")) and
+  (.quad_doh_available | type == "boolean") and
+  (.quad_doh_hostname | type == "string" and length > 0)
+' <<<"$FEATURE_STATUS_JSON" >/dev/null || {
+  echo "features status --json did not expose the current authenticated runtime subsystem status" >&2
+  exit 1
+}
+
 # ActiveDoH + SmartDNS is mandatory and has no independent enable/disable CLI.
 for action in enable disable; do
     if LUCX_PLUGIN_DATA="$DATA" "$BIN" features smartdns "$action" >"$TMP/smartdns-$action.out" 2>&1; then
