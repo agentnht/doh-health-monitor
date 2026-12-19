@@ -342,7 +342,7 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
             };
             if !runtime_available {
                 return format!(
-                    "Основная DNS-подсистема SmartDNS/ActiveDoH: активна\\nRuntime status: недоступен\\nSmart Hosts: {}",
+                    "Основная DNS-подсистема SmartDNS/ActiveDoH: активна\nRuntime status: недоступен\nSmart Hosts: {}",
                     if smart_hosts { "включён" } else { "выключен" }
                 );
             }
@@ -371,7 +371,7 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
             format!(
-                "Основная DNS-подсистема SmartDNS/ActiveDoH: активна\\nSmartDNS endpoint: {} ({})\\nSRC updater: {}\\nSmartDNS Prewarmer: {}\\nQuad DoH: {} ({})\\nSmart Hosts: {}",
+                "Основная DNS-подсистема SmartDNS/ActiveDoH: активна\nSmartDNS endpoint: {} ({})\nSRC updater: {}\nSmartDNS Prewarmer: {}\nQuad DoH: {} ({})\nSmart Hosts: {}",
                 health,
                 if smartdns_active {
                     "адрес опубликован"
