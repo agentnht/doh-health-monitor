@@ -1266,6 +1266,173 @@ mod tests {
     }
 
     #[test]
+    fn bulkhead_queue_waits_for_capacity_and_obeys_the_original_deadline() {
+        let bulkhead = Arc::new(QuadBulkhead::new(
+            1,
+            1,
+            Duration::from_millis(100),
+        ));
+        let first = bulkhead.try_acquire().expect("first slot must be available");
+        let waiter_bulkhead = Arc::clone(&bulkhead);
+        let waiter = std::thread::spawn(move || {
+            let started = Instant::now();
+            let permit = waiter_bulkhead.acquire_until(
+                Instant::now() + Duration::from_millis(250),
+                None,
+            );
+            (permit, started.elapsed())
+        });
+
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(bulkhead.status().queued, 1);
+        drop(first);
+
+        let (permit, waited) = waiter.join().unwrap();
+        assert!(permit.is_some(), "queued request should receive the released slot");
+        assert!(waited >= Duration::from_millis(10));
+        drop(permit);
+
+        let status = bulkhead.status();
+        assert_eq!(status.active, 0);
+        assert_eq!(status.queued, 0);
+        assert_eq!(status.queue_wait_samples, 1);
+        assert_eq!(status.queue_timeouts, 0);
+    }
+
+    #[test]
+    fn bulkhead_queue_is_bounded_by_deadline_and_shutdown() {
+        let bulkhead = Arc::new(QuadBulkhead::new(
+            1,
+            1,
+            Duration::from_millis(150),
+        ));
+        let first = bulkhead.try_acquire().expect("first slot must be available");
+
+        let started = Instant::now();
+        assert!(
+            bulkhead
+                .acquire_until(Instant::now() + Duration::from_millis(25), None)
+                .is_none()
+        );
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert_eq!(bulkhead.status().queue_timeouts, 1);
+        assert_eq!(bulkhead.status().queued, 0);
+
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_signal = Arc::clone(&shutdown);
+        let signal = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            shutdown_signal.store(true, Ordering::Release);
+        });
+        assert!(
+            bulkhead
+                .acquire_until(
+                    Instant::now() + Duration::from_millis(500),
+                    Some(&shutdown),
+                )
+                .is_none()
+        );
+        signal.join().unwrap();
+        assert_eq!(bulkhead.status().queued, 0);
+        assert_eq!(bulkhead.status().queue_timeouts, 1);
+        assert_eq!(bulkhead.status().rejected, 1);
+        drop(first);
+    }
+
+    fn run_bulkhead_burst(
+        bulkhead: Arc<QuadBulkhead>,
+        requests: usize,
+        service_time: Duration,
+    ) -> (usize, u64, usize, u64, u64) {
+        use std::sync::Barrier;
+        use std::sync::atomic::AtomicUsize;
+
+        let barrier = Arc::new(Barrier::new(requests + 1));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let mut workers = Vec::with_capacity(requests);
+        for _ in 0..requests {
+            let bulkhead = Arc::clone(&bulkhead);
+            let barrier = Arc::clone(&barrier);
+            let max_active = Arc::clone(&max_active);
+            workers.push(std::thread::spawn(move || {
+                barrier.wait();
+                let started = Instant::now();
+                let permit = bulkhead.acquire_until(
+                    Instant::now() + Duration::from_secs(2),
+                    None,
+                );
+                let Some(permit) = permit else {
+                    return None;
+                };
+                max_active.fetch_max(bulkhead.status().active, Ordering::Relaxed);
+                std::thread::sleep(service_time);
+                let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                drop(permit);
+                Some(elapsed_ms)
+            }));
+        }
+        barrier.wait();
+        let mut latencies = workers
+            .into_iter()
+            .filter_map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>();
+        latencies.sort_unstable();
+        let status = bulkhead.status();
+        let p50 = latencies
+            .get(latencies.len().saturating_sub(1) / 2)
+            .copied()
+            .unwrap_or_default();
+        let p95 = latencies
+            .get(((latencies.len() * 95).div_ceil(100)).saturating_sub(1))
+            .copied()
+            .unwrap_or_default();
+        (
+            latencies.len(),
+            status.rejected,
+            max_active.load(Ordering::Relaxed),
+            p50,
+            p95,
+        )
+    }
+
+    #[test]
+    fn bounded_bulkhead_queue_reduces_burst_rejections_without_exceeding_capacity() {
+        let immediate = run_bulkhead_burst(
+            Arc::new(QuadBulkhead::new(8, 0, Duration::ZERO)),
+            30,
+            Duration::from_millis(60),
+        );
+        let queued = run_bulkhead_burst(
+            Arc::new(QuadBulkhead::new(8, 32, Duration::from_millis(150))),
+            30,
+            Duration::from_millis(60),
+        );
+
+        assert!(immediate.0 > 0);
+        assert!(queued.0 > immediate.0);
+        assert_eq!(immediate.0 + immediate.1 as usize, 30);
+        assert_eq!(queued.0 + queued.1 as usize, 30);
+        assert!(immediate.2 <= 8);
+        assert!(queued.2 <= 8);
+        assert!(queued.4 <= 250);
+        assert!(queued.1 < immediate.1);
+
+        eprintln!(
+            "Quad admission burst (30 unique requests, simulated 60ms RTT): immediate success={} reject={} p50={}ms p95={}ms max_in_flight={}; bounded-queue success={} reject={} p50={}ms p95={}ms max_in_flight={}",
+            immediate.0,
+            immediate.1,
+            immediate.3,
+            immediate.4,
+            immediate.2,
+            queued.0,
+            queued.1,
+            queued.3,
+            queued.4,
+            queued.2,
+        );
+    }
+
+    #[test]
     fn validates_actual_http_status_content_type_size_and_dns_body() {
         let bootstrap = vec!["9.9.9.9:53".parse().unwrap()];
         let runtime = QuadDohRuntime::new(
