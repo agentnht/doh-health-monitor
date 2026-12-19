@@ -204,7 +204,10 @@ pub fn default_sources(mode: &str) -> Vec<SourceSpec> {
             "main",
         ),
     ];
-    if let Some(source) = sources.iter_mut().find(|source| source.id == "immalware-root-domains") {
+    if let Some(source) = sources
+        .iter_mut()
+        .find(|source| source.id == "immalware-root-domains")
+    {
         source.match_mode = "suffix".into();
     }
     sources
@@ -270,12 +273,18 @@ pub fn load_source_specs(data_dir: &Path, initial_mode: &str) -> Result<Vec<Sour
     // Migrate an untouched v1 built-in catalogue to the reviewed feed semantics.
     // Any user-edited catalogue is preserved byte-for-byte at the semantic level.
     let mut legacy_defaults = default_sources(initial_mode);
-    if let Some(root_feed) = legacy_defaults.iter_mut().find(|source| source.id == "immalware-root-domains") {
+    if let Some(root_feed) = legacy_defaults
+        .iter_mut()
+        .find(|source| source.id == "immalware-root-domains")
+    {
         root_feed.match_mode = "exact".into();
     }
     if specs == legacy_defaults {
         let mut migrated = specs;
-        if let Some(root_feed) = migrated.iter_mut().find(|source| source.id == "immalware-root-domains") {
+        if let Some(root_feed) = migrated
+            .iter_mut()
+            .find(|source| source.id == "immalware-root-domains")
+        {
             root_feed.match_mode = "suffix".into();
         }
         save_source_specs(data_dir, &migrated)?;
@@ -310,7 +319,12 @@ fn validate_source_specs(specs: &[SourceSpec]) -> Result<(), String> {
             return Err(format!("invalid source ID {:?}", spec.id));
         }
         if !ids.insert(spec.id.clone()) { return Err(format!("duplicate source ID {:?}", spec.id)); }
-        if spec.repository.split('/').count() != 2 || spec.repository.bytes().any(|b| !(b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'/')) {
+        if spec.repository.split('/').count() != 2
+            || spec
+                .repository
+                .bytes()
+                .any(|b| !(b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'/'))
+        {
             return Err(format!("invalid GitHub repository for source {}", spec.id));
         }
         if spec.path.is_empty() || spec.path.starts_with('/') || spec.path.split('/').any(|part| part == ".." || part.is_empty()) {
@@ -323,7 +337,10 @@ fn validate_source_specs(specs: &[SourceSpec]) -> Result<(), String> {
             return Err(format!("unsupported format for source {}", spec.id));
         }
         if !matches!(spec.match_mode.as_str(), "exact" | "suffix") {
-            return Err(format!("source {} match_mode must be exact or suffix", spec.id));
+            return Err(format!(
+                "source {} match_mode must be exact or suffix",
+                spec.id
+            ));
         }
     }
     Ok(())
@@ -850,7 +867,11 @@ pub fn status(
         last_prewarm_checked_pairs: prewarm.last_checked_pairs,
         last_prewarm_resolver_count: prewarm.last_resolver_count,
         last_src_update_at,
-        last_src_update_error: if catalogue_error.is_empty() { state.last_src_update_error } else { catalogue_error },
+        last_src_update_error: if catalogue_error.is_empty() {
+            state.last_src_update_error
+        } else {
+            catalogue_error
+        },
         sources,
     }
 }
@@ -1613,13 +1634,20 @@ pub fn src_updater_worker(
                 let catalog_fingerprint = match source_catalog_fingerprint(&data_dir, &mode) {
                     Ok(value) => value,
                     Err(error) => {
-                        crate::logging::emit("WARN", format_args!("SRC_UPDATER source catalogue invalid; retaining last-known-good error={error}"));
+                        crate::logging::emit(
+                            "WARN",
+                            format_args!(
+                                "SRC_UPDATER source catalogue invalid; retaining last-known-good error={error}"
+                            ),
+                        );
                         next_run = std::time::Instant::now() + SRC_RETRY_INTERVAL;
                         String::new()
                     }
                 };
-                let catalog_changed = !catalog_fingerprint.is_empty() && catalog_fingerprint != last_catalog_fingerprint;
-                let due = std::time::Instant::now() >= next_run || mode != last_mode || catalog_changed;
+                let catalog_changed = !catalog_fingerprint.is_empty()
+                    && catalog_fingerprint != last_catalog_fingerprint;
+                let due =
+                    std::time::Instant::now() >= next_run || mode != last_mode || catalog_changed;
                 if due && !catalog_fingerprint.is_empty() {
                     last_mode = mode.clone();
                     last_catalog_fingerprint = catalog_fingerprint;
@@ -1699,7 +1727,9 @@ pub fn run_src_update_cycle(
         return Err("SRC update cancelled".into());
     }
     let specs = load_source_specs(data_dir, mode)?
-        .into_iter().filter(|spec| spec.enabled).collect::<Vec<_>>();
+        .into_iter()
+        .filter(|spec| spec.enabled)
+        .collect::<Vec<_>>();
     let started = std::time::Instant::now();
     const CYCLE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
     let (mut state, checkpoint_format) = load_state_detailed(data_dir);
@@ -1841,12 +1871,18 @@ pub fn run_src_update_cycle(
     let domains = domain_sources.keys().cloned().collect::<Vec<_>>();
     // Suffix roots are retained as matcher metadata, never expanded into
     // synthetic subdomains in the candidate/prewarm catalogue.
-    let suffix_source_ids = specs.iter()
+    let suffix_source_ids = specs
+        .iter()
         .filter(|spec| spec.enabled && spec.match_mode == "suffix")
         .map(|spec| spec.id.as_str())
         .collect::<BTreeSet<_>>();
-    let suffixes = domain_sources.iter()
-        .filter(|(_, source_ids)| source_ids.iter().any(|id| suffix_source_ids.contains(id.as_str())))
+    let suffixes = domain_sources
+        .iter()
+        .filter(|(_, source_ids)| {
+            source_ids
+                .iter()
+                .any(|id| suffix_source_ids.contains(id.as_str()))
+        })
         .map(|(domain, _)| domain.clone())
         .collect::<BTreeSet<_>>();
     let provenance = domain_sources
@@ -1863,7 +1899,12 @@ pub fn run_src_update_cycle(
     if stop.load(std::sync::atomic::Ordering::Acquire) {
         return Err("SRC update cancelled before publication".into());
     }
-    let published = manager.publish_src_snapshot_with_suffixes(data_dir, &raw_src, &provenance, &suffixes)?;
+    let published = manager.publish_src_snapshot_with_suffixes(
+        data_dir,
+        &raw_src,
+        &provenance,
+        &suffixes,
+    )?;
     let source_errors = specs
         .iter()
         .filter(|spec| {
@@ -2731,8 +2772,20 @@ mod tests {
     #[test]
     fn default_catalog_enables_suffix_only_for_root_domain_feed() {
         let sources = default_sources(MODE_MULTI_SOURCE);
-        assert_eq!(sources.iter().find(|source| source.id == "immalware-root-domains").unwrap().match_mode, "suffix");
-        assert!(sources.iter().filter(|source| source.id != "immalware-root-domains").all(|source| source.match_mode == "exact"));
+        assert_eq!(
+            sources
+                .iter()
+                .find(|source| source.id == "immalware-root-domains")
+                .unwrap()
+                .match_mode,
+            "suffix"
+        );
+        assert!(
+            sources
+                .iter()
+                .filter(|source| source.id != "immalware-root-domains")
+                .all(|source| source.match_mode == "exact")
+        );
     }
 
     #[test]
@@ -2745,12 +2798,20 @@ mod tests {
             domain_sources.entry(domain).or_default().insert(suffix_spec.id.clone());
         }
         let suffix_ids = BTreeSet::from([suffix_spec.id.as_str()]);
-        let suffixes = domain_sources.iter()
+        let suffixes = domain_sources
+            .iter()
             .filter(|(_, ids)| ids.iter().any(|id| suffix_ids.contains(id.as_str())))
             .map(|(domain, _)| domain.clone())
             .collect::<BTreeSet<_>>();
-        assert_eq!(suffixes, BTreeSet::from(["example.com".to_owned(), "wild.example".to_owned()]));
-        assert_eq!(domain_sources.len(), 2, "subdomains must not be synthesized into prewarm domains");
+        assert_eq!(
+            suffixes,
+            BTreeSet::from(["example.com".to_owned(), "wild.example".to_owned()])
+        );
+        assert_eq!(
+            domain_sources.len(),
+            2,
+            "subdomains must not be synthesized into prewarm domains"
+        );
     }
 
     #[test]
