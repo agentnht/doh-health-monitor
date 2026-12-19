@@ -183,6 +183,15 @@ struct RuntimeState {
     last_error: String,
 }
 
+/// SRC lookup result keeps an unavailable catalog distinct from a name that
+/// cannot be represented by the SRC hostname matcher.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SrcMembershipState {
+    Member { generation: String },
+    NonMember { generation: String },
+    SrcUnavailable,
+}
+
 pub struct SmartHostsRuntime {
     data_dir: Mutex<Option<PathBuf>>,
     catalog_lock: Mutex<()>,
@@ -734,21 +743,39 @@ impl SmartHostsRuntime {
             .map(|(member, _generation)| member)
     }
 
-    /// Read membership and its immutable SRC identity under the same lock so
-    /// Runtime cache keys cannot be built from a different SRC generation.
-    pub fn src_membership_with_generation(&self, raw_host: &str) -> Option<(bool, String)> {
+    /// Read membership and its immutable SRC identity under the same lock.
+    /// A DNS-valid name outside the SRC matcher's hostname syntax is a
+    /// non-member, not evidence that the SRC snapshot is unavailable.
+    pub fn src_membership_state_with_generation(
+        &self,
+        raw_host: &str,
+    ) -> SrcMembershipState {
         let host = normalize_host(raw_host);
-        if !valid_host(&host) {
-            return None;
-        }
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.source.hash.is_empty() {
-            return None;
+            return SrcMembershipState::SrcUnavailable;
         }
-        Some((
-            state.source.domains.contains(&host),
-            state.source.hash.clone(),
-        ))
+        let generation = state.source.hash.clone();
+        if !valid_host(&host) {
+            return SrcMembershipState::NonMember { generation };
+        }
+        if state.source.domains.contains(&host) {
+            SrcMembershipState::Member { generation }
+        } else {
+            SrcMembershipState::NonMember { generation }
+        }
+    }
+
+    /// Compatibility helper for callers that only need conventional hostname
+    /// membership. The DNS routing path uses the explicit three-state API.
+    pub fn src_membership_with_generation(&self, raw_host: &str) -> Option<(bool, String)> {
+        match self.src_membership_state_with_generation(raw_host) {
+            SrcMembershipState::Member { generation } => Some((true, generation)),
+            SrcMembershipState::NonMember { generation } if valid_host(&normalize_host(raw_host)) => {
+                Some((false, generation))
+            }
+            SrcMembershipState::NonMember { .. } | SrcMembershipState::SrcUnavailable => None,
+        }
     }
 
     pub fn is_member(&self, raw_host: &str) -> bool {
@@ -2643,6 +2670,36 @@ mod tests {
         let src = parse_source(b"alpha.example\nempty.example\n").unwrap();
         assert_eq!(src.domains.len(), 2);
         assert!(parse_source(b"1.1.1.1 alpha.example\n").is_err());
+    }
+
+    #[test]
+    fn src_membership_distinguishes_invalid_match_name_from_unavailable_snapshot() {
+        let dir = temporary_directory();
+        let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| true));
+
+        assert_eq!(
+            manager.src_membership_state_with_generation("my_host.example"),
+            SrcMembershipState::SrcUnavailable
+        );
+
+        let provenance =
+            BTreeMap::from([("member.example".to_owned(), vec!["source-a".to_owned()])]);
+        manager
+            .publish_src_snapshot(&dir, b"member.example\n", &provenance)
+            .unwrap();
+
+        let generation = manager.source_hash();
+        assert_eq!(
+            manager.src_membership_state_with_generation("my_host.example"),
+            SrcMembershipState::NonMember {
+                generation: generation.clone()
+            }
+        );
+        assert_eq!(
+            manager.src_membership_state_with_generation("member.example"),
+            SrcMembershipState::Member { generation }
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
