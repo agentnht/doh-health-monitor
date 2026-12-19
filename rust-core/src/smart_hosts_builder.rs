@@ -74,6 +74,9 @@ pub struct BuilderState {
     pub last_src_update_epoch_seconds: i64,
     pub last_src_update_mode: String,
     pub last_src_update_error: String,
+    pub src_origin: String,
+    pub src_generation_published_epoch_seconds: i64,
+    pub src_generation_domain_count: usize,
     pub domain_sources: BTreeMap<String, Vec<String>>,
     pub cache_population_version: i64,
 }
@@ -100,6 +103,9 @@ pub struct BuilderStatus {
     pub last_prewarm_resolver_count: usize,
     pub last_src_update_at: String,
     pub last_src_update_error: String,
+    pub src_origin: String,
+    pub src_generation_age_seconds: u64,
+    pub src_domain_count: usize,
     pub sources: Vec<SourceState>,
 }
 
@@ -700,74 +706,52 @@ pub fn ensure_seed_src(
     mode: &str,
     manager: &std::sync::Arc<crate::smart_hosts::SmartHostsRuntime>,
 ) -> Result<bool, String> {
-    if !manager.source_hash().is_empty() {
-        return Ok(false);
-    }
-    // A user-authored catalogue may describe sources for which no embedded
-    // seed exists. Never publish an unrelated preset seed over that catalogue.
-    if data_dir.join(SOURCE_CATALOG_FILE).exists() {
-        return Ok(false);
-    }
-    let seed_source_id = if normalize_mode(mode) == MODE_RUSSIA_FANCY_LISTS {
-        "russiafancylists-smart-hosts"
-    } else {
-        "astracat-base-hosts"
-    };
-    let spec = default_sources(mode)
-        .into_iter()
-        .find(|source| source.id == seed_source_id)
-        .ok_or("SRC seed source is not configured for the selected mode")?;
-    let seed = if normalize_mode(mode) == MODE_RUSSIA_FANCY_LISTS {
-        include_bytes!("seed-src-russiafancylists-hosts.txt").as_slice()
-    } else {
-        include_bytes!("seed-src-multi-source-hosts.txt").as_slice()
-    };
-    let domains = parse_imported_domains(seed, &spec.format)
-        .map_err(|error| format!("embedded SRC seed is invalid: {error}"))?;
-    let raw_src = serialize_src(&domains);
-    if raw_src.is_empty() || raw_src.len() > MAX_SOURCE_FILE_BYTES {
-        return Err("embedded SRC seed has an invalid size".into());
-    }
+    if !manager.source_hash().is_empty() || data_dir.join(SOURCE_CATALOG_FILE).exists() { return Ok(false); }
+    let specs = default_sources(mode).into_iter().filter(|source| source.enabled).collect::<Vec<_>>();
     let mut state = load_state(data_dir);
-    let source_path = source_snapshot_path(data_dir, &spec.id)?;
-    atomic_write(&source_path, seed, MAX_SOURCE_FILE_BYTES)
-        .map_err(|error| format!("persist embedded SRC seed: {error}"))?;
-    state.source_files.insert(
-        spec.id.clone(),
-        SourceState {
-            source_id: spec.id.clone(),
-            repository: spec.repository.clone(),
-            file_path: spec.path.clone(),
-            content_hash: content_hash(seed),
-            ..SourceState::default()
-        },
-    );
-    state.source_commits.remove(&spec.id);
-    state.domain_sources = domains
-        .iter()
-        .map(|domain| (domain.clone(), vec![spec.id.clone()]))
-        .collect();
-    // A seed must trigger an immediate upstream refresh even if an old or
-    // partially written checkpoint claims that a recent cycle already ran.
+    let mut domain_sources = BTreeMap::<String, BTreeSet<String>>::new();
+    fs::create_dir_all(data_dir.join(SOURCES_DIR)).map_err(|error| format!("create SRC seed directory: {error}"))?;
+    let mut seeded = 0usize;
+    for spec in &specs {
+        let seed: &[u8] = match spec.id.as_str() {
+            "dartraiden-hosts" => include_bytes!("seed-src-dartraiden-hosts.txt"),
+            "astracat-base-hosts" => include_bytes!("seed-src-astracat-base-hosts.txt"),
+            "immalware-hosts" => include_bytes!("seed-src-immalware-hosts.txt"),
+            "immalware-domain-groups" => include_bytes!("seed-src-immalware-domain-groups.json"),
+            "immalware-domains" => include_bytes!("seed-src-immalware-domains.txt"),
+            "immalware-root-domains" => include_bytes!("seed-src-immalware-root-domains.txt"),
+            "geohidedns-hosts" => include_bytes!("seed-src-geohidedns-hosts.txt"),
+            "geohidedns-domains" => include_bytes!("seed-src-geohidedns-domains.txt"),
+            "russiafancylists-smart-hosts" => include_bytes!("seed-src-russiafancylists-hosts.txt"),
+            _ => return Err(format!("no reviewed embedded SRC seed for enabled source {}", spec.id)),
+        };
+        if seed.is_empty() || seed.len() > MAX_SOURCE_FILE_BYTES { return Err(format!("embedded SRC seed has invalid size for {}", spec.id)); }
+        let domains = parse_imported_domains(seed, &spec.format).map_err(|error| format!("embedded SRC seed {} is invalid: {error}", spec.id))?;
+        if domains.is_empty() { return Err(format!("embedded SRC seed {} contains no domains", spec.id)); }
+        atomic_write(&source_snapshot_path(data_dir, &spec.id)?, seed, MAX_SOURCE_FILE_BYTES).map_err(|error| format!("persist embedded SRC seed {}: {error}", spec.id))?;
+        state.source_commits.remove(&spec.id);
+        state.source_files.insert(spec.id.clone(), SourceState { source_id: spec.id.clone(), repository: spec.repository.clone(), file_path: spec.path.clone(), content_hash: content_hash(seed), ..SourceState::default() });
+        for domain in domains { domain_sources.entry(domain).or_default().insert(spec.id.clone()); }
+        seeded += 1;
+    }
+    if seeded != specs.len() || domain_sources.is_empty() || domain_sources.len() > MAX_DOMAINS {
+        return Err(format!("embedded SRC seed manifest incomplete or invalid: sources={seeded}/{} domains={}", specs.len(), domain_sources.len()));
+    }
+    let provenance = domain_sources.iter().map(|(domain, ids)| (domain.clone(), ids.iter().cloned().collect::<Vec<_>>())).collect::<BTreeMap<_, _>>();
+    let raw_src = serialize_src(&domain_sources.keys().cloned().collect::<Vec<_>>());
+    if raw_src.is_empty() || raw_src.len() > MAX_SOURCE_FILE_BYTES { return Err("embedded SRC seed aggregate has invalid size".into()); }
+    state.domain_sources = provenance.clone();
     state.last_src_update_epoch_seconds = 0;
     state.last_src_update_mode = normalize_mode(mode);
     state.last_src_update_error.clear();
-    save_state(data_dir, &state)
-        .map_err(|error| format!("persist embedded SRC seed state: {error}"))?;
-    let provenance = domains
-        .iter()
-        .map(|domain| (domain.clone(), vec![spec.id.clone()]))
-        .collect::<BTreeMap<_, _>>();
-    manager.publish_src_snapshot(data_dir, &raw_src, &provenance)?;
-    crate::logging::emit(
-        "WARN",
-        format_args!(
-            "SRC_UPDATER published embedded first-boot seed mode={} source={} domains={} network_refresh_pending=true",
-            normalize_mode(mode),
-            spec.id,
-            domains.len()
-        ),
-    );
+    state.src_origin = "seed".into();
+    state.src_generation_published_epoch_seconds = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().min(i64::MAX as u64) as i64;
+    state.src_generation_domain_count = domain_sources.len();
+    save_state(data_dir, &state).map_err(|error| format!("persist embedded SRC seed state: {error}"))?;
+    let suffix_source_ids = specs.iter().filter(|spec| spec.match_mode == "suffix").map(|spec| spec.id.as_str()).collect::<BTreeSet<_>>();
+    let suffixes = domain_sources.iter().filter(|(_, ids)| ids.iter().any(|id| suffix_source_ids.contains(id.as_str()))).map(|(domain, _)| domain.clone()).collect::<BTreeSet<_>>();
+    manager.publish_src_snapshot_with_suffixes(data_dir, &raw_src, &provenance, &suffixes)?;
+    crate::logging::emit("WARN", format_args!("SRC_UPDATER published embedded first-boot seed mode={} sources={} domains={} network_refresh_pending=true origin=seed", normalize_mode(mode), seeded, domain_sources.len()));
     Ok(true)
 }
 
@@ -926,6 +910,9 @@ pub fn status(
         } else {
             catalogue_error
         },
+        src_origin: if state.src_origin.is_empty() { if state.last_src_update_epoch_seconds > 0 { "network".into() } else { "unknown".into() } } else { state.src_origin },
+        src_generation_age_seconds: if state.src_generation_published_epoch_seconds > 0 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().saturating_sub(state.src_generation_published_epoch_seconds as u64) } else { 0 },
+        src_domain_count: if state.src_generation_domain_count > 0 { state.src_generation_domain_count } else { state.domain_sources.len() },
         sources,
     }
 }
@@ -985,6 +972,9 @@ fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
     };
     let last_src_update_mode = take_optional_string(root.remove("last_src_update_mode"))?;
     let last_src_update_error = take_optional_string(root.remove("last_src_update_error"))?;
+    let src_origin = take_optional_string(root.remove("src_origin"))?;
+    let src_generation_published_epoch_seconds = match root.remove("src_generation_published_epoch_seconds") { None | Some(Json::Null) => 0, Some(Json::Number(value)) if value >= 0 => value, _ => return Err("src_generation_published_epoch_seconds must be non-negative".into()) };
+    let src_generation_domain_count = match root.remove("src_generation_domain_count") { None | Some(Json::Null) => 0, Some(Json::Number(value)) if value >= 0 => usize::try_from(value).unwrap_or(usize::MAX), _ => return Err("src_generation_domain_count must be non-negative".into()) };
     let domain_sources = match root.remove("domain_sources") {
         None | Some(Json::Null) => BTreeMap::new(),
         Some(Json::Object(values)) => values
@@ -1023,6 +1013,9 @@ fn parse_state(bytes: &[u8]) -> Result<BuilderState, String> {
         last_src_update_epoch_seconds,
         last_src_update_mode,
         last_src_update_error,
+        src_origin,
+        src_generation_published_epoch_seconds,
+        src_generation_domain_count,
         domain_sources,
         cache_population_version,
     })
@@ -1117,7 +1110,7 @@ pub fn save_state(data_dir: &Path, state: &BuilderState) -> Result<(), String> {
         .collect::<Vec<_>>()
         .join(",");
     let json = format!(
-        "{{\n\"source_commits\":{{{source_commits}}},\n\"source_files\":{{{}}},\n\"last_build_fingerprint\":{},\n\"last_build_at\":{},\n\"last_build_mode\":{},\n\"last_src_update_epoch_seconds\":{},\n\"last_src_update_mode\":{},\n\"last_src_update_error\":{},\n\"domain_sources\":{{{domain_sources}}},\n\"cache_population_version\":{}\n}}\n",
+        "{{\n\"source_commits\":{{{source_commits}}},\n\"source_files\":{{{}}},\n\"last_build_fingerprint\":{},\n\"last_build_at\":{},\n\"last_build_mode\":{},\n\"last_src_update_epoch_seconds\":{},\n\"last_src_update_mode\":{},\n\"last_src_update_error\":{},\n\"src_origin\":{},\n\"src_generation_published_epoch_seconds\":{},\n\"src_generation_domain_count\":{},\n\"domain_sources\":{{{domain_sources}}},\n\"cache_population_version\":{}\n}}\n",
         source_files.join(","),
         config::json_quote(&state.last_build_fingerprint),
         config::json_quote(&state.last_build_at),
@@ -1125,6 +1118,9 @@ pub fn save_state(data_dir: &Path, state: &BuilderState) -> Result<(), String> {
         state.last_src_update_epoch_seconds.max(0),
         config::json_quote(&state.last_src_update_mode),
         config::json_quote(&state.last_src_update_error),
+        config::json_quote(&state.src_origin),
+        state.src_generation_published_epoch_seconds.max(0),
+        state.src_generation_domain_count,
         state.cache_population_version.max(0),
     );
     if json.len() > MAX_STATE_BYTES {
@@ -1970,6 +1966,9 @@ pub fn run_src_update_cycle(
         .as_secs()
         .min(i64::MAX as u64) as i64;
     state.last_src_update_mode = normalize_mode(mode);
+    state.src_origin = if source_errors > 0 { "lkg".into() } else { "network".into() };
+    state.src_generation_published_epoch_seconds = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().min(i64::MAX as u64) as i64;
+    state.src_generation_domain_count = domains.len();
     state.last_src_update_error = if source_errors > 0 {
         format!(
             "{source_errors} source(s) failed validation or refresh; last-known-good data was used where available"
@@ -3649,6 +3648,9 @@ mod tests {
             last_src_update_epoch_seconds: 1_797_000_000,
             last_src_update_mode: MODE_MULTI_SOURCE.into(),
             last_src_update_error: String::new(),
+            src_origin: "network".into(),
+            src_generation_published_epoch_seconds: 1_797_000_000,
+            src_generation_domain_count: 1,
             domain_sources: BTreeMap::from([("alpha.example".into(), vec!["source-a".into()])]),
             cache_population_version: 1,
         };

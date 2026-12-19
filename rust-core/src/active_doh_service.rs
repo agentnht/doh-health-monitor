@@ -1536,7 +1536,9 @@ impl ActiveDohService {
                 .iter()
                 .filter(|source| !source.last_error.is_empty())
                 .count();
-            let src_state = if builder_status.last_src_update_at.is_empty() {
+            let src_state = if builder_status.src_origin == "seed" {
+                "degraded"
+            } else if builder_status.last_src_update_at.is_empty() {
                 "pending"
             } else if !builder_status.last_src_update_error.is_empty() || src_source_errors > 0 {
                 "degraded"
@@ -1549,10 +1551,12 @@ impl ActiveDohService {
                 json_quote(&smart_hosts_status.source_sha256)
             };
             let src_updater_json = format!(
-                "{{\"state\":{},\"enabled\":true,\"mode\":{},\"generation\":{},\"domain_count\":{},\"source_count\":{},\"source_errors\":{},\"poll_interval_hours\":24,\"last_update_at\":{},\"last_error\":{},\"sources\":[{}]}}",
+                "{{\"state\":{},\"enabled\":true,\"mode\":{},\"generation\":{},\"origin\":{},\"generation_age_seconds\":{},\"domain_count\":{},\"source_count\":{},\"source_errors\":{},\"poll_interval_hours\":24,\"last_update_at\":{},\"last_error\":{},\"sources\":[{}]}}",
                 json_quote(src_state),
                 json_quote(&builder_status.mode),
                 src_generation,
+                json_quote(&builder_status.src_origin),
+                builder_status.src_generation_age_seconds,
                 smart_hosts_status.source_domains,
                 builder_status.sources.len(),
                 src_source_errors,
