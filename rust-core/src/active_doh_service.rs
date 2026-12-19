@@ -1523,7 +1523,9 @@ impl ActiveDohService {
                 json_quote(&source.last_successful_fetch), json_quote(&source.last_checked_at),
                 json_quote(&source.last_error),
             )).collect::<Vec<_>>().join(",");
-            let src_source_errors = builder_status.sources.iter()
+            let src_source_errors = builder_status
+                .sources
+                .iter()
                 .filter(|source| !source.last_error.is_empty())
                 .count();
             let src_state = if builder_status.last_src_update_at.is_empty() {
@@ -1566,8 +1568,16 @@ impl ActiveDohService {
                 json_quote(prewarmer_state),
                 smart_hosts_status.enabled,
                 src_generation,
-                if smart_hosts_status.smartdns_list_generation.is_empty() { "null".to_string() } else { json_quote(&smart_hosts_status.smartdns_list_generation) },
-                if smart_hosts_status.smartdns_list_sha256.is_empty() { "null".to_string() } else { json_quote(&smart_hosts_status.smartdns_list_sha256) },
+                if smart_hosts_status.smartdns_list_generation.is_empty() {
+                    "null".to_string()
+                } else {
+                    json_quote(&smart_hosts_status.smartdns_list_generation)
+                },
+                if smart_hosts_status.smartdns_list_sha256.is_empty() {
+                    "null".to_string()
+                } else {
+                    json_quote(&smart_hosts_status.smartdns_list_sha256)
+                },
                 smart_hosts_status.smartdns_list_domains,
                 smart_hosts_status.smartdns_candidate_domains,
                 smart_hosts_status.smartdns_sentinel_domains,
@@ -3826,7 +3836,11 @@ fn smartdns_status_json(
         .duration_since(address.updated_at)
         .unwrap_or_default()
         .as_secs();
-    let endpoint_health = if address.last_known_good { "degraded" } else { "healthy" };
+    let endpoint_health = if address.last_known_good {
+        "degraded"
+    } else {
+        "healthy"
+    };
     format!(
         "{{\"enabled\":true,\"ipv6_enabled\":{},\"active\":true,\"endpoint_health\":{}{}{},\"generation\":{},\"since\":{},\"updated_at\":{},\"age_seconds\":{},\"last_known_good\":{},\"answer_ttl_seconds\":{}}}",
         settings.ipv6_enabled,
