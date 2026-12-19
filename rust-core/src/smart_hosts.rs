@@ -2523,7 +2523,7 @@ mod tests {
     fn status_reports_independent_src_and_smartdns_list_generations_and_sentinels() {
         let dir = temporary_directory();
         let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| false));
-        let src = b"alpha.example\\nempty.example\\n";
+        let src = b"alpha.example\nempty.example\n";
         let provenance = BTreeMap::from([
             ("alpha.example".to_string(), vec!["source-a".to_string()]),
             ("empty.example".to_string(), vec!["source-a".to_string()]),
@@ -2536,7 +2536,7 @@ mod tests {
             .publish_smartdns_list(
                 &dir,
                 &src_generation,
-                b"1.1.1.1 alpha.example\\n0.0.0.0 empty.example\\n",
+                b"1.1.1.1 alpha.example\n0.0.0.0 empty.example\n",
             )
             .unwrap();
 
@@ -2550,7 +2550,7 @@ mod tests {
         assert_eq!(
             status.smartdns_list_generation,
             sha256_hex(
-                format!("{}\\n{}", status.source_sha256, status.smartdns_list_sha256)
+                format!("{}\n{}", status.source_sha256, status.smartdns_list_sha256)
                     .as_bytes()
             )
         );
