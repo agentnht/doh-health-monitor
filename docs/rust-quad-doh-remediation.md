@@ -369,4 +369,3 @@ Run #2879 проверяет более позднее состояние C, в�
 | L4 | Закрыто | full CI #50459246532: runtime guard regression + runtime E2E success |
 | L5 | Открыт | нет детерминированного startup ordering regression test |
 | R1–R12 | Открыты до повторной проверки | см. integration plan §11 |
-
