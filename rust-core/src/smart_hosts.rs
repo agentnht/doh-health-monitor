@@ -789,6 +789,7 @@ impl SmartHostsRuntime {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub fn publish_src_snapshot(
         self: &Arc<Self>,
         data_dir: &Path,
