@@ -445,4 +445,33 @@ Run #2879 проверяет более позднее состояние C, в�
 
 **Приёмка закрыта:** полный GitHub Actions workflow [#3182](https://github.com/agentnht/doh-health-monitor/actions/runs/50522199714) завершился success на HEAD 48e2eb54682f4ddacea40322194a0f114ccf5119. Rust Core — 413 passed, 0 failed; Clippy, сборка, полный plugin ZIP build/verification, Xray DNS checker, runtime isolation guard, Xray DNS → SmartDNS/Quad DoH E2E и artifact upload прошли. Artifact ID 17323951089; SHA-256 b31239abaee3d74bfc2d9dede79efdade0ad027b5256f857e1ad4a9018b838a4.
 
-**Следующий этап:** R6 — измерение arrival rate/RTT/in-flight/reject rate и выбор bounded admission strategy. R7 — отдельный этап SRC seed, origin/age/status и защита от опасного shrink. Оба пункта остаются открытыми.
+**Следующий этап после R5:** R6 — bounded admission strategy; принят в §15.11. R7 — отдельный открытый этап SRC seed, origin/age/status и защиты от опасного shrink.
+
+
+### 15.11. Приёмка R6 — bounded Quad admission (19.12.2026)
+
+**Finding:** Quad bulkhead ограничивал восемь активных exchanges, но отклонял запрос сразу при насыщении. Singleflight объединял одинаковые QNAME до admission, однако burst разных QNAME мог вызвать SERVFAIL даже при здоровом Quad9.
+
+**Live measurement:** GitHub Actions step Measure live Quad9 admission under unique-QNAME burst выполнял реальные HTTPS DoH-запросы к dns.quad9.net с 30 одновременными уникальными QNAME. Использовались реальные TLS/SNI/certificate и pinned-peer проверки; bootstrap cache заранее заполнялся двумя Quad9 anycast IP, чтобы измерение не зависело от UDP/53.
+
+| Strategy | Success | Reject | Errors | Max in-flight | p50 | p95 |
+|---|---:|---:|---:|---:|---:|---:|
+| Immediate | 8/30 | 22 | 0 | 8 | 5 ms | 7 ms |
+| FIFO 50 ms | 30/30 | 0 | 0 | 8 | 14 ms | 24 ms |
+| FIFO 75 ms | 30/30 | 0 | 0 | 8 | 13 ms | 22 ms |
+
+50 ms queue: 22 queued samples, 257 ms cumulative wait, 19 ms maximum wait, zero queue timeouts. 75 ms queue: 241 ms cumulative wait, 18 ms maximum wait, zero timeouts. Выбрана production policy **8 active / 32 queued / 50 ms max wait**: 50 ms обслужили весь burst, сохранив ограниченный admission delay и неизменный upstream concurrency.
+
+**Implementation:**
+
+- QuadBulkhead теперь использует FIFO waiter queue с hard cap 32; max admission wait 50 ms.
+- Active exchanges по-прежнему ограничены 8. Очередь не меняет лимит upstream concurrency.
+- Queue wait ограничен исходным DNS absolute deadline; shutdown/cancellation удаляет waiter; overflow и timeout fail closed.
+- Новые запросы не обходят уже ожидающих. Permit drop пробуждает очередь.
+- Quad /status дополнен queued, queue_timeouts, queue_wait_samples, queue_wait_total_ms и queue_wait_max_ms; rejected остаётся отдельным счётчиком.
+- Local hosts/reserved-name paths выполняются до Quad admission; same-QNAME singleflight followers не занимают отдельные места очереди.
+- Unit coverage: slot release, bounded deadline, shutdown, FIFO ordering, queue cap, synthetic burst comparison.
+
+**Acceptance:** полный GitHub Actions workflow [#3198](https://github.com/agentnht/doh-health-monitor/actions/runs/50526978908) success на HEAD e08d2289034109439c3fb742b907c8a2f1afeda7. Rust Core 417 passed, 0 failed (1 live test отдельно выполнен); live Quad9 burst step passed; formatting, Clippy, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, Xray → SmartDNS/Quad DoH E2E и artifact upload passed. Artifact ID 17324958621; SHA-256 11b7ad95df3ed6e5018cd80ba77c104d56d14889dcfa2354efaca7b57d303b7c.
+
+**R6 принят.** Следующий пункт — R7: SRC seed completeness, origin/age/status и защита от опасного shrink. R7–R12 остаются открытыми.
