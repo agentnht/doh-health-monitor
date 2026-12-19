@@ -13,8 +13,8 @@ use crate::active_doh_selector::{
 };
 use crate::config::Config;
 use crate::dns_cache::{
-    cache_key, extract_edns_opt, minimum_response_ttl, prepare_dns_response_for_cache_with_policy,
-    question_info,
+    cache_key, cname_chain_targets, extract_edns_opt, minimum_response_ttl,
+    prepare_dns_response_for_cache_with_policy, question_info,
 };
 use crate::dns_cache_store::{CacheLimits, DnsCache};
 #[cfg(test)]
@@ -3541,6 +3541,45 @@ where
 
     match result {
         Ok(response) if Instant::now() < deadline => {
+            // A Quad CNAME may alias into SRC. In that case the alias itself
+            // must use the member's Smart Hosts/ActiveDoH route, not Quad's A.
+            let targets = match cname_chain_targets(&response, 8) {
+                Some(targets) => targets,
+                None => return dns_server::servfail_response(query),
+            };
+            for target in targets {
+                match resolver.smart_hosts.src_membership_state_with_generation(&target) {
+                    SrcMembershipState::Member { generation } if generation == src_generation => {
+                        if let Some(key) = key.as_deref() {
+                            resolver.quad_failure_cache.remove(key);
+                        }
+                        if settings.smart_hosts_enabled {
+                            return smart_hosts_dns_response_for_member(resolver, query, &target);
+                        }
+                        let snapshot = resolver
+                            .snapshot
+                            .read()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        return smart_dns_response(
+                            query,
+                            snapshot.smartdns.as_ref(),
+                            settings.ipv6_enabled,
+                        );
+                    }
+                    SrcMembershipState::Member { .. }
+                    | SrcMembershipState::NonMember { .. }
+                    | SrcMembershipState::SrcUnavailable => {
+                        let current_generation = match resolver.smart_hosts.src_membership_state_with_generation(&target) {
+                            SrcMembershipState::Member { generation }
+                            | SrcMembershipState::NonMember { generation } => generation,
+                            SrcMembershipState::SrcUnavailable => return dns_server::servfail_response(query),
+                        };
+                        if current_generation != src_generation {
+                            return dns_server::servfail_response(query);
+                        }
+                    }
+                }
+            }
             if let Some(key) = key.as_deref() {
                 resolver.quad_failure_cache.remove(key);
             }
@@ -3587,7 +3626,16 @@ fn smart_hosts_dns_response(
     if qtype != 1 || qclass != 1 || !resolver.smart_hosts.is_member(&host) {
         return dns_server::servfail_response(query);
     }
+    smart_hosts_dns_response_for_member(resolver, query, &host)
+}
 
+/// Resolve a member hostname while retaining the original question on the wire.
+/// This is also used when a non-member QNAME aliases a member through CNAME.
+fn smart_hosts_dns_response_for_member(
+    resolver: &SharedResolver,
+    query: &[u8],
+    host: &str,
+) -> Vec<u8> {
     let initial_snapshot = resolver
         .snapshot
         .read()
@@ -3600,17 +3648,17 @@ fn smart_hosts_dns_response(
     let initial_identity = current_smartdns_fallback_identity(&initial_snapshot);
     let fallback_hit = resolver
         .smart_hosts
-        .fallback_for(&host, initial_identity.as_ref())
+        .fallback_for(host, initial_identity.as_ref())
         .is_some();
 
     // A matching fallback is served immediately while any due base checks
     // continue in the background; without it, wait at most 750 ms for base.
-    let (addresses, mut lease, ready) = resolver.smart_hosts.resolve_a(&host, !fallback_hit);
+    let (addresses, mut lease, ready) = resolver.smart_hosts.resolve_a(host, !fallback_hit);
     if ready
         && let Some(response) =
             resolver
                 .smart_hosts
-                .with_base_response(lease, &host, &addresses, |verified| {
+                .with_base_response(lease, host, &addresses, |verified| {
                     crate::smart_hosts::build_a_response(query, verified)
                 })
     {
@@ -3619,11 +3667,11 @@ fn smart_hosts_dns_response(
 
     // The operation may finish just as the 750 ms wait expires. Recheck once
     // without waiting before falling back, matching the Go publication path.
-    let (retry_addresses, retry_lease, retry_ready) = resolver.smart_hosts.resolve_a(&host, false);
+    let (retry_addresses, retry_lease, retry_ready) = resolver.smart_hosts.resolve_a(host, false);
     if retry_ready {
         if let Some(response) = resolver.smart_hosts.with_base_response(
             retry_lease,
-            &host,
+            host,
             &retry_addresses,
             |verified| crate::smart_hosts::build_a_response(query, verified),
         ) {
@@ -3643,21 +3691,21 @@ fn smart_hosts_dns_response(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let identity = current_smartdns_fallback_identity(&current_snapshot);
     let Some(identity) = identity else {
-        resolver.smart_hosts.fallback_for(&host, None);
+        resolver.smart_hosts.fallback_for(host, None);
         return dns_server::servfail_response(query);
     };
     if resolver
         .smart_hosts
-        .fallback_for(&host, Some(&identity))
+        .fallback_for(host, Some(&identity))
         .is_none()
-        && !resolver.smart_hosts.store_fallback(&host, &identity)
+        && !resolver.smart_hosts.store_fallback(host, &identity)
     {
         return dns_server::servfail_response(query);
     }
     if let Some(response) =
         resolver
             .smart_hosts
-            .with_fallback_response(lease, &host, &identity, |ip| {
+            .with_fallback_response(lease, host, &identity, |ip| {
                 crate::smart_hosts::build_a_response(query, &[ip.to_owned()])
             })
     {
