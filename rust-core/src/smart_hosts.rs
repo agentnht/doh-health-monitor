@@ -2531,6 +2531,7 @@ mod tests {
         manager
             .publish_src_snapshot(&dir, src, &provenance)
             .unwrap();
+        manager.reload(&dir, true).unwrap();
         let src_generation = manager.source_hash();
         manager
             .publish_smartdns_list(
