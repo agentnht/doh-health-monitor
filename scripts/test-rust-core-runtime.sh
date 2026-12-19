@@ -826,7 +826,7 @@ import struct
 import sys
 
 port = int(sys.argv[1])
-question = b"\x05smoke\x04test\x00" + struct.pack("!HH", 1, 1)
+question = b"\x05smoke\x03com\x00" + struct.pack("!HH", 1, 1)
 query = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + question
 expected = b"\xc0\x00\x02\x7b"
 
