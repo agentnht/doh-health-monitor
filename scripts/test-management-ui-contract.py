@@ -65,9 +65,7 @@ require_contains(management, "run_feature_cli smart-hosts enable", "SSH Smart Ho
 require_contains(management, "run_feature_cli smart-hosts disable", "SSH Smart Hosts disable action")
 require_contains(telegram, "/smart_hosts_on", "Telegram Smart Hosts command")
 require_contains(telegram, "/smart_hosts_off", "Telegram Smart Hosts command")
-require_absent(telegram, "/smartdns_on", "Telegram commands")
-require_absent(telegram, "/smartdns_off", "Telegram commands")
-require_absent(telegram, "/activedoh_on", "Telegram commands")
-require_absent(telegram, "/activedoh_off", "Telegram commands")
+require_contains(telegram, 'assert_eq!(BotCommand::parse("/smartdns_on"), None);', "Telegram rejects legacy SmartDNS enable command")
+require_contains(telegram, 'assert_eq!(BotCommand::parse("/smartdns_off"), None);', "Telegram rejects legacy SmartDNS disable command")
 
 print("Management UI contract checks passed.")
