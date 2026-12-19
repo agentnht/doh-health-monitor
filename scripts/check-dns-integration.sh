@@ -88,7 +88,7 @@ if status_api_request "$status_file" &&
         warning "SmartDNS/ActiveDoH: используется Last Known Good; IPv4=$smartdns_ipv4"
         ;;
       unavailable)
-        warning "SmartDNS/ActiveDoH: проверенный endpoint недоступен; SRC member A-запросы не могут быть обслужены"
+        warning "SmartDNS/ActiveDoH: проверенный endpoint недоступен; Smart Hosts проверяется отдельно"
         ;;
       *)
         warning "SmartDNS/ActiveDoH: неизвестное состояние endpoint_health=$smartdns_health"
