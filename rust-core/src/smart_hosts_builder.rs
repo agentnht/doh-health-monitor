@@ -1760,22 +1760,40 @@ where
     F: Fn() -> ResolverPool,
 {
     let result = run_cycle_inner(data_dir, manager, initial_pool, current_pool, stop);
+    let mut status = load_prewarm_state(data_dir);
+    status.last_attempt_at = rfc3339_utc(SystemTime::now());
     match &result {
-        Ok(cycle) => crate::logging::emit(
-            "INFO",
-            format_args!(
-                "SMARTDNS_PREWARM cycle complete published={} domains={} candidate_domains={} checked_pairs={} resolvers={}",
-                cycle.published,
-                cycle.domain_count,
-                cycle.candidate_domain_count,
-                cycle.checked_pairs,
-                cycle.resolver_count
-            ),
-        ),
-        Err(error) => crate::logging::emit(
+        Ok(cycle) => {
+            status.last_error.clear();
+            status.last_domain_count = cycle.domain_count;
+            status.last_candidate_domain_count = cycle.candidate_domain_count;
+            status.last_checked_pairs = cycle.checked_pairs;
+            status.last_resolver_count = cycle.resolver_count;
+            crate::logging::emit(
+                "INFO",
+                format_args!(
+                    "SMARTDNS_PREWARM cycle complete published={} domains={} candidate_domains={} checked_pairs={} resolvers={}",
+                    cycle.published,
+                    cycle.domain_count,
+                    cycle.candidate_domain_count,
+                    cycle.checked_pairs,
+                    cycle.resolver_count
+                ),
+            );
+        }
+        Err(error) => {
+            status.last_error = error.clone();
+            crate::logging::emit(
+                "WARN",
+                format_args!("SMARTDNS_PREWARM cycle deferred: {error}; existing SRC retained=true"),
+            );
+        }
+    }
+    if let Err(error) = save_prewarm_state(data_dir, &status) {
+        crate::logging::emit(
             "WARN",
-            format_args!("SMARTDNS_PREWARM cycle deferred: {error}; existing SRC retained=true"),
-        ),
+            format_args!("SMARTDNS_PREWARM status checkpoint failed: {error}"),
+        );
     }
     result
 }
@@ -1860,14 +1878,11 @@ where
             lookup_domain_via_resolver(domain, resolver, cycle_started, stop)
         },
     )?;
-    save_prewarm_state(
-        data_dir,
-        &PrewarmState {
-            last_build_fingerprint: fingerprint,
-            last_build_at: rfc3339_utc(SystemTime::now()),
-        },
-    )
-    .map_err(|_| "could not persist SmartDNS Prewarmer checkpoint".to_string())?;
+    let mut prewarm_state = load_prewarm_state(data_dir);
+    prewarm_state.last_build_fingerprint = fingerprint;
+    prewarm_state.last_build_at = rfc3339_utc(SystemTime::now());
+    save_prewarm_state(data_dir, &prewarm_state)
+        .map_err(|_| "could not persist SmartDNS Prewarmer checkpoint".to_string())?;
     Ok(BuildCycleResult {
         published: list_changed,
         domain_count: domains.len(),
@@ -3170,12 +3185,19 @@ mod tests {
             PrewarmState {
                 last_build_fingerprint: "legacy-fingerprint".into(),
                 last_build_at: "2026-12-10T00:00:00Z".into(),
+                ..PrewarmState::default()
             }
         );
 
         let state = PrewarmState {
             last_build_fingerprint: "published-src-generation".into(),
             last_build_at: "2026-12-17T00:00:00Z".into(),
+            last_attempt_at: "2026-12-17T00:01:00Z".into(),
+            last_error: "transient failure".into(),
+            last_domain_count: 12,
+            last_candidate_domain_count: 9,
+            last_checked_pairs: 24,
+            last_resolver_count: 2,
         };
         save_prewarm_state(&dir, &state).unwrap();
         let checkpoint = fs::read_to_string(dir.join(PREWARM_STATE_FILE)).unwrap();
@@ -3192,6 +3214,7 @@ mod tests {
         let state = PrewarmState {
             last_build_fingerprint: "same-fingerprint".into(),
             last_build_at: "2026-12-10T00:01:00Z".into(),
+            ..PrewarmState::default()
         };
         assert!(!needs_build(&state, false, false, "same-fingerprint"));
         assert!(needs_build(&state, true, false, "same-fingerprint"));
