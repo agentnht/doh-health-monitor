@@ -3548,7 +3548,10 @@ where
                 None => return dns_server::servfail_response(query),
             };
             for target in targets {
-                match resolver.smart_hosts.src_membership_state_with_generation(&target) {
+                match resolver
+                    .smart_hosts
+                    .src_membership_state_with_generation(&target)
+                {
                     SrcMembershipState::Member { generation } => {
                         if generation != src_generation {
                             return dns_server::servfail_response(query);
@@ -4375,10 +4378,8 @@ mod tests {
 
         let dir = temp_dir();
         fs::create_dir_all(&dir).unwrap();
-        let provenance = BTreeMap::from([(
-            "member.example".to_owned(),
-            vec!["source-a".to_owned()],
-        )]);
+        let provenance =
+            BTreeMap::from([("member.example".to_owned(), vec!["source-a".to_owned()])]);
         service
             .resolver
             .smart_hosts
@@ -4396,7 +4397,9 @@ mod tests {
         // alias.example CNAME member.example
         quad_answer.extend_from_slice(&[0xc0, 0x0c, 0, 5, 0, 1]);
         quad_answer.extend_from_slice(&30u32.to_be_bytes());
-        let target = [6, b'm', b'e', b'm', b'b', b'e', b'r', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0];
+        let target = [
+            6, b'm', b'e', b'm', b'b', b'e', b'r', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 0,
+        ];
         quad_answer.extend_from_slice(&(target.len() as u16).to_be_bytes());
         quad_answer.extend_from_slice(&target);
         // Quad's terminal A is deliberately different and must not be returned.
@@ -4427,7 +4430,11 @@ mod tests {
             .generation();
         let key = quad_runtime_cache_key(&query, &src_generation, runtime_generation).unwrap();
         assert!(
-            service.resolver.quad_cache.get(&key, 0x1234, Duration::ZERO).is_none(),
+            service
+                .resolver
+                .quad_cache
+                .get(&key, 0x1234, Duration::ZERO)
+                .is_none(),
             "a CNAME redirected to SRC must not be cached as a Quad answer"
         );
         fs::remove_dir_all(dir).unwrap();
