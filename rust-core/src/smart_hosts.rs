@@ -2780,8 +2780,19 @@ mod tests {
             ("example.com".to_owned(), vec!["root-feed".to_owned()]),
             ("api.example.net".to_owned(), vec!["exact-feed".to_owned()]),
         ]);
+        let exact_generation = manager
+            .publish_src_snapshot(
+                &dir,
+                b"api.example.net\nexample.com\n",
+                &provenance,
+            )
+            .unwrap();
+        assert!(exact_generation);
+        let exact_hash = manager.source_hash();
+        assert!(!manager.is_member("www.example.com"));
+
         let suffixes = BTreeSet::from(["example.com".to_owned()]);
-        manager
+        let suffix_generation = manager
             .publish_src_snapshot_with_suffixes(
                 &dir,
                 b"api.example.net\nexample.com\n",
@@ -2789,6 +2800,8 @@ mod tests {
                 &suffixes,
             )
             .unwrap();
+        assert!(suffix_generation);
+        assert_ne!(manager.source_hash(), exact_hash);
         assert_eq!(
             manager.source_domains_snapshot(),
             vec!["api.example.net".to_owned(), "example.com".to_owned()]
