@@ -746,10 +746,7 @@ impl SmartHostsRuntime {
     /// Read membership and its immutable SRC identity under the same lock.
     /// A DNS-valid name outside the SRC matcher's hostname syntax is a
     /// non-member, not evidence that the SRC snapshot is unavailable.
-    pub fn src_membership_state_with_generation(
-        &self,
-        raw_host: &str,
-    ) -> SrcMembershipState {
+    pub fn src_membership_state_with_generation(&self, raw_host: &str) -> SrcMembershipState {
         let host = normalize_host(raw_host);
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.source.hash.is_empty() {
@@ -771,7 +768,9 @@ impl SmartHostsRuntime {
     pub fn src_membership_with_generation(&self, raw_host: &str) -> Option<(bool, String)> {
         match self.src_membership_state_with_generation(raw_host) {
             SrcMembershipState::Member { generation } => Some((true, generation)),
-            SrcMembershipState::NonMember { generation } if valid_host(&normalize_host(raw_host)) => {
+            SrcMembershipState::NonMember { generation }
+                if valid_host(&normalize_host(raw_host)) =>
+            {
                 Some((false, generation))
             }
             SrcMembershipState::NonMember { .. } | SrcMembershipState::SrcUnavailable => None,
