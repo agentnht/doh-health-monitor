@@ -53,11 +53,17 @@ Smart Hosts остаётся отключаемым через `smart_hosts_enab
 | 4.8 Управляющий слой не отражает модель | D0 + исходные 8–9 | Quad/SRC/Smart Hosts statuses согласованы; legacy SmartDNS toggle и самостоятельный ActiveDoH удалены |
 | 4.9 CI и AGENTS расходятся | Сквозная проверка; этапы A–F и CI-план | Полный ручной workflow и package path подтверждены; modular CI/release separation остаются отдельной работой, если сохраняется требование плана |
 | 4.10/L1 Broker парсит локализованный CLI текст | D | Машинный статус имеет структурированный контракт, не зависящий от локали |
-| 4.10/L2 Quad cache hit проходит через общий flight registry | C/B | Проверить на профиле/тестах; оптимизировать только при доказанной пользе и без нарушения coalescing |
+| 4.10/L2 Quad cache hit проходит через общий flight registry | C/B | **Закрыто**: cache hit обслуживается до singleflight; после ожидания flight выполняется повторная проверка cache; runtime подтверждает coalescing 32 одинаковых запросов в один DoH exchange |
 | 4.10/L3 ReadWritePaths=/etc слишком широк | D или отдельная hardening-проверка | Подтверждён минимальный набор записываемых путей и systemd-тест |
-| 4.10/L4 runtime harness меняет host networking/system CA без guard | Сквозная проверка CI/runtime | Безопасный guard от запуска вне изолированной CI-среды; проверка cleanup после сбоя |
-| 4.10/L5 порядок логов | Отдельная низкоприоритетная уборка | Логи отражают фактический порядок запуска |
+| 4.10/L4 runtime harness меняет host networking/system CA без guard | Сквозная проверка CI/runtime | **Открыто**: есть только `sudo` и `flock`; нет CI-isolation guard и общего EXIT/signal cleanup для CA/loopback ресурсов |
+| 4.10/L5 порядок логов | Отдельная низкоприоритетная уборка | **Открыто, низкий приоритет**: асинхронный запуск scheduler/Prewarmer может перемешивать startup-сообщения с `READY`; требуется отдельная нормализация и проверка порядка |
 | 4.10/L6 reqwest использует proxy env по умолчанию | E | Явная и протестированная proxy/no-proxy политика для сервиса |
+
+### Повторная проверка L2/L4/L5 (19.12.2026)
+
+- **L2 закрыто по текущей реализации.** В `quad_doh_dns_response_with_transport` положительный Quad cache проверяется до `acquire_dns_flight`, поэтому cache hit не ждёт общий flight registry. После ожидания flight cache проверяется повторно, чтобы follower использовал ответ, сохранённый leader. Runtime harness требует `COALESCED_FORWARDS == 1` для 32 одинаковых параллельных запросов. Это подтверждает, что исправленный порядок сохраняет coalescing и не допускает лишних DoH exchanges. Реализация и проверка присутствуют в HEAD ветки; полный CI #3109 завершился success на `24f4dde988f2f0f429f243687db8b9f736d29e01`.
+- **L4 остаётся открытым.** `scripts/test-rust-core-runtime.sh` требует root через `sudo -n true` и сериализует запуск через `flock`, но не проверяет, что выполняется в изолированной CI-среде. Скрипт изменяет системный CA store (`/usr/local/share/ca-certificates/rust-core-audit-ca.crt`) и loopback IPv4/IPv6 addresses. Общего `trap` для EXIT/INT/TERM и гарантированного rollback этих ресурсов нет; при раннем `set -e` выходе остатки могут сохраниться. Успешный CI run не закрывает этот safety gap.
+- **L5 остаётся открытым, низкий приоритет.** `run_daemon` пишет `START`/`CONFIG`, затем bind-ит listeners, запускает SRC updater, scheduler и listener threads и только после этого пишет `READY`. Scheduler запускает Prewarmer в отдельном потоке, который самостоятельно пишет `SMARTDNS_PREWARMER started`; поэтому startup-сообщения фоновых workers не имеют детерминированного порядка относительно `READY`. Отдельного упорядочивания/регрессионной проверки в текущем коде не найдено.
 
 ## 3. Уточнения по результатам проверки исходного CI
 
