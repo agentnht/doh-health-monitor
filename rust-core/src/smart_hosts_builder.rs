@@ -2749,11 +2749,16 @@ mod tests {
         assert_eq!(state.last_src_update_epoch_seconds, 0);
         assert_eq!(state.last_src_update_mode, MODE_MULTI_SOURCE);
         assert!(state.last_src_update_error.is_empty());
-        assert!(
-            !state.source_files["astracat-base-hosts"]
-                .content_hash
-                .is_empty()
-        );
+        assert_eq!(state.src_origin, "seed");
+        assert_eq!(state.src_generation_domain_count, domains.len());
+        assert_eq!(state.source_files.len(), 8, "all enabled multi-source feeds must be seeded");
+        for spec in default_sources(MODE_MULTI_SOURCE) {
+            let source = state.source_files.get(&spec.id).expect("every enabled source has seed provenance");
+            assert!(!source.content_hash.is_empty(), "missing seed hash for {}", spec.id);
+            let path = source_snapshot_path(&root, &spec.id).unwrap();
+            let bytes = read_regular_file(&path, MAX_SOURCE_FILE_BYTES).unwrap();
+            assert!(snapshot_matches(&bytes, &source.content_hash, &spec.format), "invalid seed snapshot for {}", spec.id);
+        }
         let seed_path = source_snapshot_path(&root, "astracat-base-hosts").unwrap();
         let seed_snapshot = read_regular_file(&seed_path, MAX_SOURCE_FILE_BYTES).unwrap();
         assert!(snapshot_matches(

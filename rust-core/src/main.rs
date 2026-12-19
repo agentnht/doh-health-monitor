@@ -240,6 +240,12 @@ fn feature_status_json(
             .and_then(serde_json::Value::as_bool),
         "src_updater_state": runtime_field("/src_updater/state")
             .and_then(serde_json::Value::as_str),
+        "src_updater_origin": runtime_field("/src_updater/origin")
+            .and_then(serde_json::Value::as_str),
+        "src_generation_age_seconds": runtime_field("/src_updater/generation_age_seconds")
+            .and_then(serde_json::Value::as_u64),
+        "src_domain_count": runtime_field("/src_updater/domain_count")
+            .and_then(serde_json::Value::as_u64),
         "smartdns_prewarmer_state": runtime_field("/smartdns_prewarmer/state")
             .and_then(serde_json::Value::as_str),
         "quad_doh_available": runtime_field("/quad_doh/available")

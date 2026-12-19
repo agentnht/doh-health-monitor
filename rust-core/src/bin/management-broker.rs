@@ -462,6 +462,9 @@ fn parse_feature_status(stdout: &str) -> Result<serde_json::Value, String> {
         "smartdns_endpoint_health": smartdns_endpoint_health,
         "smartdns_active": smartdns_active,
         "src_updater_state": src_updater_state,
+        "src_updater_origin": status.get("src_updater_origin").and_then(serde_json::Value::as_str),
+        "src_generation_age_seconds": status.get("src_generation_age_seconds").and_then(serde_json::Value::as_u64),
+        "src_domain_count": status.get("src_domain_count").and_then(serde_json::Value::as_u64),
         "smartdns_prewarmer_state": smartdns_prewarmer_state,
         "quad_doh_available": quad_doh_available,
         "quad_doh_hostname": quad_doh_hostname

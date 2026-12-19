@@ -358,6 +358,20 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
                 .get("src_updater_state")
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
+            let src_origin = result
+                .get("src_updater_origin")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let src_age = result
+                .get("src_generation_age_seconds")
+                .and_then(Value::as_u64)
+                .map(|seconds| format!("{seconds}s"))
+                .unwrap_or_else(|| "unknown".to_owned());
+            let src_domains = result
+                .get("src_domain_count")
+                .and_then(Value::as_u64)
+                .map(|count| count.to_string())
+                .unwrap_or_else(|| "unknown".to_owned());
             let prewarmer = result
                 .get("smartdns_prewarmer_state")
                 .and_then(Value::as_str)
@@ -371,7 +385,7 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
             format!(
-                "Основная DNS-подсистема SmartDNS/ActiveDoH: активна\nSmartDNS endpoint: {} ({})\nSRC updater: {}\nSmartDNS Prewarmer: {}\nQuad DoH: {} ({})\nSmart Hosts: {}",
+                "Основная DNS-подсистема SmartDNS/ActiveDoH: активна\nSmartDNS endpoint: {} ({})\nSRC updater: {} (origin: {}, age: {}, domains: {})\nSmartDNS Prewarmer: {}\nQuad DoH: {} ({})\nSmart Hosts: {}",
                 health,
                 if smartdns_active {
                     "адрес опубликован"
@@ -379,6 +393,9 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
                     "адрес не опубликован"
                 },
                 src,
+                src_origin,
+                src_age,
+                src_domains,
                 prewarmer,
                 if quad_available {
                     "доступен"
