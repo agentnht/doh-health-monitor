@@ -2864,7 +2864,7 @@ enum DnsQueryRoute {
     ActiveDoh,
 }
 
-// SRC membership selects only the A-record branch. AAAA, TXT, SVCB and
+// SRC membership selects only the A-record branch. AAAA, SVCB and
 // HTTPS are answered locally with NODATA; all other types use ActiveDoH.
 fn route_dns_query(
     qtype: u16,
@@ -2877,7 +2877,7 @@ fn route_dns_query(
     }
     match qtype {
         1 => DnsQueryRoute::A(route_a_query(src_membership, smart_hosts_enabled)),
-        16 | 28 | 64 | 65 => DnsQueryRoute::DisabledNodata,
+        28 | 64 | 65 => DnsQueryRoute::DisabledNodata,
         _ => DnsQueryRoute::ActiveDoh,
     }
 }
@@ -3193,7 +3193,7 @@ fn dns_nodata_response(query: &[u8]) -> Vec<u8> {
     let Some((_, qtype, qclass, question_end)) = question_info(query) else {
         return dns_server::servfail_response(query);
     };
-    if qclass != 1 || !matches!(qtype, 16 | 28 | 64 | 65) {
+    if qclass != 1 || !matches!(qtype, 28 | 64 | 65) {
         return dns_server::servfail_response(query);
     }
     let flags = u16::from_be_bytes([query[2], query[3]]);
@@ -3991,17 +3991,19 @@ mod tests {
                     route_dns_query(1, 1, membership, smart_hosts_enabled),
                     DnsQueryRoute::A(route_a_query(membership, smart_hosts_enabled))
                 );
-                for qtype in [16, 28, 64, 65] {
+                for qtype in [28, 64, 65] {
                     assert_eq!(
                         route_dns_query(qtype, 1, membership, smart_hosts_enabled),
                         DnsQueryRoute::DisabledNodata,
                         "qtype {qtype}, membership {membership:?}, Smart Hosts {smart_hosts_enabled}"
                     );
                 }
-                assert_eq!(
-                    route_dns_query(15, 1, membership, smart_hosts_enabled),
-                    DnsQueryRoute::ActiveDoh
-                );
+                for qtype in [15, 16] {
+                    assert_eq!(
+                        route_dns_query(qtype, 1, membership, smart_hosts_enabled),
+                        DnsQueryRoute::ActiveDoh
+                    );
+                }
             }
         }
         // Non-IN classes are not accidentally diverted into the A/AAAA policies.
@@ -6867,7 +6869,7 @@ mod tests {
 
     #[test]
     fn disabled_dns_types_all_produce_nodata() {
-        for qtype in [16, 28, 64, 65] {
+        for qtype in [28, 64, 65] {
             let query = smartdns_query("alpha.example", qtype, false);
             let response = dns_nodata_response(&query);
             assert_eq!(

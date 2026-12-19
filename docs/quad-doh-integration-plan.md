@@ -14,7 +14,7 @@
 
 SmartDNS и ActiveDoH — одна функциональная подсистема, а не разные режимы: ActiveDoH внутри SmartDNS обнаруживает, проверяет, выбирает и поддерживает активный upstream, необходимый для работы SmartDNS. У них общий жизненный цикл и согласованное состояние; ActiveDoH не должен иметь отдельного пользовательского переключателя или выступать самостоятельной DNS-веткой. В клиентской A-маршрутизации существуют две ветки: единая SmartDNS/ActiveDoH для доменов из SRC и Quad DoH для доменов вне SRC.
 
-A-маршрутизация остаётся SRC-aware; клиентские IN-запросы AAAA/TXT/SVCB/HTTPS отвечаются локальным NODATA согласно утверждённой политике.
+A-маршрутизация остаётся SRC-aware; клиентские IN-запросы AAAA/SVCB/HTTPS отвечаются локальным NODATA согласно утверждённой политике.
 
 ## 2. Обязательные архитектурные инварианты
 
@@ -277,11 +277,11 @@ DNS response cache находится только в Runtime, отдельно 
 
 - ActiveDoH + SmartDNS — единая постоянно активная подсистема; legacy `smartdns_enabled` не влияет на маршрутизацию и игнорируется как при true, так и при false.
 - A маршрутизируется по SRC membership: member → Smart Hosts при включённом `smart_hosts_enabled`, иначе SmartDNS; non-member → независимый Quad DoH; неизвестное membership → SERVFAIL.
-- AAAA (28), TXT (16), SVCB (64) и HTTPS (65) всегда получают локальный NODATA для IN-класса независимо от SRC membership, Smart Hosts и `ipv6_enabled`; запросы не достигают ActiveDoH, SmartDNS или Quad DoH, включая имена из local-hosts.
-- Остальные типы IN-запросов (например MX, CAA, SRV) сохраняют обычный ActiveDoH forwarding/cache path. Не-IN классы не затрагиваются.
+- AAAA (28), SVCB (64) и HTTPS (65) всегда получают локальный NODATA для IN-класса независимо от SRC membership, Smart Hosts и `ipv6_enabled`; запросы не достигают ActiveDoH, SmartDNS или Quad DoH, включая имена из local-hosts.
+- TXT (16) и остальные типы IN-запросов (например MX, CAA, SRV) сохраняют обычный ActiveDoH forwarding/cache path. Не-IN классы не затрагиваются.
 - Единственный пользовательский переключатель дополнительной функции — `smart_hosts_enabled`; SmartDNS-off отсутствует во всех управляющих интерфейсах.
 
-**Проверки:** regression matrix покрывает SRC member/non-member/unknown × Smart Hosts on/off × A/AAAA/TXT/SVCB/HTTPS; legacy config test покрывает `smartdns_enabled` true/false × Smart Hosts true/false; AAAA response tests покрывают активный IPv6 endpoint, IPv6 disabled и отсутствие активного endpoint-а. Полный runtime smoke подтверждает DNS/UDP и DNS/TCP маршруты: SRC member → SmartDNS, non-member → Quad DoH, AAAA → SmartDNS NODATA; дополнительно проверены TLS verification, bootstrap fallback, IPv6 AAAA bootstrap, pinned HTTPS и SIGTERM cancellation.
+**Проверки:** regression matrix покрывает SRC member/non-member/unknown × Smart Hosts on/off × A/AAAA/SVCB/HTTPS; legacy config test покрывает `smartdns_enabled` true/false × Smart Hosts true/false; AAAA response tests покрывают активный IPv6 endpoint, IPv6 disabled и отсутствие активного endpoint-а. Полный runtime smoke подтверждает DNS/UDP и DNS/TCP маршруты: SRC member → SmartDNS, non-member → Quad DoH, AAAA → SmartDNS NODATA; дополнительно проверены TLS verification, bootstrap fallback, IPv6 AAAA bootstrap, pinned HTTPS и SIGTERM cancellation.
 
 **Подтверждение закрытия:** полный GitHub Actions workflow [#50409151420](https://github.com/agentnht/doh-health-monitor/actions/runs/50409151420) успешно прошёл на code commit `3e9f6a965efff068aa4e36d5ad596beac12253a4`: Rust Core 397/397, Telegram, Broker, Clippy, package validation, Xray DNS integration checker и полный runtime DNS → SmartDNS/Quad DoH E2E. Артефакт `doh-health-monitor-v3.2.0-linux-amd64` загружен.
 
@@ -294,7 +294,7 @@ DNS response cache находится только в Runtime, отдельно 
 - Проверить перехват клиентских UDP/TCP запросов на порт 53 и передачу в DNS Runtime.
 - Проверить последующее TCP/TLS-соединение клиента через Xray к возвращённому SmartDNS endpoint IP (включая SOCKS/TCP путь).
 - Подтвердить сохранение исходного hostname в TLS SNI, проверку SAN/цепочки сертификата и HTTP Host при pinning TCP peer на IP.
-- Проверить UDP и TCP DNS для AAAA/TXT/SVCB/HTTPS: локальный NODATA для SRC members и non-members, отсутствие запросов этих типов в ActiveDoH/Quad DoH.
+- Проверить UDP и TCP DNS для AAAA/SVCB/HTTPS: локальный NODATA для SRC members и non-members, отсутствие запросов этих типов в ActiveDoH/Quad DoH.
 - Проверить несколько IP endpoint-а и исключить попадание обычного Quad DoH трафика в SmartDNS маршрут.
 - Не удалять per-domain DNS routing rules и иные существующие правила до успешного интеграционного теста полного пути DNS → TCP → TLS.
 
@@ -370,7 +370,7 @@ DNS response cache находится только в Runtime, отдельно 
 - недоверенный/невалидный TLS сертификат;
 - TLS hostname verification включена;
 - UDP и TCP клиентские запросы;
-- AAAA/TXT/SVCB/HTTPS: IN-запросы отвечаются локальным NODATA и не раскрывают HTTPS/SVCB hints (включая ECHConfigList) клиенту.
+- AAAA/SVCB/HTTPS: IN-запросы отвечаются локальным NODATA и не раскрывают HTTPS/SVCB hints (включая ECHConfigList) клиенту.
 
 ### Скрипты управления, Web и Telegram
 - Поиск оставшихся упоминаний и ветвей «режима 1» во всех управляющих скриптах, Web-коде, API, шаблонах и Telegram-боте.

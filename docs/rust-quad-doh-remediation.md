@@ -266,11 +266,11 @@ Run #2879 проверяет более позднее состояние C, в�
 Базовое поведение было реализовано в D0/D; в рамках F добавлена явная классификация DNS-маршрута в `active_doh_service.rs`, regression matrix и точная документация результата:
 
 - A: SRC member → Smart Hosts при включённом `smart_hosts_enabled`, иначе SmartDNS; SRC non-member → независимый Quad DoH; неизвестное membership → SERVFAIL.
-- AAAA (28), TXT (16), SVCB (64) и HTTPS (65): всегда локальный NODATA для IN-класса, независимо от SRC membership, Smart Hosts и `ipv6_enabled`. Эти запросы не достигают ActiveDoH, SmartDNS или Quad DoH и не кэшируются как upstream-ответы. Политика применяется и к local-hosts.
-- Остальные типы IN-запросов (например MX, CAA, SRV) сохраняют обычный ActiveDoH forwarding/cache path. Не-IN классы не затрагиваются.
+- AAAA (28), SVCB (64) и HTTPS (65): всегда локальный NODATA для IN-класса, независимо от SRC membership, Smart Hosts и `ipv6_enabled`. Эти запросы не достигают ActiveDoH, SmartDNS или Quad DoH и не кэшируются как upstream-ответы. Политика применяется и к local-hosts.
+- TXT (16) и остальные типы IN-запросов (например MX, CAA, SRV) сохраняют обычный ActiveDoH forwarding/cache path. Не-IN классы не затрагиваются.
 - Legacy `smartdns_enabled` проверяется для всех комбинаций true/false × Smart Hosts true/false; поле игнорируется и не попадает в новую сериализацию.
 
-**Regression tests:** `dns_query_routing_matrix_keeps_src_membership_a_only` покрывает SRC member/non-member/unknown × Smart Hosts on/off × A/AAAA/TXT/SVCB/HTTPS и non-IN class; AAAA response tests проверяют активный IPv6 endpoint, IPv6 disabled и отсутствие активного endpoint-а; config test проверяет оба legacy flag значения.
+**Regression tests:** `dns_query_routing_matrix_keeps_src_membership_a_only` покрывает SRC member/non-member/unknown × Smart Hosts on/off × A/AAAA/SVCB/HTTPS и non-IN class; AAAA response tests проверяют активный IPv6 endpoint, IPv6 disabled и отсутствие активного endpoint-а; config test проверяет оба legacy flag значения.
 
 **Подтверждение закрытия:** полный GitHub Actions workflow [#50409151420](https://github.com/agentnht/doh-health-monitor/actions/runs/50409151420) успешно прошёл на code commit `3e9f6a965efff068aa4e36d5ad596beac12253a4`: Rust Core 397/397; Telegram, Broker, Clippy, package validation, Xray DNS integration checker и полный runtime DNS → SmartDNS/Quad DoH E2E. Runtime smoke подтвердил UDP/TCP A-routing и AAAA NODATA вне Quad; также прошли TLS verification, bootstrap fallback, IPv6 AAAA bootstrap, pinned HTTPS и SIGTERM cancellation. Artifact `doh-health-monitor-v3.2.0-linux-amd64` загружен.
 
