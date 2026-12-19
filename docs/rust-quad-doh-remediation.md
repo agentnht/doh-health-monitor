@@ -404,3 +404,13 @@ Run #2879 проверяет более позднее состояние C, в�
 - По умолчанию suffix включён только для `immalware-root-domains`; остальные источники exact. Добавлена миграция нетронутого default catalog v1, пользовательские каталоги не переписываются.
 - Добавлены регрессионные тесты на exact/suffix, label boundary, restart persistence, отсутствие расширения prewarm списка и миграцию каталога.
 - **Статус: принят по полному CI #3165.** Финальный HEAD `281f966a44fadb76b1d1c6bac4e39594167ac9b0`; run [#3165](https://github.com/agentnht/doh-health-monitor/actions/runs/50508721506), conclusion `success`. Прошли `cargo fmt`, сборка, Clippy, 408/408 Rust tests, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, полный runtime Xray → SmartDNS/Quad DoH E2E и upload artifact. Тестовые fixture names переведены с зарезервированной `.test` на `.com`; R4 production policy сохранена. Следующий этап — R3.
+
+
+### 15.8. Реализация R3 — CNAME-aware SRC membership (19.12.2026)
+
+- Повторная проверка подтвердила, что Quad A-ответ ранее возвращался и кэшировался без проверки CNAME targets.
+- Зафиксирована политика: если CNAME target принадлежит SRC в той же generation, исходный QNAME должен разрешаться через Smart Hosts/ActiveDoH; Quad A и alias chain не возвращаются клиенту. Если target не входит в SRC, ответ остаётся Quad-ответом.
+- Добавлен parser Answer-section CNAME-цепочки с ограничением в восемь переходов, проверкой конфликтующих alias RR и обнаружением циклов. Некорректная/циклическая/слишком длинная цепочка должна завершаться SERVFAIL и не кэшироваться.
+- Интегрирована проверка каждого target против захваченной SRC generation. При обнаружении SRC member запрос исходного QNAME передаётся в Smart Hosts или SmartDNS/ActiveDoH в зависимости от настройки; такой ответ не попадает в Quad cache.
+- Добавлены unit tests для цепочек 1/2/8, цикла, превышения лимита и конфликтующих CNAME RR, а также runtime-level regression test для CNAME target в SRC и изоляции Quad cache.
+- **Статус: реализация и CI-проверка продолжаются; R3 не закрыт.** Требуются форматирование, сборка, targeted tests, полный CI и проверка всех job/steps на финальном HEAD.
