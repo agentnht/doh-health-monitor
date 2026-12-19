@@ -554,6 +554,7 @@ DNS response cache находится только в Runtime, отдельно 
 - local-hosts обрабатывается до общего DNS upstream gate. Поэтому даже при заполненном upstream gate локальные записи продолжают отвечать.
 - В status.quad_doh добавляются bulkhead_limit, bulkhead_active, bulkhead_rejected, а также circuit_breaker.state, consecutive_failures и retry_in_ms.
 - Отдельный Quad failure cache на этом шаге не вводится: branch-scoped singleflight схлопывает одновременные одинаковые запросы, а circuit breaker ограничивает повторные upstream failures. Решение проверено runtime emulator: 32 одинаковых параллельных запроса объединяются в один DoH exchange; серии upstream faults открывают circuit после трёх ошибок, а после cooldown успешный half-open probe восстанавливает транспорт. Дополнительный generation-scoped failure cache по результатам этих проверок не требуется.
+- **Закрытие аудиторского L2:** положительный Quad cache проверяется до singleflight, а после ожидания flight выполняется повторная проверка cache. Поэтому cache hit не проходит через общий flight registry; параллельные cache misses по-прежнему coalesce-ятся. Runtime harness проверяет 32 одинаковых запроса → ровно один upstream DoH exchange (`COALESCED_FORWARDS == 1`); результат повторно подтверждён полным CI #3109.
 
 Targeted tests:
 - bulkhead saturation/release и независимость от общего DNS gate;
