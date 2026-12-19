@@ -2789,7 +2789,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             manager.source_domains_snapshot(),
-            vec!["api.example.net", "example.com"]
+            vec!["api.example.net".to_owned(), "example.com".to_owned()]
         );
         assert!(matches!(
             manager.src_membership_state_with_generation("example.com"),
