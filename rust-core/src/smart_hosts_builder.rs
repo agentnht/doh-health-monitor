@@ -1821,6 +1821,16 @@ pub fn run_src_update_cycle(
     }
 
     let domains = domain_sources.keys().cloned().collect::<Vec<_>>();
+    // Suffix roots are retained as matcher metadata, never expanded into
+    // synthetic subdomains in the candidate/prewarm catalogue.
+    let suffix_source_ids = specs.iter()
+        .filter(|spec| spec.enabled && spec.match_mode == "suffix")
+        .map(|spec| spec.id.as_str())
+        .collect::<BTreeSet<_>>();
+    let suffixes = domain_sources.iter()
+        .filter(|(_, source_ids)| source_ids.iter().any(|id| suffix_source_ids.contains(id.as_str())))
+        .map(|(domain, _)| domain.clone())
+        .collect::<BTreeSet<_>>();
     let provenance = domain_sources
         .iter()
         .map(|(domain, sources)| (domain.clone(), sources.iter().cloned().collect::<Vec<_>>()))
@@ -1835,7 +1845,7 @@ pub fn run_src_update_cycle(
     if stop.load(std::sync::atomic::Ordering::Acquire) {
         return Err("SRC update cancelled before publication".into());
     }
-    let published = manager.publish_src_snapshot(data_dir, &raw_src, &provenance)?;
+    let published = manager.publish_src_snapshot_with_suffixes(data_dir, &raw_src, &provenance, &suffixes)?;
     let source_errors = specs
         .iter()
         .filter(|spec| {
@@ -2698,6 +2708,24 @@ mod tests {
         let line = vec![b'a'; (64 << 10) + 1];
         assert!(parse_imported_domains(&line, "domains").is_err());
         assert!(parse_imported_domains(&vec![b'x'; MAX_SOURCE_FILE_BYTES + 1], "domains").is_err());
+    }
+
+    #[test]
+    fn suffix_mode_marks_roots_without_expanding_candidate_domains() {
+        let mut suffix_spec = default_sources(MODE_MULTI_SOURCE)[0].clone();
+        suffix_spec.match_mode = "suffix".into();
+        let domains = parse_imported_domains(b"example.com\n*.wild.example\n", "domains").unwrap();
+        let mut domain_sources = BTreeMap::<String, BTreeSet<String>>::new();
+        for domain in domains {
+            domain_sources.entry(domain).or_default().insert(suffix_spec.id.clone());
+        }
+        let suffix_ids = BTreeSet::from([suffix_spec.id.as_str()]);
+        let suffixes = domain_sources.iter()
+            .filter(|(_, ids)| ids.iter().any(|id| suffix_ids.contains(id.as_str())))
+            .map(|(domain, _)| domain.clone())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(suffixes, BTreeSet::from(["example.com".to_owned(), "wild.example".to_owned()]));
+        assert_eq!(domain_sources.len(), 2, "subdomains must not be synthesized into prewarm domains");
     }
 
     #[test]
