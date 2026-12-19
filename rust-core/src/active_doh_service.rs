@@ -5376,7 +5376,10 @@ mod tests {
         let mut query = vec![0u8; 12];
         query[2] = 1;
         query[5] = 1;
-        query.extend_from_slice(&[1, b'x', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0, 0, 1, 0, 1]);
+        query.extend_from_slice(&[
+            1, b'x', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0, 0, 1, 0,
+            1,
+        ]);
         assert!(question_info(&query).is_some());
         assert!(crate::dns_cache::validate_dns_sections(&query));
         let response = handler(&query);
@@ -5997,7 +6000,8 @@ mod tests {
             config_generation: 3,
             selection_generation: 7,
         };
-        let response = dns_server::servfail_response(&failure_query(&["failure", "example", "com"]));
+        let response =
+            dns_server::servfail_response(&failure_query(&["failure", "example", "com"]));
         service
             .resolver
             .store_failure("example.test A", &response, scope, Duration::from_secs(15));
@@ -6339,7 +6343,8 @@ mod tests {
         let service = ActiveDohService::from_snapshot(config, urls).unwrap();
         let mut query = vec![0xabu8, 0xcdu8, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
         query.extend_from_slice(&[
-            3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0, 0, 16, 0, 3,
+            3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm',
+            0, 0, 16, 0, 3,
         ]);
         let key = cache_key(&query).unwrap();
         let snapshot = service.resolver.snapshot.read().unwrap().clone();
@@ -6402,7 +6407,8 @@ mod tests {
         let service = ActiveDohService::from_snapshot(config, urls).unwrap();
         let mut query = vec![0xabu8, 0xcdu8, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
         query.extend_from_slice(&[
-            3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0, 0, 1, 0, 1,
+            3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm',
+            0, 0, 1, 0, 1,
         ]);
         let key = cache_key(&query).unwrap();
         let snapshot = service.resolver.snapshot.read().unwrap().clone();
