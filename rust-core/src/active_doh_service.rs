@@ -3801,7 +3801,7 @@ fn smartdns_status_json(
     now: SystemTime,
 ) -> String {
     let inactive = format!(
-        "{{\"enabled\":true,\"ipv6_enabled\":{},\"active\":false,\"last_known_good\":false,\"answer_ttl_seconds\":{}}}",
+        "{{\"enabled\":true,\"ipv6_enabled\":{},\"active\":false,\"endpoint_health\":\"unavailable\",\"last_known_good\":false,\"answer_ttl_seconds\":{}}}",
         settings.ipv6_enabled, SMARTDNS_ANSWER_TTL_SECONDS,
     );
     let Some(address) = address.filter(|active| {
@@ -3826,9 +3826,11 @@ fn smartdns_status_json(
         .duration_since(address.updated_at)
         .unwrap_or_default()
         .as_secs();
+    let endpoint_health = if address.last_known_good { "degraded" } else { "healthy" };
     format!(
-        "{{\"enabled\":true,\"ipv6_enabled\":{},\"active\":true{}{},\"generation\":{},\"since\":{},\"updated_at\":{},\"age_seconds\":{},\"last_known_good\":{},\"answer_ttl_seconds\":{}}}",
+        "{{\"enabled\":true,\"ipv6_enabled\":{},\"active\":true,\"endpoint_health\":{}{}{},\"generation\":{},\"since\":{},\"updated_at\":{},\"age_seconds\":{},\"last_known_good\":{},\"answer_ttl_seconds\":{}}}",
         settings.ipv6_enabled,
+        json_quote(endpoint_health),
         ipv4,
         ipv6,
         address.generation,
