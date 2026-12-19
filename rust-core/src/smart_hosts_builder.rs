@@ -1913,8 +1913,18 @@ fn src_shrink_rejection_reasons(
             (id.clone(), count)
         })
         .collect::<BTreeMap<_, _>>();
-    let baseline_aggregate_count =
-        if previous.domain_sources.is_empty() && comparable_source_ids.len() == specs.len() {
+    let previous_source_ids = previous
+        .source_files
+        .keys()
+        .chain(previous.source_commits.keys())
+        .chain(previous.domain_sources.values().flatten())
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let baseline_aggregate_count = if previous.domain_sources.is_empty()
+        && !previous_source_ids.is_empty()
+        && previous_source_ids == comparable_source_ids
+        && previous_source_ids.len() == specs.len()
+    {
         previous.src_generation_domain_count
     } else {
         previous

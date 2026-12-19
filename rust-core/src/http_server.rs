@@ -5616,6 +5616,7 @@ mod tests {
         assert!(loaded[0].enabled);
         assert!(!loaded[1].enabled);
         assert_eq!(loaded[1].match_mode, "suffix");
+        assert!(!loaded[0].allow_large_shrink);
         assert!(loaded[1].allow_large_shrink);
 
         let invalid = br#"{"sources":[{"id":"disabled","repository":"owner/repo","path":"domains.txt","format":"domains","default_branch":"main","enabled":false,"match_mode":"exact"}]}"#;
