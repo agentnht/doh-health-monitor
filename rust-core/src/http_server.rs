@@ -1021,19 +1021,28 @@ fn save_webui_sources(data_dir: &Path, request_body: &[u8]) -> Result<String, St
     ))
 }
 
-
 fn read_builder_sources(data_dir: &Path) -> Result<String, String> {
     use crate::config::json_quote;
     let initial_mode = crate::config::Config::load_directory_unpersisted(data_dir)
         .map(|(config, _)| config.smart_hosts_source_mode)
         .unwrap_or_else(|_| crate::smart_hosts_builder::MODE_MULTI_SOURCE.to_owned());
     let specs = crate::smart_hosts_builder::load_source_specs(data_dir, &initial_mode)?;
-    let rows = specs.iter().map(|source| format!(
-        "{{\"id\":{},\"repository\":{},\"path\":{},\"format\":{},\"default_branch\":{},\"enabled\":{},\"match_mode\":{}}}",
-        json_quote(&source.id), json_quote(&source.repository), json_quote(&source.path),
-        json_quote(&source.format), json_quote(&source.default_branch), source.enabled,
-        json_quote(&source.match_mode)
-    )).collect::<Vec<_>>().join(",");
+    let rows = specs
+        .iter()
+        .map(|source| {
+            format!(
+                "{{\"id\":{},\"repository\":{},\"path\":{},\"format\":{},\"default_branch\":{},\"enabled\":{},\"match_mode\":{}}}",
+                json_quote(&source.id),
+                json_quote(&source.repository),
+                json_quote(&source.path),
+                json_quote(&source.format),
+                json_quote(&source.default_branch),
+                source.enabled,
+                json_quote(&source.match_mode)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     Ok(format!("{{\"version\":1,\"sources\":[{}]}}", rows))
 }
 
@@ -1049,17 +1058,29 @@ fn save_builder_sources(data_dir: &Path, body: &[u8]) -> Result<String, String> 
     let Some(Json::Array(rows)) = root.remove("sources") else {
         return Err("sources must be an array".into());
     };
-    if !root.is_empty() { return Err("unknown builder source update fields".into()); }
+    if !root.is_empty() {
+        return Err("unknown builder source update fields".into());
+    }
     let mut specs = Vec::with_capacity(rows.len());
     for (index, row) in rows.into_iter().enumerate() {
         let Json::Object(mut fields) = row else {
             return Err(format!("source {} must be an object", index + 1));
         };
-        let string = |fields: &mut std::collections::BTreeMap<String, Json>, key: &str| -> Result<String, String> {
-            match fields.remove(key) { Some(Json::String(value)) => Ok(value), _ => Err(format!("source {}: {key} must be a string", index + 1)) }
+        let string = |fields: &mut std::collections::BTreeMap<String, Json>,
+                      key: &str|
+         -> Result<String, String> {
+            match fields.remove(key) {
+                Some(Json::String(value)) => Ok(value),
+                _ => Err(format!("source {}: {key} must be a string", index + 1)),
+            }
         };
-        let boolean = |fields: &mut std::collections::BTreeMap<String, Json>, key: &str| -> Result<bool, String> {
-            match fields.remove(key) { Some(Json::Bool(value)) => Ok(value), _ => Err(format!("source {}: {key} must be boolean", index + 1)) }
+        let boolean = |fields: &mut std::collections::BTreeMap<String, Json>,
+                       key: &str|
+         -> Result<bool, String> {
+            match fields.remove(key) {
+                Some(Json::Bool(value)) => Ok(value),
+                _ => Err(format!("source {}: {key} must be boolean", index + 1)),
+            }
         };
         let spec = crate::smart_hosts_builder::SourceSpec {
             id: string(&mut fields, "id")?,
@@ -1070,7 +1091,9 @@ fn save_builder_sources(data_dir: &Path, body: &[u8]) -> Result<String, String> 
             enabled: boolean(&mut fields, "enabled")?,
             match_mode: string(&mut fields, "match_mode")?,
         };
-        if !fields.is_empty() { return Err(format!("source {} has unknown fields", index + 1)); }
+        if !fields.is_empty() {
+            return Err(format!("source {} has unknown fields", index + 1));
+        }
         specs.push(spec);
     }
     let root = safe_config_data_root(data_dir)?;
@@ -2933,20 +2956,38 @@ fn response_for_with_shutdown(
         }
         "/api/v1/builder-sources" => {
             if !authenticated {
-                return HttpResponse::new(401, "Unauthorized", "application/json; charset=utf-8", "{\"error\":\"authentication required\"}");
+                return HttpResponse::new(
+                    401,
+                    "Unauthorized",
+                    "application/json; charset=utf-8",
+                    "{\"error\":\"authentication required\"}",
+                );
             }
             let Some(data_dir) = session.data_dir.as_deref() else {
-                return management_error(503, "Service Unavailable", "source catalogue unavailable");
+                return management_error(
+                    503,
+                    "Service Unavailable",
+                    "source catalogue unavailable",
+                );
             };
             match method {
                 "GET" => match read_builder_sources(data_dir) {
-                    Ok(body) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", body),
+                    Ok(body) => {
+                        HttpResponse::new(200, "OK", "application/json; charset=utf-8", body)
+                    }
                     Err(error) => management_error(503, "Service Unavailable", &error),
                 },
                 "POST" => {
-                    let Some(body) = request_body(request) else { return bad(); };
+                    let Some(body) = request_body(request) else {
+                        return bad();
+                    };
                     match save_builder_sources(data_dir, body) {
-                        Ok(sources) => HttpResponse::new(200, "OK", "application/json; charset=utf-8", format!("{{\"ok\":true,\"sources\":{sources}}}")),
+                        Ok(sources) => HttpResponse::new(
+                            200,
+                            "OK",
+                            "application/json; charset=utf-8",
+                            format!("{{\"ok\":true,\"sources\":{sources}}}"),
+                        ),
                         Err(error) => management_error(400, "Bad Request", &error),
                     }
                 }
@@ -5538,8 +5579,14 @@ mod tests {
     #[test]
     fn builder_source_catalog_api_persists_edits_and_rejects_empty_active_set() {
         use std::time::{SystemTime, UNIX_EPOCH};
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("webui-builder-sources-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!(
+            "webui-builder-sources-{}-{nonce}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&data_dir).unwrap();
 
         let initial = read_builder_sources(&data_dir).unwrap();
@@ -5548,7 +5595,11 @@ mod tests {
         let saved = save_builder_sources(&data_dir, body).unwrap();
         assert!(saved.contains("custom-one"));
         assert!(saved.contains("custom-two"));
-        let loaded = crate::smart_hosts_builder::load_source_specs(&data_dir, crate::smart_hosts_builder::MODE_MULTI_SOURCE).unwrap();
+        let loaded = crate::smart_hosts_builder::load_source_specs(
+            &data_dir,
+            crate::smart_hosts_builder::MODE_MULTI_SOURCE,
+        )
+        .unwrap();
         assert_eq!(loaded.len(), 2);
         assert!(loaded[0].enabled);
         assert!(!loaded[1].enabled);
@@ -5556,7 +5607,11 @@ mod tests {
 
         let invalid = br#"{"sources":[{"id":"disabled","repository":"owner/repo","path":"domains.txt","format":"domains","default_branch":"main","enabled":false,"match_mode":"exact"}]}"#;
         assert!(save_builder_sources(&data_dir, invalid).is_err());
-        let after_rejection = crate::smart_hosts_builder::load_source_specs(&data_dir, crate::smart_hosts_builder::MODE_MULTI_SOURCE).unwrap();
+        let after_rejection = crate::smart_hosts_builder::load_source_specs(
+            &data_dir,
+            crate::smart_hosts_builder::MODE_MULTI_SOURCE,
+        )
+        .unwrap();
         assert_eq!(after_rejection, loaded);
         std::fs::remove_dir_all(data_dir).unwrap();
     }
