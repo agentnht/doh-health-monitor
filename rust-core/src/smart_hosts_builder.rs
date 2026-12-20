@@ -3365,10 +3365,8 @@ mod tests {
 
     #[test]
     fn first_boot_seed_publishes_russia_fancy_lists_mode_with_complete_provenance() {
-        let root = std::env::temp_dir().join(format!(
-            "src-seed-russia-mode-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("src-seed-russia-mode-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let probe: std::sync::Arc<crate::smart_hosts::PairProbe> =
@@ -3417,10 +3415,7 @@ mod tests {
 
     #[test]
     fn builder_status_reports_lkg_origin_generation_age_count_and_source_health() {
-        let root = std::env::temp_dir().join(format!(
-            "src-status-lkg-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("src-status-lkg-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let mut specs = default_sources(MODE_MULTI_SOURCE);
@@ -3439,10 +3434,7 @@ mod tests {
             src_origin: "lkg".into(),
             src_generation_published_epoch_seconds: published_at,
             src_generation_domain_count: 42,
-            domain_sources: BTreeMap::from([(
-                "kept.example".into(),
-                vec![source_id.clone()],
-            )]),
+            domain_sources: BTreeMap::from([("kept.example".into(), vec![source_id.clone()])]),
             source_files: BTreeMap::from([
                 (
                     source_id.clone(),
@@ -3471,7 +3463,10 @@ mod tests {
         assert!(reported.src_generation_age_seconds >= 120);
         assert_eq!(reported.src_domain_count, 42);
         assert_eq!(reported.source_count, 7);
-        assert_eq!(reported.source_errors, 1, "disabled source errors must not degrade active SRC health");
+        assert_eq!(
+            reported.source_errors, 1,
+            "disabled source errors must not degrade active SRC health"
+        );
         assert_eq!(reported.last_src_update_error, state.last_src_update_error);
         let source = reported
             .sources
