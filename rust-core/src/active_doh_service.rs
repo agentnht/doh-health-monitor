@@ -3106,7 +3106,6 @@ enum DnsQueryRoute {
     A(AQueryRoute),
     DisabledNodata,
     Refused,
-    ActiveDoh,
 }
 
 // This classifier applies to client queries only: for IN, A is the sole
@@ -3318,7 +3317,6 @@ fn handle_dns_query_until(
             }
             DnsQueryRoute::DisabledNodata => return dns_nodata_response(query),
             DnsQueryRoute::Refused => return dns_server::refused_response(query),
-            DnsQueryRoute::ActiveDoh => {}
         }
     }
     let key = if diagnostic { None } else { cache_key(query) };
