@@ -51,12 +51,12 @@ Smart Hosts остаётся отключаемым через `smart_hosts_enab
 | 4.6 Telegram повторно исполняет старые updates; нет подтверждения | E | Restart/replay/crash-window тесты; подтверждение опасных операций |
 | 4.7 Нет Cargo.lock и --locked для бота | E | Lockfile в репозитории; CI и release build используют --locked |
 | 4.8 Управляющий слой не отражает модель | D0 + исходные 8–9 | Quad/SRC/Smart Hosts statuses согласованы; legacy SmartDNS toggle и самостоятельный ActiveDoH удалены |
-| 4.9 CI и AGENTS расходятся | Сквозная проверка; этапы A–F и CI-план | Полный ручной workflow и package path подтверждены; modular CI/release separation остаются отдельной работой, если сохраняется требование плана |
+| 4.9 CI и AGENTS расходятся | Сквозная проверка; этапы A–F и CI-план | Полный workflow и package path подтверждены. Модульная матрица CI и отдельный release/package workflow помечены историческим необязательным предложением; не являются блокером или критерием приёмки. |
 | 4.10/L1 Broker парсит локализованный CLI текст | D | Машинный статус имеет структурированный контракт, не зависящий от локали |
 | 4.10/L2 Quad cache hit проходит через общий flight registry | C/B | **Закрыто**: cache hit обслуживается до singleflight; после ожидания flight выполняется повторная проверка cache; runtime подтверждает coalescing 32 одинаковых запросов в один DoH exchange |
 | 4.10/L3 ReadWritePaths=/etc слишком широк | D или отдельная hardening-проверка | Подтверждён минимальный набор записываемых путей и systemd-тест |
 | 4.10/L4 runtime harness меняет host networking/system CA без guard | Сквозная проверка CI/runtime | **Закрыто по full CI #50459246532**: fail-closed guard и negative/positive regression tests прошли; runtime E2E также прошёл на том же HEAD |
-| 4.10/L5 порядок логов | Отдельная низкоприоритетная уборка | **Открыто, низкий приоритет**: асинхронный запуск scheduler/Prewarmer может перемешивать startup-сообщения с `READY`; требуется отдельная нормализация и проверка порядка |
+| 4.10/L5 порядок логов | Отдельная низкоприоритетная уборка | **Закрыто по full CI #3227**: `READY` выводится до запуска ActiveDoH scheduler; Prewarmer запускается только из scheduler и потому пишет startup-сообщение после `READY`. Regression test порядка прошёл. |
 | 4.10/L6 reqwest использует proxy env по умолчанию | E | Явная и протестированная proxy/no-proxy политика для сервиса |
 
 ### Повторная проверка L2/L4/L5 (19.12.2026)
@@ -80,7 +80,7 @@ Smart Hosts остаётся отключаемым через `smart_hosts_enab
 ### Что run #2850 не доказывает
 
 - Успешный workflow подтверждает состояние только commit 950f969...; он не закрывает замечания 4.1–4.8 и не заменяет targeted regression tests для них.
-- В workflow остаётся один длинный job; динамическая выборочная матрица модулей и отдельный release/package workflow из плана CI не реализованы этим фактом.
+- На момент run #2850 workflow оставался одним длинным job; динамическая выборочная матрица модулей и отдельный release/package workflow не были реализованы. Это историческое описание состояния, а не обязательная работа: предложение по modular CI помечено необязательным и не блокирует приёмку.
 - Наличие успешного runtime harness в этом run не означает, что он встроен именно в build-rust-core-release.sh: по workflow он вызывается отдельным шагом.
 - Проверка на реальном VPS/LucX и реальная Telegram API проверка этим run не подтверждаются.
 
@@ -367,7 +367,7 @@ Run #2879 проверяет более позднее состояние C, в�
 | План R1–R12 | Документирован | recommendations `36191e0a`; integration plan §11 |
 | L2 | Закрыт | runtime coalescing 32 одинаковых запросов → 1 DoH exchange; CI #3109 |
 | L4 | Закрыто | full CI #50459246532: runtime guard regression + runtime E2E success |
-| L5 | Открыт | нет детерминированного startup ordering regression test |
+| L5 | Закрыт | Full CI #3227 на `8f63ece2`; `ready_is_emitted_before_scheduler_worker_is_started` passed; 429 Rust Core tests passed |
 | R1–R12 | Открыты до повторной проверки | см. integration plan §11 |
 
 
@@ -425,7 +425,7 @@ Run #2879 проверяет более позднее состояние C, в�
 | R2 | Принят | Полный CI #3165; Exact/Suffix source match mode и редактируемый source catalog |
 | R3 | Принят | Полный CI #3176; CNAME-aware SRC routing, bounded chain и cache isolation |
 
-На момент закрытия R1–R4 пункты R5–R12 оставались открытыми. R5 принят отдельно в §15.10; R6–R12 остаются открытыми. L5 остаётся отдельной низкоприоритетной задачей.
+На момент этой исторической записи R5–R12 оставались открытыми. R5 принят отдельно в §15.10; R6–R12 впоследствии приняты в §15.10–15.15. L5 принят в §15.16.
 
 
 ### 15.10. Приёмка R5 — Quad bootstrap cache resilience (19.12.2026)
@@ -516,3 +516,13 @@ Regression coverage и исходная приёмка зафиксирован�
 - Full CI [#50583442631](https://github.com/agentnht/doh-health-monitor/actions/runs/50583442631) success на HEAD 94e5ee032c2eb35ef2216215fee1282297c5b47f, все 27 основных job steps успешны.
 
 **R8–R12 приняты.**
+
+### 15.16. Приёмка L5 — детерминированный READY/startup ordering (20.12.2026)
+
+- **Контракт READY:** обязательные UDP, TCP и HTTP listeners успешно bind-нуты, listener workers созданы; после записи `READY` запускается ActiveDoH scheduler.
+- `run_after_ready` обеспечивает строгий порядок: сначала синхронно выводится `READY`, только затем создаётся scheduler thread. SmartDNS Prewarmer создаётся внутри scheduler lifecycle, поэтому его `SMARTDNS_PREWARMER started` и последующие сообщения не могут опередить `READY`.
+- Фоновые workers не ожидают логирование и не блокируются барьером: scheduler просто запускается после READY.
+- Regression test `process_lifecycle_tests::ready_is_emitted_before_scheduler_worker_is_started` проверяет последовательность `READY` → `SCHEDULER_STARTED`.
+- **Full CI #3227:** [run #50601592340](https://github.com/agentnht/doh-health-monitor/actions/runs/50601592340), success на HEAD `8f63ece2f08afd4bacfc78c1f8a030c853ad6900`. Все 27 основных шагов успешны; Rust Core — 429 passed, 0 failed, 1 ignored; regression test прошёл. Полный plugin ZIP build/verification, live Quad9 admission, Xray DNS integration checker, runtime isolation guard, Xray DNS → SmartDNS/Quad DoH E2E и artifact upload — success.
+- Artifact: `doh-health-monitor-v3.2.0-linux-amd64`, ID `17355762954`, размер 5,026,580 bytes, SHA-256 `0c0aa46adc04f0b5973da2a1bd2b4f4d00e2a847174dce54275beed9cf3f9b0c`.
+- **L5 закрыт.** Модульная перестройка CI остаётся историческим необязательным предложением из integration plan §7 и не входит в критерии завершения текущей интеграции.
