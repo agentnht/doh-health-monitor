@@ -1531,16 +1531,13 @@ impl ActiveDohService {
                 json_quote(&source.fetch_origin), json_quote(&source.last_successful_fetch), json_quote(&source.last_checked_at),
                 json_quote(&source.last_error),
             )).collect::<Vec<_>>().join(",");
-            let src_source_errors = builder_status
-                .sources
-                .iter()
-                .filter(|source| !source.last_error.is_empty())
-                .count();
             let src_state = if builder_status.src_origin == "seed" {
                 "degraded"
             } else if builder_status.last_src_update_at.is_empty() {
                 "pending"
-            } else if !builder_status.last_src_update_error.is_empty() || src_source_errors > 0 {
+            } else if !builder_status.last_src_update_error.is_empty()
+                || builder_status.source_errors > 0
+            {
                 "degraded"
             } else {
                 "healthy"
@@ -1558,8 +1555,8 @@ impl ActiveDohService {
                 json_quote(&builder_status.src_origin),
                 builder_status.src_generation_age_seconds,
                 smart_hosts_status.source_domains,
-                builder_status.sources.len(),
-                src_source_errors,
+                builder_status.source_count,
+                builder_status.source_errors,
                 json_quote(&builder_status.last_src_update_at),
                 json_quote(&builder_status.last_src_update_error),
                 builder_sources,
