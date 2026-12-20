@@ -246,6 +246,10 @@ fn feature_status_json(
             .and_then(serde_json::Value::as_u64),
         "src_domain_count": runtime_field("/src_updater/domain_count")
             .and_then(serde_json::Value::as_u64),
+        "src_source_count": runtime_field("/src_updater/source_count")
+            .and_then(serde_json::Value::as_u64),
+        "src_source_errors": runtime_field("/src_updater/source_errors")
+            .and_then(serde_json::Value::as_u64),
         "smartdns_prewarmer_state": runtime_field("/smartdns_prewarmer/state")
             .and_then(serde_json::Value::as_str),
         "quad_doh_available": runtime_field("/quad_doh/available")
@@ -735,7 +739,7 @@ mod process_lifecycle_tests {
         config.smart_hosts_enabled = true;
         let runtime = serde_json::json!({
             "smartdns": {"active": true, "endpoint_health": "degraded"},
-            "src_updater": {"state": "healthy"},
+            "src_updater": {"state": "healthy", "source_count": 8, "source_errors": 0},
             "smartdns_prewarmer": {"state": "partial"},
             "quad_doh": {"available": true, "hostname": "dns.quad9.net"}
         });
@@ -747,6 +751,8 @@ mod process_lifecycle_tests {
         assert_eq!(status["smartdns_endpoint_health"], "degraded");
         assert_eq!(status["smartdns_active"], true);
         assert_eq!(status["src_updater_state"], "healthy");
+        assert_eq!(status["src_source_count"], 8);
+        assert_eq!(status["src_source_errors"], 0);
         assert_eq!(status["smartdns_prewarmer_state"], "partial");
         assert_eq!(status["quad_doh_available"], true);
         assert_eq!(status["quad_doh_hostname"], "dns.quad9.net");
@@ -754,6 +760,8 @@ mod process_lifecycle_tests {
         let unavailable = feature_status_json(&config, None);
         assert_eq!(unavailable["runtime_status_available"], false);
         assert!(unavailable["smartdns_endpoint_health"].is_null());
+        assert!(unavailable["src_source_count"].is_null());
+        assert!(unavailable["src_source_errors"].is_null());
         assert!(unavailable["quad_doh_available"].is_null());
     }
 
