@@ -108,6 +108,8 @@ pub struct BuilderStatus {
     pub src_origin: String,
     pub src_generation_age_seconds: u64,
     pub src_domain_count: usize,
+    pub source_count: usize,
+    pub source_errors: usize,
     pub sources: Vec<SourceState>,
 }
 
@@ -934,6 +936,17 @@ pub fn status(
         Ok(specs) => (specs, String::new()),
         Err(error) => (Vec::new(), error),
     };
+    let source_count = specs.iter().filter(|spec| spec.enabled).count();
+    let source_errors = specs
+        .iter()
+        .filter(|spec| spec.enabled)
+        .filter(|spec| {
+            state
+                .source_files
+                .get(&spec.id)
+                .is_some_and(|source| !source.last_error.is_empty())
+        })
+        .count();
     let sources = specs
         .into_iter()
         .map(|spec| {
@@ -1012,6 +1025,8 @@ pub fn status(
         } else {
             state.domain_sources.len()
         },
+        source_count,
+        source_errors,
         sources,
     }
 }
