@@ -587,6 +587,7 @@ struct SharedResolver {
     route_local_hosts: AtomicU64,
     route_reserved_name: AtomicU64,
     route_disabled_nodata: AtomicU64,
+    route_refused: AtomicU64,
     route_invalid_name: AtomicU64,
     route_smart_hosts_cache_hit: AtomicU64,
     route_smart_hosts_cache_miss: AtomicU64,
@@ -1273,6 +1274,7 @@ impl ActiveDohService {
                 route_local_hosts: AtomicU64::new(0),
                 route_reserved_name: AtomicU64::new(0),
                 route_disabled_nodata: AtomicU64::new(0),
+                route_refused: AtomicU64::new(0),
                 route_invalid_name: AtomicU64::new(0),
                 route_smart_hosts_cache_hit: AtomicU64::new(0),
                 route_smart_hosts_cache_miss: AtomicU64::new(0),
@@ -1827,10 +1829,11 @@ impl ActiveDohService {
                 settings.cache_limits.max_bytes,
             );
             let route_decisions_json = format!(
-                "{{\"local_hosts\":{},\"reserved_name\":{},\"a_only_nodata\":{},\"smart_hosts\":{},\"smartdns\":{},\"quad\":{},\"unavailable\":{},\"invalid_name\":{},\"smart_hosts_cache_hit\":{},\"smart_hosts_cache_miss\":{},\"quad_cache_hit\":{},\"quad_cache_miss\":{}}}",
+                "{{\"local_hosts\":{},\"reserved_name\":{},\"a_only_nodata\":{},\"refused\":{},\"smart_hosts\":{},\"smartdns\":{},\"quad\":{},\"unavailable\":{},\"invalid_name\":{},\"smart_hosts_cache_hit\":{},\"smart_hosts_cache_miss\":{},\"quad_cache_hit\":{},\"quad_cache_miss\":{}}}",
                 resolver.route_local_hosts.load(Ordering::Relaxed),
                 resolver.route_reserved_name.load(Ordering::Relaxed),
                 resolver.route_disabled_nodata.load(Ordering::Relaxed),
+                resolver.route_refused.load(Ordering::Relaxed),
                 resolver.route_smart_hosts.load(Ordering::Relaxed),
                 resolver.route_smartdns.load(Ordering::Relaxed),
                 resolver.route_quad.load(Ordering::Relaxed),
@@ -3207,6 +3210,7 @@ fn handle_dns_query_until(
         return dns_error_response(query, 1);
     }
     if question_info(query).is_some_and(|(_, _, qclass, _)| qclass != 1) {
+        resolver.route_refused.fetch_add(1, Ordering::Relaxed);
         return dns_server::refused_response(query);
     }
     // Settings and resolver selection form one published runtime view.
@@ -6767,7 +6771,7 @@ mod tests {
         let mut query = vec![0xabu8, 0xcdu8, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
         query.extend_from_slice(&[
             3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm',
-            0, 0, 16, 0, 3,
+            0, 0, 16, 0, 1,
         ]);
         let key = cache_key(&query).unwrap();
         let snapshot = service.resolver.snapshot.read().unwrap().clone();
@@ -6777,7 +6781,7 @@ mod tests {
         response[..2].copy_from_slice(&[0x12, 0x34]);
         response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
         response[6..8].copy_from_slice(&1u16.to_be_bytes());
-        response.extend_from_slice(&[0xc0, 0x0c, 0, 16, 0, 3]);
+        response.extend_from_slice(&[0xc0, 0x0c, 0, 16, 0, 1]);
         response.extend_from_slice(&30u32.to_be_bytes());
         response.extend_from_slice(&5u16.to_be_bytes());
         response.extend_from_slice(&[4, b't', b'e', b's', b't']);
@@ -6812,6 +6816,43 @@ mod tests {
             u32::from_be_bytes(stale[ttl_offset..ttl_offset + 4].try_into().unwrap()),
             1
         );
+    }
+
+    #[test]
+    fn non_in_qclass_is_refused_before_a_fresh_dns_cache_hit() {
+        let config = Config::default_config();
+        let urls = config
+            .upstreams
+            .iter()
+            .map(|upstream| {
+                (
+                    upstream.id.clone(),
+                    format!("https://{}.example/dns-query", upstream.id),
+                )
+            })
+            .collect();
+        let service = ActiveDohService::from_snapshot(config, urls).unwrap();
+        let mut query = vec![0xabu8, 0xcdu8, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        query.extend_from_slice(&[
+            3, b'w', b'w', b'w', 7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm',
+            0, 0, 16, 0, 3,
+        ]);
+        let key = cache_key(&query).unwrap();
+        let snapshot = service.resolver.snapshot.read().unwrap().clone();
+        let cache_keys = ResolverCacheKeys::new(&key, FailureScope::of(&snapshot));
+        let mut cached_response = query.clone();
+        cached_response[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        assert!(service.resolver.cache.store_with_ttl(
+            &cache_keys.fresh,
+            &cached_response,
+            Duration::from_secs(30),
+            service.resolver.settings.read().unwrap().cache_limits,
+        ));
+
+        let answer = (service.dns_handler())(&query);
+        assert_eq!(&answer[..2], &[0xab, 0xcd]);
+        assert_eq!(answer[3] & 0x0f, 5);
+        assert_eq!(service.resolver.route_refused.load(Ordering::Relaxed), 1);
     }
 
     #[test]
