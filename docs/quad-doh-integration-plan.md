@@ -816,4 +816,21 @@ Regression tests проверяют классификацию cache invalidatio
 
 **Приёмка закрыта:** полный workflow [#3198](https://github.com/agentnht/doh-health-monitor/actions/runs/50526978908) завершился success на HEAD e08d2289034109439c3fb742b907c8a2f1afeda7. Rust Core — 417 passed, 0 failed; один live test отмечен ignored в обычном наборе и отдельно успешно выполнен workflow step Measure live Quad9 admission under unique-QNAME burst. Formatting, Clippy, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, полный Xray → SmartDNS/Quad DoH E2E и artifact upload прошли. Artifact ID 17324958621, SHA-256 11b7ad95df3ed6e5018cd80ba77c104d56d14889dcfa2354efaca7b57d303b7c.
 
-**Следующий пункт:** R7 — SRC seed completeness, origin/age/status и защита от опасного shrink. R7–R12 остаются открытыми.
+### 11.11. Приёмка R7 — полнота и защита SRC generations (20.12.2026)
+
+**Повторная проверка:** seed уже покрывал multi-source режим, а второй поддерживаемый режим проверялся только на валидность embedded файла. Также status подсчитывал ошибки всех настроенных источников, включая выключенные, из-за чего старый error отключённого feed мог ошибочно переводить активный SRC updater в degraded.
+
+**Реализация и подтверждённые инварианты:**
+
+- Cold start проверен для обоих режимов. Seed строится только из всех включённых источников выбранного режима; каждый источник получает отдельный snapshot, content hash и provenance `fetch_origin=seed`. Отсутствие источника не маскируется содержимым другого feed.
+- Generation checkpoint сохраняет origin `seed`/`network`/`lkg`, publication timestamp, domain count и per-domain source provenance. Status/API показывает origin, age, domain count, source count, source errors и состояние отдельных источников.
+- Source count и source errors для здоровья текущего поколения учитывают только enabled feeds. Выключенные источники остаются в диагностическом списке, но их старые ошибки не ухудшают состояние активной SRC generation.
+- Shrink protection сравнивает сопоставимые источники: отклоняет сокращение более 50% для отдельного источника и более 30% для aggregate SRC. Удалённые/новые источники не искажают baseline; намеренное крупное изменение разрешается явным `allow_large_shrink=true` на затронутом источнике.
+- При подозрительном shrink опасная generation не публикуется; прежние snapshots и SRC остаются LKG, в checkpoint/status сохраняется причина отказа. После успешного upstream refresh origin и health обновляются штатным publish path.
+- Сохранена миграция legacy checkpoints и provenance для raw-branch fallback.
+
+**Regression coverage:** добавлены полные cold-start assertions для RussiaFancyLists (в дополнение к multi-source), проверка всех seed snapshots/hash/provenance и опубликованной generation, а также status test для LKG origin/age/domain count и исключения disabled feed errors. Существующие tests проверяют per-source/aggregate thresholds, границы 50%/30%, removed-source baseline, LKG restoration и snapshots rollback.
+
+**Приёмка закрыта:** полный workflow [#3209](https://github.com/agentnht/doh-health-monitor/actions/runs/50575735173) завершился `success` на HEAD `82dcaaeb794677d731c2b0507ea80424332558b3`. Rust Core — 424 passed, 0 failed, 1 ignored; `cargo fmt`, build, Clippy, complete plugin ZIP verification, live Quad9 burst benchmark, Xray DNS integration checker, runtime isolation guard и полный Xray → SmartDNS/Quad DoH E2E прошли. Artifact ID 17345751661, SHA-256 `34754276b78bd91b5c28f96f0372c61f0e5ed6eb7dfd2502364cc962c5a52767`.
+
+**R7 принят.** Следующий пункт — R8 (route observability); R9–R12 остаются открытыми.
