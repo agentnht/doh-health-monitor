@@ -1703,11 +1703,22 @@ impl ActiveDohService {
                 cache.bytes,
                 settings.cache_limits.max_bytes,
             );
+            let route_decisions_json = format!(
+                "{{\"local_hosts\":{},\"reserved_name\":{},\"disabled_nodata\":{},\"smart_hosts\":{},\"smartdns\":{},\"quad\":{},\"unavailable\":{}}}",
+                resolver.route_local_hosts.load(Ordering::Relaxed),
+                resolver.route_reserved_name.load(Ordering::Relaxed),
+                resolver.route_disabled_nodata.load(Ordering::Relaxed),
+                resolver.route_smart_hosts.load(Ordering::Relaxed),
+                resolver.route_smartdns.load(Ordering::Relaxed),
+                resolver.route_quad.load(Ordering::Relaxed),
+                resolver.route_unavailable.load(Ordering::Relaxed),
+            );
             format!(
                 concat!(
                     "{{\"id\":{},\"version\":{},\"started_at\":{},\"updated_at\":{},",
                     "\"dns_udp\":{},\"dns_tcp\":{},\"http\":{},\"config\":\"ok\",",
                     "\"cache\":{},{}",
+                    "\"route_decisions\":{},",
                     "\"dns_server\":{},",
                     "\"groups\":{},\"doh_bootstrap\":{},",
                     "\"smartdns\":{},\"quad_doh\":{},",
@@ -1727,6 +1738,7 @@ impl ActiveDohService {
                 json_quote(&settings.http_listen),
                 cache_json,
                 active,
+                route_decisions_json,
                 dns_stats_json,
                 groups_json,
                 doh_bootstrap_json,
