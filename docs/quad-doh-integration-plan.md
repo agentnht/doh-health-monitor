@@ -834,3 +834,23 @@ Regression tests проверяют классификацию cache invalidatio
 **Приёмка закрыта:** полный workflow [#3213](https://github.com/agentnht/doh-health-monitor/actions/runs/50577358371) завершился `success` на HEAD `f3fb89c684e65d94535c832cfbb5f46a441989d2`. Rust Core — 425 passed, 0 failed, 1 ignored; Telegram bot tests и management broker tests passed; `cargo fmt`, build, Clippy, complete plugin ZIP verification, live Quad9 burst benchmark, Xray DNS integration checker, runtime isolation guard и полный Xray → SmartDNS/Quad DoH E2E прошли. Artifact ID 17346535789, SHA-256 `88ae6ef910fa80ee11be9dc9c3ab2daf45df5eeb29389dfac59f26f2d6172775`.
 
 **R7 принят.** Следующий пункт — R8 (route observability); R9–R12 остаются открытыми.
+
+### 11.12. Приёмка R8 — bounded route counters (20.12.2026)
+
+**Реализация:** в DNS Runtime добавлены атомарные счётчики решений с фиксированной кардинальностью: Smart Hosts, SmartDNS, Quad DoH, unavailable, local-hosts, reserved-name и disabled-NODATA. Счётчики доступны в `/status` как объект `route_decisions`. В ключи и labels не попадают QNAME или другие пользовательские строки.
+
+**Проверка:** полный workflow [#3216](https://github.com/agentnht/doh-health-monitor/actions/runs/50580601206) завершился `success` на HEAD `06aba06700580d6e3888774b40cd3b02b507800c`; все 27 основных шагов job успешны, включая Clippy, полный ZIP, live Quad9 admission, runtime isolation guard и Xray DNS → SmartDNS/Quad DoH E2E.
+
+**Граница:** это подтверждает только реализованные route counters и status export. Latency histogram, breaker transition counters и read-only DNS explain endpoint из рекомендации R8 ещё не реализованы; полный R8 остаётся открытым.
+
+### 11.13. Приёмка R9 — защита SRC от резкого сокращения (20.12.2026)
+
+**Проверенная реализация:** до записи source snapshots, checkpoint и публикации SRC candidate сравнивается с предыдущей generation по provenance. Сопоставимые источники определяются по стабильному source ID и неизменившимся repository/path; добавленные и удалённые/изменённые источники не искажают baseline. Сокращение отдельного источника строго более чем на 50% и aggregate SRC строго более чем на 30% отклоняется. Намеренное крупное изменение допускается только через явный `allow_large_shrink=true` в каталоге источников; aggregate override требует согласия всех изменённых источников.
+
+При отклонении candidate не публикуется, checkpoint сохраняет degraded error и причину, прежнее SRC generation и source snapshots остаются LKG. Успешное обновление позднее может восстановить сетевое поколение. Provenance `fetch_origin=raw-branch` сохраняется для fallback fetch.
+
+**Regression coverage:** `src_shrink_protection_blocks_single_source_drop_over_fifty_percent`, `src_shrink_protection_uses_per_source_and_aggregate_thresholds`, `src_shrink_thresholds_are_strict_at_fifty_and_thirty_percent`, `src_shrink_protection_excludes_removed_sources_and_migrates_legacy_checkpoints`, `rollback_source_snapshots_restores_lkg_and_removes_new_snapshot`. Проверены strict boundaries 50%/30%, явное разрешение intentional shrink, исключение удалённых feeds и восстановление LKG snapshots.
+
+**CI evidence:** полный workflow [#3216](https://github.com/agentnht/doh-health-monitor/actions/runs/50580601206) завершился `success` на HEAD `06aba06700580d6e3888774b40cd3b02b507800c`. Эти проверки выполнялись в полном Rust Core/production workflow, включая форматирование, Clippy, сборку и runtime E2E.
+
+**R9 принят без дублирования реализации:** shrink protection уже было внесено и протестировано в рамках предыдущих изменений R7; в R9 зафиксирована отдельная проверка соответствия исходной рекомендации.
