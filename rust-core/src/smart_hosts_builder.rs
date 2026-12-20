@@ -3423,7 +3423,8 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
-        let specs = default_sources(MODE_MULTI_SOURCE);
+        let mut specs = default_sources(MODE_MULTI_SOURCE);
+        specs[1].enabled = false;
         save_source_specs(&root, &specs).unwrap();
         let published_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -3442,15 +3443,25 @@ mod tests {
                 "kept.example".into(),
                 vec![source_id.clone()],
             )]),
-            source_files: BTreeMap::from([(
-                source_id.clone(),
-                SourceState {
-                    source_id: source_id.clone(),
-                    last_error: "upstream unavailable; using LKG".into(),
-                    fetch_origin: "seed".into(),
-                    ..SourceState::default()
-                },
-            )]),
+            source_files: BTreeMap::from([
+                (
+                    source_id.clone(),
+                    SourceState {
+                        source_id: source_id.clone(),
+                        last_error: "upstream unavailable; using LKG".into(),
+                        fetch_origin: "seed".into(),
+                        ..SourceState::default()
+                    },
+                ),
+                (
+                    specs[1].id.clone(),
+                    SourceState {
+                        source_id: specs[1].id.clone(),
+                        last_error: "disabled feed has stale error".into(),
+                        ..SourceState::default()
+                    },
+                ),
+            ]),
             ..BuilderState::default()
         };
         save_state(&root, &state).unwrap();
@@ -3459,6 +3470,8 @@ mod tests {
         assert_eq!(reported.src_origin, "lkg");
         assert!(reported.src_generation_age_seconds >= 120);
         assert_eq!(reported.src_domain_count, 42);
+        assert_eq!(reported.source_count, 7);
+        assert_eq!(reported.source_errors, 1, "disabled source errors must not degrade active SRC health");
         assert_eq!(reported.last_src_update_error, state.last_src_update_error);
         let source = reported
             .sources
