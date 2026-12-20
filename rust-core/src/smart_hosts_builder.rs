@@ -3349,6 +3349,113 @@ mod tests {
     }
 
     #[test]
+    fn first_boot_seed_publishes_russia_fancy_lists_mode_with_complete_provenance() {
+        let root = std::env::temp_dir().join(format!(
+            "src-seed-russia-mode-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let probe: std::sync::Arc<crate::smart_hosts::PairProbe> =
+            std::sync::Arc::new(|_, _, _| false);
+        let manager = crate::smart_hosts::SmartHostsRuntime::new(probe);
+
+        assert!(ensure_seed_src(&root, MODE_RUSSIA_FANCY_LISTS, &manager).unwrap());
+        let domains = manager.source_domains_snapshot();
+        let specs = default_sources(MODE_RUSSIA_FANCY_LISTS)
+            .into_iter()
+            .filter(|spec| spec.enabled)
+            .collect::<Vec<_>>();
+        let state = load_state(&root);
+
+        assert_eq!(specs.len(), 1);
+        assert_eq!(state.source_files.len(), specs.len());
+        assert_eq!(state.src_origin, "seed");
+        assert_eq!(state.last_src_update_mode, MODE_RUSSIA_FANCY_LISTS);
+        assert_eq!(state.src_generation_domain_count, domains.len());
+        assert!(domains.len() >= 300);
+        assert!(domains.contains(&"adobe.com".to_owned()));
+        assert!(!manager.source_hash().is_empty());
+
+        for spec in specs {
+            let source = state
+                .source_files
+                .get(&spec.id)
+                .expect("every enabled RussiaFancyLists source has seed provenance");
+            assert_eq!(source.fetch_origin, "seed");
+            assert_eq!(source.repository, spec.repository);
+            assert_eq!(source.file_path, spec.path);
+            assert!(!source.content_hash.is_empty());
+            let snapshot = source_snapshot_path(&root, &spec.id).unwrap();
+            let bytes = read_regular_file(&snapshot, MAX_SOURCE_FILE_BYTES).unwrap();
+            assert!(snapshot_matches(&bytes, &source.content_hash, &spec.format));
+            let parsed = parse_imported_domains(&bytes, &spec.format).unwrap();
+            assert_eq!(parsed.len(), domains.len());
+        }
+
+        let published_status = status(&root, true, MODE_RUSSIA_FANCY_LISTS, 60);
+        assert_eq!(published_status.src_origin, "seed");
+        assert_eq!(published_status.src_domain_count, domains.len());
+        assert_eq!(published_status.sources.len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn builder_status_reports_lkg_origin_generation_age_count_and_source_health() {
+        let root = std::env::temp_dir().join(format!(
+            "src-status-lkg-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let specs = default_sources(MODE_MULTI_SOURCE);
+        save_source_specs(&root, &specs).unwrap();
+        let published_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            .saturating_sub(120) as i64;
+        let source_id = specs[0].id.clone();
+        let state = BuilderState {
+            last_src_update_epoch_seconds: published_at,
+            last_src_update_mode: MODE_MULTI_SOURCE.into(),
+            last_src_update_error: "1 source failed; LKG retained".into(),
+            src_origin: "lkg".into(),
+            src_generation_published_epoch_seconds: published_at,
+            src_generation_domain_count: 42,
+            domain_sources: BTreeMap::from([(
+                "kept.example".into(),
+                vec![source_id.clone()],
+            )]),
+            source_files: BTreeMap::from([(
+                source_id.clone(),
+                SourceState {
+                    source_id: source_id.clone(),
+                    last_error: "upstream unavailable; using LKG".into(),
+                    fetch_origin: "seed".into(),
+                    ..SourceState::default()
+                },
+            )]),
+            ..BuilderState::default()
+        };
+        save_state(&root, &state).unwrap();
+
+        let reported = status(&root, true, MODE_MULTI_SOURCE, 60);
+        assert_eq!(reported.src_origin, "lkg");
+        assert!(reported.src_generation_age_seconds >= 120);
+        assert_eq!(reported.src_domain_count, 42);
+        assert_eq!(reported.last_src_update_error, state.last_src_update_error);
+        let source = reported
+            .sources
+            .iter()
+            .find(|source| source.source_id == source_id)
+            .unwrap();
+        assert_eq!(source.last_error, "upstream unavailable; using LKG");
+        assert_eq!(source.fetch_origin, "seed");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn embedded_src_seeds_are_valid_for_both_supported_modes() {
         let multi = include_bytes!("seed-src-multi-source-hosts.txt");
         let russia = include_bytes!("seed-src-russiafancylists-hosts.txt");
