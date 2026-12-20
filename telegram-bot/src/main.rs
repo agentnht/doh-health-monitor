@@ -524,10 +524,10 @@ fn handle_message(
     let Some(text) = message.get("text").and_then(Value::as_str) else {
         return Ok(());
     };
-    let Some(command) = BotCommand::parse(text) else {
-        return Ok(());
-    };
-    if command.is_state_changing() && message_is_stale_for_state_change(message, now_unix) {
+    let command = BotCommand::parse(text);
+    if command.is_some_and(BotCommand::is_state_changing)
+        && message_is_stale_for_state_change(message, now_unix)
+    {
         eprintln!(
             "telegram-bot: ignoring stale or undated state-changing message update_id={update_id}"
         );
