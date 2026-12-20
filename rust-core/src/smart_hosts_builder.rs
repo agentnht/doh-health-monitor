@@ -3444,7 +3444,12 @@ mod tests {
             },
         );
 
-        state.source_files.get_mut("source-a").unwrap().last_error.clear();
+        state
+            .source_files
+            .get_mut("source-a")
+            .unwrap()
+            .last_error
+            .clear();
         record_published_src_generation(&mut state, MODE_MULTI_SOURCE, 27, 0, 200);
 
         assert_eq!(state.src_origin, "network");
