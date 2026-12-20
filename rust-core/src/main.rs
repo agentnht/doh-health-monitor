@@ -508,6 +508,11 @@ fn run_web_ui() -> Result<(), String> {
     result.map_err(|error| format!("serve temporary Web UI: {error}"))
 }
 
+fn run_after_ready<T>(emit_ready: impl FnOnce(), start_worker: impl FnOnce() -> T) -> T {
+    emit_ready();
+    start_worker()
+}
+
 fn run_daemon() -> Result<(), String> {
     use crate::active_doh_service::ActiveDohService;
     use crate::dns_server::{
@@ -611,9 +616,6 @@ fn run_daemon() -> Result<(), String> {
         })
         .map_err(|error| format!("start independent SRC updater: {error}"))?;
 
-    let service_shutdown = Arc::clone(&stop);
-    let service_thread = thread::spawn(move || service.run(wake_rx, service_shutdown));
-
     let udp_stop = Arc::clone(&stop);
     let udp_counters = Arc::clone(&counters);
     let udp_handler = Arc::clone(&handler);
@@ -657,15 +659,21 @@ fn run_daemon() -> Result<(), String> {
         result
     });
 
-    crate::logging::emit(
-        "INFO",
-        format_args!(
-            "READY DNS={}/{} HTTP={} pid={}",
-            config.dns_listen_udp,
-            config.dns_listen_tcp,
-            config.http_listen,
-            std::process::id()
-        ),
+    let service_shutdown = Arc::clone(&stop);
+    let service_thread = run_after_ready(
+        || {
+            crate::logging::emit(
+                "INFO",
+                format_args!(
+                    "READY DNS={}/{} HTTP={} pid={}",
+                    config.dns_listen_udp,
+                    config.dns_listen_tcp,
+                    config.http_listen,
+                    std::process::id()
+                ),
+            );
+        },
+        || thread::spawn(move || service.run(wake_rx, service_shutdown)),
     );
     // Wait for an explicit termination signal or a listener/scheduler failure.
     while !SHUTDOWN_REQUESTED.load(Ordering::Acquire)
@@ -786,6 +794,21 @@ mod process_lifecycle_tests {
         assert!(unavailable["src_source_count"].is_null());
         assert!(unavailable["src_source_errors"].is_null());
         assert!(unavailable["quad_doh_available"].is_null());
+    }
+
+    #[test]
+    fn ready_is_emitted_before_scheduler_worker_is_started() {
+        let events = std::sync::Mutex::new(Vec::new());
+        let worker = run_after_ready(
+            || events.lock().unwrap().push("READY"),
+            || {
+                events.lock().unwrap().push("SCHEDULER_STARTED");
+                ()
+            },
+        );
+
+        assert_eq!(*events.lock().unwrap(), ["READY", "SCHEDULER_STARTED"]);
+        assert_eq!(worker, ());
     }
 
     #[test]
