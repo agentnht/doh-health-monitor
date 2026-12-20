@@ -1897,6 +1897,31 @@ pub fn src_updater_worker(
     crate::logging::emit("INFO", format_args!("SRC_UPDATER stopped"));
 }
 
+fn record_published_src_generation(
+    state: &mut BuilderState,
+    mode: &str,
+    domain_count: usize,
+    source_errors: usize,
+    published_epoch_seconds: i64,
+) {
+    state.last_src_update_epoch_seconds = published_epoch_seconds;
+    state.last_src_update_mode = normalize_mode(mode);
+    state.src_origin = if source_errors > 0 {
+        "lkg".into()
+    } else {
+        "network".into()
+    };
+    state.src_generation_published_epoch_seconds = published_epoch_seconds;
+    state.src_generation_domain_count = domain_count;
+    state.last_src_update_error = if source_errors > 0 {
+        format!(
+            "{source_errors} source(s) failed validation or refresh; last-known-good data was used where available"
+        )
+    } else {
+        String::new()
+    };
+}
+
 fn src_shrink_rejection_reasons(
     previous: &BuilderState,
     candidate: &BTreeMap<String, BTreeSet<String>>,
@@ -2285,30 +2310,18 @@ pub fn run_src_update_cycle(
             )
         })
         .count();
-    state.last_src_update_epoch_seconds = SystemTime::now()
+    let published_epoch_seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
         .min(i64::MAX as u64) as i64;
-    state.last_src_update_mode = normalize_mode(mode);
-    state.src_origin = if source_errors > 0 {
-        "lkg".into()
-    } else {
-        "network".into()
-    };
-    state.src_generation_published_epoch_seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .min(i64::MAX as u64) as i64;
-    state.src_generation_domain_count = domains.len();
-    state.last_src_update_error = if source_errors > 0 {
-        format!(
-            "{source_errors} source(s) failed validation or refresh; last-known-good data was used where available"
-        )
-    } else {
-        String::new()
-    };
+    record_published_src_generation(
+        &mut state,
+        mode,
+        domains.len(),
+        source_errors,
+        published_epoch_seconds,
+    );
     if let Err(error) = save_state(data_dir, &state) {
         crate::logging::emit(
             "WARN",
@@ -3411,6 +3424,36 @@ mod tests {
         assert_eq!(published_status.src_domain_count, domains.len());
         assert_eq!(published_status.sources.len(), 1);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn successful_src_publish_recovers_from_lkg_and_clears_degraded_error() {
+        let mut state = BuilderState {
+            last_src_update_error: "upstream unavailable; LKG retained".into(),
+            src_origin: "lkg".into(),
+            src_generation_published_epoch_seconds: 100,
+            src_generation_domain_count: 12,
+            ..BuilderState::default()
+        };
+        state.source_files.insert(
+            "source-a".into(),
+            SourceState {
+                source_id: "source-a".into(),
+                last_error: "upstream unavailable".into(),
+                ..SourceState::default()
+            },
+        );
+
+        state.source_files.get_mut("source-a").unwrap().last_error.clear();
+        record_published_src_generation(&mut state, MODE_MULTI_SOURCE, 27, 0, 200);
+
+        assert_eq!(state.src_origin, "network");
+        assert!(state.last_src_update_error.is_empty());
+        assert_eq!(state.last_src_update_mode, MODE_MULTI_SOURCE);
+        assert_eq!(state.last_src_update_epoch_seconds, 200);
+        assert_eq!(state.src_generation_published_epoch_seconds, 200);
+        assert_eq!(state.src_generation_domain_count, 27);
+        assert!(state.source_files["source-a"].last_error.is_empty());
     }
 
     #[test]
