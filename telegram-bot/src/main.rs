@@ -528,7 +528,9 @@ fn handle_message(
         return Ok(());
     };
     if command.is_state_changing() && message_is_stale_for_state_change(message, now_unix) {
-        eprintln!("telegram-bot: ignoring stale or undated state-changing message update_id={update_id}");
+        eprintln!(
+            "telegram-bot: ignoring stale or undated state-changing message update_id={update_id}"
+        );
         return Ok(());
     }
     let user_id = message
@@ -1292,7 +1294,10 @@ mod tests {
             &json!({"date": now - MAX_STATE_CHANGE_MESSAGE_AGE_SECONDS}),
             now
         ));
-        assert!(message_is_stale_for_state_change(&json!({"text": "/plugin_restart"}), now));
+        assert!(message_is_stale_for_state_change(
+            &json!({"text": "/plugin_restart"}),
+            now
+        ));
     }
 
     #[test]
