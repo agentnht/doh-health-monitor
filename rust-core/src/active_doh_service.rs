@@ -3061,7 +3061,9 @@ fn handle_dns_query_until(
         && let Some((_, qtype, qclass, _)) = question_info(query)
         && route_dns_query(qtype, qclass, None, false) == DnsQueryRoute::DisabledNodata
     {
-        resolver.route_disabled_nodata.fetch_add(1, Ordering::Relaxed);
+        resolver
+            .route_disabled_nodata
+            .fetch_add(1, Ordering::Relaxed);
         return dns_nodata_response(query);
     }
     if let Some(response) = local_hosts::response(query, &settings.local_hosts) {
