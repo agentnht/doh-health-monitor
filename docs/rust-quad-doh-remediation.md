@@ -481,7 +481,7 @@ Run #2879 проверяет более позднее состояние C, в�
 **Implementation:**
 
 - Добавлена regression-проверка полного cold start RussiaFancyLists. Для обоих поддерживаемых режимов seed покрывает все enabled sources выбранного режима; каждому feed соответствуют отдельный raw snapshot, content hash и `fetch_origin=seed`.
-- Checkpoint хранит SRC origin (`seed`, `network`, `lkg`), время публикации generation, число доменов и source provenance. Status/API отдаёт generation age, domain count, enabled source count, enabled source errors и подробное состояние feeds.
+- Checkpoint хранит SRC origin (`seed`, `network`, `lkg`), время публикации generation, число доменов и source provenance. Status/API отдаёт generation age, domain count, enabled source count, enabled source errors и подробное состояние feeds. CLI status и Telegram settings message также показывают source count и source errors.
 - Ошибки выключенных источников не учитываются в active SRC health. Их диагностические записи сохраняются; они не могут сами по себе сделать текущую generation degraded.
 - Per-source shrink >50% и aggregate shrink >30% отклоняются. Baseline строится по сопоставимым активным источникам; новые и удалённые feeds не создают ложного shrink. Для подтверждённого намеренного крупного изменения существует явный per-source `allow_large_shrink=true`.
 - При отклонении candidate generation сохраняются прежняя SRC и LKG snapshots, а причина фиксируется в checkpoint/status. Успешный последующий refresh проходит обычный publish path и обновляет origin/health.
@@ -489,6 +489,6 @@ Run #2879 проверяет более позднее состояние C, в�
 
 **Regression tests:** `first_boot_seed_publishes_russia_fancy_lists_mode_with_complete_provenance`, `builder_status_reports_lkg_origin_generation_age_count_and_source_health`; расширена проверка, что disabled source error не увеличивает active `source_errors`. Existing tests cover per-source/aggregate shrink thresholds, removed-source baseline, LKG restoration and snapshot rollback.
 
-**Acceptance:** полный GitHub Actions workflow [#3209](https://github.com/agentnht/doh-health-monitor/actions/runs/50575735173) success на HEAD `82dcaaeb794677d731c2b0507ea80424332558b3`. Rust Core — 424 passed, 0 failed, 1 ignored. `cargo fmt`, Rust build/tests, Clippy, complete plugin ZIP verification, live Quad9 burst benchmark, Xray DNS integration checker, runtime isolation guard, full Xray → SmartDNS/Quad DoH E2E и artifact upload прошли. Artifact ID 17345751661; SHA-256 `34754276b78bd91b5c28f96f0372c61f0e5ed6eb7dfd2502364cc962c5a52767`.
+**Acceptance:** полный GitHub Actions workflow [#3211](https://github.com/agentnht/doh-health-monitor/actions/runs/50576453810) success на HEAD `12f4c3a4089509dc2ccf40490e8255ef9e2fa831`. Rust Core — 424 passed, 0 failed, 1 ignored; Telegram bot и management broker tests passed. `cargo fmt`, Rust build/tests, Clippy, complete plugin ZIP verification, live Quad9 burst benchmark, Xray DNS integration checker, runtime isolation guard, full Xray → SmartDNS/Quad DoH E2E и artifact upload прошли. Artifact ID 17345807130; SHA-256 `63476c3ecfe8355fb4417073b119dd17edfa729c46d09729b15b6060227a99af`.
 
 **R7 принят.** Следующий пункт — R8 (route observability); R9–R12 остаются открытыми.
