@@ -799,16 +799,12 @@ mod process_lifecycle_tests {
     #[test]
     fn ready_is_emitted_before_scheduler_worker_is_started() {
         let events = std::sync::Mutex::new(Vec::new());
-        let worker = run_after_ready(
+        run_after_ready(
             || events.lock().unwrap().push("READY"),
-            || {
-                events.lock().unwrap().push("SCHEDULER_STARTED");
-                ()
-            },
+            || events.lock().unwrap().push("SCHEDULER_STARTED"),
         );
 
         assert_eq!(*events.lock().unwrap(), ["READY", "SCHEDULER_STARTED"]);
-        assert_eq!(worker, ());
     }
 
     #[test]
