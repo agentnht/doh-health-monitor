@@ -833,15 +833,22 @@ Regression tests проверяют классификацию cache invalidatio
 
 **Приёмка закрыта:** полный workflow [#3213](https://github.com/agentnht/doh-health-monitor/actions/runs/50577358371) завершился `success` на HEAD `f3fb89c684e65d94535c832cfbb5f46a441989d2`. Rust Core — 425 passed, 0 failed, 1 ignored; Telegram bot tests и management broker tests passed; `cargo fmt`, build, Clippy, complete plugin ZIP verification, live Quad9 burst benchmark, Xray DNS integration checker, runtime isolation guard и полный Xray → SmartDNS/Quad DoH E2E прошли. Artifact ID 17346535789, SHA-256 `88ae6ef910fa80ee11be9dc9c3ab2daf45df5eeb29389dfac59f26f2d6172775`.
 
-**R7 принят.** Следующий пункт — R8 (route observability); R9–R12 остаются открытыми.
+**R7 принят.** R8 и R9 приняты в §§11.12–11.13.
 
-### 11.12. Приёмка R8 — bounded route counters (20.12.2026)
+### 11.12. Приёмка R8 — route observability и DNS explain (20.12.2026)
 
-**Реализация:** в DNS Runtime добавлены атомарные счётчики решений с фиксированной кардинальностью: Smart Hosts, SmartDNS, Quad DoH, unavailable, local-hosts, reserved-name и disabled-NODATA. Счётчики доступны в `/status` как объект `route_decisions`. В ключи и labels не попадают QNAME или другие пользовательские строки.
+**Реализация:**
 
-**Проверка:** полный workflow [#3216](https://github.com/agentnht/doh-health-monitor/actions/runs/50580601206) завершился `success` на HEAD `06aba06700580d6e3888774b40cd3b02b507800c`; все 27 основных шагов job успешны, включая Clippy, полный ZIP, live Quad9 admission, runtime isolation guard и Xray DNS → SmartDNS/Quad DoH E2E.
+- /status.route_decisions содержит bounded atomic counters для local-hosts, reserved-name, A-only NODATA, refused (non-IN QCLASS), Smart Hosts, SmartDNS, Quad DoH, unavailable и invalid-name. Отдельно считаются Smart Hosts и Quad cache hit/miss. QNAME и другие пользовательские строки не используются как labels или ключи метрик.
+- Quad DoH публикует собственную bounded latency histogram с p50/p95 и sample count; в status также экспортируются счётчики переходов Circuit Breaker: opened, half-opened и closed.
+- Добавлена локальная read-only операторская команда dns explain <name>. Она не отправляет DNS-запрос и не меняет runtime state; показывает фактический route priority (local-hosts/reserved-name/SRC membership), SRC generation/origin, provenance наиболее подходящего source для домена (включая suffix match), branch cache namespace, Quad breaker state/transitions и latency quantiles.
+- Все счётчики имеют фиксированную кардинальность; доменные имена доступны только в явном локальном explain-ответе, а не в агрегированных метриках.
 
-**Граница:** это подтверждает только реализованные route counters и status export. Latency histogram, breaker transition counters и read-only DNS explain endpoint из рекомендации R8 ещё не реализованы; полный R8 остаётся открытым.
+**Regression coverage:** quad_latency_histogram_reports_bounded_percentiles, dns_explain_reports_membership_branch_and_cache_namespace, проверки переходов Circuit Breaker, route/cache counters и /status export.
+
+**CI evidence:** полный workflow [#50583442631](https://github.com/agentnht/doh-health-monitor/actions/runs/50583442631) завершился success на HEAD 94e5ee032c2eb35ef2216215fee1282297c5b47f. Rust Core — 428 passed, 0 failed, 1 ignored. Telegram bot, management broker, formatting, Clippy, полный plugin ZIP build/verification, live Quad9 admission, Xray DNS integration checker, runtime isolation guard и полный Xray DNS → SmartDNS/Quad DoH E2E прошли. Artifact ID 17348673517 (ZIP 5,024,858 bytes).
+
+**R8 принят.**
 
 ### 11.13. Приёмка R9 — защита SRC от резкого сокращения (20.12.2026)
 
@@ -851,6 +858,21 @@ Regression tests проверяют классификацию cache invalidatio
 
 **Regression coverage:** `src_shrink_protection_blocks_single_source_drop_over_fifty_percent`, `src_shrink_protection_uses_per_source_and_aggregate_thresholds`, `src_shrink_thresholds_are_strict_at_fifty_and_thirty_percent`, `src_shrink_protection_excludes_removed_sources_and_migrates_legacy_checkpoints`, `rollback_source_snapshots_restores_lkg_and_removes_new_snapshot`. Проверены strict boundaries 50%/30%, явное разрешение intentional shrink, исключение удалённых feeds и восстановление LKG snapshots.
 
-**CI evidence:** полный workflow [#3216](https://github.com/agentnht/doh-health-monitor/actions/runs/50580601206) завершился `success` на HEAD `06aba06700580d6e3888774b40cd3b02b507800c`. Эти проверки выполнялись в полном Rust Core/production workflow, включая форматирование, Clippy, сборку и runtime E2E.
+**CI evidence:** полный workflow [#3216](https://github.com/agentnht/doh-health-monitor/actions/runs/50580601206) завершился `success` на HEAD `06aba06700580d6e3888774b40cd3b02b507800c`. Эти проверки выполнялись в полном Rust Core/production workflow, включая форматирование, Clippy, сборку и runtime E2E. Документационный workflow [#3217](https://github.com/agentnht/doh-health-monitor/actions/runs/50581282714) также завершился `success`.
 
 **R9 принят без дублирования реализации:** shrink protection уже было внесено и протестировано в рамках предыдущих изменений R7; в R9 зафиксирована отдельная проверка соответствия исходной рекомендации.
+
+
+### 11.14. Приёмка R10–R12 — DNS class, Telegram freshness и process-group verification (20.12.2026)
+
+**R10 — DNS QCLASS:** запросы с QCLASS, отличным от IN, получают локальный REFUSED (RCODE 5) до cache lookup, DNS gate и любого upstream forwarding. Non-IN не может обойти политику через заранее заполненный DNS cache. В route_decisions экспортируется отдельный bounded counter refused.
+
+**R11 — Telegram freshness:** для state-changing команд требуется присутствующая message.date и возраст не более 5 минут. Отсутствующая дата или устаревшее сообщение игнорируется до выполнения операции. Для read-only команд сохранено прежнее общее ограничение 24 часа; confirmation TTL и привязка подтверждения к пользователю/чату/операции не ослаблены.
+
+**R12 — process-group termination:** проверка дочернего процесса читает состояние в /proc/<pid>/stat; zombie state Z считается завершённым исполнением, а не живым процессом. Regression test по-прежнему проверяет, что потомок не исполняется после timeout и process-group kill.
+
+**Regression coverage:** refused_response_preserves_question_and_transaction_id, non-IN route matrix и non_in_qclass_is_refused_before_a_fresh_dns_cache_hit; stale_messages_are_rejected_and_state_changes_require_fresh_dates плюс black-box Telegram integration; timed_out_child_process_group_is_killed.
+
+**CI evidence:** полный workflow [#50583442631](https://github.com/agentnht/doh-health-monitor/actions/runs/50583442631) завершился success на HEAD 94e5ee032c2eb35ef2216215fee1282297c5b47f. Все 27 основных шагов job успешны, включая Rust Core 428/0/1 ignored, Telegram bot integration, broker tests/Clippy, production ZIP, live Quad9 admission, Xray DNS checker, runtime isolation guard и полный Xray → SmartDNS/Quad DoH E2E.
+
+**R10, R11 и R12 приняты. R8–R12 закрыты.**

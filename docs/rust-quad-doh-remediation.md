@@ -492,3 +492,27 @@ Run #2879 проверяет более позднее состояние C, в�
 **Acceptance:** полный GitHub Actions workflow [#3213](https://github.com/agentnht/doh-health-monitor/actions/runs/50577358371) success на HEAD `f3fb89c684e65d94535c832cfbb5f46a441989d2`. Rust Core — 425 passed, 0 failed, 1 ignored; Telegram bot и management broker tests passed. `cargo fmt`, Rust build/tests, Clippy, complete plugin ZIP verification, live Quad9 burst benchmark, Xray DNS integration checker, runtime isolation guard, full Xray → SmartDNS/Quad DoH E2E и artifact upload прошли. Artifact ID 17346535789; SHA-256 `88ae6ef910fa80ee11be9dc9c3ab2daf45df5eeb29389dfac59f26f2d6172775`.
 
 **R7 принят.** Следующий пункт — R8 (route observability); R9–R12 остаются открытыми.
+
+
+### 15.13. Приёмка R8 — bounded route observability и read-only DNS explain (20.12.2026)
+
+- /status.route_decisions: fixed-cardinality counters для route decisions, refused/invalid-name и branch cache hit/miss; QNAME не попадает в labels.
+- Quad DoH latency histogram публикует p50/p95/sample count; Circuit Breaker экспортирует переходы opened/half-opened/closed.
+- Локальная команда dns explain <name> показывает route priority, SRC generation/origin, matched source provenance (включая suffix), cache namespace, breaker state и latency. Она не отправляет DNS-запрос и не меняет состояние.
+- Regression tests: bounded latency percentiles, explain branch matrix, breaker transition counters.
+- Full CI [#50583442631](https://github.com/agentnht/doh-health-monitor/actions/runs/50583442631) success, HEAD 94e5ee032c2eb35ef2216215fee1282297c5b47f; Rust Core 428 passed, 0 failed, 1 ignored; полный runtime workflow и artifact upload прошли.
+
+### 15.14. Приёмка R9 — SRC shrink protection как отдельный этап (20.12.2026)
+
+R9 реализован вместе с R7, без дублирования кода: per-source shrink строго более 50% и aggregate shrink строго более 30% отклоняются до публикации; baseline сопоставляет стабильный source ID и неизменившиеся repository/path; новые и удалённые источники не искажают сравнение; намеренный крупный shrink требует явного allow_large_shrink=true. При отказе сохраняются прежняя generation и LKG snapshots, причина попадает в checkpoint/status.
+
+Regression coverage и исходная приёмка зафиксированы в плане интеграции, §11.13. Code CI [#50583442631](https://github.com/agentnht/doh-health-monitor/actions/runs/50583442631) прошёл полностью; документационный CI R9 [#50581282714](https://github.com/agentnht/doh-health-monitor/actions/runs/50581282714) — success.
+
+### 15.15. Приёмка R10–R12 (20.12.2026)
+
+- **R10:** non-IN QCLASS получает локальный REFUSED до cache/upstream; добавлены response, route matrix и cache-bypass regression tests.
+- **R11:** state-changing Telegram updates требуют message.date и не старше 5 минут; read-only age policy и confirmation binding сохранены; Rust unit и black-box integration tests прошли.
+- **R12:** zombie-aware /proc state check подтверждает, что descendant не исполняется после process-group kill; management broker tests и Clippy прошли.
+- Full CI [#50583442631](https://github.com/agentnht/doh-health-monitor/actions/runs/50583442631) success на HEAD 94e5ee032c2eb35ef2216215fee1282297c5b47f, все 27 основных job steps успешны.
+
+**R8–R12 приняты.**
