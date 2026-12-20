@@ -1324,8 +1324,12 @@ impl ActiveDohService {
             .resolver
             .smart_hosts
             .src_membership_state_with_generation(&name);
-        let settings = self.resolver.settings.read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let settings = self
+            .resolver
+            .settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         let query = build_dns_a_query(&name);
         let local_host = query.as_ref().is_some_and(|query| {
             crate::local_hosts::response(query, &settings.local_hosts).is_some()
@@ -1343,7 +1347,7 @@ impl ActiveDohService {
             SrcMembershipState::Member { generation } => ("member", Some(generation.clone())),
             SrcMembershipState::NonMember { generation } => {
                 ("non_member", Some(generation.clone()))
-            },
+            }
             SrcMembershipState::SrcUnavailable => ("unavailable", None),
         };
         let builder = crate::smart_hosts_builder::status(
@@ -1353,14 +1357,19 @@ impl ActiveDohService {
             self.config.smart_hosts_source_poll_interval_minutes,
         );
         let state = crate::smart_hosts_builder::load_state(data_dir);
-        let source_ids = state.domain_sources.get(&name).cloned().or_else(|| {
-            state
-                .domain_sources
-                .iter()
-                .filter(|(domain, _)| name.ends_with(&format!(".{domain}")))
-                .max_by_key(|(domain, _)| domain.len())
-                .map(|(_, ids)| ids.clone())
-        }).unwrap_or_default();
+        let source_ids = state
+            .domain_sources
+            .get(&name)
+            .cloned()
+            .or_else(|| {
+                state
+                    .domain_sources
+                    .iter()
+                    .filter(|(domain, _)| name.ends_with(&format!(".{domain}")))
+                    .max_by_key(|(domain, _)| domain.len())
+                    .map(|(_, ids)| ids.clone())
+            })
+            .unwrap_or_default();
         let sources = builder
             .sources
             .iter()
@@ -3131,7 +3140,7 @@ fn dns_explain_route(
         SrcMembershipState::Member { .. } if smart_hosts_enabled => {
             ("smart_hosts", "smart_hosts_runtime")
         }
-        SrcMembershipState::Member { .. } => ("smartdns", "active_doh_endpoint"),
+        SrcMembershipState::Member { .. } => ("smartdns", "smartdns_list"),
         SrcMembershipState::NonMember { .. } => ("quad_doh", "quad_runtime_dns_cache"),
         SrcMembershipState::SrcUnavailable => ("unavailable", "none"),
     }
@@ -4455,7 +4464,7 @@ mod tests {
                 },
                 false
             ),
-            ("smartdns", "active_doh_endpoint")
+            ("smartdns", "smartdns_list")
         );
         assert_eq!(
             dns_explain_route(
