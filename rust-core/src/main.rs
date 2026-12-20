@@ -172,6 +172,13 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Some("dns") => {
+            let rest = args.collect::<Vec<_>>();
+            if let Err(error) = run_dns(&rest) {
+                eprintln!("dns: {error}");
+                std::process::exit(1);
+            }
+        }
         Some("check") => {
             let rest = args.collect::<Vec<_>>();
             if let Err(error) = run_check(&rest) {
@@ -191,7 +198,7 @@ fn main() {
         }
         Some("--help") | Some("-h") => {
             println!(
-                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor web          Start a temporary Web UI process\n  doh-health-monitor check [--timeout 15s] [--plugin-service NAME] [--plugin-status-url URL] [--plugin-port PORT]\n  doh-health-monitor features status [--json] | smart-hosts enable|disable\n  doh-health-monitor healthcheck\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
+                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor web          Start a temporary Web UI process\n  doh-health-monitor check [--timeout 15s] [--plugin-service NAME] [--plugin-status-url URL] [--plugin-port PORT]\n  doh-health-monitor features status [--json] | smart-hosts enable|disable\n  doh-health-monitor dns explain <name>\n  doh-health-monitor healthcheck\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
                 env!("CARGO_PKG_VERSION"),
             );
         }
@@ -205,7 +212,7 @@ fn main() {
         }
         Some(other) => {
             eprintln!(
-                "unknown argument: {other}; supported: web, check, healthcheck, features, --version, --self-check, --run"
+                "unknown argument: {other}; supported: web, check, healthcheck, features, dns, --version, --self-check, --run"
             );
             std::process::exit(2);
         }
@@ -334,6 +341,22 @@ fn run_features(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err("usage: features status [--json] | features smart-hosts enable|disable".into()),
+    }
+}
+
+fn run_dns(args: &[String]) -> Result<(), String> {
+    match args {
+        [command, name] if command.eq_ignore_ascii_case("explain") => {
+            let data_dir = plugin_data_dir()?;
+            let (config, doh_urls) = config::Config::load_directory(&data_dir)?;
+            let service = active_doh_service::ActiveDohService::from_snapshot(config, doh_urls)?;
+            service
+                .smart_hosts_runtime()
+                .reload(&data_dir, service.config().smart_hosts_enabled)?;
+            println!("{}", service.explain_dns_name(name, &data_dir));
+            Ok(())
+        }
+        _ => Err("usage: dns explain <name>".into()),
     }
 }
 

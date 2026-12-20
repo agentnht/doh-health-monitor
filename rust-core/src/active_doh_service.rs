@@ -587,6 +587,11 @@ struct SharedResolver {
     route_local_hosts: AtomicU64,
     route_reserved_name: AtomicU64,
     route_disabled_nodata: AtomicU64,
+    route_invalid_name: AtomicU64,
+    route_smart_hosts_cache_hit: AtomicU64,
+    route_smart_hosts_cache_miss: AtomicU64,
+    route_quad_cache_hit: AtomicU64,
+    route_quad_cache_miss: AtomicU64,
     forward_latency: FixedLatencyHistogram,
     last_reload: Mutex<Option<SystemTime>>,
     last_error: Mutex<Option<String>>,
@@ -1268,6 +1273,11 @@ impl ActiveDohService {
                 route_local_hosts: AtomicU64::new(0),
                 route_reserved_name: AtomicU64::new(0),
                 route_disabled_nodata: AtomicU64::new(0),
+                route_invalid_name: AtomicU64::new(0),
+                route_smart_hosts_cache_hit: AtomicU64::new(0),
+                route_smart_hosts_cache_miss: AtomicU64::new(0),
+                route_quad_cache_hit: AtomicU64::new(0),
+                route_quad_cache_miss: AtomicU64::new(0),
                 forward_latency: FixedLatencyHistogram::default(),
                 last_reload: Mutex::new(None),
                 last_error: Mutex::new(None),
@@ -1304,6 +1314,69 @@ impl ActiveDohService {
 
     pub fn smart_hosts_runtime(&self) -> Arc<SmartHostsRuntime> {
         Arc::clone(&self.resolver.smart_hosts)
+    }
+
+    /// Explain the selected DNS branch from the loaded SRC snapshot without
+    /// issuing a DNS request or changing routing state.
+    pub fn explain_dns_name(&self, raw_name: &str, data_dir: &Path) -> serde_json::Value {
+        let name = raw_name.trim().trim_end_matches('.').to_ascii_lowercase();
+        let membership = self
+            .resolver
+            .smart_hosts
+            .src_membership_state_with_generation(&name);
+        let (route, cache_path) =
+            dns_explain_route(&membership, self.config.smart_hosts_enabled);
+        let (membership_name, generation) = match &membership {
+            SrcMembershipState::Member { generation } => ("member", Some(generation.clone())),
+            SrcMembershipState::NonMember { generation } => ("non_member", Some(generation.clone())),
+            SrcMembershipState::SrcUnavailable => ("unavailable", None),
+        };
+        let builder = crate::smart_hosts_builder::status(
+            data_dir,
+            true,
+            &self.config.smart_hosts_source_mode,
+            self.config.smart_hosts_source_poll_interval_minutes,
+        );
+        let sources = builder.sources.iter().map(|source| {
+            serde_json::json!({
+                "source_id": source.source_id,
+                "repository": source.repository,
+                "path": source.file_path,
+                "fetch_origin": source.fetch_origin,
+                "content_hash": source.content_hash,
+                "last_successful_fetch": source.last_successful_fetch
+            })
+        }).collect::<Vec<_>>();
+        let quad = self.resolver.quad_doh.read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let circuit = quad.circuit_status();
+        let latency = quad.latency_status();
+        serde_json::json!({
+            "read_only": true,
+            "name": name,
+            "route": route,
+            "membership": membership_name,
+            "src_generation": generation,
+            "src_origin": builder.src_origin,
+            "source_provenance": sources,
+            "cache_path": cache_path,
+            "smart_hosts_enabled": self.config.smart_hosts_enabled,
+            "quad_circuit_breaker": {
+                "state": circuit.mode,
+                "consecutive_failures": circuit.consecutive_failures,
+                "retry_in_ms": circuit.retry_in_ms,
+                "transitions": {
+                    "opened": circuit.open_transitions,
+                    "half_opened": circuit.half_open_transitions,
+                    "closed": circuit.close_transitions
+                }
+            },
+            "quad_latency": {
+                "p50_ms": latency.p50_ms,
+                "p95_ms": latency.p95_ms,
+                "samples": latency.samples
+            }
+        })
     }
 
     /// Build a thread-safe DNS handler. It reads a published selection snapshot
@@ -1643,6 +1716,7 @@ impl ActiveDohService {
                 .clone();
             let (quad_requests, quad_successes, quad_failures) = quad_doh.counters();
             let quad_cache = resolver.quad_cache.stats();
+            let quad_latency = quad_doh.latency_status();
             let quad_bulkhead = quad_doh.bulkhead_status();
             let quad_circuit = quad_doh.circuit_status();
             let quad_last_error = quad_doh
@@ -1650,7 +1724,7 @@ impl ActiveDohService {
                 .map(|error| json_quote(&format!("{error:?}")))
                 .unwrap_or_else(|| "null".into());
             let quad_doh_json = format!(
-                "{{\"enabled\":true,\"hostname\":{},\"available\":{},\"generation\":{},\"timeout_seconds\":{},\"requests\":{},\"successes\":{},\"failures\":{},\"bulkhead_limit\":{},\"bulkhead_active\":{},\"bulkhead_queued\":{},\"bulkhead_rejected\":{},\"bulkhead_queue_timeouts\":{},\"bulkhead_queue_wait_samples\":{},\"bulkhead_queue_wait_total_ms\":{},\"bulkhead_queue_wait_max_ms\":{},\"circuit_breaker\":{{\"state\":{},\"consecutive_failures\":{},\"retry_in_ms\":{}}},\"cache_entries\":{},\"cache_hits\":{},\"stale_cache_hits\":{},\"cache_bytes\":{},\"bootstrap_cache_entries\":{},\"last_error\":{}}}",
+                "{{\"enabled\":true,\"hostname\":{},\"available\":{},\"generation\":{},\"timeout_seconds\":{},\"requests\":{},\"successes\":{},\"failures\":{},\"latency\":{{\"p50_ms\":{},\"p95_ms\":{},\"samples\":{}}},\"bulkhead_limit\":{},\"bulkhead_active\":{},\"bulkhead_queued\":{},\"bulkhead_rejected\":{},\"bulkhead_queue_timeouts\":{},\"bulkhead_queue_wait_samples\":{},\"bulkhead_queue_wait_total_ms\":{},\"bulkhead_queue_wait_max_ms\":{},\"circuit_breaker\":{{\"state\":{},\"consecutive_failures\":{},\"retry_in_ms\":{},\"transitions\":{{\"opened\":{},\"half_opened\":{},\"closed\":{}}}}},\"cache_entries\":{},\"cache_hits\":{},\"stale_cache_hits\":{},\"cache_bytes\":{},\"bootstrap_cache_entries\":{},\"last_error\":{}}}",
                 json_quote(quad_doh.endpoint_host()),
                 quad_doh.is_available(),
                 quad_doh.generation(),
@@ -1658,6 +1732,9 @@ impl ActiveDohService {
                 quad_requests,
                 quad_successes,
                 quad_failures,
+                quad_latency.p50_ms,
+                quad_latency.p95_ms,
+                quad_latency.samples,
                 quad_bulkhead.limit,
                 quad_bulkhead.active,
                 quad_bulkhead.queued,
@@ -1669,6 +1746,9 @@ impl ActiveDohService {
                 json_quote(quad_circuit.mode),
                 quad_circuit.consecutive_failures,
                 quad_circuit.retry_in_ms,
+                quad_circuit.open_transitions,
+                quad_circuit.half_open_transitions,
+                quad_circuit.close_transitions,
                 quad_cache.entries,
                 quad_cache.hits,
                 quad_cache.stale_hits,
@@ -1704,7 +1784,7 @@ impl ActiveDohService {
                 settings.cache_limits.max_bytes,
             );
             let route_decisions_json = format!(
-                "{{\"local_hosts\":{},\"reserved_name\":{},\"disabled_nodata\":{},\"smart_hosts\":{},\"smartdns\":{},\"quad\":{},\"unavailable\":{}}}",
+                "{{\"local_hosts\":{},\"reserved_name\":{},\"a_only_nodata\":{},\"smart_hosts\":{},\"smartdns\":{},\"quad\":{},\"unavailable\":{},\"invalid_name\":{},\"smart_hosts_cache_hit\":{},\"smart_hosts_cache_miss\":{},\"quad_cache_hit\":{},\"quad_cache_miss\":{}}}",
                 resolver.route_local_hosts.load(Ordering::Relaxed),
                 resolver.route_reserved_name.load(Ordering::Relaxed),
                 resolver.route_disabled_nodata.load(Ordering::Relaxed),
@@ -1712,6 +1792,11 @@ impl ActiveDohService {
                 resolver.route_smartdns.load(Ordering::Relaxed),
                 resolver.route_quad.load(Ordering::Relaxed),
                 resolver.route_unavailable.load(Ordering::Relaxed),
+                resolver.route_invalid_name.load(Ordering::Relaxed),
+                resolver.route_smart_hosts_cache_hit.load(Ordering::Relaxed),
+                resolver.route_smart_hosts_cache_miss.load(Ordering::Relaxed),
+                resolver.route_quad_cache_hit.load(Ordering::Relaxed),
+                resolver.route_quad_cache_miss.load(Ordering::Relaxed),
             );
             format!(
                 concat!(
@@ -2980,6 +3065,20 @@ enum DnsQueryRoute {
 // supported QTYPE and every other type receives local NODATA. The separate
 // internal bootstrap resolver may still resolve A/AAAA for upstream endpoints.
 // SRC membership selects only the A-record branch.
+fn dns_explain_route(
+    membership: &SrcMembershipState,
+    smart_hosts_enabled: bool,
+) -> (&'static str, &'static str) {
+    match membership {
+        SrcMembershipState::Member { .. } if smart_hosts_enabled => {
+            ("smart_hosts", "smart_hosts_runtime")
+        }
+        SrcMembershipState::Member { .. } => ("smartdns", "active_doh_endpoint"),
+        SrcMembershipState::NonMember { .. } => ("quad_doh", "quad_runtime_dns_cache"),
+        SrcMembershipState::SrcUnavailable => ("unavailable", "none"),
+    }
+}
+
 fn route_dns_query(
     qtype: u16,
     qclass: u16,
@@ -3033,7 +3132,11 @@ fn handle_dns_query_until(
     if (flags >> 11) & 0x0f != 0 {
         return dns_server::notimp_response(query);
     }
-    if question_info(query).is_none() || !crate::dns_cache::validate_dns_sections(query) {
+    if question_info(query).is_none() {
+        resolver.route_invalid_name.fetch_add(1, Ordering::Relaxed);
+        return dns_error_response(query, 1);
+    }
+    if !crate::dns_cache::validate_dns_sections(query) {
         return dns_error_response(query, 1);
     }
     if question_info(query).is_some_and(|(_, _, qclass, _)| qclass != 1) {
@@ -3530,10 +3633,13 @@ where
     // Serve a branch-scoped cached answer before consuming Quad admission.
     if settings.cache_limits.enabled
         && let Some(key) = key.as_deref()
-        && let Some(mut cached) = resolver.quad_cache.get(key, request_id, Duration::ZERO)
     {
-        restore_question_wire_case(&mut cached, query);
-        return cached;
+        if let Some(mut cached) = resolver.quad_cache.get(key, request_id, Duration::ZERO) {
+            resolver.route_quad_cache_hit.fetch_add(1, Ordering::Relaxed);
+            restore_question_wire_case(&mut cached, query);
+            return cached;
+        }
+        resolver.route_quad_cache_miss.fetch_add(1, Ordering::Relaxed);
     }
     if key
         .as_deref()
@@ -3711,6 +3817,11 @@ fn smart_hosts_dns_response_for_member(
     // A matching fallback is served immediately while any due base checks
     // continue in the background; without it, wait at most 750 ms for base.
     let (addresses, mut lease, ready) = resolver.smart_hosts.resolve_a(host, !fallback_hit);
+    if fallback_hit || ready && !addresses.is_empty() {
+        resolver.route_smart_hosts_cache_hit.fetch_add(1, Ordering::Relaxed);
+    } else {
+        resolver.route_smart_hosts_cache_miss.fetch_add(1, Ordering::Relaxed);
+    }
     if ready
         && let Some(response) =
             resolver
@@ -4258,6 +4369,26 @@ mod tests {
                 "{name} must remain eligible for ordinary routing"
             );
         }
+    }
+
+    #[test]
+    fn dns_explain_reports_membership_branch_and_cache_namespace() {
+        assert_eq!(
+            dns_explain_route(&SrcMembershipState::Member { generation: "g1".into() }, true),
+            ("smart_hosts", "smart_hosts_runtime")
+        );
+        assert_eq!(
+            dns_explain_route(&SrcMembershipState::Member { generation: "g1".into() }, false),
+            ("smartdns", "active_doh_endpoint")
+        );
+        assert_eq!(
+            dns_explain_route(&SrcMembershipState::NonMember { generation: "g1".into() }, true),
+            ("quad_doh", "quad_runtime_dns_cache")
+        );
+        assert_eq!(
+            dns_explain_route(&SrcMembershipState::SrcUnavailable, true),
+            ("unavailable", "none")
+        );
     }
 
     #[test]

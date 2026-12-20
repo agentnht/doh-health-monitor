@@ -31,6 +31,54 @@ const QUAD_MAX_QUEUED: usize = 32;
 const QUAD_ADMISSION_MAX_WAIT: Duration = Duration::from_millis(50);
 const QUAD_CIRCUIT_FAILURE_THRESHOLD: u32 = 3;
 const QUAD_CIRCUIT_COOLDOWN: Duration = Duration::from_secs(5);
+const QUAD_LATENCY_BOUNDS_MS: [u64; 8] = [25, 50, 100, 200, 400, 800, 1600, 60_000];
+
+#[derive(Default)]
+struct QuadLatencyHistogram {
+    buckets: [AtomicU64; 8],
+    samples: AtomicU64,
+}
+
+impl QuadLatencyHistogram {
+    fn record(&self, elapsed: Duration) {
+        let bucket = QUAD_LATENCY_BOUNDS_MS
+            .iter()
+            .position(|bound| elapsed <= Duration::from_millis(*bound))
+            .unwrap_or(QUAD_LATENCY_BOUNDS_MS.len() - 1);
+        self.buckets[bucket].fetch_add(1, Ordering::Relaxed);
+        self.samples.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn percentile_ms(&self, percentile: u64) -> u64 {
+        let samples = self.samples.load(Ordering::Relaxed);
+        if samples == 0 {
+            return 0;
+        }
+        let rank = samples.saturating_mul(percentile.max(1)).saturating_add(99) / 100;
+        let mut cumulative = 0u64;
+        for (index, bucket) in self.buckets.iter().enumerate() {
+            cumulative = cumulative.saturating_add(bucket.load(Ordering::Relaxed));
+            if cumulative >= rank {
+                return QUAD_LATENCY_BOUNDS_MS[index];
+            }
+        }
+        QUAD_LATENCY_BOUNDS_MS[QUAD_LATENCY_BOUNDS_MS.len() - 1]
+    }
+
+    fn status(&self) -> QuadLatencyStatus {
+        QuadLatencyStatus {
+            p50_ms: self.percentile_ms(50),
+            p95_ms: self.percentile_ms(95),
+            samples: self.samples.load(Ordering::Relaxed),
+        }
+    }
+}
+
+pub(crate) struct QuadLatencyStatus {
+    pub p50_ms: u64,
+    pub p95_ms: u64,
+    pub samples: u64,
+}
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 static NOT_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
@@ -143,6 +191,9 @@ enum CircuitMode {
 struct CircuitState {
     mode: CircuitMode,
     consecutive_failures: u32,
+    open_transitions: u64,
+    half_open_transitions: u64,
+    close_transitions: u64,
     epoch: u64,
 }
 
@@ -158,6 +209,9 @@ impl QuadCircuitBreaker {
             state: Mutex::new(CircuitState {
                 mode: CircuitMode::Closed,
                 consecutive_failures: 0,
+                open_transitions: 0,
+                half_open_transitions: 0,
+                close_transitions: 0,
                 epoch: 0,
             }),
             failure_threshold: failure_threshold.max(1),
@@ -172,6 +226,7 @@ impl QuadCircuitBreaker {
             CircuitMode::Open { retry_at } if now < retry_at => return None,
             CircuitMode::Open { .. } => {
                 state.mode = CircuitMode::HalfOpen;
+                state.half_open_transitions = state.half_open_transitions.saturating_add(1);
                 state.epoch = state.epoch.wrapping_add(1);
                 true
             }
@@ -202,6 +257,9 @@ impl QuadCircuitBreaker {
             mode,
             consecutive_failures: state.consecutive_failures,
             retry_in_ms,
+            open_transitions: state.open_transitions,
+            half_open_transitions: state.half_open_transitions,
+            close_transitions: state.close_transitions,
         }
     }
 }
@@ -224,11 +282,13 @@ impl QuadCircuitPermit<'_> {
         if self.half_open {
             if success {
                 state.mode = CircuitMode::Closed;
+                state.close_transitions = state.close_transitions.saturating_add(1);
                 state.consecutive_failures = 0;
             } else {
                 state.mode = CircuitMode::Open {
                     retry_at: now + self.breaker.cooldown,
                 };
+                state.open_transitions = state.open_transitions.saturating_add(1);
                 state.consecutive_failures = if count_failure {
                     self.breaker.failure_threshold
                 } else {
@@ -245,6 +305,7 @@ impl QuadCircuitPermit<'_> {
                     state.mode = CircuitMode::Open {
                         retry_at: now + self.breaker.cooldown,
                     };
+                    state.open_transitions = state.open_transitions.saturating_add(1);
                     state.epoch = state.epoch.wrapping_add(1);
                 }
             }
@@ -263,6 +324,7 @@ impl Drop for QuadCircuitPermit<'_> {
             state.mode = CircuitMode::Open {
                 retry_at: Instant::now() + self.breaker.cooldown,
             };
+            state.open_transitions = state.open_transitions.saturating_add(1);
             state.epoch = state.epoch.wrapping_add(1);
         }
     }
@@ -471,6 +533,9 @@ pub(crate) struct QuadCircuitStatus {
     pub mode: &'static str,
     pub consecutive_failures: u32,
     pub retry_in_ms: u64,
+    pub open_transitions: u64,
+    pub half_open_transitions: u64,
+    pub close_transitions: u64,
 }
 
 pub(crate) struct QuadDohRequestPermit<'a> {
@@ -497,6 +562,7 @@ pub struct QuadDohRuntime {
     requests: AtomicU64,
     successes: AtomicU64,
     failures: AtomicU64,
+    latency: QuadLatencyHistogram,
     available: std::sync::atomic::AtomicBool,
     last_error: Mutex<Option<QuadDohError>>,
 }
@@ -554,6 +620,7 @@ impl QuadDohRuntime {
             requests: AtomicU64::new(0),
             successes: AtomicU64::new(0),
             failures: AtomicU64::new(0),
+            latency: QuadLatencyHistogram::default(),
             available: std::sync::atomic::AtomicBool::new(false),
             last_error: Mutex::new(None),
         })
@@ -775,6 +842,10 @@ impl QuadDohRuntime {
             self.successes.load(Ordering::Relaxed),
             self.failures.load(Ordering::Relaxed),
         )
+    }
+
+    pub(crate) fn latency_status(&self) -> QuadLatencyStatus {
+        self.latency.status()
     }
 
     pub fn is_available(&self) -> bool {
@@ -1025,7 +1096,8 @@ impl QuadDohRuntime {
                 Some(QuadDohError::InvalidQuery);
             return Err(QuadDohError::InvalidQuery);
         }
-        let transport_deadline = (Instant::now() + self.timeout).min(deadline);
+        let started = Instant::now();
+        let transport_deadline = (started + self.timeout).min(deadline);
         let result = (|| {
             if Instant::now() >= transport_deadline {
                 return Err(QuadDohError::Timeout);
@@ -1049,6 +1121,7 @@ impl QuadDohRuntime {
             })
         })();
 
+        self.latency.record(started.elapsed());
         match result {
             Ok(response) => {
                 self.available.store(true, Ordering::Release);
@@ -2211,6 +2284,9 @@ mod tests {
         }
         assert_eq!(breaker.status(start).mode, "open");
         assert_eq!(breaker.status(start).consecutive_failures, 3);
+        assert_eq!(breaker.status(start).open_transitions, 1);
+        assert_eq!(breaker.status(start).half_open_transitions, 0);
+        assert_eq!(breaker.status(start).close_transitions, 0);
         assert!(
             breaker
                 .try_acquire(start + Duration::from_secs(4))
@@ -2222,9 +2298,11 @@ mod tests {
             .try_acquire(probe_time)
             .expect("cooldown enables one probe");
         assert_eq!(breaker.status(probe_time).mode, "half_open");
+        assert_eq!(breaker.status(probe_time).half_open_transitions, 1);
         assert!(breaker.try_acquire(probe_time).is_none());
         probe.finish(true, false, probe_time);
         assert_eq!(breaker.status(probe_time).mode, "closed");
+        assert_eq!(breaker.status(probe_time).close_transitions, 1);
         assert_eq!(breaker.status(probe_time).consecutive_failures, 0);
         assert!(breaker.try_acquire(probe_time).is_some());
     }
@@ -2258,6 +2336,8 @@ mod tests {
         let probe = breaker.try_acquire(probe_time).unwrap();
         drop(probe);
         assert_eq!(breaker.status(probe_time).mode, "open");
+        assert_eq!(breaker.status(probe_time).open_transitions, 2);
+        assert_eq!(breaker.status(probe_time).half_open_transitions, 1);
         let after_drop = Instant::now();
         assert!(
             breaker
