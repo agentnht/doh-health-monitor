@@ -12,6 +12,7 @@ use std::time::Duration;
 const TELEGRAM_LONG_POLL_SECONDS: u64 = 25;
 const DEFAULT_STATE_FILE: &str = "/var/lib/doh-health-monitor-telegram-bot/update-offset";
 const MAX_MESSAGE_AGE_SECONDS: i64 = 24 * 60 * 60;
+const MAX_STATE_CHANGE_MESSAGE_AGE_SECONDS: i64 = 5 * 60;
 const CONFIRMATION_TTL_SECONDS: u64 = 60;
 const TELEGRAM_TIMEOUT: Duration = Duration::from_secs(35);
 const BROKER_TIMEOUT: Duration = Duration::from_secs(8);
@@ -54,6 +55,20 @@ impl BotCommand {
             "/smart_hosts_off" => Some(Self::SmartHostsDisable),
             _ => None,
         }
+    }
+
+    fn is_state_changing(self) -> bool {
+        matches!(
+            self,
+            Self::PluginStart
+                | Self::PluginStop
+                | Self::PluginRestart
+                | Self::ConfirmPluginStop
+                | Self::ConfirmPluginRestart
+                | Self::ConfirmSmartHostsDisable
+                | Self::SmartHostsEnable
+                | Self::SmartHostsDisable
+        )
     }
 
     fn broker_command(self) -> Option<&'static str> {
@@ -481,6 +496,13 @@ fn message_is_stale(message: &Value, now_unix: i64) -> bool {
     now_unix.saturating_sub(message_date) > MAX_MESSAGE_AGE_SECONDS
 }
 
+fn message_is_stale_for_state_change(message: &Value, now_unix: i64) -> bool {
+    let Some(message_date) = message.get("date").and_then(Value::as_i64) else {
+        return true;
+    };
+    now_unix.saturating_sub(message_date) > MAX_STATE_CHANGE_MESSAGE_AGE_SECONDS
+}
+
 fn handle_message(
     client: &Client,
     config: &Config,
@@ -502,11 +524,18 @@ fn handle_message(
     let Some(text) = message.get("text").and_then(Value::as_str) else {
         return Ok(());
     };
+    let Some(command) = BotCommand::parse(text) else {
+        return Ok(());
+    };
+    if command.is_state_changing() && message_is_stale_for_state_change(message, now_unix) {
+        eprintln!("telegram-bot: ignoring stale or undated state-changing message update_id={update_id}");
+        return Ok(());
+    }
     let user_id = message
         .pointer("/from/id")
         .and_then(Value::as_u64)
         .unwrap_or_default();
-    let reply = match BotCommand::parse(text) {
+    let reply = match command {
         Some(BotCommand::Help) => help_text().to_string(),
         Some(
             command @ (BotCommand::PluginStop
@@ -1244,7 +1273,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_messages_are_rejected_but_missing_dates_remain_compatible() {
+    fn stale_messages_are_rejected_and_state_changes_require_fresh_dates() {
         let now = 2_000_000_000_i64;
         assert!(message_is_stale(
             &json!({"date": now - MAX_MESSAGE_AGE_SECONDS - 1}),
@@ -1255,6 +1284,15 @@ mod tests {
             now
         ));
         assert!(!message_is_stale(&json!({"text": "/status"}), now));
+        assert!(message_is_stale_for_state_change(
+            &json!({"date": now - MAX_STATE_CHANGE_MESSAGE_AGE_SECONDS - 1}),
+            now
+        ));
+        assert!(!message_is_stale_for_state_change(
+            &json!({"date": now - MAX_STATE_CHANGE_MESSAGE_AGE_SECONDS}),
+            now
+        ));
+        assert!(message_is_stale_for_state_change(&json!({"text": "/plugin_restart"}), now));
     }
 
     #[test]

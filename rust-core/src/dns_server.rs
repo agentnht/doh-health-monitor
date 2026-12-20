@@ -430,6 +430,27 @@ pub fn servfail_response(query: &[u8]) -> Vec<u8> {
     response
 }
 
+pub fn refused_response(query: &[u8]) -> Vec<u8> {
+    if query.len() < 12 {
+        return Vec::new();
+    }
+    if crate::dns_cache::extract_edns_opt(query)
+        .is_some_and(|opt| opt.get(6).is_some_and(|version| *version != 0))
+    {
+        return crate::smart_hosts::badvers_response(query);
+    }
+    let flags = u16::from_be_bytes([query[2], query[3]]);
+    let mut response = query[..12].to_vec();
+    response[2..4].copy_from_slice(&((flags & 0x7910) | 0x8085).to_be_bytes());
+    response[4..12].fill(0);
+    if let Some(end) = question_end(query) {
+        response.extend_from_slice(&query[12..end]);
+        response[4..6].copy_from_slice(&1u16.to_be_bytes());
+    }
+    crate::smart_hosts::append_minimal_opt(&mut response, query, 0);
+    response
+}
+
 pub fn notimp_response(query: &[u8]) -> Vec<u8> {
     if query.len() < 12 {
         return Vec::new();
@@ -592,6 +613,17 @@ mod tests {
         assert_eq!(opt[5], 1);
         assert_eq!(opt[6], 0);
         assert_eq!(opt[7], 0x80);
+        assert!(crate::dns_cache::validate_dns_sections(&response));
+    }
+
+    #[test]
+    fn refused_response_preserves_question_and_transaction_id() {
+        let query = query();
+        let response = refused_response(&query);
+        assert_eq!(&response[..2], &query[..2]);
+        assert_eq!(u16::from_be_bytes([response[2], response[3]]) & 0x000f, 5);
+        assert_eq!(u16::from_be_bytes([response[4], response[5]]), 1);
+        assert_eq!(&response[12..], &query[12..]);
         assert!(crate::dns_cache::validate_dns_sections(&response));
     }
 

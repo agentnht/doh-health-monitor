@@ -1102,6 +1102,17 @@ mod tests {
         writer.join().unwrap();
     }
 
+    fn process_is_running(pid: libc::pid_t) -> bool {
+        let path = format!("/proc/{pid}/stat");
+        let Ok(stat) = fs::read_to_string(path) else {
+            return false;
+        };
+        let Some((_, fields)) = stat.rsplit_once(')') else {
+            return true;
+        };
+        !fields.trim_start().starts_with('Z')
+    }
+
     #[test]
     fn timed_out_child_process_group_is_killed() {
         let nonce = std::time::SystemTime::now()
@@ -1135,19 +1146,18 @@ mod tests {
             .trim()
             .parse::<libc::pid_t>()
             .unwrap();
-        let mut child_alive = true;
+        let mut child_running = true;
         for _ in 0..50 {
-            // SAFETY: signal zero only checks whether this recorded process exists.
-            if unsafe { libc::kill(child_pid, 0) } != 0 {
-                child_alive = false;
+            if !process_is_running(child_pid) {
+                child_running = false;
                 break;
             }
             thread::sleep(Duration::from_millis(20));
         }
         let _ = fs::remove_file(pid_file);
         assert!(
-            !child_alive,
-            "descendant survived broker process-group kill"
+            !child_running,
+            "descendant is still executing after broker process-group kill"
         );
     }
 

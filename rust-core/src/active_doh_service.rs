@@ -2972,6 +2972,7 @@ fn route_a_query(src_membership: Option<bool>, smart_hosts_enabled: bool) -> AQu
 enum DnsQueryRoute {
     A(AQueryRoute),
     DisabledNodata,
+    Refused,
     ActiveDoh,
 }
 
@@ -2986,7 +2987,7 @@ fn route_dns_query(
     smart_hosts_enabled: bool,
 ) -> DnsQueryRoute {
     if qclass != 1 {
-        return DnsQueryRoute::ActiveDoh;
+        return DnsQueryRoute::Refused;
     }
     if qtype == 1 {
         DnsQueryRoute::A(route_a_query(src_membership, smart_hosts_enabled))
@@ -3034,6 +3035,9 @@ fn handle_dns_query_until(
     }
     if question_info(query).is_none() || !crate::dns_cache::validate_dns_sections(query) {
         return dns_error_response(query, 1);
+    }
+    if question_info(query).is_some_and(|(_, _, qclass, _)| qclass != 1) {
+        return dns_server::refused_response(query);
     }
     // Settings and resolver selection form one published runtime view.
     // Read them before acquiring the shared upstream gate so local-hosts can
@@ -3139,6 +3143,7 @@ fn handle_dns_query_until(
                 return dns_server::servfail_response(query);
             }
             DnsQueryRoute::DisabledNodata => return dns_nodata_response(query),
+            DnsQueryRoute::Refused => return dns_server::refused_response(query),
             DnsQueryRoute::ActiveDoh => {}
         }
     }
@@ -4272,16 +4277,14 @@ mod tests {
                 }
             }
         }
-        // Non-IN classes are not accidentally diverted into the A/AAAA policies.
-        assert_eq!(
-            route_dns_query(1, 3, Some(false), false),
-            DnsQueryRoute::ActiveDoh
-        );
-        for qtype in [1, 16, 28, 64, 65, u16::MAX] {
-            assert_eq!(
-                route_dns_query(qtype, 3, Some(true), true),
-                DnsQueryRoute::ActiveDoh
-            );
+        // Non-IN classes are refused locally and never enter an upstream route.
+        for qclass in [0, 2, 3, 4, u16::MAX] {
+            for qtype in [1, 16, 28, 64, 65, u16::MAX] {
+                assert_eq!(
+                    route_dns_query(qtype, qclass, Some(true), true),
+                    DnsQueryRoute::Refused
+                );
+            }
         }
     }
 
