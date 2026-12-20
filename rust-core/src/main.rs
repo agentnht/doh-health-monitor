@@ -350,9 +350,9 @@ fn run_dns(args: &[String]) -> Result<(), String> {
             let data_dir = plugin_data_dir()?;
             let (config, doh_urls) = config::Config::load_directory(&data_dir)?;
             let service = active_doh_service::ActiveDohService::from_snapshot(config, doh_urls)?;
-            service
+            let _ = service
                 .smart_hosts_runtime()
-                .reload(&data_dir, service.config().smart_hosts_enabled)?;
+                .reload(&data_dir, service.config().smart_hosts_enabled);
             println!("{}", service.explain_dns_name(name, &data_dir));
             Ok(())
         }

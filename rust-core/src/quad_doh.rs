@@ -2273,6 +2273,17 @@ mod tests {
     }
 
     #[test]
+    fn quad_latency_histogram_reports_bounded_percentiles() {
+        let histogram = QuadLatencyHistogram::default();
+        histogram.record(Duration::from_millis(30));
+        histogram.record(Duration::from_millis(250));
+        let status = histogram.status();
+        assert_eq!(status.p50_ms, 50);
+        assert_eq!(status.p95_ms, 400);
+        assert_eq!(status.samples, 2);
+    }
+
+    #[test]
     fn quad_circuit_breaker_opens_and_allows_only_one_half_open_probe() {
         let breaker = QuadCircuitBreaker::new(3, Duration::from_secs(5));
         let start = Instant::now();

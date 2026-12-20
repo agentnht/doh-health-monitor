@@ -1324,11 +1324,26 @@ impl ActiveDohService {
             .resolver
             .smart_hosts
             .src_membership_state_with_generation(&name);
-        let (route, cache_path) =
-            dns_explain_route(&membership, self.config.smart_hosts_enabled);
+        let settings = self.resolver.settings.read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let query = build_dns_a_query(&name);
+        let local_host = query.as_ref().is_some_and(|query| {
+            crate::local_hosts::response(query, &settings.local_hosts).is_some()
+        });
+        let (route, cache_path) = if query.is_none() {
+            ("invalid_name", "none")
+        } else if local_host {
+            ("local_hosts", "none")
+        } else if is_local_or_reserved_dns_name(&name) {
+            ("reserved_name", "none")
+        } else {
+            dns_explain_route(&membership, self.config.smart_hosts_enabled)
+        };
         let (membership_name, generation) = match &membership {
             SrcMembershipState::Member { generation } => ("member", Some(generation.clone())),
-            SrcMembershipState::NonMember { generation } => ("non_member", Some(generation.clone())),
+            SrcMembershipState::NonMember { generation } => {
+                ("non_member", Some(generation.clone()))
+            },
             SrcMembershipState::SrcUnavailable => ("unavailable", None),
         };
         let builder = crate::smart_hosts_builder::status(
@@ -1337,18 +1352,36 @@ impl ActiveDohService {
             &self.config.smart_hosts_source_mode,
             self.config.smart_hosts_source_poll_interval_minutes,
         );
-        let sources = builder.sources.iter().map(|source| {
-            serde_json::json!({
-                "source_id": source.source_id,
-                "repository": source.repository,
-                "path": source.file_path,
-                "fetch_origin": source.fetch_origin,
-                "content_hash": source.content_hash,
-                "last_successful_fetch": source.last_successful_fetch
+        let state = crate::smart_hosts_builder::load_state(data_dir);
+        let source_ids = state.domain_sources.get(&name).cloned().or_else(|| {
+            state
+                .domain_sources
+                .iter()
+                .filter(|(domain, _)| name.ends_with(&format!(".{domain}")))
+                .max_by_key(|(domain, _)| domain.len())
+                .map(|(_, ids)| ids.clone())
+        }).unwrap_or_default();
+        let sources = builder
+            .sources
+            .iter()
+            .filter(|source| source_ids.contains(&source.source_id))
+            .map(|source| {
+                serde_json::json!({
+                    "source_id": source.source_id,
+                    "repository": source.repository,
+                    "path": source.file_path,
+                    "fetch_origin": source.fetch_origin,
+                    "content_hash": source.content_hash,
+                    "last_successful_fetch": source.last_successful_fetch
+                })
             })
-        }).collect::<Vec<_>>();
-        let quad = self.resolver.quad_doh.read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            .collect::<Vec<_>>();
+        let quad = self
+            .resolver
+            .quad_doh
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         let circuit = quad.circuit_status();
         let latency = quad.latency_status();
         serde_json::json!({
@@ -1359,6 +1392,7 @@ impl ActiveDohService {
             "src_generation": generation,
             "src_origin": builder.src_origin,
             "source_provenance": sources,
+            "matched_source_ids": source_ids,
             "cache_path": cache_path,
             "smart_hosts_enabled": self.config.smart_hosts_enabled,
             "quad_circuit_breaker": {
@@ -1794,7 +1828,9 @@ impl ActiveDohService {
                 resolver.route_unavailable.load(Ordering::Relaxed),
                 resolver.route_invalid_name.load(Ordering::Relaxed),
                 resolver.route_smart_hosts_cache_hit.load(Ordering::Relaxed),
-                resolver.route_smart_hosts_cache_miss.load(Ordering::Relaxed),
+                resolver
+                    .route_smart_hosts_cache_miss
+                    .load(Ordering::Relaxed),
                 resolver.route_quad_cache_hit.load(Ordering::Relaxed),
                 resolver.route_quad_cache_miss.load(Ordering::Relaxed),
             );
@@ -3065,6 +3101,28 @@ enum DnsQueryRoute {
 // supported QTYPE and every other type receives local NODATA. The separate
 // internal bootstrap resolver may still resolve A/AAAA for upstream endpoints.
 // SRC membership selects only the A-record branch.
+fn build_dns_a_query(raw_name: &str) -> Option<Vec<u8>> {
+    let name = raw_name.trim().trim_end_matches('.');
+    if name.is_empty() || name.len() > 253 {
+        return None;
+    }
+    let mut query = vec![0; 12];
+    query[0..2].copy_from_slice(&0x4e58u16.to_be_bytes());
+    query[2..4].copy_from_slice(&0x0100u16.to_be_bytes());
+    query[4..6].copy_from_slice(&1u16.to_be_bytes());
+    for label in name.split('.') {
+        if label.is_empty() || label.len() > 63 || !label.is_ascii() {
+            return None;
+        }
+        query.push(label.len() as u8);
+        query.extend_from_slice(label.as_bytes());
+    }
+    query.push(0);
+    query.extend_from_slice(&1u16.to_be_bytes());
+    query.extend_from_slice(&1u16.to_be_bytes());
+    Some(query)
+}
+
 fn dns_explain_route(
     membership: &SrcMembershipState,
     smart_hosts_enabled: bool,
@@ -3635,11 +3693,15 @@ where
         && let Some(key) = key.as_deref()
     {
         if let Some(mut cached) = resolver.quad_cache.get(key, request_id, Duration::ZERO) {
-            resolver.route_quad_cache_hit.fetch_add(1, Ordering::Relaxed);
+            resolver
+                .route_quad_cache_hit
+                .fetch_add(1, Ordering::Relaxed);
             restore_question_wire_case(&mut cached, query);
             return cached;
         }
-        resolver.route_quad_cache_miss.fetch_add(1, Ordering::Relaxed);
+        resolver
+            .route_quad_cache_miss
+            .fetch_add(1, Ordering::Relaxed);
     }
     if key
         .as_deref()
@@ -3818,9 +3880,13 @@ fn smart_hosts_dns_response_for_member(
     // continue in the background; without it, wait at most 750 ms for base.
     let (addresses, mut lease, ready) = resolver.smart_hosts.resolve_a(host, !fallback_hit);
     if fallback_hit || ready && !addresses.is_empty() {
-        resolver.route_smart_hosts_cache_hit.fetch_add(1, Ordering::Relaxed);
+        resolver
+            .route_smart_hosts_cache_hit
+            .fetch_add(1, Ordering::Relaxed);
     } else {
-        resolver.route_smart_hosts_cache_miss.fetch_add(1, Ordering::Relaxed);
+        resolver
+            .route_smart_hosts_cache_miss
+            .fetch_add(1, Ordering::Relaxed);
     }
     if ready
         && let Some(response) =
@@ -4374,15 +4440,30 @@ mod tests {
     #[test]
     fn dns_explain_reports_membership_branch_and_cache_namespace() {
         assert_eq!(
-            dns_explain_route(&SrcMembershipState::Member { generation: "g1".into() }, true),
+            dns_explain_route(
+                &SrcMembershipState::Member {
+                    generation: "g1".into()
+                },
+                true
+            ),
             ("smart_hosts", "smart_hosts_runtime")
         );
         assert_eq!(
-            dns_explain_route(&SrcMembershipState::Member { generation: "g1".into() }, false),
+            dns_explain_route(
+                &SrcMembershipState::Member {
+                    generation: "g1".into()
+                },
+                false
+            ),
             ("smartdns", "active_doh_endpoint")
         );
         assert_eq!(
-            dns_explain_route(&SrcMembershipState::NonMember { generation: "g1".into() }, true),
+            dns_explain_route(
+                &SrcMembershipState::NonMember {
+                    generation: "g1".into()
+                },
+                true
+            ),
             ("quad_doh", "quad_runtime_dns_cache")
         );
         assert_eq!(
