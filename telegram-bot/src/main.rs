@@ -372,6 +372,16 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
                 .and_then(Value::as_u64)
                 .map(|count| count.to_string())
                 .unwrap_or_else(|| "unknown".to_owned());
+            let src_sources = result
+                .get("src_source_count")
+                .and_then(Value::as_u64)
+                .map(|count| count.to_string())
+                .unwrap_or_else(|| "unknown".to_owned());
+            let src_source_errors = result
+                .get("src_source_errors")
+                .and_then(Value::as_u64)
+                .map(|count| count.to_string())
+                .unwrap_or_else(|| "unknown".to_owned());
             let prewarmer = result
                 .get("smartdns_prewarmer_state")
                 .and_then(Value::as_str)
@@ -385,7 +395,7 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
             format!(
-                "Основная DNS-подсистема SmartDNS/ActiveDoH: активна\nSmartDNS endpoint: {} ({})\nSRC updater: {} (origin: {}, age: {}, domains: {})\nSmartDNS Prewarmer: {}\nQuad DoH: {} ({})\nSmart Hosts: {}",
+                "Основная DNS-подсистема SmartDNS/ActiveDoH: активна\nSmartDNS endpoint: {} ({})\nSRC updater: {} (origin: {}, age: {}, domains: {}, sources: {}, source errors: {})\nSmartDNS Prewarmer: {}\nQuad DoH: {} ({})\nSmart Hosts: {}",
                 health,
                 if smartdns_active {
                     "адрес опубликован"
@@ -396,6 +406,8 @@ fn format_broker_result(command: BotCommand, response: &Value) -> String {
                 src_origin,
                 src_age,
                 src_domains,
+                src_sources,
+                src_source_errors,
                 prewarmer,
                 if quad_available {
                     "доступен"
@@ -886,6 +898,8 @@ mod tests {
                 "smartdns_endpoint_health": "degraded",
                 "smartdns_active": true,
                 "src_updater_state": "healthy",
+                "src_source_count": 8,
+                "src_source_errors": 0,
                 "smartdns_prewarmer_state": "partial",
                 "quad_doh_available": true,
                 "quad_doh_hostname": "dns.quad9.net"
@@ -894,7 +908,9 @@ mod tests {
         let message = format_broker_result(BotCommand::Settings, &response);
         assert!(message.contains("SmartDNS/ActiveDoH: активна"));
         assert!(message.contains("SmartDNS endpoint: degraded (адрес опубликован)"));
-        assert!(message.contains("SRC updater: healthy"));
+        assert!(message.contains(
+            "SRC updater: healthy (origin: unknown, age: unknown, domains: unknown, sources: 8, source errors: 0)"
+        ));
         assert!(message.contains("SmartDNS Prewarmer: partial"));
         assert!(message.contains("Quad DoH: доступен (dns.quad9.net)"));
         assert!(message.contains("Smart Hosts: включён"));
