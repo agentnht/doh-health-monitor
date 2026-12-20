@@ -580,6 +580,13 @@ struct SharedResolver {
     bootstrap_extra_attempts: AtomicU64,
     dns_quality_rejections: AtomicU64,
     hedge_wins: AtomicU64,
+    route_smart_hosts: AtomicU64,
+    route_smartdns: AtomicU64,
+    route_quad: AtomicU64,
+    route_unavailable: AtomicU64,
+    route_local_hosts: AtomicU64,
+    route_reserved_name: AtomicU64,
+    route_disabled_nodata: AtomicU64,
     forward_latency: FixedLatencyHistogram,
     last_reload: Mutex<Option<SystemTime>>,
     last_error: Mutex<Option<String>>,
@@ -1254,6 +1261,13 @@ impl ActiveDohService {
                 bootstrap_extra_attempts: AtomicU64::new(0),
                 dns_quality_rejections: AtomicU64::new(0),
                 hedge_wins: AtomicU64::new(0),
+                route_smart_hosts: AtomicU64::new(0),
+                route_smartdns: AtomicU64::new(0),
+                route_quad: AtomicU64::new(0),
+                route_unavailable: AtomicU64::new(0),
+                route_local_hosts: AtomicU64::new(0),
+                route_reserved_name: AtomicU64::new(0),
+                route_disabled_nodata: AtomicU64::new(0),
                 forward_latency: FixedLatencyHistogram::default(),
                 last_reload: Mutex::new(None),
                 last_error: Mutex::new(None),
@@ -3035,12 +3049,15 @@ fn handle_dns_query_until(
         && let Some((_, qtype, qclass, _)) = question_info(query)
         && route_dns_query(qtype, qclass, None, false) == DnsQueryRoute::DisabledNodata
     {
+        resolver.route_disabled_nodata.fetch_add(1, Ordering::Relaxed);
         return dns_nodata_response(query);
     }
     if let Some(response) = local_hosts::response(query, &settings.local_hosts) {
+        resolver.route_local_hosts.fetch_add(1, Ordering::Relaxed);
         return response;
     }
     if let Some(response) = reserved_name_response(query) {
+        resolver.route_reserved_name.fetch_add(1, Ordering::Relaxed);
         return response;
     }
     let Some(_permit) = resolver.dns_gate.try_acquire() else {
@@ -3061,6 +3078,7 @@ fn handle_dns_query_until(
             Some(SrcMembershipState::Member { .. }) => Some(true),
             Some(SrcMembershipState::NonMember { .. }) => Some(false),
             Some(SrcMembershipState::SrcUnavailable) => {
+                resolver.route_unavailable.fetch_add(1, Ordering::Relaxed);
                 return dns_server::servfail_response(query);
             }
             None => None,
@@ -3072,9 +3090,11 @@ fn handle_dns_query_until(
             settings.smart_hosts_enabled,
         ) {
             DnsQueryRoute::A(AQueryRoute::SmartHosts) => {
+                resolver.route_smart_hosts.fetch_add(1, Ordering::Relaxed);
                 return smart_hosts_dns_response(resolver, query, &snapshot);
             }
             DnsQueryRoute::A(AQueryRoute::SmartDns) => {
+                resolver.route_smartdns.fetch_add(1, Ordering::Relaxed);
                 return smart_dns_response(
                     query,
                     snapshot.smartdns.as_ref(),
@@ -3083,6 +3103,7 @@ fn handle_dns_query_until(
             }
             // Non-members use only the independent Quad DoH transport and its Runtime cache.
             DnsQueryRoute::A(AQueryRoute::QuadDoh) => {
+                resolver.route_quad.fetch_add(1, Ordering::Relaxed);
                 let src_generation = match membership.as_ref() {
                     Some(
                         SrcMembershipState::Member { generation }
@@ -3100,6 +3121,7 @@ fn handle_dns_query_until(
                 );
             }
             DnsQueryRoute::A(AQueryRoute::Unavailable) => {
+                resolver.route_unavailable.fetch_add(1, Ordering::Relaxed);
                 return dns_server::servfail_response(query);
             }
             DnsQueryRoute::DisabledNodata => return dns_nodata_response(query),
