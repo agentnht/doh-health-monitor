@@ -257,7 +257,7 @@ run_check() {
     return 1
   fi
   printf '[INFO] Используется служба плагина: %s\n' "$plugin_service"
-  if ! "$PLUGIN_BIN" check --plugin-service "$plugin_service"; then
+  if ! LUCX_PLUGIN_DATA="$PLUGIN_DATA_DIR" "$PLUGIN_BIN" check --plugin-service "$plugin_service"; then
     fail "Проверка плагина завершилась с ошибкой."
     return 1
   fi
