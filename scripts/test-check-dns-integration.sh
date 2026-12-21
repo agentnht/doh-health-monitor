@@ -7,7 +7,7 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 CONFIG="$TMP_DIR/xray-config.json"
 PLUGIN_CONFIG="$TMP_DIR/plugin-config.json"
-printf '{"initialized":true,"dns_listen_udp":"127.0.0.1:5355","dns_listen_tcp":"127.0.0.1:5355"}\n' >"$PLUGIN_CONFIG"
+printf '{"initialized":true,"dns_listen_udp":"127.0.0.1:5533","dns_listen_tcp":"127.0.0.1:5533"}\n' >"$PLUGIN_CONFIG"
 OUTPUT="$TMP_DIR/check-output.txt"
 
 write_approved_config() {
@@ -31,7 +31,7 @@ write_approved_config() {
       "settings": {
         "rewriteNetwork": "udp",
         "rewriteAddress": "127.0.0.1",
-        "rewritePort": 5355,
+        "rewritePort": 5533,
         "rules": [
           {"action": "direct", "domain": ["geosite:habr"]},
           {"action": "hijack"}
@@ -134,10 +134,28 @@ grep -Fq "SmartDNS Prewarmer: partial; доменов=120; sentinel=5" "$OUTPUT"
 grep -Fq "Quad DoH: доступен (dns.quad9.net); запросы/успехи/ошибки=10/9/1" "$OUTPUT"
 grep -Fq "Smart Hosts: включён; source=120 доменов/145 IPv4-кандидатов; verified cache=3 доменов/4 IPv4" "$OUTPUT"
 grep -Fq "Smart Hosts probes: success=8 failure=2 active_operations=1 active_probes=2" "$OUTPUT"
+grep -Fq "DNS outbound dns-out использует UDP rewrite на 127.0.0.1:5533" "$OUTPUT"
 if grep -Eiq 'режим 1|DNS mode|dns_mode|active DoH server' "$OUTPUT"; then
   printf '[FAIL] checker still reports the obsolete DNS mode model\n' >&2
   exit 1
 fi
+
+# An uninitialized install has no DNS port and must remain a non-error state.
+printf '{"initialized":false}\n' >"$TMP_DIR/plugin-uninitialized.json"
+if DOH_PLUGIN_CONFIG="$TMP_DIR/plugin-uninitialized.json" XRAY_CONFIG="$TMP_DIR/no-such-xray.json" bash "$CHECKER" >"$OUTPUT" 2>&1; then
+  grep -Fq "Плагин ещё не инициализирован" "$OUTPUT"
+  grep -Fq "Xray: config недоступен" "$OUTPUT"
+  printf '[PASS] uninitialized plugin skips runtime checks and Xray remains advisory\n'
+else
+  cat "$OUTPUT" >&2
+  printf '[FAIL] uninitialized plugin was incorrectly treated as failed\n' >&2
+  exit 1
+fi
+
+write_approved_config
+jq '(.outbounds[] | select(.tag == "dns-out") | .settings.rewritePort) = 5355' "$CONFIG" >"$TMP_DIR/mutated.json"
+mv "$TMP_DIR/mutated.json" "$CONFIG"
+expect_warning "Xray rewritePort mismatch is advisory and does not block plugin checks"
 
 cat >"$TMP_DIR/status-legacy-only.json" <<'JSON'
 {"dns_mode":"resolver"}
