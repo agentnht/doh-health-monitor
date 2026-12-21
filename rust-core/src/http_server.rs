@@ -4155,7 +4155,7 @@ mod tests {
         )
         .unwrap();
         assert!(ok);
-        assert_eq!(output, format!("port={}", config.dns_listen_udp.port()));
+        assert_eq!(output, format!("port={}", config.dns_listen_udp.unwrap().port()));
 
         let (ok, output) = run_trusted_xray_policy_script(
             b"printf 'expected failure\n'; exit 7\n",
