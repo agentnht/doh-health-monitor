@@ -954,8 +954,7 @@ impl Config {
         {
             return Err("invalid cache settings".into());
         }
-        const LEGACY_SMART_HOSTS_SOURCE_URL: &str =
-            "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts";
+        const LEGACY_SMART_HOSTS_SOURCE_URL: &str = "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts";
         if self.smart_hosts_source_url.len() > 2048
             || (!self.smart_hosts_source_url.is_empty()
                 && !crate::config_sources::valid_https_url(&self.smart_hosts_source_url, true))
