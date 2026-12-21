@@ -217,7 +217,7 @@ mv "$TMP_DIR/mutated.json" "$CONFIG"
 expect_warning "port-53 route must precede geoip:private block"
 
 write_approved_config
-jq '.dns.servers += [{"address":"127.0.0.1","port":5355}]' "$CONFIG" >"$TMP_DIR/mutated.json"
+jq '.dns.servers += [{"address":"127.0.0.1","port":5533}]' "$CONFIG" >"$TMP_DIR/mutated.json"
 mv "$TMP_DIR/mutated.json" "$CONFIG"
 expect_warning "plugin listener must not be added to dns.servers"
 
