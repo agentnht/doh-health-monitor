@@ -9,7 +9,7 @@
 
 ## 1. Вердикт
 
-Компилятор мёртвого кода не видит: на всех целях сборки (`--all-targets`) предупреждений нет, `#[allow(dead_code)]` один (и он лишний). В исходном состоянии на commit `c2b5a134` аудит обнаружил перечисленные ниже проблемы. Последующие remediation C1–C4 устранили часть находок; актуальные статусы приведены в таблице раздела 9 и журнале. Оставшиеся пункты C5–C10 не следует считать исправленными.
+Компилятор мёртвого кода не видит: на всех целях сборки (`--all-targets`) предупреждений нет, `#[allow(dead_code)]` один (и он лишний). В исходном состоянии на commit `c2b5a134` аудит обнаружил перечисленные ниже проблемы. Последующие remediation C1–C4 устранили часть находок; актуальные статусы приведены в таблице раздела 9 и журнале. C5 переведён в реализацию на текущей ветке; до успешного полного CI он не считается принятым. C6–C10 остаются открытыми.
 
 - **2 мёртвых ключа конфигурации**, которые разбираются, проверяются и записываются обратно, но нигде не используются;
 - **параллельная тестовая реализация пула DoH-клиентов** (историческая находка; устранена в C1: тесты переведены на production async pool);
@@ -204,7 +204,7 @@
 | C2 | P1 | Исправить миграцию smartdns_enabled: явная обработка старого значения | Значение false не может молча включить обязательный SmartDNS; парсер возвращает понятную ошибку, true остаётся совместимым | Проверено CI #3241 |
 | C3 | P1 | Унифицировать atomic_write с ensure_safe_parent | Smart Hosts runtime и Builder используют одну реализацию с проверкой parent/target, ограничением размера и fsync | Проверено CI #3241 |
 | C4 | P1 | Исправить неработающие настройки smart_hosts_source_url и upstreams[].bootstrap_ips | Каждый ключ либо реально влияет на runtime, либо явно мигрируется/отклоняется с диагностикой; UI и docs согласованы | Проверено CI #3244 |
-| C5 | P2 | Проверить порт DNS по умолчанию 5355 и выбрать безопасную миграцию | Нет скрытого конфликта LLMNR; обновление существующих конфигов не ломает клиентский маршрут | Запланировано |
+| C5 | P2 | Убрать фиксированный DNS port и управлять инициализацией через DHM | Новая схема без legacy migration и фиктивного порта; setup-only mode; DHM выбирает/проверяет UDP+TCP port, атомарно сохраняет, перезапускает через Plugin Manager; Xray policy только advisory | Реализовано в ветке; полный CI ожидается |
 | C6 | P2 | Уточнить имя интервала prewarmer и /status.smart_hosts_builder | UI, API status и config описывают один и тот же смысл; устаревшие потребители проверены | Запланировано |
 | C7 | P2 | Устранить расхождения общих примитивов (decode_name, IP validation, json_quote, read_u16, atomic_write) | Общая реализация покрыта тестами; семантика и error handling сохранены | Запланировано |
 | C8 | P3 | Устранить shell dead code/коллизии (fail, PLUGIN_VERSION, passwd_uid, grep -q с pipefail) | ShellCheck и bash syntax проходят; guard не переопределяет функции вызывающего скрипта | Запланировано |
@@ -255,3 +255,16 @@
 - В CI #3240 выявлена и исправлена только тестовая фикстура: snapshot создавался до создания родительского каталога. Исправление — commit `a084f95a`; безопасное требование общего writer к существующему parent directory сохранено.
 - Rustfmt, тесты, Clippy, production/package build и E2E подтверждены CI #3241. C1–C3 закрыты.
 
+
+
+#### 2026-12-21 — C5: DHM initialization и dynamic DNS listener
+
+- Удалён фиксированный DNS listener port из новых defaults. Config теперь содержит `initialized=false`, а DNS UDP/TCP addresses представлены optional значениями; старая конфигурационная схема явно не поддерживается.
+- До инициализации daemon остаётся в setup-only mode: loopback HTTP health/status доступны панели, но DNS listeners, DNS workers и ActiveDoH scheduler не запускаются.
+- В SSH меню DHM добавлен отдельный пункт инициализации: авто-выбор или ручной порт, одновременная проверка UDP/TCP bind, backup + atomic config replacement, restart через LucX-UI Plugin Manager, проверка обоих listeners и rollback при неудаче.
+- Web UI больше не редактирует DNS listener/port; показывает состояние read-only. Panel API autostart helper пропускает плагин до `initialized=true`.
+- Xray checker читает порт из config, проверяет direct/domain rule, route, outbound rewrite, route order и `dns.servers`; Xray policy несоответствия выводятся как WARN и не блокируют plugin readiness. Web UI также отображает их как предупреждения, а не ошибки.
+- DHM не изменяет Xray config; после инициализации выводит outbound и port-53 routing snippets с фактическим выбранным `rewritePort`.
+- Основной план реализации: `docs/quad-doh-integration-plan.md`, §11.16.
+- Commits: серия изменений в `experiment/rust-quad-doh-integration`, HEAD на момент записи: `543558ab257e5c773c065892afe32dc370b579c3` (далее добавлены docs/menu consistency commits).
+- Полный Rust Core workflow пока не завершён успешно; C5 остаётся **pending CI**. VPS не изменялся.
