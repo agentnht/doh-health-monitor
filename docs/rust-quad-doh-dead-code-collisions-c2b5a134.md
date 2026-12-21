@@ -234,6 +234,6 @@
 - Добавлен общий config_sources::atomic_write_limited с ограничением размера, проверкой parent directory и target на symlink/non-regular file, временным файлом 0600/O_NOFOLLOW, fsync файла, atomic rename и fsync каталога.
 - smart_hosts.rs и smart_hosts_builder.rs теперь используют общий writer; две расходившиеся реализации и отдельная проверка ensure_safe_parent удалены.
 - Добавлен Unix-тест: запись обычного файла проходит; превышение лимита, symlink-target и symlink-parent отклоняются; исходный target за symlink не меняется.
-- Commit range: 42a169a2, 3e43f778, ce481a75, 7ca186d1, 198fd1a8.
+- Commit range: 42a169a2, 3e43f778, ce481a75, 7ca186d1, 198fd1a8, 92132ad2 (unused imports removed after consolidating the writer).
 - Требуется подтвердить rustfmt, unit tests и полный package/E2E CI до закрытия C3.
 
