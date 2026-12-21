@@ -89,8 +89,17 @@ fn configured_plugin_port() -> Result<Option<u16>, String> {
     };
     let value: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|error| format!("parse plugin config {}: {error}", path.display()))?;
-    if value.get("initialized").and_then(serde_json::Value::as_bool) != Some(true) {
-        return Ok(None);
+    match value.get("initialized").and_then(serde_json::Value::as_bool) {
+        Some(false) => {
+            if value.get("dns_listen_udp").is_some_and(|field| !field.is_null())
+                || value.get("dns_listen_tcp").is_some_and(|field| !field.is_null())
+            {
+                return Err("legacy DNS listener config is unsupported; reinstall or reset to the current DHM initialization schema".into());
+            }
+            return Ok(None);
+        }
+        Some(true) => {}
+        None => return Err("config.json does not declare initialized; the legacy configuration schema is unsupported".into()),
     }
     let parse_port = |field: &str| -> Result<u16, String> {
         let address = value.get(field).and_then(serde_json::Value::as_str)
