@@ -1869,8 +1869,16 @@ impl ActiveDohService {
                 json_quote(&rfc3339_utc(started_at)),
                 json_quote(&rfc3339_utc(updated_at)),
                 settings.initialized,
-                settings.dns_listen_udp.as_ref().map(|value| json_quote(value)).unwrap_or_else(|| "null".into()),
-                settings.dns_listen_tcp.as_ref().map(|value| json_quote(value)).unwrap_or_else(|| "null".into()),
+                settings
+                    .dns_listen_udp
+                    .as_ref()
+                    .map(|value| json_quote(value))
+                    .unwrap_or_else(|| "null".into()),
+                settings
+                    .dns_listen_tcp
+                    .as_ref()
+                    .map(|value| json_quote(value))
+                    .unwrap_or_else(|| "null".into()),
                 json_quote(&settings.http_listen),
                 cache_json,
                 active,
@@ -6932,14 +6940,20 @@ mod tests {
         assert_ne!(raw, changed);
         fs::write(&config_path, &changed).unwrap();
         assert!(!service.reload_from_disk().unwrap());
-        assert_eq!(service.config.dns_listen_udp, Some("127.0.0.1:5533".parse().unwrap()));
+        assert_eq!(
+            service.config.dns_listen_udp,
+            Some("127.0.0.1:5533".parse().unwrap())
+        );
         assert_eq!(
             service.persisted_config.dns_listen_udp,
             Some("127.0.0.1:5534".parse().unwrap())
         );
         assert_eq!(service.config_generation, original_generation);
         let persisted = Config::from_json(&fs::read_to_string(&config_path).unwrap()).unwrap();
-        assert_eq!(persisted.dns_listen_udp, Some("127.0.0.1:5534".parse().unwrap()));
+        assert_eq!(
+            persisted.dns_listen_udp,
+            Some("127.0.0.1:5534".parse().unwrap())
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
