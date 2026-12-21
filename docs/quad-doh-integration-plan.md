@@ -1078,3 +1078,31 @@ Read-only `find` по `/usr/local/x-ui/bin/plugins/doh-health-monitor` подт�
 
 **Остаётся проверить отдельно:** корректное размещение sidecar binaries после установки; фактические UID/GID plugin binary и Telegram activation; настройку Xray direct/domain rule; доступность SmartDNS/ActiveDoH и Quad DoH upstream; маршрутизацию контрольного non-SRC QNAME с одновременным наблюдением DNS Runtime logs; сбор stderr transient service LucX и диагностику exit 1.
 
+
+
+### 11.16. C5 — DHM initialization, dynamic DNS listener and advisory Xray policy (21.12.2026)
+
+**Целевое решение**
+
+- Не поддерживать миграцию старой конфигурационной схемы плагина. Новая установка получает `initialized: false`; `dns_listen_udp` и `dns_listen_tcp` отсутствуют (в runtime-модели — `None`), а не содержат фиктивный/зарезервированный порт.
+- До инициализации daemon работает в setup-only состоянии: loopback HTTP `/healthz` и защищённый `/status` доступны для Plugin Manager, но DNS UDP/TCP listeners, DNS workers, SRC updater и ActiveDoH scheduler не запускаются. Это не позволяет панели считать процесс аварийным из-за отсутствующего DNS порта и не публикует фиктивный DNS listener.
+- Пункт SSH-меню DHM «Инициализация плагина» предлагает автоматический выбор свободного порта либо ручной ввод. Проверяются оба транспорта на одном loopback-порту; конфигурация сохраняется через backup + атомарную замену, затем выполняется restart только через LucX-UI Plugin Manager.
+- После restart DHM проверяет фактическое наличие UDP и TCP listeners. Если оба listener-а не поднялись, восстанавливает backup и возвращает процесс в setup-only состояние. Между закрытием probe-сокетов и bind daemon остаётся небольшая гонка за порт; post-start verification является обязательной.
+- DNS listener и его порт управляются только DHM. Web UI показывает их состояние read-only и не предлагает менять эти поля.
+- Panel API autostart helper не запускает плагин до `initialized: true`; после инициализации использует штатный Plugin Manager API.
+- DHM не редактирует Xray config. После успешной инициализации он только выводит готовые фрагменты outbound и routing rule с выбранным `rewritePort`. В outbound должен быть хотя бы один `action=direct` с непустым `domain` array (например, в примере используется `geosite:habr`; оператор заменяет его на утверждённый набор Geosite/domain entries). Port-53 route: ровно одно глобальное `type=field`, `port=53`, `network=tcp,udp`, `outboundTag=dns-out`; правило ставится перед `geoip:private`. Встроенный Xray DNS должен иметь upstream в `dns.servers`, но plugin listener туда не добавляется.
+- Xray policy checker остаётся read-only и advisory-only. Несоответствие routing rule, outbound rewrite, direct/domain rule, route order или `dns.servers` выводится как WARN и не блокирует daemon startup, DHM initialization или DNS forwarding. Отдельно проверяется runtime health самого плагина только когда он инициализирован; порт берётся из config, не из default `5355`.
+
+**Внесено в текущую реализацию ветки**
+
+- В Rust Config добавлено явное поле `initialized` и optional DNS listener addresses; defaults теперь не содержат DNS port.
+- Daemon запускает HTTP-only setup mode при `initialized: false`; после инициализации требует обе DNS addresses.
+- Rust plugin preflight распознаёт setup-only state и берёт порт из `config.json`.
+- DHM SSH menu получил пункт инициализации с авто/ручным выбором, UDP/TCP probe, atomic config replacement, panel API restart, post-start listener check, rollback и выводом Xray snippets.
+- Web UI больше не редактирует DNS listener fields; они представлены read-only. HTTP listener и прочие настройки остаются в обычной конфигурации.
+- Xray checker переведён на динамический порт и advisory warnings; checker tests обновлены для неинициализированного состояния и несовпадения rewritePort.
+
+**Ограничения текущего этапа проверки**
+
+- Изменения на VPS не выполнялись.
+- Требуются полный Rust Core workflow, shell checker tests, package ZIP/E2E и review фактических GitHub Actions jobs. До успешного CI C5 не считать принятым.
