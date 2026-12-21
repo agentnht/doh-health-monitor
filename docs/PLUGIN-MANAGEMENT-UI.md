@@ -9,7 +9,7 @@ The plugin has two operator interfaces:
 1. An interactive SSH menu bundled in the plugin ZIP.
 2. An on-demand browser UI reachable only through an SSH local port-forward.
 
-The interfaces can edit the plugin's supported configuration and source files and run read-only diagnostics. The plugin has a single ActiveDoH DNS path; they do not write or remove Xray DNS rules. The approved Geosite DNS policy is configured manually according to [GEOSITE-DNS-ROUTING-DESIGN.md](GEOSITE-DNS-ROUTING-DESIGN.md).
+The interfaces can edit supported non-listener configuration and source files and run read-only diagnostics. DNS listener initialization and port ownership belong exclusively to the SSH command `dhm`. The plugin does not write or remove Xray DNS rules; Xray DNS policy is configured manually.
 
 ## SSH management menu
 
@@ -21,7 +21,8 @@ bash /usr/local/x-ui/bin/plugins/doh-health-monitor/scripts/plugin-management.sh
 
 On first launch from the installed package, it creates `/usr/local/bin/dhm` only when that path is unused. It never overwrites an existing file or a symlink that points elsewhere. The menu requires root and offers:
 
-- **Check:** Go-side read-only plugin preflight plus the packaged read-only Xray DNS structure checker.
+- **Check:** initialization-aware plugin preflight plus the packaged read-only Xray DNS structure checker. Xray findings are advisory and never gate plugin startup or initialization.
+- **Initialize plugin:** select an automatically discovered or manually entered loopback port, validate UDP and TCP availability, atomically persist the DNS listener configuration, restart through LucX-UI Plugin Manager, verify both listeners, and print Xray configuration snippets. DHM never edits Xray config.
 - **Web:** start the temporary Web UI process and print an SSH local-forward command.
 - **LucX-UI API and autostart (menu option 3):** start/stop/restart the managed plugin and enable/disable its panel autostart helper.
 - **Exit.**
@@ -59,9 +60,13 @@ The dashboard shows:
 - **ActiveDoHSelector separately from the health monitor's group `active_upstream`:** active server ID, hostname, available IP addresses, score/check count, generation, selection time and freshness deadline.
 - Existing health monitor groups and their upstream health details.
 
+A fresh installation starts with `initialized: false` and no DNS listener addresses. In this setup-only state the daemon keeps only its loopback HTTP health/status endpoint alive; DNS UDP/TCP listeners, DNS request workers and the ActiveDoH scheduler do not start. This preserves the panel's `/healthz` contract without exposing a placeholder DNS port. The panel API autostart helper skips the plugin until DHM initialization is complete.
+
+DHM's port probe binds both UDP and TCP sockets to the same candidate port before saving. The probe sockets must be released before Plugin Manager restarts the daemon, so a small bind race remains; the post-restart check is authoritative. If both listeners do not appear, DHM restores the previous config backup and retries a restart into setup-only mode. The Web UI does not expose DNS listener fields; it displays their state and port as read-only information.
+
 The management tabs are:
 
-- **Configuration:** supported allowlisted fields from the current `config.json` schema, including listeners, timeouts, cache, health, bootstrap resolvers and Gemini settings. Active DoH candidates and health-check domains are edited through their source files.
+- **Configuration:** supported allowlisted fields from the current `config.json` schema, including timeouts, cache, health, bootstrap resolvers and Gemini settings. DNS listener initialization and port changes are intentionally excluded and must be performed through DHM. Active DoH candidates and health-check domains are edited through their source files.
 - **DoH servers:** edit DoH-only candidates in `doh-servers.txt` using the `id;https-url` format. A system DNS candidate or fallback is not supported.
 - **Domains:** edit DNS/HTTP health checks in `tst-domen.txt`.
 - **Local hosts:** edit exact-name DNS overrides in `local-hosts.txt`, including DNS service labels with a leading underscore such as `_dmarc` and `_acme-challenge`. Wildcards remain unsupported. Rows can be enabled/disabled without losing their order or comments; IPv4 and IPv6 address families are validated separately.
@@ -92,7 +97,7 @@ Current API surface:
 
 The legacy `POST /api/v1/integration` endpoint accepts only the read-only `check` action. Attempts to request `integrate` or `remove` return HTTP 410 Gone. The obsolete `/api/v1/integration/logs` route is not exposed.
 
-The UI does not provide arbitrary file paths, arbitrary shell commands, or Xray mutation operations. File names are allowlisted, request bodies and row counts are bounded, and configuration/source files are validated before an atomic write. Config writes create or replace `config.json.bak` with mode 0600 before atomically replacing `config.json`. Local hosts writes create or replace `local-hosts.txt.bak` with mode 0600 before atomically replacing `local-hosts.txt`. A stable `config.json.lock` file (mode 0600, advisory `flock`) serializes daemon and Web UI writes across separate processes, including managed source-file updates; the daemon uses the same lock for startup and hot-reload source-read/merge/write transactions. Source-file changes are applied by the daemon's existing hot-reload loop (within `reload_interval_seconds`, 5 seconds by default); listener and concurrency changes continue to require a plugin restart. The UI reports the saved configuration and whether a restart is required; the dashboard's DNS mode shows what the running daemon has loaded.
+The UI does not provide arbitrary file paths, arbitrary shell commands, DNS listener changes, or Xray mutation operations. File names are allowlisted, request bodies and row counts are bounded, and configuration/source files are validated before an atomic write. Config writes create or replace `config.json.bak` with mode 0600 before atomically replacing `config.json`. Local hosts writes create or replace `local-hosts.txt.bak` with mode 0600 before atomically replacing `local-hosts.txt`. A stable `config.json.lock` file (mode 0600, advisory `flock`) serializes daemon and Web UI writes across separate processes, including managed source-file updates; the daemon uses the same lock for startup and hot-reload source-read/merge/write transactions. Source-file changes are applied by the daemon's existing hot-reload loop (within `reload_interval_seconds`, 5 seconds by default); listener and concurrency changes continue to require a plugin restart. The UI reports the saved configuration and whether a restart is required; the dashboard's DNS mode shows what the running daemon has loaded.
 
 ## Regression coverage
 
@@ -105,7 +110,7 @@ CI covers JavaScript syntax, shell syntax and SSH menu helper tests. Go tests co
 - Absence of the removed DNS mode confirmation command, menu dispatch and strict source/config validation.
 - Plugin/admin log source selection, bounded tail reads and secret redaction.
 - DNS status classification for NODATA/NXDOMAIN/server failures versus transport errors.
-- Separate UDP/TCP listener diagnostics and read-only Xray checker integration.
+- Separate UDP/TCP listener diagnostics, uninitialized setup-mode behavior, DHM-owned listener configuration, and advisory-only read-only Xray checker integration.
 
 
 ## Daemon status API boundary
