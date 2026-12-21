@@ -291,9 +291,15 @@ fn editable_config_json(config: &crate::config::Config) -> String {
         json_quote(&config.gemini_api.prompt),
         config.gemini_api.max_output_tokens,
     );
+    let dns_udp = config.dns_listen_udp
+        .map(|address| json_quote(&address.to_string()))
+        .unwrap_or_else(|| "null".into());
+    let dns_tcp = config.dns_listen_tcp
+        .map(|address| json_quote(&address.to_string()))
+        .unwrap_or_else(|| "null".into());
     format!(
         concat!(
-            "{{\"dns_listen_udp\":{},\"dns_listen_tcp\":{},\"http_listen\":{},",
+            "{{\"initialized\":{},\"dns_listen_udp\":{},\"dns_listen_tcp\":{},\"http_listen\":{},",
             "\"reload_interval_seconds\":{},\"dns_query_timeout_seconds\":{},",
             "\"doh_timeout_seconds\":{},\"dns_max_concurrent\":{},",
             "\"quad_doh_url\":{},\"quad_doh_timeout_seconds\":{},",
@@ -302,8 +308,9 @@ fn editable_config_json(config: &crate::config::Config) -> String {
             "\"smart_hosts_enabled\":{},\"smart_hosts_source_mode\":{},",
             "\"smart_hosts_source_poll_interval_minutes\":{},\"ipv6_enabled\":{}}}"
         ),
-        json_quote(&config.dns_listen_udp.to_string()),
-        json_quote(&config.dns_listen_tcp.to_string()),
+        config.initialized,
+        dns_udp,
+        dns_tcp,
         json_quote(&config.http_listen.to_string()),
         config.reload_interval_seconds,
         config.dns_query_timeout_seconds,
@@ -444,8 +451,6 @@ fn merge_editable_config(
         return Err("request body must be a JSON object".into());
     };
     let allowed = BTreeSet::from([
-        "dns_listen_udp",
-        "dns_listen_tcp",
         "http_listen",
         "reload_interval_seconds",
         "dns_query_timeout_seconds",
@@ -483,33 +488,20 @@ fn validate_changed_listener_binds(
     requested: &crate::config::Config,
     current: &crate::config::Config,
 ) -> Result<(), String> {
-    use std::collections::BTreeSet;
-    use std::net::{TcpListener, UdpSocket};
+    use std::net::TcpListener;
 
-    if requested.dns_listen_tcp == requested.http_listen {
-        return Err("dns_listen_tcp and http_listen cannot use the same address and port".into());
-    }
-    let old_udp = BTreeSet::from([current.dns_listen_udp]);
-    if requested.dns_listen_udp != current.dns_listen_udp
-        && !old_udp.contains(&requested.dns_listen_udp)
+    if requested.initialized != current.initialized
+        || requested.dns_listen_udp != current.dns_listen_udp
+        || requested.dns_listen_tcp != current.dns_listen_tcp
     {
-        UdpSocket::bind(requested.dns_listen_udp).map_err(|error| {
-            format!(
-                "DNS UDP listener address {} cannot be bound: {error}",
-                requested.dns_listen_udp
-            )
-        })?;
+        return Err("DNS listener initialization and port are managed only through DHM".into());
     }
-    let old_tcp = BTreeSet::from([current.dns_listen_tcp, current.http_listen]);
-    for (name, address, previous) in [
-        ("DNS TCP", requested.dns_listen_tcp, current.dns_listen_tcp),
-        ("HTTP", requested.http_listen, current.http_listen),
-    ] {
-        if address == previous || old_tcp.contains(&address) {
-            continue;
-        }
-        TcpListener::bind(address).map_err(|error| {
-            format!("{name} listener address {address} cannot be bound: {error}")
+    if requested.dns_listen_tcp == Some(requested.http_listen) {
+        return Err("DNS TCP and HTTP listeners cannot use the same address and port".into());
+    }
+    if requested.http_listen != current.http_listen {
+        TcpListener::bind(requested.http_listen).map_err(|error| {
+            format!("HTTP listener address {} cannot be bound: {error}", requested.http_listen)
         })?;
     }
     Ok(())
@@ -611,9 +603,7 @@ fn save_webui_config(data_dir: &Path, request_body: &[u8]) -> Result<String, Str
     let current = crate::config::Config::from_json(original_text)
         .map_err(|error| format!("existing config.json is invalid: {error}"))?;
     let requested = merge_editable_config(original_text, request_body)?;
-    let restart_required = requested.dns_listen_udp != current.dns_listen_udp
-        || requested.dns_listen_tcp != current.dns_listen_tcp
-        || requested.http_listen != current.http_listen
+    let restart_required = requested.http_listen != current.http_listen
         || requested.dns_max_concurrent != current.dns_max_concurrent;
     validate_changed_listener_binds(&requested, &current)?;
     let prepared = apply_source_files(requested, &root)?;
@@ -1864,7 +1854,10 @@ fn run_trusted_xray_policy_script(
             .arg("/dev/stdin")
             .env("LUCX_PLUGIN_DATA", root)
             .env("DOH_SKIP_PLUGIN_HEALTH_CHECK", "1")
-            .env("DOH_PLUGIN_PORT", config.dns_listen_udp.port().to_string())
+            .env(
+                "DOH_PLUGIN_PORT",
+                config.dns_listen_udp.map(|address| address.port().to_string()).unwrap_or_default(),
+            )
             .env(
                 "DOH_STATUS_URL",
                 format!("http://{}/status", config.http_listen),
@@ -2067,21 +2060,23 @@ fn run_webui_admin_tests(data_dir: &Path, shutdown: &AtomicBool) -> String {
         ),
     ));
 
-    let udp_results = run_admin_dns_checks(config.dns_listen_udp, &config.groups[0].checks, "udp");
-    results.extend(udp_results.iter().cloned());
-    results.push(admin_dns_listener_summary(
-        "udp",
-        config.dns_listen_udp,
-        &udp_results,
-    ));
+    if let (Some(udp_address), Some(tcp_address)) =
+        (config.dns_listen_udp, config.dns_listen_tcp)
+    {
+        let udp_results = run_admin_dns_checks(udp_address, &config.groups[0].checks, "udp");
+        results.extend(udp_results.iter().cloned());
+        results.push(admin_dns_listener_summary("udp", udp_address, &udp_results));
 
-    let tcp_results = run_admin_dns_checks(config.dns_listen_tcp, &config.groups[0].checks, "tcp");
-    results.extend(tcp_results.iter().cloned());
-    results.push(admin_dns_listener_summary(
-        "tcp",
-        config.dns_listen_tcp,
-        &tcp_results,
-    ));
+        let tcp_results = run_admin_dns_checks(tcp_address, &config.groups[0].checks, "tcp");
+        results.extend(tcp_results.iter().cloned());
+        results.push(admin_dns_listener_summary("tcp", tcp_address, &tcp_results));
+    } else {
+        results.push(admin_test(
+            "DNS listeners",
+            "OK",
+            "Not initialized; UDP/TCP listeners are intentionally inactive until DHM initialization",
+        ));
+    }
 
     results.push(admin_http_listener_test(config.http_listen));
     results.push(run_webui_xray_policy_check(&root, &config, shutdown));
@@ -2277,8 +2272,18 @@ fn run_webui_plugin_preflight(
         .map_err(|_| (output.clone(), "config.json must be UTF-8".into()))?;
     let config = Config::from_json(config_text)
         .map_err(|error| (output.clone(), format!("config.json is invalid: {error}")))?;
-    let port = config.dns_listen_udp.port();
-    if !config.dns_listen_udp.ip().is_loopback() || !config.http_listen.ip().is_loopback() {
+    if !config.initialized {
+        if !config.http_listen.ip().is_loopback() {
+            return fail(output, "setup-mode HTTP listener must use loopback".into());
+        }
+        check_minimal_http_health(config.http_listen)
+            .map_err(|error| (output.clone(), error))?;
+        return Ok("Plugin is in setup mode; HTTP health is available and DNS listeners are intentionally inactive until DHM initialization".into());
+    }
+    let port = config.dns_listen_udp
+        .ok_or_else(|| (output.clone(), "initialized config has no DNS/UDP listener".into()))?
+        .port();
+    if !config.dns_listen_udp.is_some_and(|address| address.ip().is_loopback()) || !config.http_listen.ip().is_loopback() {
         return fail(
             output,
             "configured DNS and HTTP listeners must use loopback".into(),
