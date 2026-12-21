@@ -238,8 +238,9 @@ fn feature_status_json(
     let runtime_field = |path: &str| runtime.and_then(|status| status.pointer(path));
     serde_json::json!({
         "ok": true,
+        "initialized": config.initialized,
         "smart_hosts_enabled": config.smart_hosts_enabled,
-        "dns_subsystem": "active",
+        "dns_subsystem": if config.initialized { "active" } else { "uninitialized" },
         "runtime_status_available": runtime.is_some(),
         "smartdns_endpoint_health": runtime_field("/smartdns/endpoint_health")
             .and_then(serde_json::Value::as_str),
