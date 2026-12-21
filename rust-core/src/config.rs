@@ -99,8 +99,9 @@ pub struct Config {
     pub smart_hosts_source_mode: String,
     pub smart_hosts_source_poll_interval_minutes: u64,
     pub ipv6_enabled: bool,
-    pub dns_listen_udp: SocketAddr,
-    pub dns_listen_tcp: SocketAddr,
+    pub initialized: bool,
+    pub dns_listen_udp: Option<SocketAddr>,
+    pub dns_listen_tcp: Option<SocketAddr>,
     pub http_listen: SocketAddr,
     pub reload_interval_seconds: u64,
     pub dns_query_timeout_seconds: u64,
@@ -501,21 +502,39 @@ impl Config {
             smart_hosts_source_poll_interval_minutes = 60;
         }
         let ipv6_enabled = boolean(take(&mut root, "ipv6_enabled"), false)?;
-        let listen = |v: Option<Json>, d: &str| -> Result<SocketAddr, String> {
-            let s = string(v, d)?;
-            let a: SocketAddr = s
-                .parse()
-                .map_err(|_| format!("listen address must be an IP:port socket address: {s}"))?;
-            if !a.ip().is_loopback() || a.port() == 0 {
-                return Err("listen address must use a loopback IP and port 1..65535".into());
+        let initialized = boolean(take(&mut root, "initialized"), false)?;
+        let listen = |v: Option<Json>, field: &str| -> Result<Option<SocketAddr>, String> {
+            match v {
+                None | Some(Json::Null) => Ok(None),
+                Some(Json::String(s)) if s.trim().is_empty() => Ok(None),
+                Some(Json::String(s)) => {
+                    let a: SocketAddr = s.parse().map_err(|_| {
+                        format!("{field} must be an IP:port socket address: {s}")
+                    })?;
+                    if !a.ip().is_loopback() || a.port() == 0 {
+                        return Err(format!("{field} must use a loopback IP and port 1..65535"));
+                    }
+                    Ok(Some(a))
+                }
+                _ => Err(format!("{field} must be a string or null")),
             }
-            Ok(a)
         };
-        let dns_listen_udp = listen(take(&mut root, "dns_listen_udp"), "")?;
-        let dns_listen_tcp = listen(take(&mut root, "dns_listen_tcp"), "")?;
-        let http_listen = listen(take(&mut root, "http_listen"), "")?;
-        if dns_listen_tcp == http_listen {
-            return Err("DNS TCP and HTTP listeners must use different socket addresses".into());
+        let dns_listen_udp = listen(take(&mut root, "dns_listen_udp"), "dns_listen_udp")?;
+        let dns_listen_tcp = listen(take(&mut root, "dns_listen_tcp"), "dns_listen_tcp")?;
+        let http_listen = listen(take(&mut root, "http_listen"), "http_listen")?
+            .ok_or("http_listen is required")?;
+        match (initialized, dns_listen_udp, dns_listen_tcp) {
+            (false, None, None) => {}
+            (true, Some(udp), Some(tcp)) if udp == tcp => {}
+            (false, _, _) => return Err(
+                "DNS listeners must remain unset until DHM initialization".into()
+            ),
+            (true, Some(_), Some(_)) => return Err(
+                "DNS UDP and TCP listeners must use the same loopback address and port".into()
+            ),
+            (true, _, _) => return Err(
+                "initialized plugin requires both dns_listen_udp and dns_listen_tcp".into()
+            ),
         }
         let reload_interval_seconds =
             integer(take(&mut root, "reload_interval_seconds"), 0)? as u64;
@@ -715,6 +734,7 @@ impl Config {
             smart_hosts_source_mode,
             smart_hosts_source_poll_interval_minutes,
             ipv6_enabled,
+            initialized,
             dns_listen_udp,
             dns_listen_tcp,
             http_listen,
@@ -755,7 +775,7 @@ impl Config {
             .collect::<Vec<_>>();
         let checks = parse_health(include_str!("../../defaults/tst-domen.txt"))
             .expect("embedded health checks are valid");
-        Self{local_hosts:BTreeMap::new(),smart_hosts_enabled:false,smart_hosts_source_url:"https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts".into(),smart_hosts_source_mode:"multi-source".into(),smart_hosts_source_poll_interval_minutes:60,ipv6_enabled:false,dns_listen_udp:"127.0.0.1:5355".parse().unwrap(),dns_listen_tcp:"127.0.0.1:5355".parse().unwrap(),http_listen:"127.0.0.1:18765".parse().unwrap(),reload_interval_seconds:5,dns_query_timeout_seconds:15,doh_timeout_seconds:10,dns_max_concurrent:256,health:HealthConfig{interval_seconds:1500,timeout_seconds:5,failure_threshold:1,success_threshold:1},cache:CacheConfig{enabled:true,min_ttl_seconds:5,max_ttl_seconds:300,negative_ttl_seconds:15,stale_ttl_seconds:1800,max_entries:8192,max_bytes:8<<20},upstreams:upstreams.clone(),bootstrap_resolvers:vec!["1.1.1.1".parse().unwrap(),"8.8.8.8".parse().unwrap()],quad_doh_url:"https://dns.quad9.net/dns-query".into(),quad_doh_timeout_seconds:10,quad_doh_bootstrap_resolvers:vec!["9.9.9.9".parse().unwrap(),"149.112.112.112".parse().unwrap()],groups:vec![Group{id:"google".into(),upstreams:upstreams.iter().map(|u|u.id.clone()).collect(),checks}],gemini_api:GeminiApi{enabled:false,required_for_group:false,group_id:"google".into(),model:"gemini-3.8-flash".into(),interval_seconds:1800,key_file:"gemini_api_key".into(),prompt:"Reply with exactly OK.".into(),max_output_tokens:8}}
+        Self{local_hosts:BTreeMap::new(),smart_hosts_enabled:false,smart_hosts_source_url:"https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts".into(),smart_hosts_source_mode:"multi-source".into(),smart_hosts_source_poll_interval_minutes:60,ipv6_enabled:false,initialized:false,dns_listen_udp:None,dns_listen_tcp:None,http_listen:"127.0.0.1:18765".parse().unwrap(),reload_interval_seconds:5,dns_query_timeout_seconds:15,doh_timeout_seconds:10,dns_max_concurrent:256,health:HealthConfig{interval_seconds:1500,timeout_seconds:5,failure_threshold:1,success_threshold:1},cache:CacheConfig{enabled:true,min_ttl_seconds:5,max_ttl_seconds:300,negative_ttl_seconds:15,stale_ttl_seconds:1800,max_entries:8192,max_bytes:8<<20},upstreams:upstreams.clone(),bootstrap_resolvers:vec!["1.1.1.1".parse().unwrap(),"8.8.8.8".parse().unwrap()],quad_doh_url:"https://dns.quad9.net/dns-query".into(),quad_doh_timeout_seconds:10,quad_doh_bootstrap_resolvers:vec!["9.9.9.9".parse().unwrap(),"149.112.112.112".parse().unwrap()],groups:vec![Group{id:"google".into(),upstreams:upstreams.iter().map(|u|u.id.clone()).collect(),checks}],gemini_api:GeminiApi{enabled:false,required_for_group:false,group_id:"google".into(),model:"gemini-3.8-flash".into(),interval_seconds:1800,key_file:"gemini_api_key".into(),prompt:"Reply with exactly OK.".into(),max_output_tokens:8}}
     }
     pub fn to_json_pretty(&self) -> String {
         let local_hosts = self
@@ -843,13 +863,14 @@ impl Config {
                 self.smart_hosts_source_poll_interval_minutes.to_string(),
             ),
             ("ipv6_enabled", self.ipv6_enabled.to_string()),
+            ("initialized", self.initialized.to_string()),
             (
                 "dns_listen_udp",
-                json_quote(&self.dns_listen_udp.to_string()),
+                self.dns_listen_udp.map(|value| json_quote(&value.to_string())).unwrap_or_else(|| "null".into()),
             ),
             (
                 "dns_listen_tcp",
-                json_quote(&self.dns_listen_tcp.to_string()),
+                self.dns_listen_tcp.map(|value| json_quote(&value.to_string())).unwrap_or_else(|| "null".into()),
             ),
             ("http_listen", json_quote(&self.http_listen.to_string())),
             (
@@ -1151,7 +1172,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const BASE: &str = r#"{"dns_listen_udp":"127.0.0.1:5355","dns_listen_tcp":"127.0.0.1:5355","http_listen":"127.0.0.1:18765","reload_interval_seconds":5,"dns_query_timeout_seconds":15,"doh_timeout_seconds":10,"dns_max_concurrent":256,"health":{"interval_seconds":1500,"timeout_seconds":5,"failure_threshold":1,"success_threshold":1},"cache":{"enabled":false,"min_ttl_seconds":0,"max_ttl_seconds":1,"negative_ttl_seconds":0,"stale_ttl_seconds":0,"max_entries":0,"max_bytes":0},"upstreams":[{"id":"one","name":"One"}],"groups":[{"id":"google","upstreams":["one"]}]}"#;
+    const BASE: &str = r#"{"initialized":true,"dns_listen_udp":"127.0.0.1:5355","dns_listen_tcp":"127.0.0.1:5355","http_listen":"127.0.0.1:18765","reload_interval_seconds":5,"dns_query_timeout_seconds":15,"doh_timeout_seconds":10,"dns_max_concurrent":256,"health":{"interval_seconds":1500,"timeout_seconds":5,"failure_threshold":1,"success_threshold":1},"cache":{"enabled":false,"min_ttl_seconds":0,"max_ttl_seconds":1,"negative_ttl_seconds":0,"stale_ttl_seconds":0,"max_entries":0,"max_bytes":0},"upstreams":[{"id":"one","name":"One"}],"groups":[{"id":"google","upstreams":["one"]}]}"#;
     fn config(extra: &str) -> String {
         let mut s = BASE.trim_end_matches('}').to_owned();
         if !extra.is_empty() {
@@ -1211,7 +1232,9 @@ mod tests {
     #[test]
     fn parses_rust_default_config_contract() {
         let c = Config::default_config();
-        assert_eq!(c.dns_listen_udp.to_string(), "127.0.0.1:5355");
+        assert!(!c.initialized);
+        assert!(c.dns_listen_udp.is_none());
+        assert!(c.dns_listen_tcp.is_none());
         assert_eq!(c.upstreams.len(), 5);
         assert_eq!(c.groups[0].id, "google");
         assert_eq!(c.groups[0].checks.len(), 9);
