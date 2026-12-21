@@ -197,7 +197,7 @@
 |---|---|---|---|---|
 | C1 | P1 | Удалить тестовый blocking DoH pool; перевести тесты повторного использования и EWMA на production async pool | Нет отдельной тестовой реализации; тесты проверяют те же production client и latency stores, что использует runtime | Внесено, CI ожидает проверки |
 | C2 | P1 | Исправить миграцию smartdns_enabled: явная обработка старого значения | Значение false не может молча включить обязательный SmartDNS; парсер возвращает понятную ошибку, true остаётся совместимым | Внесено, CI ожидает проверки |
-| C3 | P1 | Унифицировать atomic_write с ensure_safe_parent | Одна реализация; все runtime writes сохраняют защиту от symlink-parent | Запланировано |
+| C3 | P1 | Унифицировать atomic_write с ensure_safe_parent | Smart Hosts runtime и Builder используют одну реализацию с проверкой parent/target, ограничением размера и fsync | Внесено, CI ожидает проверки |
 | C4 | P1 | Исправить неработающие настройки smart_hosts_source_url и upstreams[].bootstrap_ips | Каждый ключ либо реально влияет на runtime, либо явно мигрируется/отклоняется с диагностикой; UI и docs согласованы | Запланировано |
 | C5 | P2 | Проверить порт DNS по умолчанию 5355 и выбрать безопасную миграцию | Нет скрытого конфликта LLMNR; обновление существующих конфигов не ломает клиентский маршрут | Запланировано |
 | C6 | P2 | Уточнить имя интервала prewarmer и /status.smart_hosts_builder | UI, API status и config описывают один и тот же смысл; устаревшие потребители проверены | Запланировано |
@@ -227,4 +227,13 @@
 - Это намеренно fail-safe поведение: конфигурация с false не будет незаметно переписана и не включит DNS-маршрутизацию без явного решения оператора.
 - Commit: 14670e60bd5b03af445cce227c89398fcc53fb0a.
 - CI для этого коммита ещё не подтверждён.
+
+
+#### 2026-12-21 — C3: единая безопасная atomic write
+
+- Добавлен общий config_sources::atomic_write_limited с ограничением размера, проверкой parent directory и target на symlink/non-regular file, временным файлом 0600/O_NOFOLLOW, fsync файла, atomic rename и fsync каталога.
+- smart_hosts.rs и smart_hosts_builder.rs теперь используют общий writer; две расходившиеся реализации и отдельная проверка ensure_safe_parent удалены.
+- Добавлен Unix-тест: запись обычного файла проходит; превышение лимита, symlink-target и symlink-parent отклоняются; исходный target за symlink не меняется.
+- Commit range: 42a169a2, 3e43f778, ce481a75, 7ca186d1, 198fd1a8.
+- Требуется подтвердить rustfmt, unit tests и полный package/E2E CI до закрытия C3.
 
