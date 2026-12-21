@@ -1219,9 +1219,8 @@ mod tests {
     #[test]
     fn legacy_smartdns_true_is_accepted_but_false_requires_explicit_migration() {
         for smart_hosts_enabled in ["true", "false"] {
-            let input = format!(
-                r#""smartdns_enabled":true,"smart_hosts_enabled":{smart_hosts_enabled}"#
-            );
+            let input =
+                format!(r#""smartdns_enabled":true,"smart_hosts_enabled":{smart_hosts_enabled}"#);
             let config = Config::from_json(&config(&input)).unwrap();
             assert_eq!(config.smart_hosts_enabled, smart_hosts_enabled == "true");
             let serialized = config.to_json_pretty();
