@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 const DEFAULT_SERVICE: &str = "lucx-plugin-doh-health-monitor";
 const DEFAULT_STATUS_URL: &str = "http://127.0.0.1:18765/healthz";
-const DEFAULT_PLUGIN_PORT: u16 = 5355;
+const DEFAULT_PLUGIN_PORT: u16 = 0;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
@@ -588,7 +588,7 @@ mod tests {
         assert_eq!(defaults.timeout, Duration::from_secs(15));
         assert_eq!(defaults.service, DEFAULT_SERVICE);
         assert_eq!(defaults.status_url, DEFAULT_STATUS_URL);
-        assert_eq!(defaults.plugin_port, 5355);
+        assert_eq!(defaults.plugin_port, 0);
 
         let configured = parse_check_args(&[
             "--timeout=1m30s".into(),
