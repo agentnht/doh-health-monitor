@@ -1851,7 +1851,7 @@ impl ActiveDohService {
             format!(
                 concat!(
                     "{{\"id\":{},\"version\":{},\"started_at\":{},\"updated_at\":{},",
-                    "\"dns_udp\":{},\"dns_tcp\":{},\"http\":{},\"config\":\"ok\",",
+                    "\"initialized\":{},\"dns_udp\":{},\"dns_tcp\":{},\"http\":{},\"config\":\"ok\",",
                     "\"cache\":{},{}",
                     "\"route_decisions\":{},",
                     "\"dns_server\":{},",
