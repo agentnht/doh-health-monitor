@@ -470,9 +470,16 @@ impl Config {
                 parse_local_hosts(&raw).map_err(|e| e.to_string())?
             }
         };
-        // Legacy compatibility only: SmartDNS and ActiveDoH are one mandatory subsystem.
-        // Consume the old field but never let its value disable DNS routing.
-        let _legacy_smartdns_enabled = boolean(take(&mut root, "smartdns_enabled"), true)?;
+        // SmartDNS and ActiveDoH are now one mandatory subsystem. A legacy
+        // false value cannot be honoured; reject it instead of silently enabling
+        // DNS routing and deleting the user's previous setting on the next save.
+        let legacy_smartdns_enabled = boolean(take(&mut root, "smartdns_enabled"), true)?;
+        if !legacy_smartdns_enabled {
+            return Err(
+                "smartdns_enabled=false is no longer supported: SmartDNS is mandatory; remove the legacy key only after reviewing the new DNS routing behaviour"
+                    .into(),
+            );
+        }
         let smart_hosts_enabled = boolean(take(&mut root, "smart_hosts_enabled"), false)?;
         let smart_hosts_source_url_value = take(&mut root, "smart_hosts_source_url");
         let smart_hosts_source_url_was_provided = smart_hosts_source_url_value.is_some();
@@ -1210,19 +1217,24 @@ mod tests {
         );
     }
     #[test]
-    fn legacy_smartdns_switch_is_ignored_and_not_serialized() {
-        for legacy_value in ["true", "false"] {
-            for smart_hosts_enabled in ["true", "false"] {
-                let input = format!(
-                    r#""smartdns_enabled":{legacy_value},"smart_hosts_enabled":{smart_hosts_enabled}"#
-                );
-                let config = Config::from_json(&config(&input)).unwrap();
-                assert_eq!(config.smart_hosts_enabled, smart_hosts_enabled == "true");
-                let serialized = config.to_json_pretty();
-                assert!(!serialized.contains("smartdns_enabled"));
-                assert_eq!(Config::from_json(&serialized).unwrap(), config);
-            }
+    fn legacy_smartdns_true_is_accepted_but_false_requires_explicit_migration() {
+        for smart_hosts_enabled in ["true", "false"] {
+            let input = format!(
+                r#""smartdns_enabled":true,"smart_hosts_enabled":{smart_hosts_enabled}"#
+            );
+            let config = Config::from_json(&config(&input)).unwrap();
+            assert_eq!(config.smart_hosts_enabled, smart_hosts_enabled == "true");
+            let serialized = config.to_json_pretty();
+            assert!(!serialized.contains("smartdns_enabled"));
+            assert_eq!(Config::from_json(&serialized).unwrap(), config);
         }
+
+        let error = Config::from_json(&config(
+            r#""smartdns_enabled":false,"smart_hosts_enabled":true"#,
+        ))
+        .unwrap_err();
+        assert!(error.contains("smartdns_enabled=false is no longer supported"));
+        assert!(error.contains("SmartDNS is mandatory"));
     }
 
     #[test]
