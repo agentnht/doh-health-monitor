@@ -11,9 +11,9 @@ use crate::config::{self, Json};
 use crate::doh_client;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -39,6 +39,9 @@ pub const SOURCES_DIR: &str = "smart-hosts-builder-sources";
 pub const PREWARM_STATE_FILE: &str = "smartdns-prewarmer-state.json";
 pub const SRC_UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 pub const SRC_RETRY_INTERVAL: Duration = Duration::from_secs(15 * 60);
+
+#[cfg(test)]
+static TEMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceSpec {
