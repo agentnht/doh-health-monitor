@@ -130,15 +130,23 @@ pub(crate) fn atomic_write_limited(
     max_bytes: usize,
 ) -> Result<(), String> {
     if contents.len() > max_bytes {
-        return Err(format!("{} exceeds the {max_bytes}-byte write limit", path.display()));
+        return Err(format!(
+            "{} exceeds the {max_bytes}-byte write limit",
+            path.display()
+        ));
     }
     let parent = path.parent().ok_or("atomic write path has no parent")?;
     let parent_meta = fs::symlink_metadata(parent)
         .map_err(|error| format!("inspect parent {}: {error}", parent.display()))?;
     if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
-        return Err(format!("parent {} must be a real directory, not a symlink", parent.display()));
+        return Err(format!(
+            "parent {} must be a real directory, not a symlink",
+            parent.display()
+        ));
     }
-    let name = path.file_name().and_then(|value| value.to_str())
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
         .ok_or("atomic write path has an invalid filename")?;
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
@@ -157,7 +165,8 @@ pub(crate) fn atomic_write_limited(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
     }
-    let mut file = options.open(&temporary)
+    let mut file = options
+        .open(&temporary)
         .map_err(|error| format!("create temporary {}: {error}", temporary.display()))?;
     let write_result = file.write_all(contents).and_then(|_| file.sync_all());
     drop(file);
@@ -733,8 +742,12 @@ mod tests {
         use std::os::unix::fs::symlink;
         use std::time::{SystemTime, UNIX_EPOCH};
 
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("rust-atomic-write-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir()
+            .join(format!("rust-atomic-write-{}-{nonce}", std::process::id()));
         let real_parent = root.join("real");
         fs::create_dir_all(&real_parent).unwrap();
         let parent_link = root.join("parent-link");
