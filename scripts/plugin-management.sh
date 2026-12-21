@@ -989,6 +989,11 @@ manage_panel_api_autostart() {
 
 panel_api_start_on_boot() {
   local state i
+  if [[ ! -r "$PLUGIN_DATA_DIR/config.json" ]] ||
+     ! jq -e '.initialized == true' "$PLUGIN_DATA_DIR/config.json" >/dev/null 2>&1; then
+    printf '[INFO] Автозапуск пропущен: плагин ещё не инициализирован через dhm.\n'
+    return 0
+  fi
   panel_api_begin || return 1
   state=""
   # x-ui.service is ordered before this oneshot; tolerate a delayed listener
