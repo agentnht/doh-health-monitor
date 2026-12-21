@@ -1296,52 +1296,8 @@ fn ensure_safe_parent(parent: &Path) -> Result<(), String> {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8], max_bytes: usize) -> Result<(), String> {
-    if bytes.len() > max_bytes {
-        return Err("Builder atomic write exceeds size limit".into());
-    }
-    let parent = path.parent().ok_or("Builder path has no parent")?;
-    ensure_safe_parent(parent)?;
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            return Err("refusing to replace a non-regular Builder file".into());
-        }
-        Ok(metadata) => Some(metadata),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.to_string()),
-    };
-    let _ = metadata;
-    let sequence = TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .ok_or("invalid Builder filename")?;
-    let temporary = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sequence));
-    let mut options = OpenOptions::new();
-    options
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let mut file = options
-        .open(&temporary)
-        .map_err(|error| error.to_string())?;
-    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error.to_string());
-    }
-    drop(file);
-    if let Err(error) = fs::rename(&temporary, path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error.to_string());
-    }
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    if let Ok(directory) = File::open(parent) {
-        let _ = directory.sync_all();
-    }
-    Ok(())
+    crate::config_sources::atomic_write_limited(path, bytes, max_bytes)
 }
-
-static TEMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn content_hash(data: &[u8]) -> String {
     sha256_hex(data)
