@@ -2495,51 +2495,7 @@ fn read_regular_file(path: &Path, max_bytes: usize) -> std::io::Result<Vec<u8>> 
 }
 
 fn atomic_write(path: &Path, bytes: &[u8], max_bytes: usize) -> Result<(), String> {
-    if bytes.len() > max_bytes {
-        return Err("atomic write exceeds size limit".into());
-    }
-    let parent = path.parent().ok_or("atomic write has no parent")?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("atomic write has invalid filename")?;
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && (meta.file_type().is_symlink() || !meta.is_file())
-    {
-        return Err("refusing to replace a non-regular Smart Hosts file".into());
-    }
-    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let temp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sequence));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options
-            .mode(0o600)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    }
-    let mut file = options
-        .open(&temp)
-        .map_err(|error| format!("create Smart Hosts cache temporary: {error}"))?;
-    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
-        let _ = fs::remove_file(&temp);
-        return Err(format!("write Smart Hosts cache temporary: {error}"));
-    }
-    drop(file);
-    if let Err(error) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(format!("publish Smart Hosts cache: {error}"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-        if let Ok(directory) = File::open(parent) {
-            let _ = directory.sync_all();
-        }
-    }
-    Ok(())
+    crate::config_sources::atomic_write_limited(path, bytes, max_bytes)
 }
 
 fn normalize_host(raw: &str) -> String {
