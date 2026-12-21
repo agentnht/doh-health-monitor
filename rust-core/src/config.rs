@@ -508,9 +508,9 @@ impl Config {
                 None | Some(Json::Null) => Ok(None),
                 Some(Json::String(s)) if s.trim().is_empty() => Ok(None),
                 Some(Json::String(s)) => {
-                    let a: SocketAddr = s.parse().map_err(|_| {
-                        format!("{field} must be an IP:port socket address: {s}")
-                    })?;
+                    let a: SocketAddr = s
+                        .parse()
+                        .map_err(|_| format!("{field} must be an IP:port socket address: {s}"))?;
                     if !a.ip().is_loopback() || a.port() == 0 {
                         return Err(format!("{field} must use a loopback IP and port 1..65535"));
                     }
@@ -526,15 +526,19 @@ impl Config {
         match (initialized, dns_listen_udp, dns_listen_tcp) {
             (false, None, None) => {}
             (true, Some(udp), Some(tcp)) if udp == tcp => {}
-            (false, _, _) => return Err(
-                "DNS listeners must remain unset until DHM initialization".into()
-            ),
-            (true, Some(_), Some(_)) => return Err(
-                "DNS UDP and TCP listeners must use the same loopback address and port".into()
-            ),
-            (true, _, _) => return Err(
-                "initialized plugin requires both dns_listen_udp and dns_listen_tcp".into()
-            ),
+            (false, _, _) => {
+                return Err("DNS listeners must remain unset until DHM initialization".into());
+            }
+            (true, Some(_), Some(_)) => {
+                return Err(
+                    "DNS UDP and TCP listeners must use the same loopback address and port".into(),
+                );
+            }
+            (true, _, _) => {
+                return Err(
+                    "initialized plugin requires both dns_listen_udp and dns_listen_tcp".into(),
+                );
+            }
         }
         if dns_listen_tcp == Some(http_listen) {
             return Err("DNS TCP and HTTP listeners must use different socket addresses".into());
@@ -869,11 +873,15 @@ impl Config {
             ("initialized", self.initialized.to_string()),
             (
                 "dns_listen_udp",
-                self.dns_listen_udp.map(|value| json_quote(&value.to_string())).unwrap_or_else(|| "null".into()),
+                self.dns_listen_udp
+                    .map(|value| json_quote(&value.to_string()))
+                    .unwrap_or_else(|| "null".into()),
             ),
             (
                 "dns_listen_tcp",
-                self.dns_listen_tcp.map(|value| json_quote(&value.to_string())).unwrap_or_else(|| "null".into()),
+                self.dns_listen_tcp
+                    .map(|value| json_quote(&value.to_string()))
+                    .unwrap_or_else(|| "null".into()),
             ),
             ("http_listen", json_quote(&self.http_listen.to_string())),
             (
