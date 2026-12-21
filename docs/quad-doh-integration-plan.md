@@ -1102,7 +1102,8 @@ Read-only `find` по `/usr/local/x-ui/bin/plugins/doh-health-monitor` подт�
 - Web UI больше не редактирует DNS listener fields; они представлены read-only. HTTP listener и прочие настройки остаются в обычной конфигурации.
 - Xray checker переведён на динамический порт и advisory warnings; checker tests обновлены для неинициализированного состояния и несовпадения rewritePort.
 
-**Ограничения текущего этапа проверки**
+**Результат CI-приёмки C5**
 
-- Изменения на VPS не выполнялись.
-- Требуются полный Rust Core workflow, shell checker tests, package ZIP/E2E и review фактических GitHub Actions jobs. До успешного CI C5 не считать принятым.
+- Полный Rust Core workflow #3298 (50737472392), commit aa65591e2359cdb7d09929124a77dcc79c07f236: status=completed, conclusion=success.
+- Успешны все jobs/steps: shell syntax и DHM menu contract; Rust/Telegram/broker format, tests и Clippy; сборка полного plugin ZIP; live Quad9 admission; Xray DNS integration checker; runtime CI isolation guard; Xray DNS → SmartDNS / Quad DoH E2E; upload verified plugin ZIP.
+- C5 принят по CI. Отдельная проверка установки/инициализации на VPS ещё не выполнялась; VPS не изменялся.
