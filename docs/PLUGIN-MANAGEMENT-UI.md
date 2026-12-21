@@ -24,7 +24,7 @@ On first launch from the installed package, it creates `/usr/local/bin/dhm` only
 - **Check:** initialization-aware plugin preflight plus the packaged read-only Xray DNS structure checker. Xray findings are advisory and never gate plugin startup or initialization.
 - **Initialize plugin:** select an automatically discovered or manually entered loopback port, validate UDP and TCP availability, atomically persist the DNS listener configuration, restart through LucX-UI Plugin Manager, verify both listeners, and print Xray configuration snippets. DHM never edits Xray config.
 - **Web:** start the temporary Web UI process and print an SSH local-forward command.
-- **LucX-UI API and autostart (menu option 3):** start/stop/restart the managed plugin and enable/disable its panel autostart helper.
+- **LucX-UI API and autostart (menu option 5):** start/stop/restart the managed plugin and enable/disable its panel autostart helper.
 - **Exit.**
 
 Legacy Xray `integrate` and `remove` operations are intentionally disabled for this DNS design. The menu must not reintroduce these actions or download a mutable checker script and execute it as root. The checker shipped in the ZIP is used directly.
