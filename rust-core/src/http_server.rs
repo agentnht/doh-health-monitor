@@ -4303,7 +4303,8 @@ mod tests {
         );
         assert_eq!(response.status, 200);
         let body = String::from_utf8(response.body).unwrap();
-        assert!(body.contains("\"dns_listen_udp\":\"127.0.0.1:5355\""));
+        assert!(body.contains("\"initialized\":false"));
+        assert!(body.contains("\"dns_listen_udp\":null"));
         assert!(body.contains("\"reload_interval_seconds\":5"));
         assert!(body.contains("\"bootstrap_resolvers\":[\"1.1.1.1\",\"8.8.8.8\"]"));
         assert!(body.contains("\"gemini_api\""));
