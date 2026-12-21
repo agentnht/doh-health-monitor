@@ -286,7 +286,7 @@ run_check() {
 
 
 
-initialize_plugin() {
+initialize_plugin() (
   local config="$PLUGIN_DATA_DIR/config.json" lock="$PLUGIN_DATA_DIR/config.json.lock"
   local choice port address tmp backup="$PLUGIN_DATA_DIR/config.json.bak" init_lock_fd
   require_root
@@ -448,7 +448,7 @@ Routing rule (разместить до geoip:private block):
 После изменения Xray config проверьте его и перезапустите Xray штатными средствами панели.
 EOF
   printf '[INFO] Backup конфигурации плагина: %s\n' "$backup"
-}
+)
 
 readonly SYSTEMD_SERVICE_NAME="doh-health-monitor.service"
 readonly SYSTEMD_TIMER_NAME="doh-health-monitor-healthcheck.timer"
