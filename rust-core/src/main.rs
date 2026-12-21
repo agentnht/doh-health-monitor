@@ -539,8 +539,12 @@ fn run_daemon() -> Result<(), String> {
         if !config.http_listen.ip().is_loopback() {
             return Err("setup-mode HTTP listener must bind to a loopback address".into());
         }
-        let http = TcpListener::bind(config.http_listen)
-            .map_err(|error| format!("bind setup-mode health/status HTTP {}: {error}", config.http_listen))?;
+        let http = TcpListener::bind(config.http_listen).map_err(|error| {
+            format!(
+                "bind setup-mode health/status HTTP {}: {error}",
+                config.http_listen
+            )
+        })?;
         process_lock.publish_pid()?;
         let stop = Arc::new(AtomicBool::new(false));
         crate::logging::emit(
@@ -573,9 +577,11 @@ fn run_daemon() -> Result<(), String> {
         crate::logging::emit("INFO", format_args!("STOP setup_mode clean=true"));
         return Ok(());
     }
-    let dns_udp_addr = config.dns_listen_udp
+    let dns_udp_addr = config
+        .dns_listen_udp
         .ok_or("initialized plugin has no DNS/UDP listener address")?;
-    let dns_tcp_addr = config.dns_listen_tcp
+    let dns_tcp_addr = config
+        .dns_listen_tcp
         .ok_or("initialized plugin has no DNS/TCP listener address")?;
     let src_manager = service.smart_hosts_runtime();
     crate::smart_hosts_builder::ensure_seed_src(
