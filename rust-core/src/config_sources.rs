@@ -727,6 +727,35 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_limited_rejects_symlink_parent_and_target() {
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("rust-atomic-write-{}-{nonce}", std::process::id()));
+        let real_parent = root.join("real");
+        fs::create_dir_all(&real_parent).unwrap();
+        let parent_link = root.join("parent-link");
+        symlink(&real_parent, &parent_link).unwrap();
+
+        let regular = real_parent.join("state.txt");
+        atomic_write_limited(&regular, b"safe", 64).unwrap();
+        assert_eq!(fs::read(&regular).unwrap(), b"safe");
+        assert!(atomic_write_limited(&regular, b"too large", 3).is_err());
+
+        let target = root.join("target.txt");
+        fs::write(&target, b"keep").unwrap();
+        let target_link = real_parent.join("linked-state.txt");
+        symlink(&target, &target_link).unwrap();
+        assert!(atomic_write_limited(&target_link, b"replace", 64).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"keep");
+
+        assert!(atomic_write_limited(&parent_link.join("state.txt"), b"blocked", 64).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn parses_local_hosts_and_preserves_empty_nodata_entries() {
         let hosts = parse_local_hosts("# hosts\nLOCAL.example.;192.0.2.1,192.0.2.2,::ffff:192.0.2.3;2001:db8::1\nforced.example;;\n_dmarc.example;192.0.2.3;\n").unwrap();
