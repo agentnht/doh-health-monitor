@@ -5249,7 +5249,7 @@ mod tests {
         assert_eq!(response.status, 400);
         assert!(
             String::from_utf8_lossy(&response.body)
-                .contains("unknown editable configuration field \\"dns_listen_udp\\"")
+                .contains(r#"unknown editable configuration field "dns_listen_udp""#)
         );
         assert_eq!(std::fs::read(&config_path).unwrap(), original);
         assert!(!data_dir.join("config.json.bak").exists());
