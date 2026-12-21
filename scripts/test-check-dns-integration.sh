@@ -6,6 +6,8 @@ CHECKER="$SCRIPT_DIR/check-dns-integration.sh"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 CONFIG="$TMP_DIR/xray-config.json"
+PLUGIN_CONFIG="$TMP_DIR/plugin-config.json"
+printf '{"initialized":true,"dns_listen_udp":"127.0.0.1:5355","dns_listen_tcp":"127.0.0.1:5355"}\n' >"$PLUGIN_CONFIG"
 OUTPUT="$TMP_DIR/check-output.txt"
 
 write_approved_config() {
@@ -59,7 +61,7 @@ JSON
 
 expect_pass() {
   local label="$1"
-  if DOH_SKIP_PLUGIN_HEALTH_CHECK=1 XRAY_CONFIG="$CONFIG" DOH_PLUGIN_PORT=5355 bash "$CHECKER" >"$OUTPUT" 2>&1; then
+  if DOH_SKIP_PLUGIN_HEALTH_CHECK=1 DOH_PLUGIN_CONFIG="$PLUGIN_CONFIG" XRAY_CONFIG="$CONFIG" bash "$CHECKER" >"$OUTPUT" 2>&1; then
     printf '[PASS] %s\n' "$label"
   else
     cat "$OUTPUT" >&2
@@ -68,14 +70,15 @@ expect_pass() {
   fi
 }
 
-expect_fail() {
+expect_warning() {
   local label="$1"
-  if DOH_SKIP_PLUGIN_HEALTH_CHECK=1 XRAY_CONFIG="$CONFIG" DOH_PLUGIN_PORT=5355 bash "$CHECKER" >"$OUTPUT" 2>&1; then
-    cat "$OUTPUT" >&2
-    printf '[FAIL] %s (checker unexpectedly accepted config)\n' "$label" >&2
-    exit 1
-  else
+  if DOH_SKIP_PLUGIN_HEALTH_CHECK=1 DOH_PLUGIN_CONFIG="$PLUGIN_CONFIG" XRAY_CONFIG="$CONFIG" bash "$CHECKER" >"$OUTPUT" 2>&1; then
+    grep -q '\[WARN\] Xray:' "$OUTPUT" || { cat "$OUTPUT" >&2; printf '[FAIL] %s (expected Xray advisory warning)\n' "$label" >&2; exit 1; }
     printf '[PASS] %s\n' "$label"
+  else
+    cat "$OUTPUT" >&2
+    printf '[FAIL] %s (Xray policy incorrectly blocked checker)\n' "$label" >&2
+    exit 1
   fi
 }
 
@@ -178,31 +181,31 @@ expect_pass "DNS rules may contain any order and additional rules"
 write_approved_config
 jq '(.outbounds[] | select(.tag == "dns-out") | .settings.rules[0].action) = "hijack"' "$CONFIG" >"$TMP_DIR/mutated.json"
 mv "$TMP_DIR/mutated.json" "$CONFIG"
-expect_fail "at least one direct rule is required"
+expect_warning "at least one direct rule is required"
 
 write_approved_config
 jq '(.outbounds[] | select(.tag == "dns-out") | .settings.rules[0]) = {"action":"direct"}' "$CONFIG" >"$TMP_DIR/mutated.json"
 mv "$TMP_DIR/mutated.json" "$CONFIG"
-expect_fail "direct rule must contain a non-empty domain array"
+expect_warning "direct rule must contain a non-empty domain array"
 
 write_approved_config
 jq '(.outbounds[] | select(.tag == "dns-out") | .settings.rewriteNetwork) = "tcp"' "$CONFIG" >"$TMP_DIR/mutated.json"
 mv "$TMP_DIR/mutated.json" "$CONFIG"
-expect_fail "approved local rewrite transport is UDP"
+expect_warning "approved local rewrite transport is UDP"
 
 write_approved_config
 jq '(.routing.rules) |= (.[0:1] + .[2:] + .[1:2])' "$CONFIG" >"$TMP_DIR/mutated.json"
 mv "$TMP_DIR/mutated.json" "$CONFIG"
-expect_fail "port-53 route must precede geoip:private block"
+expect_warning "port-53 route must precede geoip:private block"
 
 write_approved_config
 jq '.dns.servers += [{"address":"127.0.0.1","port":5355}]' "$CONFIG" >"$TMP_DIR/mutated.json"
 mv "$TMP_DIR/mutated.json" "$CONFIG"
-expect_fail "plugin listener must not be added to dns.servers"
+expect_warning "plugin listener must not be added to dns.servers"
 
 write_approved_config
 jq '.routing.rules += [.routing.rules[1]]' "$CONFIG" >"$TMP_DIR/mutated.json"
 mv "$TMP_DIR/mutated.json" "$CONFIG"
-expect_fail "duplicate global port-53 routes are ambiguous"
+expect_warning "duplicate global port-53 routes are ambiguous"
 
 printf 'All DNS integration checker tests passed.\n'
