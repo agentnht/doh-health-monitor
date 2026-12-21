@@ -3193,6 +3193,7 @@ mod tests {
             .unwrap();
         let body = b"127.0.0.1 alpha.example\n";
         let snapshot = source_snapshot_path(&root, &spec.id).unwrap();
+        fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
         atomic_write(&snapshot, body, MAX_SOURCE_FILE_BYTES).unwrap();
         let previous = SourceState {
             source_id: spec.id.clone(),
