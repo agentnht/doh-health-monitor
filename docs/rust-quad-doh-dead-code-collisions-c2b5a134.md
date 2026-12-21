@@ -9,7 +9,7 @@
 
 ## 1. Вердикт
 
-Компилятор мёртвого кода не видит: на всех целях сборки (`--all-targets`) предупреждений нет, `#[allow(dead_code)]` один (и он лишний). В исходном состоянии на commit `c2b5a134` аудит обнаружил перечисленные ниже проблемы. Последующие remediation C1–C4 устранили часть находок; актуальные статусы приведены в таблице раздела 9 и журнале. C5 переведён в реализацию на текущей ветке; до успешного полного CI он не считается принятым. C6–C10 остаются открытыми.
+Компилятор мёртвого кода не видит: на всех целях сборки (`--all-targets`) предупреждений нет, `#[allow(dead_code)]` один (и он лишний). В исходном состоянии на commit `c2b5a134` аудит обнаружил перечисленные ниже проблемы. Последующие remediation C1–C4 устранили часть находок; актуальные статусы приведены в таблице раздела 9 и журнале. C5 реализован и принят полным CI workflow #3298; VPS-проверка ещё не выполнялась. C6–C10 остаются открытыми.
 
 - **2 мёртвых ключа конфигурации**, которые разбираются, проверяются и записываются обратно, но нигде не используются;
 - **параллельная тестовая реализация пула DoH-клиентов** (историческая находка; устранена в C1: тесты переведены на production async pool);
@@ -204,7 +204,7 @@
 | C2 | P1 | Исправить миграцию smartdns_enabled: явная обработка старого значения | Значение false не может молча включить обязательный SmartDNS; парсер возвращает понятную ошибку, true остаётся совместимым | Проверено CI #3241 |
 | C3 | P1 | Унифицировать atomic_write с ensure_safe_parent | Smart Hosts runtime и Builder используют одну реализацию с проверкой parent/target, ограничением размера и fsync | Проверено CI #3241 |
 | C4 | P1 | Исправить неработающие настройки smart_hosts_source_url и upstreams[].bootstrap_ips | Каждый ключ либо реально влияет на runtime, либо явно мигрируется/отклоняется с диагностикой; UI и docs согласованы | Проверено CI #3244 |
-| C5 | P2 | Убрать фиксированный DNS port и управлять инициализацией через DHM | Новая схема без legacy migration и фиктивного порта; setup-only mode; DHM выбирает/проверяет UDP+TCP port, атомарно сохраняет, перезапускает через Plugin Manager; Xray policy только advisory | Реализовано в ветке; полный CI ожидается |
+| C5 | P2 | Убрать фиксированный DNS port и управлять инициализацией через DHM | Новая схема без legacy migration и фиктивного порта; setup-only mode; DHM выбирает/проверяет UDP+TCP port, атомарно сохраняет, перезапускает через Plugin Manager; Xray policy только advisory | Принято: полный CI #3298 success; VPS не проверялся |
 | C6 | P2 | Уточнить имя интервала prewarmer и /status.smart_hosts_builder | UI, API status и config описывают один и тот же смысл; устаревшие потребители проверены | Запланировано |
 | C7 | P2 | Устранить расхождения общих примитивов (decode_name, IP validation, json_quote, read_u16, atomic_write) | Общая реализация покрыта тестами; семантика и error handling сохранены | Запланировано |
 | C8 | P3 | Устранить shell dead code/коллизии (fail, PLUGIN_VERSION, passwd_uid, grep -q с pipefail) | ShellCheck и bash syntax проходят; guard не переопределяет функции вызывающего скрипта | Запланировано |
@@ -266,5 +266,5 @@
 - Xray checker читает порт из config, проверяет direct/domain rule, route, outbound rewrite, route order и `dns.servers`; Xray policy несоответствия выводятся как WARN и не блокируют plugin readiness. Web UI также отображает их как предупреждения, а не ошибки.
 - DHM не изменяет Xray config; после инициализации выводит outbound и port-53 routing snippets с фактическим выбранным `rewritePort`.
 - Основной план реализации: `docs/quad-doh-integration-plan.md`, §11.16.
-- Commits: серия изменений в `experiment/rust-quad-doh-integration`, HEAD на момент записи: `543558ab257e5c773c065892afe32dc370b579c3` (далее добавлены docs/menu consistency commits).
-- Полный Rust Core workflow пока не завершён успешно; C5 остаётся **pending CI**. VPS не изменялся.
+- CI-verified commit: `aa65591e2359cdb7d09929124a77dcc79c07f236`; полный Rust Core workflow #3298 (`50737472392`) завершился `completed/success`, все 29 steps successful, включая ZIP build, Xray checker, runtime isolation, Xray DNS → SmartDNS / Quad DoH E2E и upload verified ZIP.
+- Полный Rust Core workflow #3298 завершился успешно; C5 принят по CI. VPS не изменялся, отдельная VPS-проверка инициализации остаётся открытой.
