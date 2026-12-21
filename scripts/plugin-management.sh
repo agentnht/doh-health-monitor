@@ -397,7 +397,8 @@ PY
 
   if ! panel_api_action restart; then
     cp -p -- "$backup" "$config"
-    fail "Restart через Plugin Manager не выполнен; исходная конфигурация восстановлена."
+    panel_api_action restart >/dev/null 2>&1 || true
+    fail "Restart через Plugin Manager не подтверждён; исходная конфигурация восстановлена."
     return 1
   fi
 
