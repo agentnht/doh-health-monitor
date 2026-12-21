@@ -1699,7 +1699,7 @@ fn finalize_admin_tests(results: &[AdminTestResult]) -> String {
         .count();
     let warnings = results
         .iter()
-        .filter(|result| matches!(result.status.as_str(), "NODATA" | "NXDOMAIN"))
+        .filter(|result| matches!(result.status.as_str(), "NODATA" | "NXDOMAIN" | "WARN"))
         .count();
     let failed = results.len().saturating_sub(passed + warnings);
     let status = if failed > 0 {
@@ -1947,9 +1947,12 @@ fn run_webui_xray_policy_check(
         Err(error) => return admin_test("Approved Xray Geosite DNS path", "NotOK", error),
     };
     match run_trusted_xray_policy_script(&script, root, config, shutdown) {
-        Ok((true, output)) => admin_test("Approved Xray Geosite DNS path", "OK", output),
-        Ok((false, output)) => admin_test("Approved Xray Geosite DNS path", "NotOK", output),
-        Err(error) => admin_test("Approved Xray Geosite DNS path", "NotOK", error),
+        Ok((true, output)) if output.contains("[WARN] Xray:") => {
+            admin_test("Xray DNS policy (advisory)", "WARN", output)
+        }
+        Ok((true, output)) => admin_test("Xray DNS policy (advisory)", "OK", output),
+        Ok((false, output)) => admin_test("Xray DNS policy (advisory)", "NotOK", output),
+        Err(error) => admin_test("Xray DNS policy (advisory)", "NotOK", error),
     }
 }
 
