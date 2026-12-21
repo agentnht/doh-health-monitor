@@ -426,6 +426,10 @@
     }
     next.bootstrap_resolvers = $("config-bootstrap").value.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
     next.quad_doh_bootstrap_resolvers = $("config-quad-bootstrap").value.split(/\r?\n/).map(v => v.trim()).filter(Boolean);
+    // DNS listener lifecycle and port are exclusively managed by DHM initialization.
+    delete next.initialized;
+    delete next.dns_listen_udp;
+    delete next.dns_listen_tcp;
     return next;
   }
 
@@ -439,7 +443,7 @@
       const result = await api("/api/v1/config", { method: "POST", body: JSON.stringify(nextConfig) });
       renderConfig(result.config);
       let message = result.restart_required
-        ? "Сохранено с резервной копией config.json.bak. Изменение listener/dns_max_concurrent вступит в силу после перезапуска плагина."
+        ? "Сохранено с резервной копией config.json.bak. Изменение HTTP listener/dns_max_concurrent вступит в силу после перезапуска плагина."
         : "Конфигурация сохранена с резервной копией config.json.bak. Новые значения будут применены hot reload " + reloadHint(result) + ".";
       if (sourceModeChanged) message += " Режим источников Smart Hosts изменён: Builder загрузит выбранные каталоги и запустит проверку после обнаружения их текущих версий.";
       notice("config-note", message, true);
