@@ -5,7 +5,9 @@ set -uo pipefail
 DOH_SERVICE="${DOH_SERVICE:-lucx-plugin-doh-health-monitor}"
 DOH_STATUS_URL="${DOH_STATUS_URL:-http://127.0.0.1:18765/status}"
 XRAY_CONFIG="${XRAY_CONFIG:-/usr/local/x-ui/bin/config.json}"
-PLUGIN_PORT="${DOH_PLUGIN_PORT:-5355}"
+PLUGIN_CONFIG="${DOH_PLUGIN_CONFIG:-${LUCX_PLUGIN_DATA:-}/config.json}"
+PLUGIN_PORT="${DOH_PLUGIN_PORT:-}"
+PLUGIN_INITIALIZED=0
 
 if [[ ! "$PLUGIN_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$PLUGIN_PORT < 1 || 10#$PLUGIN_PORT > 65535 )); then
   printf '[FAIL] Некорректный DOH_PLUGIN_PORT: ожидается порт 1..65535.\n' >&2
@@ -39,14 +41,33 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 2
 fi
 
-if [[ "${DOH_SKIP_PLUGIN_HEALTH_CHECK:-0}" != "1" ]]; then
+if [[ -z "$PLUGIN_PORT" && -r "$PLUGIN_CONFIG" ]]; then
+  PLUGIN_PORT="$(jq -r '
+    if .dns_listen_udp and (.dns_listen_udp | type == "string") then
+      (.dns_listen_udp | capture(":(?<port>[0-9]{1,5})$").port // "")
+    else "" end
+  ' "$PLUGIN_CONFIG" 2>/dev/null || true)"
+fi
+if [[ -r "$PLUGIN_CONFIG" ]] && jq -e '.initialized == true' "$PLUGIN_CONFIG" >/dev/null 2>&1; then
+  PLUGIN_INITIALIZED=1
+fi
+if [[ -n "$PLUGIN_PORT" ]]; then
+  if [[ ! "$PLUGIN_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$PLUGIN_PORT < 1 || 10#$PLUGIN_PORT > 65535 )); then
+    warning "Некорректный порт в конфигурации плагина; проверка listener будет пропущена"
+    PLUGIN_PORT=""
+  else
+    PLUGIN_PORT=$((10#$PLUGIN_PORT))
+  fi
+fi
+
+if [[ "${DOH_SKIP_PLUGIN_HEALTH_CHECK:-0}" != "1" && "$PLUGIN_INITIALIZED" == "1" ]]; then
   if systemctl is-active --quiet "$DOH_SERVICE"; then
     pass "Сервис $DOH_SERVICE запущен"
   else
     error "Сервис $DOH_SERVICE не активен"
   fi
 
-  if command -v ss >/dev/null 2>&1; then
+  if [[ -n "$PLUGIN_PORT" ]] && command -v ss >/dev/null 2>&1; then
     for proto in tcp udp; do
       flag="-t"
       [[ "$proto" == "udp" ]] && flag="-u"
@@ -56,6 +77,8 @@ if [[ "${DOH_SKIP_PLUGIN_HEALTH_CHECK:-0}" != "1" ]]; then
         error "Порт ${PLUGIN_PORT}/${proto} не слушается на 127.0.0.1"
       fi
     done
+  elif [[ -z "$PLUGIN_PORT" ]]; then
+    warning "DNS listener не инициализирован: порт ещё не назначен"
   else
     warning "Команда ss отсутствует; проверка сокетов пропущена"
   fi
@@ -69,12 +92,14 @@ if [[ "${DOH_SKIP_PLUGIN_HEALTH_CHECK:-0}" != "1" ]]; then
     error "Status API недоступен или вернул некорректный JSON: $DOH_STATUS_URL"
   fi
   rm -f "$status_file"
+elif [[ "${DOH_SKIP_PLUGIN_HEALTH_CHECK:-0}" != "1" ]]; then
+  warning "Плагин ещё не инициализирован; runtime health/listener checks пропущены"
 fi
 
 # Report the current subsystem contract. ActiveDoH is an internal SmartDNS
 # upstream selector; it is not a separate DNS mode or a user-managed feature.
 status_file="$(mktemp)"
-if status_api_request "$status_file" &&
+if [[ "$PLUGIN_INITIALIZED" == "1" ]] && status_api_request "$status_file" &&
    jq -e . "$status_file" >/dev/null 2>&1; then
   if jq -e '.smartdns | type == "object"' "$status_file" >/dev/null 2>&1; then
     smartdns_health="$(jq -r '.smartdns.endpoint_health // "unknown"' "$status_file")"
@@ -178,142 +203,113 @@ rm -f "$status_file"
 
 
 
+# Xray policy is advisory only. It never changes plugin readiness or initialization.
+policy_warning() { warning "Xray: $*"; }
 if [[ ! -r "$XRAY_CONFIG" ]]; then
-  error "Не найден доступный для чтения Xray config: $XRAY_CONFIG"
+  policy_warning "config недоступен: $XRAY_CONFIG"
 else
   pass "Xray config доступен: $XRAY_CONFIG"
 
   route_count="$(jq -r '
-    [
-      .routing.rules[]? |
-      select(
-        .type == "field" and
-        .enabled != false and
-        .port == "53" and
-        .network == "tcp,udp" and
-        ((.outboundTag | type) == "string") and
-        (.outboundTag | length) > 0
-      )
-    ] | length
+    [.routing.rules[]? | select(
+      .type == "field" and .enabled != false and .port == "53" and
+      .network == "tcp,udp" and ((.outboundTag | type) == "string") and
+      (.outboundTag | length) > 0
+    )] | length
   ' "$XRAY_CONFIG" 2>/dev/null || printf '0')"
 
+  dns_tag=""
   if [[ "$route_count" != "1" ]]; then
-    error "Ожидается ровно одно глобальное routing-правило type=field, network=tcp,udp, port=53; найдено: $route_count"
-    dns_tag=""
+    policy_warning "ожидается ровно одно глобальное TCP/UDP port-53 routing rule; найдено: $route_count"
   else
-    dns_tag="$(jq -r '
-      first(
-        .routing.rules[]? |
-        select(
-          .type == "field" and
-          .enabled != false and
-          .port == "53" and
-          .network == "tcp,udp" and
-          ((.outboundTag | type) == "string") and
-          (.outboundTag | length) > 0
-        ) |
-        .outboundTag
-      ) // empty
-    ' "$XRAY_CONFIG" 2>/dev/null)"
+    dns_tag="$(jq -r 'first(.routing.rules[]? | select(
+      .type == "field" and .enabled != false and .port == "53" and
+      .network == "tcp,udp" and ((.outboundTag | type) == "string") and
+      (.outboundTag | length) > 0
+    ) | .outboundTag) // empty' "$XRAY_CONFIG" 2>/dev/null)"
     if jq -e --arg tag "$dns_tag" '
-      [.routing.rules[]? |
-        select(
-          .type == "field" and
-          .enabled != false and
-          .port == "53" and
-          .network == "tcp,udp" and
-          .outboundTag == $tag
-        )] as $routes |
+      [.routing.rules[]? | select(
+        .type == "field" and .enabled != false and .port == "53" and
+        .network == "tcp,udp" and .outboundTag == $tag
+      )] as $routes |
       ($routes | length) == 1 and
-      (($routes[0] | keys) - ["type", "enabled", "port", "network", "outboundTag", "ruleTag", "remarks", "comment"] | length) == 0
+      (($routes[0] | keys) - ["type","enabled","port","network","outboundTag","ruleTag","remarks","comment"] | length) == 0
     ' "$XRAY_CONFIG" >/dev/null; then
       pass "Найдено одно глобальное правило TCP/UDP port 53 → $dns_tag"
     else
-      error "Port-53 routing rule содержит дополнительные selectors или некорректные параметры"
+      policy_warning "Port-53 routing rule содержит дополнительные selectors или некорректные параметры"
     fi
   fi
 
+  rewrite_port=""
   if [[ -n "$dns_tag" ]]; then
-    if jq -e --arg tag "$dns_tag" --arg port "$PLUGIN_PORT" '
-      [.outbounds[]? | select(.tag == $tag and .protocol == "dns")] as $outbounds |
-      ($outbounds | length) == 1 and
-      $outbounds[0].settings.rewriteAddress == "127.0.0.1" and
-      (($outbounds[0].settings.rewritePort | tostring) == $port) and
-      $outbounds[0].settings.rewriteNetwork == "udp"
+    rewrite_port="$(jq -r --arg tag "$dns_tag" '
+      [.outbounds[]? | select(.tag == $tag and .protocol == "dns") |
+       .settings.rewritePort // empty] | if length == 1 then .[0] else empty end
+    ' "$XRAY_CONFIG" 2>/dev/null)"
+    if jq -e --arg tag "$dns_tag" '
+      [.outbounds[]? | select(.tag == $tag and .protocol == "dns")] as $o |
+      ($o | length) == 1 and
+      $o[0].settings.rewriteAddress == "127.0.0.1" and
+      $o[0].settings.rewriteNetwork == "udp" and
+      (($o[0].settings.rewritePort | type) == "number") and
+      ($o[0].settings.rewritePort >= 1 and $o[0].settings.rewritePort <= 65535)
     ' "$XRAY_CONFIG" >/dev/null; then
-      pass "DNS outbound $dns_tag использует UDP rewrite на 127.0.0.1:$PLUGIN_PORT"
+      if [[ -n "$PLUGIN_PORT" && "$rewrite_port" != "$PLUGIN_PORT" ]]; then
+        policy_warning "DNS outbound $dns_tag rewritePort=$rewrite_port не совпадает с портом плагина $PLUGIN_PORT"
+      else
+        pass "DNS outbound $dns_tag использует UDP rewrite на 127.0.0.1:$rewrite_port"
+      fi
     else
-      error "DNS outbound $dns_tag должен быть уникальным и использовать UDP rewrite на 127.0.0.1:$PLUGIN_PORT"
+      policy_warning "DNS outbound $dns_tag должен быть уникальным и использовать UDP rewrite на 127.0.0.1 с допустимым портом"
     fi
 
     direct_domains="$(jq -r --arg tag "$dns_tag" '
-      [
-        .outbounds[]? |
-        select(.tag == $tag and .protocol == "dns") |
-        .settings.rules[]? |
-        select(.action == "direct" and (.domain | type) == "array") |
-        .domain[]
-      ] | unique | join(", ")
+      [.outbounds[]? | select(.tag == $tag and .protocol == "dns") |
+       .settings.rules[]? | select(.action == "direct" and (.domain | type) == "array") |
+       .domain[] | select(type == "string" and length > 0)] | unique | join(", ")
     ' "$XRAY_CONFIG" 2>/dev/null || true)"
     if jq -e --arg tag "$dns_tag" '
-      [
-        .outbounds[]? |
-        select(.tag == $tag and .protocol == "dns") |
-        .settings.rules[]? |
-        select(
-          .action == "direct" and
-          (.domain | type) == "array" and
-          (.domain | length) > 0
-        )
-      ] | length > 0
+      [.outbounds[]? | select(.tag == $tag and .protocol == "dns") |
+       .settings.rules[]? | select(.action == "direct" and (.domain | type) == "array") |
+       .domain[]? | select(type == "string" and length > 0)] | length > 0
     ' "$XRAY_CONFIG" >/dev/null; then
       pass "DNS policy содержит direct rule с domain: ${direct_domains}"
     else
-      error "dns-out.settings.rules должен содержать хотя бы одно правило action=direct с непустым массивом domain"
+      policy_warning "dns-out.settings.rules должен содержать action=direct с непустым массивом domain"
     fi
 
     if jq -e --arg tag "$dns_tag" '
       .routing.rules as $rules |
-      [$rules | to_entries[] |
-        select(
-          .value.type == "field" and
-          .value.enabled != false and
-          .value.outboundTag == $tag and
-          .value.port == "53" and
-          .value.network == "tcp,udp"
-        ) | .key] as $dns_routes |
-      [$rules | to_entries[] |
-        select(
-          ((.value.ip // []) | index("geoip:private")) != null
-        ) | .key] as $private_blocks |
+      [$rules | to_entries[] | select(
+        .value.type == "field" and .value.enabled != false and
+        .value.outboundTag == $tag and .value.port == "53" and
+        .value.network == "tcp,udp"
+      ) | .key] as $dns_routes |
+      [$rules | to_entries[] | select((.value.ip // []) | index("geoip:private") != null) | .key] as $private_blocks |
       ($dns_routes | length) == 1 and
-      (($private_blocks | length) == 0 or
-       ($dns_routes[0] < ($private_blocks | min)))
+      (($private_blocks | length) == 0 or ($dns_routes[0] < ($private_blocks | min)))
     ' "$XRAY_CONFIG" >/dev/null; then
       pass "Port-53 route расположен до geoip:private block (если он есть)"
     else
-      error "Port-53 route отсутствует или расположен после geoip:private block"
+      policy_warning "Port-53 route отсутствует или расположен после geoip:private block"
     fi
   fi
 
   if jq -e '(.dns.servers | type) == "array" and (.dns.servers | length) > 0' "$XRAY_CONFIG" >/dev/null; then
     pass "Для встроенного DNS Xray задан upstream в dns.servers"
   else
-    error "Для catch-all hijack не задан upstream в dns.servers"
+    policy_warning "Для встроенного DNS Xray не задан upstream в dns.servers"
   fi
 
-  if jq -e --arg port "$PLUGIN_PORT" '
+  if [[ -n "$rewrite_port" ]] && jq -e --arg port "$rewrite_port" '
     any(.dns.servers[]?;
-      if type == "string" then
-        . == ("127.0.0.1:" + $port)
-      elif type == "object" then
-        .address == "127.0.0.1" and ((.port // 53 | tostring) == $port)
-      else
-        false
-      end
+      if type == "string" then . == ("127.0.0.1:" + $port)
+      elif type == "object" then .address == "127.0.0.1" and ((.port // 53 | tostring) == $port)
+      else false end
     )
   ' "$XRAY_CONFIG" >/dev/null; then
-    error "Plugin listener не должен добавляться в dns.servers: он вызывается через dns-out rewrite target"
+    policy_warning "Plugin listener не должен добавляться в dns.servers: используется dns-out rewrite target"
   else
     pass "Plugin listener не прописан в dns.servers (DNS path использует rewrite target)"
   fi
