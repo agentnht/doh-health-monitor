@@ -3744,6 +3744,16 @@ mod tests {
         request
     }
 
+    fn editable_config_post_json(config: &crate::config::Config) -> String {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&editable_config_json(config)).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("initialized");
+        object.remove("dns_listen_udp");
+        object.remove("dns_listen_tcp");
+        serde_json::to_string(&value).unwrap()
+    }
+
     fn fresh_config_data_dir() -> PathBuf {
         use std::time::{SystemTime, UNIX_EPOCH};
         let nonce = SystemTime::now()
@@ -5071,7 +5081,7 @@ mod tests {
         let config_path = data_dir.join("config.json");
         let original = std::fs::read(&config_path).unwrap();
         let current = crate::config::Config::load_directory(&data_dir).unwrap().0;
-        let body = editable_config_json(&current)
+        let body = editable_config_post_json(&current)
             .replace("\"timeout_seconds\":5", "\"timeout_seconds\":9");
         assert!(body.contains("\"timeout_seconds\":9"));
 
@@ -5157,7 +5167,7 @@ mod tests {
         let config_path = data_dir.join("config.json");
         let original = std::fs::read(&config_path).unwrap();
         let current = crate::config::Config::load_directory(&data_dir).unwrap().0;
-        let body = editable_config_json(&current).replace(
+        let body = editable_config_post_json(&current).replace(
             "\"smart_hosts_source_poll_interval_minutes\":60",
             "\"smart_hosts_source_poll_interval_minutes\":61",
         );
@@ -5189,7 +5199,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let occupied = listener.local_addr().unwrap();
         let current = crate::config::Config::load_directory(&data_dir).unwrap().0;
-        let body = editable_config_json(&current).replace(
+        let body = editable_config_post_json(&current).replace(
             "\"http_listen\":\"127.0.0.1:18765\"",
             &format!("\"http_listen\":\"{occupied}\""),
         );
@@ -5222,7 +5232,7 @@ mod tests {
         std::fs::write(&target, b"keep me").unwrap();
         std::os::unix::fs::symlink(&target, data_dir.join("config.json.bak")).unwrap();
         let current = crate::config::Config::load_directory(&data_dir).unwrap().0;
-        let body = editable_config_json(&current)
+        let body = editable_config_post_json(&current)
             .replace("\"timeout_seconds\":5", "\"timeout_seconds\":9");
         let (mut session, cookie) = exchanged_session(&data_dir);
         let response = response_for(
