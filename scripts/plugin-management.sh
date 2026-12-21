@@ -285,6 +285,157 @@ run_check() {
 }
 
 
+
+initialize_plugin() {
+  local config="$PLUGIN_DATA_DIR/config.json" lock="$PLUGIN_DATA_DIR/config.json.lock"
+  local choice port address tmp backup="$PLUGIN_DATA_DIR/config.json.bak" init_lock_fd
+  require_root
+  command -v jq >/dev/null 2>&1 || { fail "Для инициализации требуется jq."; return 1; }
+  command -v python3 >/dev/null 2>&1 || { fail "Для проверки UDP/TCP порта требуется Python 3."; return 1; }
+  command -v ss >/dev/null 2>&1 || { fail "Для проверки listener после запуска требуется ss."; return 1; }
+  install -d -m 0750 "$PLUGIN_DATA_DIR" || return 1
+  if [[ ! -e "$config" ]]; then
+    [[ -r "$PLUGIN_ROOT_DIR/defaults/config.json" ]] || {
+      fail "Нет config.json и отсутствует defaults/config.json в пакете."
+      return 1
+    }
+    install -m 0600 "$PLUGIN_ROOT_DIR/defaults/config.json" "$config" || return 1
+  fi
+  [[ -f "$config" && ! -L "$config" ]] || {
+    fail "config.json должен быть обычным файлом, не symlink."
+    return 1
+  }
+  exec {init_lock_fd}>"$lock" || return 1
+  flock -x "$init_lock_fd" || return 1
+  jq -e '.initialized == false' "$config" >/dev/null 2>&1 || {
+    fail "Ожидается новая конфигурация с initialized=false. Повторная инициализация/миграция старой схемы не поддерживается."
+    return 1
+  }
+
+  printf '\nИнициализация DNS listener\n'
+  printf '  Введите порт 1..65535 или оставьте пустым для автоматического выбора: '
+  if ! IFS= read -r choice </dev/tty; then
+    printf '\nВвод закрыт.\n'
+    return 1
+  fi
+  if [[ -z "$choice" || "$choice" == "auto" ]]; then
+    port="$(python3 - <<'PY'
+import socket
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+try:
+    udp.bind(("127.0.0.1", 0))
+    port = udp.getsockname()[1]
+    tcp.bind(("127.0.0.1", port))
+    print(port)
+finally:
+    tcp.close()
+    udp.close()
+PY
+)" || return 1
+  else
+    [[ "$choice" =~ ^[0-9]{1,5}$ ]] && (( choice >= 1 && choice <= 65535 )) || {
+      fail "Порт должен быть целым числом от 1 до 65535."
+      return 1
+    }
+    port="$choice"
+    if ! python3 - "$port" <<'PY'
+import socket, sys
+port = int(sys.argv[1])
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+try:
+    udp.bind(("127.0.0.1", port))
+    tcp.bind(("127.0.0.1", port))
+except OSError as exc:
+    print(f"Port {port} unavailable for UDP/TCP: {exc}", file=sys.stderr)
+    sys.exit(1)
+finally:
+    tcp.close()
+    udp.close()
+PY
+    then
+      fail "Выберите другой порт."
+      return 1
+    fi
+  fi
+  address="127.0.0.1:$port"
+  printf '[OK] Порт %s свободен для UDP и TCP на момент проверки.\n' "$port"
+  printf '[INFO] Проверка и bind не атомарны: после закрытия probe-сокетов порт может занять другой процесс.\n'
+
+  tmp="$(mktemp "$PLUGIN_DATA_DIR/.config.json.init.XXXXXX")" || return 1
+  if ! jq --arg address "$address" '
+      .initialized = true |
+      .dns_listen_udp = $address |
+      .dns_listen_tcp = $address
+    ' "$config" >"$tmp"; then
+    rm -f -- "$tmp"
+    fail "Не удалось сформировать новую конфигурацию."
+    return 1
+  fi
+  cp -p -- "$config" "$backup" || { rm -f -- "$tmp"; return 1; }
+  chmod 0600 "$backup" || { rm -f -- "$tmp"; return 1; }
+  chown --reference="$config" "$tmp" && chmod 0600 "$tmp" && mv -f -- "$tmp" "$config" || {
+    rm -f -- "$tmp"
+    fail "Не удалось атомарно сохранить конфигурацию."
+    return 1
+  }
+
+  if ! panel_api_action restart; then
+    cp -p -- "$backup" "$config"
+    fail "Restart через Plugin Manager не выполнен; исходная конфигурация восстановлена."
+    return 1
+  fi
+
+  local ready=0 i
+  for ((i=0; i<25; i++)); do
+    if ss -H -ltn 2>/dev/null | grep -Eq "127\\.0\\.0\\.1:\${port}([[:space:]]|$)" &&
+       ss -H -lun 2>/dev/null | grep -Eq "127\\.0\\.0\\.1:\${port}([[:space:]]|$)"; then
+      ready=1
+      break
+    fi
+    sleep 1
+  done
+  if (( ready == 0 )); then
+    cp -p -- "$backup" "$config"
+    panel_api_action restart >/dev/null 2>&1 || true
+    fail "После restart не обнаружены оба listener-а на $address; конфигурация восстановлена из backup."
+    return 1
+  fi
+
+  printf '\n[OK] Плагин инициализирован; UDP/TCP listeners активны на %s.\n' "$address"
+  printf '\nДобавьте вручную в Xray config. DHM не изменяет Xray config.\n'
+  cat <<EOF
+DNS outbound:
+{
+  "protocol": "dns",
+  "settings": {
+    "rewriteNetwork": "udp",
+    "rewriteAddress": "127.0.0.1",
+    "rewritePort": $port,
+    "rules": [
+      { "action": "direct", "domain": ["geosite:habr"] }
+    ]
+  },
+  "tag": "dns-out"
+}
+
+Routing rule (разместить до geoip:private block):
+{
+  "type": "field",
+  "enabled": true,
+  "port": "53",
+  "network": "tcp,udp",
+  "outboundTag": "dns-out",
+  "ruleTag": "doh-health-monitor-dns-port53"
+}
+
+В direct.domain укажите ваши Geosite/domain entries; массив должен быть непустым.
+После изменения Xray config проверьте его и перезапустите Xray штатными средствами панели.
+EOF
+  printf '[INFO] Backup конфигурации плагина: %s\n' "$backup"
+}
+
 readonly SYSTEMD_SERVICE_NAME="doh-health-monitor.service"
 readonly SYSTEMD_TIMER_NAME="doh-health-monitor-healthcheck.timer"
 readonly SYSTEMD_HEALTHCHECK_SERVICE="doh-health-monitor-healthcheck.service"
@@ -1609,11 +1760,12 @@ manage_telegram_bot() {
 
 show_menu() {
   printf '\nDoH Health Monitor 3.2.0 — управление\n'
-  printf '%s\n' '  1) Проверить plugin и утверждённый Xray Geosite DNS path (read-only)'
-  printf '%s\n' '  2) Web UI через SSH-туннель (SmartDNS / Smart Hosts / Quad DoH)'
-  printf '%s\n' '  3) Smart Hosts: включение, отключение и статус'
-  printf '%s\n' '  4) Управление через LucX-UI API и автозапуск'
-  printf '%s\n' '  5) Telegram Bot — установка, настройки и управление'
+  printf '%s\n' '  1) Проверить состояние плагина и Xray DNS policy (read-only; Xray advisory)'
+  printf '%s\n' '  2) Инициализация плагина: выбрать DNS порт и перезапустить'
+  printf '%s\n' '  3) Web UI через SSH-туннель (SmartDNS / Smart Hosts / Quad DoH)'
+  printf '%s\n' '  4) Smart Hosts: включение, отключение и статус'
+  printf '%s\n' '  5) Управление через LucX-UI API и автозапуск'
+  printf '%s\n' '  6) Telegram Bot — установка, настройки и управление'
   printf '%s\n' '  0) Выход'
   printf '%s\n' '  Примечание: Xray DNS policy и Geosite rules настраиваются вручную; подробности см. в README, разделы 2 и 6.'
   printf 'Выберите действие: '
@@ -1688,10 +1840,11 @@ main() {
 
     case "$choice" in
       1) run_check || printf '[WARN] Диагностика завершилась с ошибками.\n' >&2 ;;
-      2) run_web_ui || printf '[WARN] Не удалось запустить Web UI.\n' >&2 ;;
-      3) manage_smart_features || printf '[WARN] Управление Smart Hosts / SmartDNS завершилось с ошибкой.\n' >&2 ;;
-      4) manage_panel_api_autostart || printf '[WARN] Управление LucX-UI API завершилось с ошибкой.\n' >&2 ;;
-      5) manage_telegram_bot || printf '[WARN] Управление Telegram Bot завершилось с ошибкой.\n' >&2 ;;
+      2) initialize_plugin || printf '[WARN] Инициализация плагина завершилась с ошибкой.\n' >&2 ;;
+      3) run_web_ui || printf '[WARN] Не удалось запустить Web UI.\n' >&2 ;;
+      4) manage_smart_features || printf '[WARN] Управление Smart Hosts / SmartDNS завершилось с ошибкой.\n' >&2 ;;
+      5) manage_panel_api_autostart || printf '[WARN] Управление LucX-UI API завершилось с ошибкой.\n' >&2 ;;
+      6) manage_telegram_bot || printf '[WARN] Управление Telegram Bot завершилось с ошибкой.\n' >&2 ;;
       0) printf 'Выход.\n'; break ;;
       *) printf 'Неизвестный пункт меню.\n' ;;
     esac
