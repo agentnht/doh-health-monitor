@@ -56,11 +56,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut options = parse_check_args(args)?;
     match configured_plugin_port()? {
         None => {
-            println!("INFO: plugin is not initialized; runtime service/listener checks are skipped");
+            println!(
+                "INFO: plugin is not initialized; runtime service/listener checks are skipped"
+            );
             return Ok(());
         }
         Some(port) => {
-            if !args.iter().any(|arg| arg == "--plugin-port" || arg.starts_with("--plugin-port=") || arg == "-plugin-port") {
+            if !args.iter().any(|arg| {
+                arg == "--plugin-port" || arg.starts_with("--plugin-port=") || arg == "-plugin-port"
+            }) {
                 options.plugin_port = port;
             }
         }
@@ -75,7 +79,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     run_preflight(&options, &tools)
 }
-
 
 fn configured_plugin_port() -> Result<Option<u16>, String> {
     let Some(data_dir) = std::env::var_os("LUCX_PLUGIN_DATA") else {
@@ -99,12 +102,19 @@ fn configured_plugin_port() -> Result<Option<u16>, String> {
             return Ok(None);
         }
         Some(true) => {}
-        None => return Err("config.json does not declare initialized; the legacy configuration schema is unsupported".into()),
+        None => {
+            return Err(
+                "config.json does not declare initialized; the legacy configuration schema is unsupported".into(),
+            );
+        }
     }
     let parse_port = |field: &str| -> Result<u16, String> {
-        let address = value.get(field).and_then(serde_json::Value::as_str)
+        let address = value
+            .get(field)
+            .and_then(serde_json::Value::as_str)
             .ok_or_else(|| format!("initialized plugin config is missing {field}"))?;
-        let socket: SocketAddr = address.parse()
+        let socket: SocketAddr = address
+            .parse()
             .map_err(|_| format!("invalid {field} socket address"))?;
         if !socket.ip().is_loopback() || socket.port() == 0 {
             return Err(format!("{field} must use loopback and port 1..65535"));
