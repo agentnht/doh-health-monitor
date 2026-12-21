@@ -1233,9 +1233,9 @@ mod tests {
     fn uninitialized_config_round_trips_without_a_dns_listener_port() {
         let defaults = Config::default_config();
         let serialized = defaults.to_json_pretty();
-        assert!(serialized.contains("\\"initialized\\": false"));
-        assert!(serialized.contains("\\"dns_listen_udp\\": null"));
-        assert!(serialized.contains("\\"dns_listen_tcp\\": null"));
+        assert!(serialized.contains(r#""initialized": false"#));
+        assert!(serialized.contains(r#""dns_listen_udp": null"#));
+        assert!(serialized.contains(r#""dns_listen_tcp": null"#));
 
         let parsed = Config::from_json(&serialized).unwrap();
         assert!(!parsed.initialized);
@@ -1246,8 +1246,8 @@ mod tests {
     #[test]
     fn initialized_config_requires_matching_udp_and_tcp_listener_addresses() {
         let mismatched = BASE.replace(
-            "\\"dns_listen_tcp\\":\\"127.0.0.1:5355\\"",
-            "\\"dns_listen_tcp\\":\\"127.0.0.1:5356\\"",
+            r#""dns_listen_tcp":"127.0.0.1:5355""#,
+            r#""dns_listen_tcp":"127.0.0.1:5356""#,
         );
         assert!(Config::from_json(&mismatched).is_err());
     }
