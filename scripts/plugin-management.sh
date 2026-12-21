@@ -394,9 +394,14 @@ PY
     fail "Не удалось атомарно сохранить конфигурацию."
     return 1
   }
+  # Release the shared config lock before restart: daemon startup takes this same lock.
+  exec {init_lock_fd}>&-
 
   if ! panel_api_action restart; then
+    exec {init_lock_fd}>>"$lock" || return 1
+    flock -x "$init_lock_fd" || return 1
     cp -p -- "$backup" "$config"
+    exec {init_lock_fd}>&-
     panel_api_action restart >/dev/null 2>&1 || true
     fail "Restart через Plugin Manager не подтверждён; исходная конфигурация восстановлена."
     return 1
@@ -412,7 +417,10 @@ PY
     sleep 1
   done
   if (( ready == 0 )); then
+    exec {init_lock_fd}>>"$lock" || return 1
+    flock -x "$init_lock_fd" || return 1
     cp -p -- "$backup" "$config"
+    exec {init_lock_fd}>&-
     panel_api_action restart >/dev/null 2>&1 || true
     fail "После restart не обнаружены оба listener-а на $address; конфигурация восстановлена из backup."
     return 1
