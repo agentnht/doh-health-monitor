@@ -1707,7 +1707,7 @@ impl ActiveDohService {
                 "ready"
             };
             let smartdns_prewarmer_json = format!(
-                "{{\"state\":{},\"enabled\":{},\"src_generation\":{},\"list_generation\":{},\"list_sha256\":{},\"domain_count\":{},\"candidate_domains\":{},\"sentinel_domains\":{},\"candidate_ips\":{},\"last_attempt_at\":{},\"last_success_at\":{},\"last_error\":{},\"last_domain_count\":{},\"last_candidate_domain_count\":{},\"last_checked_pairs\":{},\"last_resolver_count\":{}}}",
+                "{{\"state\":{},\"enabled\":{},\"src_generation\":{},\"list_generation\":{},\"list_sha256\":{},\"domain_count\":{},\"candidate_domains\":{},\"sentinel_domains\":{},\"candidate_ips\":{},\"last_attempt_at\":{},\"last_success_at\":{},\"last_error\":{},\"last_domain_count\":{},\"last_candidate_domain_count\":{},\"last_checked_pairs\":{},\"last_resolver_count\":{},\"poll_interval_minutes\":{}}}",
                 json_quote(prewarmer_state),
                 smart_hosts_status.enabled,
                 src_generation,
@@ -1732,6 +1732,7 @@ impl ActiveDohService {
                 builder_status.last_prewarm_candidate_domain_count,
                 builder_status.last_prewarm_checked_pairs,
                 builder_status.last_prewarm_resolver_count,
+                settings.smart_hosts_source_poll_interval_minutes,
             );
             let builder_json = format!(
                 "{{\"enabled\":{},\"mode\":{},\"poll_interval_minutes\":{},\"last_src_update_at\":{},\"last_src_update_error\":{},\"last_build_at\":{},\"last_prewarm_attempt_at\":{},\"last_prewarm_error\":{},\"sources\":[{}]}}",
@@ -7279,6 +7280,7 @@ mod tests {
         assert!(status.contains("\"upstreams\""));
         assert!(status.contains("\"src_updater\":{\"state\":\"pending\""));
         assert!(status.contains("\"smartdns_prewarmer\":{\"state\":\"disabled\""));
+        assert!(status.contains("\"poll_interval_minutes\":60"));
         assert!(status.contains("\"endpoint_health\":\"unavailable\""));
         assert!(crate::config::parse_json_value(&status).is_ok());
         assert!(!status.contains("\"active_doh\""));
