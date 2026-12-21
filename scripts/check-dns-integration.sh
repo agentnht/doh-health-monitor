@@ -9,12 +9,6 @@ PLUGIN_CONFIG="${DOH_PLUGIN_CONFIG:-${LUCX_PLUGIN_DATA:-}/config.json}"
 PLUGIN_PORT="${DOH_PLUGIN_PORT:-}"
 PLUGIN_INITIALIZED=0
 
-if [[ ! "$PLUGIN_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$PLUGIN_PORT < 1 || 10#$PLUGIN_PORT > 65535 )); then
-  printf '[FAIL] Некорректный DOH_PLUGIN_PORT: ожидается порт 1..65535.\n' >&2
-  exit 2
-fi
-PLUGIN_PORT=$((10#$PLUGIN_PORT))
-
 ok=0
 warn=0
 fail=0
@@ -53,7 +47,7 @@ if [[ -r "$PLUGIN_CONFIG" ]] && jq -e '.initialized == true' "$PLUGIN_CONFIG" >/
 fi
 if [[ -n "$PLUGIN_PORT" ]]; then
   if [[ ! "$PLUGIN_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$PLUGIN_PORT < 1 || 10#$PLUGIN_PORT > 65535 )); then
-    warning "Некорректный порт в конфигурации плагина; проверка listener будет пропущена"
+    warning "Некорректный DOH_PLUGIN_PORT/порт конфигурации; проверка listener будет пропущена"
     PLUGIN_PORT=""
   else
     PLUGIN_PORT=$((10#$PLUGIN_PORT))
