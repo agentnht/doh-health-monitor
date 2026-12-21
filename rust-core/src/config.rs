@@ -536,6 +536,9 @@ impl Config {
                 "initialized plugin requires both dns_listen_udp and dns_listen_tcp".into()
             ),
         }
+        if dns_listen_tcp == Some(http_listen) {
+            return Err("DNS TCP and HTTP listeners must use different socket addresses".into());
+        }
         let reload_interval_seconds =
             integer(take(&mut root, "reload_interval_seconds"), 0)? as u64;
         let dns_query_timeout_seconds =
