@@ -3609,6 +3609,18 @@ fn serve_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advisory_xray_policy_warning_does_not_count_as_a_failed_check() {
+        let report = finalize_admin_tests(&[admin_test(
+            "Xray DNS policy (advisory)",
+            "WARN",
+            "[WARN] Xray: route is missing",
+        )]);
+        assert!(report.contains("\\"status\\":\\"Warning\\""));
+        assert!(report.contains("\\"failed\\":0"));
+        assert!(report.contains("\\"warnings\\":1"));
+    }
     use std::os::unix::fs::PermissionsExt;
 
     fn request(method: &str, target: &str, extra_headers: &[(&str, &str)]) -> Vec<u8> {
