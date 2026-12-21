@@ -5190,7 +5190,7 @@ mod tests {
     }
 
     #[test]
-    fn config_update_rejects_listener_port_conflicts_before_writing() {
+    fn config_update_rejects_http_listener_port_conflicts_before_writing() {
         use std::net::TcpListener;
 
         let data_dir = fresh_config_data_dir();
@@ -5220,6 +5220,39 @@ mod tests {
         assert_eq!(std::fs::read(&config_path).unwrap(), original);
         assert!(!data_dir.join("config.json.bak").exists());
         drop(listener);
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn config_api_rejects_dhm_owned_dns_listener_edits() {
+        let data_dir = fresh_config_data_dir();
+        let config_path = data_dir.join("config.json");
+        let original = std::fs::read(&config_path).unwrap();
+        let current = crate::config::Config::load_directory(&data_dir).unwrap().0;
+        let mut value: serde_json::Value =
+            serde_json::from_str(&editable_config_post_json(&current)).unwrap();
+        value["dns_listen_udp"] = serde_json::Value::String("127.0.0.1:5533".into());
+        let body = serde_json::to_string(&value).unwrap();
+
+        let (mut session, cookie) = exchanged_session(&data_dir);
+        let response = response_for(
+            &request_with_body(
+                "POST",
+                "/api/v1/config",
+                &[("Cookie", &cookie)],
+                body.as_bytes(),
+            ),
+            "status-secret",
+            &mut session,
+            &|| "{}".into(),
+        );
+        assert_eq!(response.status, 400);
+        assert!(
+            String::from_utf8_lossy(&response.body)
+                .contains("unknown editable configuration field \\"dns_listen_udp\\"")
+        );
+        assert_eq!(std::fs::read(&config_path).unwrap(), original);
+        assert!(!data_dir.join("config.json.bak").exists());
         std::fs::remove_dir_all(data_dir).unwrap();
     }
 
