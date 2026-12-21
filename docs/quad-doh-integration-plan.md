@@ -878,3 +878,112 @@ Regression tests проверяют классификацию cache invalidatio
 **CI evidence:** полный workflow [#50583442631](https://github.com/agentnht/doh-health-monitor/actions/runs/50583442631) завершился success на HEAD 94e5ee032c2eb35ef2216215fee1282297c5b47f. Все 27 основных шагов job успешны, включая Rust Core 428/0/1 ignored, Telegram bot integration, broker tests/Clippy, production ZIP, live Quad9 admission, Xray DNS checker, runtime isolation guard и полный Xray → SmartDNS/Quad DoH E2E.
 
 **R10, R11 и R12 приняты. R8–R12 закрыты.**
+
+### 11.15. VPS-обкатка интеграции (20–21.12.2026)
+
+Проверка выполнена на VPS после удаления старой версии плагина через LucX Plugin Manager и установки ZIP v3.2.0. Проверка проводилась read-only командами и штатным меню управления; изменения конфигурации Xray и исправления файлов плагина на VPS в рамках этой диагностики не выполнялись.
+
+#### Установка и состав пакета
+
+- ZIP содержит отдельные бинарники `doh-health-monitor-management-broker` и `doh-health-monitor-telegram-bot`, однако после установки их не оказалось в `/opt/doh-health-monitor-rust-test/bin/`.
+- Пользователь вручную скопировал отсутствующие бинарники в data-каталог. Их наличие в ожидаемом plugin `bin/` после этого не подтверждено.
+- Причина отсутствия sidecar-бинарников при установке не установлена. Нельзя считать доказанным, что LucX Plugin Manager намеренно фильтрует их; подтверждено только расхождение между составом ZIP и фактическим каталогом установки.
+
+#### Базовое состояние daemon и SRC
+
+При первоначальной read-only проверке:
+- `lucx-plugin-doh-health-monitor` был active; DNS TCP/UDP listeners на порту 5355 и HTTP `/healthz` отвечали healthy.
+- SRC updater — healthy: 2126 domains, 0 source errors.
+- SmartDNS/ActiveDoH: проверенный endpoint был недоступен.
+- SmartDNS Prewarmer — degraded, sentinel=0.
+- Quad DoH: последний запрос отмечен как неуспешный либо ещё не выполнявшийся; однозначного успешного live-запроса на этом этапе не зафиксировано.
+- Smart Hosts включён; source — 2126 domains / 0 IPv4 candidates; verified cache — 0 domains / 0 IPv4; probes success=0, failure=0, active_operations=0, active_probes=0.
+
+Эти показатели подтверждают загрузку SRC, но не подтверждают готовность SmartDNS-кандидатов или успешную работу Quad DoH. Причина недоступности upstream endpoint-ов на VPS не установлена.
+
+#### Xray DNS integration checker
+
+Read-only checker обнаружил:
+- Xray config доступен по пути `/usr/local/x-ui/bin/config.json`.
+- Найден один global TCP/UDP port 53 route в `dns-out`.
+- `dns-out` использует UDP rewrite на `127.0.0.1:5355`.
+- FAIL: `dns-out.settings.rules` не содержит ни одного правила `action=direct` с непустым массивом `domain`.
+- Port-53 route расположен до правила `geoip:private`.
+- У встроенного Xray DNS есть upstream в `dns.servers`; listener плагина в `dns.servers` не добавлен.
+- Итог checker: 8 OK, 3 WARN, 1 FAIL.
+
+Проверка кода `scripts/check-dns-integration.sh` подтвердила, что FAIL соответствует именно отсутствию требуемого direct/domain rule. Это незавершённая ручная Xray DNS policy configuration, а не доказанный дефект установки плагина. Checker read-only и конфигурацию не менял.
+
+#### Web UI readiness — подтверждённый дефект
+
+При выборе Web UI launcher получил:
+- `WEB_UI_READY port=40303 token=<64 hex chars>`;
+- затем `WEB_UI supervisor control pipe closed` и отказ запуска Web UI.
+
+Сопоставление реализации выявило несовпадение readiness contract:
+- Rust генерирует bootstrap token из 32 случайных байт, то есть 64 hex-символа.
+- Shell readiness parser в `scripts/plugin-management.sh` принимает token по regex `[A-Za-z0-9_-]{43}`.
+
+Следовательно, корректно сформированное Rust-сообщение отвергается shell parser из-за длины token. Это подтверждённый блокирующий дефект Web UI; на VPS исправление не выполнялось.
+
+#### Telegram/Broker activation
+
+- Telegram menu показывало Registration отсутствует, broker и bot inactive, cleanup timer inactive.
+- Активация завершилась сообщением: `Не удалось определить непривилегированного владельца DNS binary`.
+- Код проверяет UID/GID владельца plugin binary и требует числовые значения строго больше нуля. Фактические UID/GID файла на VPS в этой диагностике не были получены, поэтому гипотеза о владельце `root:root` остаётся неподтверждённой.
+- Sidecar binaries изначально отсутствовали в plugin `bin/`; их ручное копирование в data-каталог не доказывает, что activation сможет найти их в ожидаемом месте.
+
+Telegram/Broker activation на VPS не принят; точная причина ownership check требует фактического `stat` целевого binary и проверки расположения sidecar-файлов.
+
+#### Клиентский DNS smoke test
+
+На Windows команда `nslookup gemini.google.com` сначала показала timeout (2 секунды), затем получила non-authoritative answer `143.20.64.55` от resolver `192.168.11.1`.
+
+Это подтверждает, что клиентский resolver в итоге ответил с задержкой, но не доказывает, что конкретный запрос прошёл через Xray → plugin → Quad DoH. Результат не засчитывается как end-to-end подтверждение Quad DoH.
+
+#### Service lifecycle и наблюдавшиеся exit 1
+
+В журнале `lucx-plugin-doh-health-monitor.service` за 20.12.2026 зафиксировано:
+- 15:22:17 — systemd начал остановку службы.
+- 15:22:20 — SIGTERM не завершил процесс в пределах stop timeout; systemd применил SIGKILL, результат — timeout.
+- 15:22:21 — служба была запущена снова.
+- 15:25:00 — основной процесс завершился с code=exited, status=1/FAILURE.
+- 15:32:35 — служба была запущена ещё раз после systemd daemon-reload из пользовательской session.
+- 15:42:42 — основной процесс снова завершился с status=1/FAILURE.
+
+Контекст панели: в 15:13–15:14 выполнялось штатное обновление LucX с версии `.397` до `.419`, включая остановку и повторный запуск `x-ui.service`. До установки текущей версии пользователь также остановил и удалил старый плагин через панель. Эти операции являются контекстом lifecycle, но не устанавливают инициатора stop в 15:22 и не объясняют два последующих exit 1.
+
+В проверенных интервалах journal:
+- у записей службы были только `_PID=1`, `_COMM=systemd`, `_TRANSPORT=journal`;
+- сообщений Rust `runtime error`, `ERROR`, `STOP requested` или panic не обнаружено;
+- поиск соответствующих сообщений в `x-ui.service` также ничего не вернул.
+
+Код daemon выводит runtime error через stderr перед `exit(1)`. Почему эти сообщения отсутствуют в доступных журналах, не установлено; фактическое направление stdout/stderr transient unit LucX не подтверждено. Поэтому причина двух exit 1 остаётся неизвестной. Признаков OOM в показанных systemd lifecycle records нет.
+
+#### Повторный live-monitor тест
+
+Для повторной проверки были открыты две SSH-сессии:
+- первая непрерывно слушала journal;
+- во второй выполнялось штатное управление/перезапуск плагина.
+
+Во время этого теста падение службы не произошло и повторно поймать exit 1 не удалось. Это означает, что проблема не воспроизведена в данном запуске, но не опровергает ранее зафиксированные завершения процесса.
+
+#### Итог VPS-приёмки
+
+| Область | Результат |
+|---|---|
+| Установка sidecar binaries | Не подтверждена; в plugin bin отсутствовали |
+| Daemon startup и healthz | Успешны при первоначальной проверке |
+| SRC updater | Healthy, 2126 domains, 0 source errors |
+| SmartDNS/ActiveDoH и Prewarmer | Degraded; endpoint недоступен, sentinel=0 |
+| Quad DoH live path | Не подтверждён |
+| Xray DNS policy | 1 FAIL: отсутствует direct rule с domain array |
+| Web UI | FAIL: readiness token length mismatch |
+| Telegram/Broker | FAIL: owner detection; фактический UID/GID не установлен |
+| Client DNS smoke test | Ответ после timeout; маршрут через plugin не доказан |
+| Lifecycle | Два exit 1 наблюдались, причина неизвестна; повторно не воспроизведены |
+
+**Статус:** VPS-обкатка выявила один подтверждённый кодовый дефект Web UI readiness contract и несколько незавершённых интеграционных условий. End-to-end приёмка Quad DoH на VPS не пройдена: успешная маршрутизация non-SRC клиентского запроса через Xray и plugin не доказана. Повторный live-monitor тест не поймал отвала. Никакие исправления в рамках этой VPS диагностики не выполнялись.
+
+**Остаётся проверить отдельно:** корректное размещение sidecar binaries после установки; фактические UID/GID plugin binary и Telegram activation; настройку Xray direct/domain rule; доступность SmartDNS/ActiveDoH и Quad DoH upstream; маршрутизацию контрольного non-SRC QNAME с одновременным наблюдением DNS Runtime logs; сбор stderr transient service LucX и диагностику exit 1.
+
