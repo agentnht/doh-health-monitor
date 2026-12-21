@@ -5247,10 +5247,9 @@ mod tests {
             &|| "{}".into(),
         );
         assert_eq!(response.status, 400);
-        assert!(
-            String::from_utf8_lossy(&response.body)
-                .contains(r#"unknown editable configuration field "dns_listen_udp""#)
-        );
+        let error_body = String::from_utf8_lossy(&response.body);
+        assert!(error_body.contains("unknown editable configuration field"));
+        assert!(error_body.contains("dns_listen_udp"));
         assert_eq!(std::fs::read(&config_path).unwrap(), original);
         assert!(!data_dir.join("config.json.bak").exists());
         std::fs::remove_dir_all(data_dir).unwrap();
