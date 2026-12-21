@@ -585,7 +585,7 @@
 
       const state = document.createElement("span");
       const passed = test.status === "OK";
-      const warning = test.status === "NODATA" || test.status === "NXDOMAIN";
+      const warning = test.status === "NODATA" || test.status === "NXDOMAIN" || test.status === "WARN";
       state.className = "result-status " + (passed ? "ok" : warning ? "warn" : "bad");
       state.textContent = passed ? "OK" : (test.status || "NotOK");
 
