@@ -7127,7 +7127,10 @@ mod tests {
         fs::write(&config_path, &changed).unwrap();
 
         assert!(service.reload_from_disk().unwrap());
-        assert_eq!(service.config.dns_listen_udp, Some("127.0.0.1:5533".parse().unwrap()));
+        assert_eq!(
+            service.config.dns_listen_udp,
+            Some("127.0.0.1:5533".parse().unwrap())
+        );
         assert_eq!(service.config.health.timeout_seconds, 9);
         assert_eq!(
             service.persisted_config.dns_listen_udp,
