@@ -122,6 +122,59 @@ fn ensure_existing_regular_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Atomically create or replace a regular file under an existing, non-symlink
+/// parent directory. The caller supplies the file-specific size limit.
+pub(crate) fn atomic_write_limited(
+    path: &Path,
+    contents: &[u8],
+    max_bytes: usize,
+) -> Result<(), String> {
+    if contents.len() > max_bytes {
+        return Err(format!("{} exceeds the {max_bytes}-byte write limit", path.display()));
+    }
+    let parent = path.parent().ok_or("atomic write path has no parent")?;
+    let parent_meta = fs::symlink_metadata(parent)
+        .map_err(|error| format!("inspect parent {}: {error}", parent.display()))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+        return Err(format!("parent {} must be a real directory, not a symlink", parent.display()));
+    }
+    let name = path.file_name().and_then(|value| value.to_str())
+        .ok_or("atomic write path has an invalid filename")?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            return Err(format!("refusing to replace non-regular file {}", path.display()));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("inspect {}: {error}", path.display())),
+    }
+    let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temporary = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sequence));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(&temporary)
+        .map_err(|error| format!("create temporary {}: {error}", temporary.display()))?;
+    let write_result = file.write_all(contents).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("write temporary {}: {error}", temporary.display()));
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("publish {}: {error}", path.display()));
+    }
+    fs::File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("sync parent directory {}: {error}", parent.display()))?;
+    Ok(())
+}
+
 pub fn atomic_write_regular_file(path: &Path, contents: &[u8]) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(_) => atomic_replace_regular_file(path, contents),
