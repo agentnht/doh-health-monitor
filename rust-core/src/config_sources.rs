@@ -150,7 +150,10 @@ pub(crate) fn atomic_write_limited(
         .ok_or("atomic write path has an invalid filename")?;
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
-            return Err(format!("refusing to replace non-regular file {}", path.display()));
+            return Err(format!(
+                "refusing to replace non-regular file {}",
+                path.display()
+            ));
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -163,7 +166,9 @@ pub(crate) fn atomic_write_limited(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
     }
     let mut file = options
         .open(&temporary)
@@ -746,8 +751,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir()
-            .join(format!("rust-atomic-write-{}-{nonce}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("rust-atomic-write-{}-{nonce}", std::process::id()));
         let real_parent = root.join("real");
         fs::create_dir_all(&real_parent).unwrap();
         let parent_link = root.join("parent-link");
