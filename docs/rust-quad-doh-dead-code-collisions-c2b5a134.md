@@ -195,9 +195,9 @@
 
 | ID | Приоритет | Работа | Критерий завершения | Статус |
 |---|---|---|---|---|
-| C1 | P1 | Удалить тестовый blocking DoH pool; перевести тесты повторного использования и EWMA на production async pool | Нет отдельной тестовой реализации; тесты проверяют те же production client и latency stores, что использует runtime | Внесено, CI ожидает проверки |
-| C2 | P1 | Исправить миграцию smartdns_enabled: явная обработка старого значения | Значение false не может молча включить обязательный SmartDNS; парсер возвращает понятную ошибку, true остаётся совместимым | Внесено, CI ожидает проверки |
-| C3 | P1 | Унифицировать atomic_write с ensure_safe_parent | Smart Hosts runtime и Builder используют одну реализацию с проверкой parent/target, ограничением размера и fsync | Внесено, CI ожидает проверки |
+| C1 | P1 | Удалить тестовый blocking DoH pool; перевести тесты повторного использования и EWMA на production async pool | Нет отдельной тестовой реализации; тесты проверяют те же production client и latency stores, что использует runtime | Проверено CI #3241 |
+| C2 | P1 | Исправить миграцию smartdns_enabled: явная обработка старого значения | Значение false не может молча включить обязательный SmartDNS; парсер возвращает понятную ошибку, true остаётся совместимым | Проверено CI #3241 |
+| C3 | P1 | Унифицировать atomic_write с ensure_safe_parent | Smart Hosts runtime и Builder используют одну реализацию с проверкой parent/target, ограничением размера и fsync | Проверено CI #3241 |
 | C4 | P1 | Исправить неработающие настройки smart_hosts_source_url и upstreams[].bootstrap_ips | Каждый ключ либо реально влияет на runtime, либо явно мигрируется/отклоняется с диагностикой; UI и docs согласованы | Запланировано |
 | C5 | P2 | Проверить порт DNS по умолчанию 5355 и выбрать безопасную миграцию | Нет скрытого конфликта LLMNR; обновление существующих конфигов не ломает клиентский маршрут | Запланировано |
 | C6 | P2 | Уточнить имя интервала prewarmer и /status.smart_hosts_builder | UI, API status и config описывают один и тот же смысл; устаревшие потребители проверены | Запланировано |
@@ -235,5 +235,7 @@
 - smart_hosts.rs и smart_hosts_builder.rs теперь используют общий writer; две расходившиеся реализации и отдельная проверка ensure_safe_parent удалены.
 - Добавлен Unix-тест: запись обычного файла проходит; превышение лимита, symlink-target и symlink-parent отклоняются; исходный target за symlink не меняется.
 - Commit range: 42a169a2, 3e43f778, ce481a75, 7ca186d1, 198fd1a8, 92132ad2 (unused imports removed after consolidating the writer).
-- Требуется подтвердить rustfmt, unit tests и полный package/E2E CI до закрытия C3.
+- Финальная проверка: CI #3241 завершился `success` на `a084f95abdc99fb94d119ba3ddd4c1b226670563`; все 29 шагов job успешны, включая полный `Build and test complete plugin ZIP`, 430 unit tests (429 ранее прошли; после исправления фикстуры повторный полный suite зелёный), runtime guard и Xray DNS → SmartDNS → Quad DoH E2E.
+- В CI #3240 выявлена и исправлена только тестовая фикстура: snapshot создавался до создания родительского каталога. Исправление — commit `a084f95a`; безопасное требование общего writer к существующему parent directory сохранено.
+- Rustfmt, тесты, Clippy, production/package build и E2E подтверждены CI #3241. C1–C3 закрыты.
 
