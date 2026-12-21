@@ -954,12 +954,22 @@ impl Config {
         {
             return Err("invalid cache settings".into());
         }
+        const LEGACY_SMART_HOSTS_SOURCE_URL: &str =
+            "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts";
         if self.smart_hosts_source_url.len() > 2048
             || (!self.smart_hosts_source_url.is_empty()
                 && !crate::config_sources::valid_https_url(&self.smart_hosts_source_url, true))
         {
             return Err(
                 "smart_hosts_source_url must be empty or a valid HTTPS URL without fragment".into(),
+            );
+        }
+        if !self.smart_hosts_source_url.is_empty()
+            && self.smart_hosts_source_url != LEGACY_SMART_HOSTS_SOURCE_URL
+        {
+            return Err(
+                "smart_hosts_source_url is legacy-only and no longer selects SRC sources; edit smart-hosts-sources.json instead"
+                    .into(),
             );
         }
         if !crate::smart_hosts_builder::valid_mode(&self.smart_hosts_source_mode)
@@ -982,6 +992,12 @@ impl Config {
             }
             if !matches!(u.kind.as_str(), "" | "doh") {
                 return Err(format!("unsupported upstream type {:?}", u.kind));
+            }
+            if !u.bootstrap_ips.is_empty() {
+                return Err(format!(
+                    "upstream {} has bootstrap_ips, which the Rust runtime does not support; use top-level bootstrap_resolvers",
+                    u.id
+                ));
             }
         }
         let mut groups = BTreeSet::new();
@@ -1337,7 +1353,6 @@ mod tests {
         ];
         let mut base = base;
         base.upstreams[0].name = "Preserved label".into();
-        base.upstreams[0].bootstrap_ips = vec!["1.1.1.1".parse().unwrap()];
         let required_check = HealthCheck {
             domain: "required.example".into(),
             qtypes: vec![1],
@@ -1351,10 +1366,7 @@ mod tests {
             .unwrap();
         assert_eq!(applied.groups[0].upstreams, vec!["new", "one"]);
         assert_eq!(applied.upstreams[1].name, "Preserved label");
-        assert_eq!(
-            applied.upstreams[1].bootstrap_ips,
-            vec!["1.1.1.1".parse::<IpAddr>().unwrap()]
-        );
+        assert!(applied.upstreams[1].bootstrap_ips.is_empty());
         assert_eq!(urls["new"], "https://new.example/dns-query");
     }
     #[test]
@@ -1391,13 +1403,30 @@ mod tests {
         );
     }
     #[test]
-    fn explicitly_empty_smart_hosts_source_url_is_preserved() {
+    fn legacy_smart_hosts_source_url_is_only_accepted_at_its_default_value() {
         let default_url = "https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts";
         let raw = Config::default_config()
             .to_json_pretty()
             .replace(default_url, "");
         let parsed = Config::from_json(&raw).unwrap();
         assert!(parsed.smart_hosts_source_url.is_empty());
+
+        let custom = Config::default_config()
+            .to_json_pretty()
+            .replace(default_url, "https://example.com/custom-hosts.txt");
+        let error = Config::from_json(&custom).unwrap_err();
+        assert!(error.contains("smart_hosts_source_url is legacy-only"));
+        assert!(error.contains("smart-hosts-sources.json"));
+    }
+
+    #[test]
+    fn rejects_unsupported_per_upstream_bootstrap_ips() {
+        let raw = config(
+            r#""upstreams":[{"id":"one","name":"One","bootstrap_ips":["1.1.1.1"]}]"#,
+        );
+        let error = Config::from_json(&raw).unwrap_err();
+        assert!(error.contains("upstream one has bootstrap_ips"));
+        assert!(error.contains("bootstrap_resolvers"));
     }
 
     #[test]
