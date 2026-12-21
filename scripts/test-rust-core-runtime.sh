@@ -765,6 +765,7 @@ grep -q '"smartdns"' <<<"$FEATURE_STATUS"
 FEATURE_STATUS_JSON="$(LUCX_PLUGIN_DATA="$DATA" "$BIN" features status --json)"
 jq -e '
   .ok == true and
+  .initialized == true and
   .dns_subsystem == "active" and
   .runtime_status_available == true and
   (.smartdns_endpoint_health | IN("healthy", "degraded", "unavailable")) and
