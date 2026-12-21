@@ -293,20 +293,34 @@ initialize_plugin() {
   command -v jq >/dev/null 2>&1 || { fail "Для инициализации требуется jq."; return 1; }
   command -v python3 >/dev/null 2>&1 || { fail "Для проверки UDP/TCP порта требуется Python 3."; return 1; }
   command -v ss >/dev/null 2>&1 || { fail "Для проверки listener после запуска требуется ss."; return 1; }
-  install -d -m 0750 "$PLUGIN_DATA_DIR" || return 1
+  [[ -d "$PLUGIN_DATA_DIR" && ! -L "$PLUGIN_DATA_DIR" ]] || {
+    fail "Каталог данных плагина должен существовать и не быть symlink."
+    return 1
+  }
   if [[ ! -e "$config" ]]; then
     [[ -r "$PLUGIN_ROOT_DIR/defaults/config.json" ]] || {
       fail "Нет config.json и отсутствует defaults/config.json в пакете."
       return 1
     }
     install -m 0600 "$PLUGIN_ROOT_DIR/defaults/config.json" "$config" || return 1
+    chown --reference="$PLUGIN_DATA_DIR" "$config" || return 1
   fi
   [[ -f "$config" && ! -L "$config" ]] || {
     fail "config.json должен быть обычным файлом, не symlink."
     return 1
   }
-  exec {init_lock_fd}>"$lock" || return 1
+  if [[ -L "$lock" || ( -e "$lock" && ! -f "$lock" ) ]]; then
+    fail "config.json.lock должен быть обычным файлом."
+    return 1
+  fi
+  touch "$lock" || return 1
+  chown --reference="$config" "$lock" && chmod 0600 "$lock" || return 1
+  exec {init_lock_fd}>>"$lock" || return 1
   flock -x "$init_lock_fd" || return 1
+  if [[ -L "$backup" || ( -e "$backup" && ! -f "$backup" ) ]]; then
+    fail "config.json.bak должен быть обычным файлом, не symlink."
+    return 1
+  fi
   jq -e '.initialized == false' "$config" >/dev/null 2>&1 || {
     fail "Ожидается новая конфигурация с initialized=false. Повторная инициализация/миграция старой схемы не поддерживается."
     return 1
@@ -338,7 +352,7 @@ PY
       fail "Порт должен быть целым числом от 1 до 65535."
       return 1
     }
-    port="$choice"
+    port=$((10#$choice))
     if ! python3 - "$port" <<'PY'
 import socket, sys
 port = int(sys.argv[1])
