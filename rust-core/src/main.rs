@@ -532,6 +532,13 @@ fn run_daemon() -> Result<(), String> {
     install_shutdown_handlers()?;
     let mut service = ActiveDohService::load(data_path)?;
     let config = service.config().clone();
+    if !config.initialized {
+        return Err("plugin is not initialized; run 'dhm' and select 'Initialize plugin'".into());
+    }
+    let dns_udp_addr = config.dns_listen_udp
+        .ok_or("initialized plugin has no DNS/UDP listener address")?;
+    let dns_tcp_addr = config.dns_listen_tcp
+        .ok_or("initialized plugin has no DNS/TCP listener address")?;
     let src_manager = service.smart_hosts_runtime();
     crate::smart_hosts_builder::ensure_seed_src(
         data_path,
@@ -555,8 +562,8 @@ fn run_daemon() -> Result<(), String> {
             "CONFIG loaded upstreams={} groups={} dns_udp={} dns_tcp={} http={} smart_hosts={} gemini_api={}",
             config.upstreams.len(),
             config.groups.len(),
-            config.dns_listen_udp,
-            config.dns_listen_tcp,
+            dns_udp_addr,
+            dns_tcp_addr,
             config.http_listen,
             config.smart_hosts_enabled,
             config.gemini_api.enabled
@@ -569,10 +576,10 @@ fn run_daemon() -> Result<(), String> {
     let status_handler = service.status_handler();
     let status_token = write_status_token(std::path::Path::new(&data_dir))?;
 
-    let udp = UdpSocket::bind(config.dns_listen_udp)
-        .map_err(|error| format!("bind DNS/UDP {}: {error}", config.dns_listen_udp))?;
-    let tcp = TcpListener::bind(config.dns_listen_tcp)
-        .map_err(|error| format!("bind DNS/TCP {}: {error}", config.dns_listen_tcp))?;
+    let udp = UdpSocket::bind(dns_udp_addr)
+        .map_err(|error| format!("bind DNS/UDP {dns_udp_addr}: {error}"))?;
+    let tcp = TcpListener::bind(dns_tcp_addr)
+        .map_err(|error| format!("bind DNS/TCP {dns_tcp_addr}: {error}"))?;
     if !config.http_listen.ip().is_loopback() {
         return Err("status and Web UI HTTP listener must bind to a loopback address".into());
     }
@@ -666,8 +673,8 @@ fn run_daemon() -> Result<(), String> {
                 "INFO",
                 format_args!(
                     "READY DNS={}/{} HTTP={} pid={}",
-                    config.dns_listen_udp,
-                    config.dns_listen_tcp,
+                    dns_udp_addr,
+                    dns_tcp_addr,
                     config.http_listen,
                     std::process::id()
                 ),
