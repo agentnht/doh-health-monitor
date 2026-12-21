@@ -812,6 +812,9 @@ mod process_lifecycle_tests {
     #[test]
     fn feature_status_json_exposes_config_and_independent_runtime_health() {
         let mut config = config::Config::default_config();
+        config.initialized = true;
+        config.dns_listen_udp = Some("127.0.0.1:5533".parse().unwrap());
+        config.dns_listen_tcp = Some("127.0.0.1:5533".parse().unwrap());
         config.smart_hosts_enabled = true;
         let runtime = serde_json::json!({
             "smartdns": {"active": true, "endpoint_health": "degraded"},
@@ -821,6 +824,7 @@ mod process_lifecycle_tests {
         });
         let status = feature_status_json(&config, Some(&runtime));
         assert_eq!(status["ok"], true);
+        assert_eq!(status["initialized"], true);
         assert_eq!(status["smart_hosts_enabled"], true);
         assert_eq!(status["dns_subsystem"], "active");
         assert_eq!(status["runtime_status_available"], true);
