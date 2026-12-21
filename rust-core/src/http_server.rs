@@ -1944,7 +1944,7 @@ fn run_webui_xray_policy_check(
 ) -> AdminTestResult {
     let script = match read_trusted_xray_policy_script(root) {
         Ok(script) => script,
-        Err(error) => return admin_test("Approved Xray Geosite DNS path", "NotOK", error),
+        Err(error) => return admin_test("Xray DNS policy (advisory)", "NotOK", error),
     };
     match run_trusted_xray_policy_script(&script, root, config, shutdown) {
         Ok((true, output)) if output.contains("[WARN] Xray:") => {
