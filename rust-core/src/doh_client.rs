@@ -189,7 +189,6 @@ const DNS_POOL_MAX_ENTRIES: usize = 64;
 const DNS_POOL_IDLE_PER_HOST: usize = 1;
 const DNS_POOL_RETRY_MIN_BUDGET: Duration = Duration::from_millis(500);
 
-
 static ASYNC_RUNTIME: OnceLock<Result<tokio::runtime::Runtime, ()>> = OnceLock::new();
 static ASYNC_DNS_CLIENTS: OnceLock<Mutex<HashMap<DnsPoolKey, Arc<reqwest::Client>>>> =
     OnceLock::new();
@@ -1265,39 +1264,80 @@ mod tests {
                 Duration::from_millis(200),
                 Duration::from_millis(300),
             ]) {
-                entries.insert(DnsPoolKey {
-                    host: endpoint.host.clone(),
-                    port: endpoint.port,
-                    bootstrap_ip: ip.to_canonical(),
-                }, latency);
+                entries.insert(
+                    DnsPoolKey {
+                        host: endpoint.host.clone(),
+                        port: endpoint.port,
+                        bootstrap_ip: ip.to_canonical(),
+                    },
+                    latency,
+                );
             }
         }
         let url = format!("https://{}/dns-query", endpoint.host);
-        assert_eq!(pooled_dns_hedge_delay(&url, &ips, Duration::from_millis(250)), Duration::from_millis(300));
-        assert_eq!(pooled_dns_hedge_delay(&url, &["192.0.2.24".parse().unwrap()], Duration::from_millis(250)), Duration::from_millis(250));
+        assert_eq!(
+            pooled_dns_hedge_delay(&url, &ips, Duration::from_millis(250)),
+            Duration::from_millis(300)
+        );
+        assert_eq!(
+            pooled_dns_hedge_delay(
+                &url,
+                &["192.0.2.24".parse().unwrap()],
+                Duration::from_millis(250)
+            ),
+            Duration::from_millis(250)
+        );
         record_pooled_dns_latency(&endpoint, ips[0], Duration::from_millis(200));
         {
             let entries = latencies.lock().unwrap();
-            let key = DnsPoolKey { host: endpoint.host.clone(), port: endpoint.port, bootstrap_ip: ips[0].to_canonical() };
+            let key = DnsPoolKey {
+                host: endpoint.host.clone(),
+                port: endpoint.port,
+                bootstrap_ip: ips[0].to_canonical(),
+            };
             assert_eq!(entries.get(&key), Some(&Duration::from_millis(130)));
         }
         {
             let mut entries = latencies.lock().unwrap();
             for ip in &ips {
-                entries.insert(DnsPoolKey { host: endpoint.host.clone(), port: endpoint.port, bootstrap_ip: ip.to_canonical() }, Duration::from_millis(20));
+                entries.insert(
+                    DnsPoolKey {
+                        host: endpoint.host.clone(),
+                        port: endpoint.port,
+                        bootstrap_ip: ip.to_canonical(),
+                    },
+                    Duration::from_millis(20),
+                );
             }
         }
-        assert_eq!(pooled_dns_hedge_delay(&url, &ips, Duration::from_millis(250)), Duration::from_millis(100));
+        assert_eq!(
+            pooled_dns_hedge_delay(&url, &ips, Duration::from_millis(250)),
+            Duration::from_millis(100)
+        );
         {
             let mut entries = latencies.lock().unwrap();
             for ip in &ips {
-                entries.insert(DnsPoolKey { host: endpoint.host.clone(), port: endpoint.port, bootstrap_ip: ip.to_canonical() }, Duration::from_secs(2));
+                entries.insert(
+                    DnsPoolKey {
+                        host: endpoint.host.clone(),
+                        port: endpoint.port,
+                        bootstrap_ip: ip.to_canonical(),
+                    },
+                    Duration::from_secs(2),
+                );
             }
         }
-        assert_eq!(pooled_dns_hedge_delay(&url, &ips, Duration::from_millis(250)), Duration::from_millis(1500));
+        assert_eq!(
+            pooled_dns_hedge_delay(&url, &ips, Duration::from_millis(250)),
+            Duration::from_millis(1500)
+        );
         let mut entries = latencies.lock().unwrap();
         for ip in ips {
-            entries.remove(&DnsPoolKey { host: endpoint.host.clone(), port: endpoint.port, bootstrap_ip: ip.to_canonical() });
+            entries.remove(&DnsPoolKey {
+                host: endpoint.host.clone(),
+                port: endpoint.port,
+                bootstrap_ip: ip.to_canonical(),
+            });
         }
     }
 
