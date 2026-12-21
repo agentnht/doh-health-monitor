@@ -356,8 +356,12 @@
     syncSmartHostsControls();
 
     const general = $("config-general");
-    addConfigField(general, "DNS UDP listener", "dns_listen_udp", config.dns_listen_udp);
-    addConfigField(general, "DNS TCP listener", "dns_listen_tcp", config.dns_listen_tcp);
+    const dnsListenerHint = document.createElement("p");
+    dnsListenerHint.className = "muted";
+    dnsListenerHint.textContent = config.initialized
+      ? `DNS listener: ${config.dns_listen_udp} (UDP/TCP). Порт управляется только через SSH-команду dhm → «Инициализация плагина».`
+      : "DNS listener не инициализирован. Используйте SSH-команду dhm → «Инициализация плагина» для выбора свободного порта.";
+    general.append(dnsListenerHint);
     addConfigField(general, "HTTP listener", "http_listen", config.http_listen);
     addConfigField(general, "Reload interval (сек.)", "reload_interval_seconds", config.reload_interval_seconds, "number");
     addConfigField(general, "DNS query timeout (сек.)", "dns_query_timeout_seconds", config.dns_query_timeout_seconds, "number");
