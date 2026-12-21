@@ -1421,7 +1421,8 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_per_upstream_bootstrap_ips() {
-        let raw = config(
+        let raw = BASE.replace(
+            r#""upstreams":[{"id":"one","name":"One"}]"#,
             r#""upstreams":[{"id":"one","name":"One","bootstrap_ips":["1.1.1.1"]}]"#,
         );
         let error = Config::from_json(&raw).unwrap_err();
