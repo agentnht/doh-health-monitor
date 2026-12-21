@@ -102,8 +102,8 @@ struct ResolverSettings {
     local_hosts: BTreeMap<String, crate::config_sources::LocalHost>,
     smart_hosts_enabled: bool,
     ipv6_enabled: bool,
-    dns_listen_udp: String,
-    dns_listen_tcp: String,
+    dns_listen_udp: Option<String>,
+    dns_listen_tcp: Option<String>,
     http_listen: String,
     gemini_enabled: bool,
     group_id: String,
@@ -129,8 +129,8 @@ impl ResolverSettings {
             local_hosts: config.local_hosts.clone(),
             smart_hosts_enabled: config.smart_hosts_enabled,
             ipv6_enabled: config.ipv6_enabled,
-            dns_listen_udp: config.dns_listen_udp.to_string(),
-            dns_listen_tcp: config.dns_listen_tcp.to_string(),
+            dns_listen_udp: config.dns_listen_udp.map(|address| address.to_string()),
+            dns_listen_tcp: config.dns_listen_tcp.map(|address| address.to_string()),
             http_listen: config.http_listen.to_string(),
             gemini_enabled: config.gemini_api.enabled,
             group_id: config
@@ -1866,8 +1866,8 @@ impl ActiveDohService {
                 json_quote(&plugin_version),
                 json_quote(&rfc3339_utc(started_at)),
                 json_quote(&rfc3339_utc(updated_at)),
-                json_quote(&settings.dns_listen_udp),
-                json_quote(&settings.dns_listen_tcp),
+                settings.dns_listen_udp.as_ref().map(|value| json_quote(value)).unwrap_or_else(|| "null".into()),
+                settings.dns_listen_tcp.as_ref().map(|value| json_quote(value)).unwrap_or_else(|| "null".into()),
                 json_quote(&settings.http_listen),
                 cache_json,
                 active,
@@ -5758,6 +5758,14 @@ mod tests {
         assert_eq!(parse_process_status("Name:\ttest\n"), None);
     }
 
+    fn write_initialized_test_config(dir: &Path) {
+        let (mut config, _) = Config::load_directory(dir).unwrap();
+        config.initialized = true;
+        config.dns_listen_udp = Some("127.0.0.1:5533".parse().unwrap());
+        config.dns_listen_tcp = Some("127.0.0.1:5533".parse().unwrap());
+        Config::persist_snapshot(dir, &config).unwrap();
+    }
+
     fn temp_dir() -> std::path::PathBuf {
         std::env::temp_dir().join(format!(
             "doh-rust-active-service-{}-{}",
@@ -6912,23 +6920,23 @@ mod tests {
     #[test]
     fn listener_address_changes_require_restart_and_are_not_persisted_by_reload() {
         let dir = temp_dir();
-        Config::load_directory(&dir).unwrap();
+        write_initialized_test_config(&dir);
         let mut service = ActiveDohService::load(&dir).unwrap();
         let original_generation = service.config_generation;
         let config_path = dir.join("config.json");
         let raw = fs::read_to_string(&config_path).unwrap();
-        let changed = raw.replace("127.0.0.1:5355", "127.0.0.1:5356");
+        let changed = raw.replace("127.0.0.1:5533", "127.0.0.1:5534");
         assert_ne!(raw, changed);
         fs::write(&config_path, &changed).unwrap();
         assert!(!service.reload_from_disk().unwrap());
-        assert_eq!(service.config.dns_listen_udp.to_string(), "127.0.0.1:5355");
+        assert_eq!(service.config.dns_listen_udp, Some("127.0.0.1:5533".parse().unwrap()));
         assert_eq!(
-            service.persisted_config.dns_listen_udp.to_string(),
-            "127.0.0.1:5356"
+            service.persisted_config.dns_listen_udp,
+            Some("127.0.0.1:5534".parse().unwrap())
         );
         assert_eq!(service.config_generation, original_generation);
         let persisted = Config::from_json(&fs::read_to_string(&config_path).unwrap()).unwrap();
-        assert_eq!(persisted.dns_listen_udp.to_string(), "127.0.0.1:5356");
+        assert_eq!(persisted.dns_listen_udp, Some("127.0.0.1:5534".parse().unwrap()));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -7090,23 +7098,23 @@ mod tests {
     #[test]
     fn restart_required_change_preserves_listeners_while_hot_reloading_other_fields() {
         let dir = temp_dir();
-        Config::load_directory(&dir).unwrap();
+        write_initialized_test_config(&dir);
         let mut service = ActiveDohService::load(&dir).unwrap();
         let original_generation = service.config_generation;
         let config_path = dir.join("config.json");
         let raw = fs::read_to_string(&config_path).unwrap();
         let changed = raw
-            .replace("127.0.0.1:5355", "127.0.0.1:5356")
+            .replace("127.0.0.1:5533", "127.0.0.1:5534")
             .replace("\"timeout_seconds\":5", "\"timeout_seconds\":9");
         assert_ne!(raw, changed);
         fs::write(&config_path, &changed).unwrap();
 
         assert!(service.reload_from_disk().unwrap());
-        assert_eq!(service.config.dns_listen_udp.to_string(), "127.0.0.1:5355");
+        assert_eq!(service.config.dns_listen_udp, Some("127.0.0.1:5533".parse().unwrap()));
         assert_eq!(service.config.health.timeout_seconds, 9);
         assert_eq!(
-            service.persisted_config.dns_listen_udp.to_string(),
-            "127.0.0.1:5356"
+            service.persisted_config.dns_listen_udp,
+            Some("127.0.0.1:5534".parse().unwrap())
         );
         assert_eq!(service.config_generation, original_generation);
         fs::remove_dir_all(dir).unwrap();
