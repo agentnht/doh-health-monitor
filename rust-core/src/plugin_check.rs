@@ -53,7 +53,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if unsafe { libc::geteuid() } != 0 {
         return Err("Run check as root on the LucX-UI VPS".into());
     }
-    let options = parse_check_args(args)?;
+    let mut options = parse_check_args(args)?;
+    match configured_plugin_port()? {
+        None => {
+            println!("INFO: plugin is not initialized; runtime service/listener checks are skipped");
+            return Ok(());
+        }
+        Some(port) => {
+            if !args.iter().any(|arg| arg == "--plugin-port" || arg.starts_with("--plugin-port=") || arg == "-plugin-port") {
+                options.plugin_port = port;
+            }
+        }
+    }
 
     let tools = ToolPaths {
         systemctl: find_executable("systemctl", &["/usr/bin/systemctl", "/bin/systemctl"])?,
@@ -63,6 +74,40 @@ pub fn run(args: &[String]) -> Result<(), String> {
         )?,
     };
     run_preflight(&options, &tools)
+}
+
+
+fn configured_plugin_port() -> Result<Option<u16>, String> {
+    let Some(data_dir) = std::env::var_os("LUCX_PLUGIN_DATA") else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(data_dir).join("config.json");
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("read plugin config {}: {error}", path.display())),
+    };
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|error| format!("parse plugin config {}: {error}", path.display()))?;
+    if value.get("initialized").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Ok(None);
+    }
+    let parse_port = |field: &str| -> Result<u16, String> {
+        let address = value.get(field).and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("initialized plugin config is missing {field}"))?;
+        let socket: SocketAddr = address.parse()
+            .map_err(|_| format!("invalid {field} socket address"))?;
+        if !socket.ip().is_loopback() || socket.port() == 0 {
+            return Err(format!("{field} must use loopback and port 1..65535"));
+        }
+        Ok(socket.port())
+    };
+    let udp = parse_port("dns_listen_udp")?;
+    let tcp = parse_port("dns_listen_tcp")?;
+    if udp != tcp {
+        return Err("DNS UDP and TCP listeners must use the same port".into());
+    }
+    Ok(Some(udp))
 }
 
 fn parse_check_args(args: &[String]) -> Result<CheckOptions, String> {
