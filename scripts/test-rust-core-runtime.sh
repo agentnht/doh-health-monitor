@@ -78,6 +78,7 @@ import sys
 path, dns_port, http_port = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 with open(path, encoding="utf-8") as stream:
     config = json.load(stream)
+config["initialized"] = True
 config["dns_listen_udp"] = f"127.0.0.1:{dns_port}"
 config["dns_listen_tcp"] = f"127.0.0.1:{dns_port}"
 config["http_listen"] = f"127.0.0.1:{http_port}"
@@ -1056,6 +1057,7 @@ import sys
 path, dns_port, http_port = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 with open(path, encoding="utf-8") as stream:
     config = json.load(stream)
+config["initialized"] = True
 config["dns_listen_udp"] = f"[::1]:{dns_port}"
 config["dns_listen_tcp"] = f"[::1]:{dns_port}"
 config["http_listen"] = f"127.0.0.1:{http_port}"
