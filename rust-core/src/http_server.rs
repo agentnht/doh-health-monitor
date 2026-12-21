@@ -291,10 +291,12 @@ fn editable_config_json(config: &crate::config::Config) -> String {
         json_quote(&config.gemini_api.prompt),
         config.gemini_api.max_output_tokens,
     );
-    let dns_udp = config.dns_listen_udp
+    let dns_udp = config
+        .dns_listen_udp
         .map(|address| json_quote(&address.to_string()))
         .unwrap_or_else(|| "null".into());
-    let dns_tcp = config.dns_listen_tcp
+    let dns_tcp = config
+        .dns_listen_tcp
         .map(|address| json_quote(&address.to_string()))
         .unwrap_or_else(|| "null".into());
     format!(
@@ -501,7 +503,10 @@ fn validate_changed_listener_binds(
     }
     if requested.http_listen != current.http_listen {
         TcpListener::bind(requested.http_listen).map_err(|error| {
-            format!("HTTP listener address {} cannot be bound: {error}", requested.http_listen)
+            format!(
+                "HTTP listener address {} cannot be bound: {error}",
+                requested.http_listen
+            )
         })?;
     }
     Ok(())
@@ -1856,7 +1861,10 @@ fn run_trusted_xray_policy_script(
             .env("DOH_SKIP_PLUGIN_HEALTH_CHECK", "1")
             .env(
                 "DOH_PLUGIN_PORT",
-                config.dns_listen_udp.map(|address| address.port().to_string()).unwrap_or_default(),
+                config
+                    .dns_listen_udp
+                    .map(|address| address.port().to_string())
+                    .unwrap_or_default(),
             )
             .env(
                 "DOH_STATUS_URL",
@@ -2063,9 +2071,7 @@ fn run_webui_admin_tests(data_dir: &Path, shutdown: &AtomicBool) -> String {
         ),
     ));
 
-    if let (Some(udp_address), Some(tcp_address)) =
-        (config.dns_listen_udp, config.dns_listen_tcp)
-    {
+    if let (Some(udp_address), Some(tcp_address)) = (config.dns_listen_udp, config.dns_listen_tcp) {
         let udp_results = run_admin_dns_checks(udp_address, &config.groups[0].checks, "udp");
         results.extend(udp_results.iter().cloned());
         results.push(admin_dns_listener_summary("udp", udp_address, &udp_results));
@@ -2279,14 +2285,23 @@ fn run_webui_plugin_preflight(
         if !config.http_listen.ip().is_loopback() {
             return fail(output, "setup-mode HTTP listener must use loopback".into());
         }
-        check_minimal_http_health(config.http_listen)
-            .map_err(|error| (output.clone(), error))?;
+        check_minimal_http_health(config.http_listen).map_err(|error| (output.clone(), error))?;
         return Ok("Plugin is in setup mode; HTTP health is available and DNS listeners are intentionally inactive until DHM initialization".into());
     }
-    let port = config.dns_listen_udp
-        .ok_or_else(|| (output.clone(), "initialized config has no DNS/UDP listener".into()))?
+    let port = config
+        .dns_listen_udp
+        .ok_or_else(|| {
+            (
+                output.clone(),
+                "initialized config has no DNS/UDP listener".into(),
+            )
+        })?
         .port();
-    if !config.dns_listen_udp.is_some_and(|address| address.ip().is_loopback()) || !config.http_listen.ip().is_loopback() {
+    if !config
+        .dns_listen_udp
+        .is_some_and(|address| address.ip().is_loopback())
+        || !config.http_listen.ip().is_loopback()
+    {
         return fail(
             output,
             "configured DNS and HTTP listeners must use loopback".into(),
