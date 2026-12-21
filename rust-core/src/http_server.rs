@@ -3617,9 +3617,9 @@ mod tests {
             "WARN",
             "[WARN] Xray: route is missing",
         )]);
-        assert!(report.contains("\\"status\\":\\"Warning\\""));
-        assert!(report.contains("\\"failed\\":0"));
-        assert!(report.contains("\\"warnings\\":1"));
+        assert!(report.contains(r#""status":"Warning""#));
+        assert!(report.contains(r#""failed":0"#));
+        assert!(report.contains(r#""warnings":1"#));
     }
     use std::os::unix::fs::PermissionsExt;
 
