@@ -4,7 +4,7 @@ const REPO = process.argv[2];
 if (!REPO) throw new Error("usage: node webui-reload-hint-render-check.js <repo-root>");
 const html = fs.readFileSync(REPO + "/webui/index.html", "utf8").replace(/<script[^>]*src="\/app.js"[^>]*><\/script>/, "");
 const appJS = fs.readFileSync(REPO + "/webui/app.js", "utf8");
-const cfg = { dns_listen_udp: "127.0.0.1:5355", dns_listen_tcp: "127.0.0.1:5355", http_listen: "127.0.0.1:18765", reload_interval_seconds: 7,
+const cfg = { initialized: true, dns_listen_udp: "127.0.0.1:5533", dns_listen_tcp: "127.0.0.1:5533", http_listen: "127.0.0.1:18765", reload_interval_seconds: 7,
   dns_query_timeout_seconds: 15, doh_timeout_seconds: 10, dns_max_concurrent: 256, health: { interval_seconds: 1, timeout_seconds: 1, failure_threshold: 1, success_threshold: 1 },
   cache: { enabled: true, min_ttl_seconds: 1, max_ttl_seconds: 1, negative_ttl_seconds: 1, stale_ttl_seconds: 1, max_entries: 1, max_bytes: 1 },
   bootstrap_resolvers: ["1.1.1.1"], gemini_api: { enabled: false, required_for_group: false, group_id: "g", model: "m", interval_seconds: 1, key_file: "k", prompt: "p", max_output_tokens: 1 },
