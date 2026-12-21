@@ -184,22 +184,11 @@ struct DnsPoolKey {
     bootstrap_ip: IpAddr,
 }
 
-#[cfg(test)]
-struct DnsPoolEntry {
-    client: Arc<reqwest::blocking::Client>,
-    last_used: Instant,
-    latency_ewma: Duration,
-}
-
-#[cfg(test)]
-const DNS_POOL_ENTRY_MAX_IDLE_AGE: Duration = Duration::from_secs(10 * 60);
 const DNS_POOL_CONNECTION_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const DNS_POOL_MAX_ENTRIES: usize = 64;
 const DNS_POOL_IDLE_PER_HOST: usize = 1;
 const DNS_POOL_RETRY_MIN_BUDGET: Duration = Duration::from_millis(500);
 
-#[cfg(test)]
-static DNS_CLIENTS: OnceLock<Mutex<HashMap<DnsPoolKey, DnsPoolEntry>>> = OnceLock::new();
 
 static ASYNC_RUNTIME: OnceLock<Result<tokio::runtime::Runtime, ()>> = OnceLock::new();
 static ASYNC_DNS_CLIENTS: OnceLock<Mutex<HashMap<DnsPoolKey, Arc<reqwest::Client>>>> =
@@ -463,44 +452,6 @@ fn build_dns_client(
         .map_err(|_| DohError::Transport)
 }
 
-#[cfg(test)]
-fn pooled_dns_client(
-    endpoint: &HttpsEndpoint,
-    bootstrap_ip: IpAddr,
-) -> Result<Arc<reqwest::blocking::Client>, DohError> {
-    let key = DnsPoolKey {
-        host: endpoint.host.to_ascii_lowercase(),
-        port: endpoint.port,
-        bootstrap_ip: bootstrap_ip.to_canonical(),
-    };
-    let pool = DNS_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut entries = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let now = Instant::now();
-    entries.retain(|_, entry| now.duration_since(entry.last_used) < DNS_POOL_ENTRY_MAX_IDLE_AGE);
-    if let Some(entry) = entries.get_mut(&key) {
-        entry.last_used = now;
-        return Ok(Arc::clone(&entry.client));
-    }
-    if entries.len() >= DNS_POOL_MAX_ENTRIES
-        && let Some(oldest_key) = entries
-            .iter()
-            .min_by_key(|(_, entry)| entry.last_used)
-            .map(|(key, _)| key.clone())
-    {
-        entries.remove(&oldest_key);
-    }
-    let client = build_dns_client(endpoint, bootstrap_ip, true)?;
-    entries.insert(
-        key,
-        DnsPoolEntry {
-            client: Arc::clone(&client),
-            last_used: now,
-            latency_ewma: Duration::ZERO,
-        },
-    );
-    Ok(client)
-}
-
 fn dns_response_is_usable_for_latency(response: &[u8]) -> bool {
     if response.len() < 4 {
         return false;
@@ -519,18 +470,6 @@ fn record_pooled_dns_latency(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr, ela
         port: endpoint.port,
         bootstrap_ip: bootstrap_ip.to_canonical(),
     };
-    #[cfg(test)]
-    if let Some(pool) = DNS_CLIENTS.get() {
-        let mut entries = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(entry) = entries.get_mut(&key) {
-            entry.latency_ewma = if entry.latency_ewma.is_zero() {
-                elapsed
-            } else {
-                (entry.latency_ewma * 7 + elapsed * 3) / 10
-            };
-            entry.last_used = Instant::now();
-        }
-    }
     let latencies = ASYNC_DNS_LATENCIES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut latencies = latencies
         .lock()
@@ -558,23 +497,6 @@ pub fn pooled_dns_hedge_delay(
         return fallback;
     };
     let mut samples = Vec::new();
-    #[cfg(test)]
-    if let Some(pool) = DNS_CLIENTS.get() {
-        let entries = pool.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        samples.extend(
-            bootstrap_ips
-                .iter()
-                .filter_map(|ip| {
-                    let key = DnsPoolKey {
-                        host: endpoint.host.to_ascii_lowercase(),
-                        port: endpoint.port,
-                        bootstrap_ip: ip.to_canonical(),
-                    };
-                    entries.get(&key).map(|entry| entry.latency_ewma)
-                })
-                .filter(|sample| !sample.is_zero()),
-        );
-    }
     if let Some(latencies) = ASYNC_DNS_LATENCIES.get() {
         let latencies = latencies
             .lock()
@@ -599,20 +521,6 @@ pub fn pooled_dns_hedge_delay(
     samples.sort_unstable();
     let median = samples[samples.len() / 2];
     (median + median / 2).clamp(Duration::from_millis(100), Duration::from_millis(1500))
-}
-
-#[cfg(test)]
-fn evict_pooled_dns_client(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr) {
-    let key = DnsPoolKey {
-        host: endpoint.host.to_ascii_lowercase(),
-        port: endpoint.port,
-        bootstrap_ip: bootstrap_ip.to_canonical(),
-    };
-    if let Some(pool) = DNS_CLIENTS.get() {
-        pool.lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&key);
-    }
 }
 
 fn validate_dns_peer(
@@ -1313,15 +1221,15 @@ mod tests {
         let first_ip = "192.0.2.10".parse::<IpAddr>().unwrap();
         let second_ip = "192.0.2.11".parse::<IpAddr>().unwrap();
 
-        let first = pooled_dns_client(&endpoint, first_ip).unwrap();
-        let reused = pooled_dns_client(&endpoint, first_ip).unwrap();
+        let first = async_dns_client(&endpoint, first_ip).unwrap();
+        let reused = async_dns_client(&endpoint, first_ip).unwrap();
         assert!(Arc::ptr_eq(&first, &reused));
 
-        let separately_pinned = pooled_dns_client(&endpoint, second_ip).unwrap();
+        let separately_pinned = async_dns_client(&endpoint, second_ip).unwrap();
         assert!(!Arc::ptr_eq(&first, &separately_pinned));
 
-        evict_pooled_dns_client(&endpoint, first_ip);
-        evict_pooled_dns_client(&endpoint, second_ip);
+        evict_async_dns_client(&endpoint, first_ip);
+        evict_async_dns_client(&endpoint, second_ip);
     }
 
     #[test]
@@ -1339,7 +1247,7 @@ mod tests {
     }
 
     #[test]
-    fn pooled_dns_hedge_delay_uses_per_ip_ewma_and_clamps() {
+    fn pooled_dns_hedge_delay_uses_production_ewma_and_clamps() {
         let endpoint = HttpsEndpoint {
             host: format!("hedge-{}.example", std::process::id()),
             port: 443,
@@ -1349,89 +1257,47 @@ mod tests {
             "192.0.2.22".parse::<IpAddr>().unwrap(),
             "192.0.2.23".parse::<IpAddr>().unwrap(),
         ];
-        let pool = DNS_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+        let latencies = ASYNC_DNS_LATENCIES.get_or_init(|| Mutex::new(HashMap::new()));
         {
-            let mut entries = pool.lock().unwrap();
+            let mut entries = latencies.lock().unwrap();
             for (ip, latency) in ips.iter().zip([
                 Duration::from_millis(100),
                 Duration::from_millis(200),
                 Duration::from_millis(300),
             ]) {
-                entries.insert(
-                    DnsPoolKey {
-                        host: endpoint.host.clone(),
-                        port: endpoint.port,
-                        bootstrap_ip: ip.to_canonical(),
-                    },
-                    DnsPoolEntry {
-                        client: Arc::new(reqwest::blocking::Client::new()),
-                        last_used: Instant::now(),
-                        latency_ewma: latency,
-                    },
-                );
+                entries.insert(DnsPoolKey {
+                    host: endpoint.host.clone(),
+                    port: endpoint.port,
+                    bootstrap_ip: ip.to_canonical(),
+                }, latency);
             }
         }
-
         let url = format!("https://{}/dns-query", endpoint.host);
-        assert_eq!(
-            pooled_dns_hedge_delay(&url, &ips, Duration::from_millis(250)),
-            Duration::from_millis(300)
-        );
-        assert_eq!(
-            pooled_dns_hedge_delay(
-                &url,
-                &["192.0.2.24".parse().unwrap()],
-                Duration::from_millis(250)
-            ),
-            Duration::from_millis(250)
-        );
+        assert_eq!(pooled_dns_hedge_delay(&url, &ips, Duration::from_millis(250)), Duration::from_millis(300));
+        assert_eq!(pooled_dns_hedge_delay(&url, &["192.0.2.24".parse().unwrap()], Duration::from_millis(250)), Duration::from_millis(250));
         record_pooled_dns_latency(&endpoint, ips[0], Duration::from_millis(200));
         {
-            let mut entries = pool.lock().unwrap();
-            let key = DnsPoolKey {
-                host: endpoint.host.clone(),
-                port: endpoint.port,
-                bootstrap_ip: ips[0].to_canonical(),
-            };
-            assert_eq!(
-                entries.get(&key).unwrap().latency_ewma,
-                Duration::from_millis(130)
-            );
-            for ip in &ips {
-                let key = DnsPoolKey {
-                    host: endpoint.host.clone(),
-                    port: endpoint.port,
-                    bootstrap_ip: ip.to_canonical(),
-                };
-                entries.get_mut(&key).unwrap().latency_ewma = Duration::from_millis(20);
-            }
+            let entries = latencies.lock().unwrap();
+            let key = DnsPoolKey { host: endpoint.host.clone(), port: endpoint.port, bootstrap_ip: ips[0].to_canonical() };
+            assert_eq!(entries.get(&key), Some(&Duration::from_millis(130)));
         }
-        assert_eq!(
-            pooled_dns_hedge_delay(&url, &ips, Duration::from_millis(250)),
-            Duration::from_millis(100)
-        );
         {
-            let mut entries = pool.lock().unwrap();
+            let mut entries = latencies.lock().unwrap();
             for ip in &ips {
-                let key = DnsPoolKey {
-                    host: endpoint.host.clone(),
-                    port: endpoint.port,
-                    bootstrap_ip: ip.to_canonical(),
-                };
-                entries.get_mut(&key).unwrap().latency_ewma = Duration::from_secs(2);
+                entries.insert(DnsPoolKey { host: endpoint.host.clone(), port: endpoint.port, bootstrap_ip: ip.to_canonical() }, Duration::from_millis(20));
             }
         }
-        assert_eq!(
-            pooled_dns_hedge_delay(&url, &ips, Duration::from_millis(250)),
-            Duration::from_millis(1500)
-        );
-        let mut entries = pool.lock().unwrap();
+        assert_eq!(pooled_dns_hedge_delay(&url, &ips, Duration::from_millis(250)), Duration::from_millis(100));
+        {
+            let mut entries = latencies.lock().unwrap();
+            for ip in &ips {
+                entries.insert(DnsPoolKey { host: endpoint.host.clone(), port: endpoint.port, bootstrap_ip: ip.to_canonical() }, Duration::from_secs(2));
+            }
+        }
+        assert_eq!(pooled_dns_hedge_delay(&url, &ips, Duration::from_millis(250)), Duration::from_millis(1500));
+        let mut entries = latencies.lock().unwrap();
         for ip in ips {
-            entries.remove(&DnsPoolKey {
-                host: endpoint.host.clone(),
-                port: endpoint.port,
-                bootstrap_ip: ip.to_canonical(),
-            });
+            entries.remove(&DnsPoolKey { host: endpoint.host.clone(), port: endpoint.port, bootstrap_ip: ip.to_canonical() });
         }
     }
 
