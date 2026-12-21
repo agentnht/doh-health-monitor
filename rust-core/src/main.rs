@@ -533,7 +533,44 @@ fn run_daemon() -> Result<(), String> {
     let mut service = ActiveDohService::load(data_path)?;
     let config = service.config().clone();
     if !config.initialized {
-        return Err("plugin is not initialized; run 'dhm' and select 'Initialize plugin'".into());
+        let status_handler = service.status_handler();
+        let status_token = write_status_token(data_path)?;
+        if !config.http_listen.ip().is_loopback() {
+            return Err("setup-mode HTTP listener must bind to a loopback address".into());
+        }
+        let http = TcpListener::bind(config.http_listen)
+            .map_err(|error| format!("bind setup-mode health/status HTTP {}: {error}", config.http_listen))?;
+        process_lock.publish_pid()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        crate::logging::emit(
+            "INFO",
+            format_args!(
+                "SETUP_REQUIRED initialized=false DNS listeners inactive HTTP={} pid={}",
+                config.http_listen,
+                std::process::id()
+            ),
+        );
+        let http_stop = Arc::clone(&stop);
+        let http_data_dir = data_path.to_path_buf();
+        let http_thread = thread::spawn(move || {
+            serve_http(
+                http,
+                status_token,
+                http_data_dir,
+                status_handler,
+                Arc::clone(&http_stop),
+            )
+        });
+        while !SHUTDOWN_REQUESTED.load(Ordering::Acquire) && !http_thread.is_finished() {
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
+        stop.store(true, Ordering::Release);
+        let http_result = http_thread
+            .join()
+            .map_err(|_| "setup-mode health HTTP listener panicked".to_string())?;
+        http_result.map_err(|error| format!("setup-mode health HTTP listener: {error}"))?;
+        crate::logging::emit("INFO", format_args!("STOP setup_mode clean=true"));
+        return Ok(());
     }
     let dns_udp_addr = config.dns_listen_udp
         .ok_or("initialized plugin has no DNS/UDP listener address")?;
