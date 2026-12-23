@@ -43,6 +43,7 @@ struct BuildManifest {
 #[serde(deny_unknown_fields)]
 struct SatelliteArtifact {
     name: String,
+    scope: String,
     source: String,
     target: String,
     sha256: String,
@@ -224,6 +225,7 @@ fn validate_manifest(root: &Path) -> Result<BuildManifest, String> {
     let mut targets = std::collections::BTreeSet::new();
     for artifact in &manifest.satellites {
         if artifact.name.is_empty()
+            || !matches!(artifact.scope.as_str(), "always" | "telegram")
             || !names.insert(artifact.name.clone())
             || !valid_relative_path(&artifact.source)
             || !artifact.target.starts_with(&format!("{HOST_LIBEXEC}/"))
@@ -455,21 +457,24 @@ fn copy_regular_file(source: &Path, destination: &Path, mode: u32) -> Result<(),
 }
 
 fn install_satellites(root: &Path, manifest: &BuildManifest) -> Result<bool, String> {
-    if !Path::new(REGISTRATION_FILE).is_file() {
-        return Ok(false);
-    }
+    let telegram_registered = Path::new(REGISTRATION_FILE).is_file();
     let libexec = Path::new(HOST_LIBEXEC);
     fs::create_dir_all(libexec)
         .map_err(|error| format!("create satellite directory: {error}"))?;
+    let mut installed_any = false;
     for artifact in &manifest.satellites {
+        if artifact.scope == "telegram" && !telegram_registered {
+            continue;
+        }
         let source = root.join(&artifact.source);
         let target = Path::new(&artifact.target);
         copy_regular_file(&source, target, artifact.mode)?;
         if sha256_file(target)? != artifact.sha256 {
             return Err(format!("installed SHA-256 mismatch for {}", artifact.name));
         }
+        installed_any = true;
     }
-    Ok(true)
+    Ok(installed_any)
 }
 
 fn copy_tree(source: &Path, destination: &Path, skip_runtime_data: bool) -> Result<(), String> {
@@ -937,7 +942,7 @@ pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
     {
         return Err("build manifest changed during update transaction".into());
     }
-    let satellites_installed = Path::new(REGISTRATION_FILE).is_file();
+    let satellites_installed = Path::new(HOST_LIBEXEC).join("plugin-backup.sh").is_file();
     let installed = InstalledState {
         installed_build_id: manifest.build_id.clone(),
         release_id: manifest.release_id.clone(),
