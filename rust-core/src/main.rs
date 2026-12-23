@@ -690,7 +690,6 @@ fn run_daemon() -> Result<(), String> {
         .transpose()
         .map_err(|error| format!("start LucX event listener: {error}"))?;
 
-    let src_manager = service.smart_hosts_runtime();
     let src_data_dir = data_path.to_path_buf();
     let src_shutdown = Arc::clone(&stop);
     let src_updater_thread = thread::Builder::new()
