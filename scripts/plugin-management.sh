@@ -1009,7 +1009,28 @@ manage_panel_api_autostart() {
 }
 
 panel_api_start_on_boot() {
-  local state i
+  local state i update_status=""
+  if [[ -e "$PLUGIN_DATA_DIR/update-state.json" ]]; then
+    update_status="$(jq -er '.status | strings' "$PLUGIN_DATA_DIR/update-state.json" 2>/dev/null)" || {
+      fail "Транзакционное состояние отсутствует или повреждено; обычный Start заблокирован."
+      return 1
+    }
+    case "$update_status" in
+      committed|rolled_back) ;;
+      rollback_failed)
+        fail "Предыдущий rollback завершился ошибкой; требуется ручная диагностика."
+        return 1
+        ;;
+      update_pending|satellites_stopped|satellites_installed|config_backup_created|migration_applied|starting|rollback_pending)
+        printf '[INFO] Автозапуск пропущен: транзакция обновления находится в состоянии %s.\n' "$update_status"
+        return 0
+        ;;
+      *)
+        fail "Неизвестное состояние транзакции %s; обычный Start заблокирован." "$update_status"
+        return 1
+        ;;
+    esac
+  fi
   if [[ ! -r "$PLUGIN_DATA_DIR/config.json" ]] ||
      ! jq -e '.initialized == true' "$PLUGIN_DATA_DIR/config.json" >/dev/null 2>&1; then
     printf '[INFO] Автозапуск пропущен: плагин ещё не инициализирован через dhm.\n'
