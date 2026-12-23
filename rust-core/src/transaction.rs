@@ -127,7 +127,10 @@ fn require_root_directory(path: &Path) -> Result<fs::Metadata, String> {
         || metadata.uid() != 0
         || metadata.gid() != 0
     {
-        return Err(format!("{} must be a root:root real directory", path.display()));
+        return Err(format!(
+            "{} must be a root:root real directory",
+            path.display()
+        ));
     }
     Ok(metadata)
 }
@@ -155,7 +158,9 @@ fn plugin_root() -> Result<PathBuf, String> {
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path, limit: usize) -> Result<T, String> {
     let mut options = fs::OpenOptions::new();
-    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    options
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
     let mut file = options
         .open(path)
         .map_err(|error| format!("open {}: {error}", path.display()))?;
@@ -163,7 +168,10 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path, limit: usize) -> Result<
         .metadata()
         .map_err(|error| format!("inspect {}: {error}", path.display()))?;
     if !metadata.is_file() || metadata.len() > limit as u64 {
-        return Err(format!("{} must be a regular file within the size limit", path.display()));
+        return Err(format!(
+            "{} must be a regular file within the size limit",
+            path.display()
+        ));
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(limit as u64 + 1)
@@ -179,7 +187,7 @@ fn atomic_write(path: &Path, bytes: &[u8], mode: u32, limit: usize) -> Result<()
         return Err(format!("{} exceeds the {limit}-byte limit", path.display()));
     }
     let parent = path.parent().ok_or("atomic file path has no parent")?;
-    let parent_meta = require_root_directory(parent)?; 
+    let parent_meta = require_root_directory(parent)?;
     if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
         return Err(format!(
             "parent {} is not a real directory",
@@ -274,11 +282,17 @@ fn packaged_file(root: &Path, relative: &str) -> Result<PathBuf, String> {
         let metadata = fs::symlink_metadata(&current)
             .map_err(|error| format!("inspect packaged source {}: {error}", current.display()))?;
         if metadata.file_type().is_symlink() {
-            return Err(format!("packaged source path contains symlink {}", current.display()));
+            return Err(format!(
+                "packaged source path contains symlink {}",
+                current.display()
+            ));
         }
         let is_last = index + 1 == components.len();
         if (is_last && !metadata.is_file()) || (!is_last && !metadata.is_dir()) {
-            return Err(format!("invalid packaged source component {}", current.display()));
+            return Err(format!(
+                "invalid packaged source component {}",
+                current.display()
+            ));
         }
     }
     Ok(current)
@@ -506,7 +520,8 @@ fn service_restart_count(unit: &str) -> Option<u64> {
 }
 
 fn ensure_no_restart_growth(unit: &str, before: Option<u64>) -> Result<(), String> {
-    let before = before.ok_or_else(|| format!("could not capture {unit} NRestarts before update"))?;
+    let before =
+        before.ok_or_else(|| format!("could not capture {unit} NRestarts before update"))?;
     let after = service_restart_count(unit)
         .ok_or_else(|| format!("could not read {unit} NRestarts after update"))?;
     if after > before {
@@ -625,7 +640,10 @@ fn copy_regular_file(source: &Path, destination: &Path, mode: u32) -> Result<(),
         .metadata()
         .map_err(|error| format!("inspect {}: {error}", source.display()))?;
     if !metadata.is_file() || metadata.uid() != 0 || metadata.gid() != 0 {
-        return Err(format!("{} must be a root:root regular file", source.display()));
+        return Err(format!(
+            "{} must be a root:root regular file",
+            source.display()
+        ));
     }
     let parent = destination.parent().ok_or("destination has no parent")?;
     fs::create_dir_all(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
@@ -989,13 +1007,20 @@ fn recover_rollback(data_dir: &Path, root: &Path, mut state: UpdateState) -> Res
 
     if let Some(backup) = &state.config_backup {
         if backup != "config.json.gen-1.bak" {
-            return Err("transaction config backup path is not an allowed generation backup".into());
+            return Err(
+                "transaction config backup path is not an allowed generation backup".into(),
+            );
         }
         let backup_path = data_dir.join(backup);
         let text = crate::config_sources::read_regular_text(&backup_path, CONFIG_LIMIT)?;
         crate::config::Config::from_json(&text)
             .map_err(|error| format!("rollback config is incompatible: {error}"))?;
-        atomic_write(&data_dir.join("config.json"), text.as_bytes(), 0o600, CONFIG_LIMIT)?;
+        atomic_write(
+            &data_dir.join("config.json"),
+            text.as_bytes(),
+            0o600,
+            CONFIG_LIMIT,
+        )?;
     }
     let restored_config =
         crate::config_sources::read_regular_text(&data_dir.join("config.json"), CONFIG_LIMIT)?;
@@ -1060,7 +1085,11 @@ fn ensure_snapshot_slot(snapshot: &Path) -> Result<bool, String> {
 
 fn restore_previous_snapshot_slot(snapshot: &Path) -> Result<PathBuf, String> {
     if let Ok(metadata) = fs::symlink_metadata(snapshot) {
-        if metadata.file_type().is_symlink() || !metadata.is_dir() || metadata.uid() != 0 || metadata.gid() != 0 {
+        if metadata.file_type().is_symlink()
+            || !metadata.is_dir()
+            || metadata.uid() != 0
+            || metadata.gid() != 0
+        {
             return Err("last-good snapshot root is unsafe".into());
         }
         let plugin = snapshot.join("plugin");
@@ -1108,10 +1137,16 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
         }
         match state.status.as_str() {
             "rollback_failed" => {
-                return Err("update transaction is rollback_failed; manual recovery is required".into());
+                return Err(
+                    "update transaction is rollback_failed; manual recovery is required".into(),
+                );
             }
             "committed" | "rolled_back" => {}
-            other => return Err(format!("unknown update transaction status {other:?}; refusing startup")),
+            other => {
+                return Err(format!(
+                    "unknown update transaction status {other:?}; refusing startup"
+                ));
+            }
         }
     }
     // A pending transaction must be recovered even when the new package
