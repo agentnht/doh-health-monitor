@@ -3,7 +3,8 @@
 **Назначение:** рабочий реестр решений, этапов, проверок и доказательств. Исходные формулировки и результаты аудита сохранены в docs/rust-quad-doh-audit-da6dcd4.md; этот документ не заменяет и не переписывает аудит.
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
-**Последняя ревизия с подтверждённым полным CI этапов 7–9:** `24f4dde988f2f0f429f243687db8b9f736d29e01` (19.12.2026; CI #50455629621 / #3109, success). Полный workflow подтвердил A-only DNS QTYPE-политику, независимые runtime status/metrics, согласованный управляющий слой, runtime E2E и Xray DNS → TCP → TLS/SNI.  
+**Последняя ревизия с подтверждённым полным CI этапов 7–9:** `24f4dde988f2f0f429f243687db8b9f736d29e01` (19.12.2026; CI #50455629621 / #3109, success).  
+**Последняя ревизия журнала remediation:** `d34c78377027ff71cd973012f7921535e465841d` (23.12.2026; полный CI #3305, success). Полный workflow подтвердил A-only DNS QTYPE-политику, независимые runtime status/metrics, согласованный управляющий слой, runtime E2E и Xray DNS → TCP → TLS/SNI.  
 **Последние кодовые изменения:** A-only DNS policy — `3d1667431fbb75a545827af1b34cc0732e2ba70a`; runtime E2E harness — `11ebd760f892144baea7dd4d165ceccabe18a6d5`; stage 8 status/metrics и Prewarmer persistence — до `450080a63a91d00e92ce0ed84163e53f88524580`; stage 9 management layer — до `24f4dde988f2f0f429f243687db8b9f736d29e01`. Полный CI #50455629621 успешно прошёл на этом HEAD.  
 **Статус:** этапы A–F и исходный этап 7 подтверждены успешными полными CI; A-only DNS policy и повторная интеграционная проверка исходного этапа 7 закрыты полным CI #50450098790 на `008cd4f2cc8c01a4de481e401313543761963840`. Исходный этап 8 закрыт полным CI #50452183901 на `450080a63a91d00e92ce0ed84163e53f88524580`; исходный этап 9 закрыт полным CI #50455629621 на `24f4dde988f2f0f429f243687db8b9f736d29e01`. Этап 7 ранее подтвердил полный Xray DNS → TCP → TLS/SNI путь. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`.
 
@@ -526,3 +527,23 @@ Regression coverage и исходная приёмка зафиксирован�
 - **Full CI #3227:** [run #50601592340](https://github.com/agentnht/doh-health-monitor/actions/runs/50601592340), success на HEAD `8f63ece2f08afd4bacfc78c1f8a030c853ad6900`. Все 27 основных шагов успешны; Rust Core — 429 passed, 0 failed, 1 ignored; regression test прошёл. Полный plugin ZIP build/verification, live Quad9 admission, Xray DNS integration checker, runtime isolation guard, Xray DNS → SmartDNS/Quad DoH E2E и artifact upload — success.
 - Artifact: `doh-health-monitor-v3.2.0-linux-amd64`, ID `17355762954`, размер 5,026,580 bytes, SHA-256 `0c0aa46adc04f0b5973da2a1bd2b4f4d00e2a847174dce54275beed9cf3f9b0c`.
 - **L5 закрыт.** Модульная перестройка CI остаётся историческим необязательным предложением из integration plan §7 и не входит в критерии завершения текущей интеграции.
+
+
+### 15.17. Приёмка C6 — интервал SmartDNS Prewarmer в status API (23.12.2026)
+
+**Finding:** в status API отсутствовал явный `poll_interval_minutes` внутри объекта `smartdns_prewarmer`. Из-за этого потребитель статуса не мог получить фактический интервал фонового Prewarmer непосредственно из его собственного status-объекта.
+
+**Implementation:**
+
+- В `rust-core/src/active_doh_service.rs` поле `smartdns_prewarmer.poll_interval_minutes` добавлено в JSON status.
+- Значение берётся из `settings.smart_hosts_source_poll_interval_minutes` и проходит через `smart_hosts_builder::normalize_poll_interval` — ту же нормализацию, что используется worker Prewarmer. Поэтому status отражает эффективный интервал, а не необработанное значение конфигурации.
+- Legacy-объект `smart_hosts_builder` и его статус не подменяются данными Prewarmer: он остаётся отдельным корневым объектом. Регрессионный тест структурно разбирает JSON и проверяет оба контракта отдельно: `smartdns_prewarmer.poll_interval_minutes == 60`, а `smart_hosts_builder.poll_interval_minutes == 0` для отключённого builder в тестовой конфигурации.
+- Изменение не добавляет отдельную настройку и не меняет период работы worker; оно публикует в status уже используемое runtime значение.
+
+**Regression test:** `status_handler_omits_active_endpoint_until_selection_and_never_exposes_url` проверяет тип и значение поля внутри каждого из двух JSON-объектов, а не просто наличие строки `poll_interval_minutes` в общем ответе.
+
+**Acceptance:** полный GitHub Actions workflow [#3305](https://github.com/agentnht/doh-health-monitor/actions/runs/51298191007) завершился `success` на HEAD `d34c78377027ff71cd973012f7921535e465841d`. Единственный job `telegram-bot` завершён успешно; все 29/29 шагов завершены, failures отсутствуют. В том числе прошли Rust checks/tests, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, полный Xray DNS → SmartDNS/Quad DoH E2E и upload verified plugin ZIP.
+
+**Commits:** `c57c42069581dc76d5d031859b1f9eea9478160f` (добавление поля), `de89d55ccb1b20e3fadac53a04b5eb7ce05d1a49` (нормализация значения), `d34c78377027ff71cd973012f7921535e465841d` (структурная регрессионная проверка и сохранение legacy builder status).
+
+**C6 закрыт.**
