@@ -591,8 +591,12 @@ fn start_services(services: &ServiceState) -> Result<(), String> {
 fn copy_regular_file(source: &Path, destination: &Path, mode: u32) -> Result<(), String> {
     let metadata = fs::symlink_metadata(source)
         .map_err(|error| format!("inspect {}: {error}", source.display()))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(format!("{} must be a regular file", source.display()));
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.uid() != 0
+        || metadata.gid() != 0
+    {
+        return Err(format!("{} must be a root:root regular file", source.display()));
     }
     let parent = destination.parent().ok_or("destination has no parent")?;
     fs::create_dir_all(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
@@ -708,8 +712,10 @@ fn snapshot_host(snapshot: &Path) -> Result<(), String> {
     let host = snapshot.join("host");
     let libexec_source = Path::new(HOST_LIBEXEC);
     if libexec_source.is_dir() {
+        require_root_directory(libexec_source)?;
         copy_tree(libexec_source, &host.join("libexec"), false)?;
     }
+    require_root_directory(Path::new(UNIT_DIR))?;
     let units_dir = host.join("systemd");
     fs::create_dir_all(&units_dir)
         .map_err(|error| format!("create snapshot systemd directory: {error}"))?;
@@ -810,6 +816,7 @@ fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
 }
 
 fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
+    require_root_directory(Path::new(UNIT_DIR))?;
     let host = snapshot.join("host");
     let libexec = host.join("libexec");
     let target_libexec = Path::new(HOST_LIBEXEC);
