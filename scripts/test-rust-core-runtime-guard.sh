@@ -4,6 +4,10 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$ROOT/scripts/rust-core-runtime-ci-guard.sh"
+declare -F rust_core_runtime_guard_fail >/dev/null || {
+    echo "runtime guard diagnostic helper is missing" >&2
+    exit 1
+}
 
 # Sourcing and invoking the guard must not replace a caller's generic fail().
 fail() {
