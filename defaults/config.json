@@ -1,4 +1,5 @@
 {
+  "config_generation": "1.1",
   "initialized": false,
   "smart_hosts_enabled": false,
   "smart_hosts_source_mode": "multi-source",
