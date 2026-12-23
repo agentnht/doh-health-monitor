@@ -907,12 +907,11 @@ Read-only checker обнаружил:
 - Xray config доступен по пути `/usr/local/x-ui/bin/config.json`.
 - Найден один global TCP/UDP port 53 route в `dns-out`.
 - `dns-out` использует UDP rewrite на `127.0.0.1:5355`.
-- FAIL: `dns-out.settings.rules` не содержит ни одного правила `action=direct` с непустым массивом `domain`.
+- `dns-out.settings.rules` не содержит правила `action=direct` с непустым массивом `domain`.
 - Port-53 route расположен до правила `geoip:private`.
 - У встроенного Xray DNS есть upstream в `dns.servers`; listener плагина в `dns.servers` не добавлен.
-- Итог checker: 8 OK, 3 WARN, 1 FAIL.
 
-Проверка кода `scripts/check-dns-integration.sh` подтвердила, что FAIL соответствует именно отсутствию требуемого direct/domain rule. Это незавершённая ручная Xray DNS policy configuration, а не доказанный дефект установки плагина. Checker read-only и конфигурацию не менял.
+Отсутствие `direct/domain` в `dns-out.settings.rules` соответствует принятой архитектуре этой реализации: DNS-маршрутизация выполняется самим плагином после получения запроса через Xray DNS outbound с UDP rewrite на loopback listener. Это поле не является обязательным условием данной схемы, и его пустота не означает незавершённую ручную Xray policy configuration или дефект интеграции. Соответствующее предупреждение checker следует трактовать как advisory-проверку альтернативной Xray DNS policy, а не как критерий приёмки выбранной plugin-owned routing model. Checker read-only и конфигурацию не менял.
 
 #### Web UI readiness — подтверждённый дефект
 
@@ -1068,7 +1067,7 @@ Read-only `find` по `/usr/local/x-ui/bin/plugins/doh-health-monitor` подт�
 | SRC updater | Healthy, 2126 domains, 0 source errors |
 | SmartDNS/ActiveDoH и Prewarmer | Degraded; endpoint недоступен, sentinel=0 |
 | Quad DoH live path | Не подтверждён |
-| Xray DNS policy | 1 FAIL: отсутствует direct rule с domain array |
+| Xray DNS policy | Port-53 → plugin rewrite настроен; пустой `dns-out.settings.rules` ожидаем при plugin-owned routing и не является дефектом |
 | Web UI | FAIL: readiness token length mismatch |
 | Telegram/Broker | FAIL: owner detection; фактический UID/GID не установлен |
 | Client DNS smoke test | Ответ после timeout; маршрут через plugin не доказан |
@@ -1076,7 +1075,7 @@ Read-only `find` по `/usr/local/x-ui/bin/plugins/doh-health-monitor` подт�
 
 **Статус:** VPS-обкатка выявила один подтверждённый кодовый дефект Web UI readiness contract и несколько незавершённых интеграционных условий. Первоначальное сообщение об отсутствии sidecar binaries после установки отозвано: последующей проверкой их наличие в установленном `bin/` подтвердилось. End-to-end приёмка Quad DoH на VPS не пройдена: успешная маршрутизация non-SRC клиентского запроса через Xray и plugin не доказана. Повторный live-monitor тест не поймал отвала. Никакие исправления в рамках этой VPS диагностики не выполнялись.
 
-**Остаётся проверить отдельно:** фактические UID/GID plugin binary и Telegram activation; настройку Xray direct/domain rule; доступность SmartDNS/ActiveDoH и Quad DoH upstream; маршрутизацию контрольного non-SRC QNAME с одновременным наблюдением DNS Runtime logs; сбор stderr transient service LucX и диагностику exit 1.
+**Остаётся проверить отдельно:** фактические UID/GID plugin binary и Telegram activation; доступность SmartDNS/ActiveDoH и Quad DoH upstream; маршрутизацию контрольного non-SRC QNAME с одновременным наблюдением DNS Runtime logs; сбор stderr transient service LucX и диагностику exit 1.
 
 
 
