@@ -5,6 +5,25 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$ROOT/scripts/rust-core-runtime-ci-guard.sh"
 
+# Sourcing and invoking the guard must not replace a caller's generic fail().
+fail() {
+    printf 'caller fail sentinel'
+}
+caller_fail_definition="$(declare -f fail)"
+unset RUST_CORE_RUNTIME_AUDIT
+if rust_core_runtime_require_github_hosted_runner "$ROOT" >/dev/null 2>&1; then
+    echo "runtime guard unexpectedly accepted a call without opt-in" >&2
+    exit 1
+fi
+[[ "$(declare -f fail)" == "$caller_fail_definition" ]] || {
+    echo "runtime guard replaced the caller's fail() function" >&2
+    exit 1
+}
+[[ "$(fail)" == "caller fail sentinel" ]] || {
+    echo "caller fail() no longer behaves as before" >&2
+    exit 1
+}
+
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 WORK="$TMP/work"
