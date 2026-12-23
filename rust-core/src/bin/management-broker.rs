@@ -793,26 +793,26 @@ fn run() -> Result<(), String> {
         );
     }
 
-    if plugin_uid == 0 {
-        return Err(
-            "plugin settings commands must run under an unprivileged plugin runtime UID".into(),
-        );
+    if plugin_uid != 0 || plugin_gid != 0 {
+        return Err("plugin settings commands must use the root:root plugin runtime identity".into());
     }
     let binary_metadata = fs::symlink_metadata(&plugin_binary)
         .map_err(|error| format!("inspect plugin binary: {error}"))?;
     if !binary_metadata.is_file()
         || binary_metadata.uid() != plugin_uid
+        || binary_metadata.gid() != plugin_gid
         || binary_metadata.permissions().mode() & 0o022 != 0
     {
-        return Err("plugin binary must be a regular file owned by the plugin runtime UID and not writable by group or others".into());
+        return Err("plugin binary must be a root:root-owned regular file and not writable by group or others".into());
     }
     let data_metadata = fs::symlink_metadata(&plugin_data_dir)
         .map_err(|error| format!("inspect plugin data directory: {error}"))?;
     if !data_metadata.is_dir()
         || data_metadata.uid() != plugin_uid
+        || data_metadata.gid() != plugin_gid
         || data_metadata.permissions().mode() & 0o022 != 0
     {
-        return Err("plugin data directory must be owned by the plugin runtime UID and not writable by group or others".into());
+        return Err("plugin data directory must be root:root-owned and not writable by group or others".into());
     }
     let config = BrokerConfig {
         script_path,
