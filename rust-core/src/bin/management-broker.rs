@@ -749,6 +749,10 @@ fn parse_args() -> Result<BrokerArgs, String> {
     })
 }
 
+fn is_root_plugin_runtime_identity(uid: u32, gid: u32) -> bool {
+    uid == 0 && gid == 0
+}
+
 fn run() -> Result<(), String> {
     if unsafe { libc::geteuid() } != 0 {
         return Err("management broker must run as root".into());
@@ -793,7 +797,7 @@ fn run() -> Result<(), String> {
         );
     }
 
-    if plugin_uid != 0 || plugin_gid != 0 {
+    if !is_root_plugin_runtime_identity(plugin_uid, plugin_gid) {
         return Err("plugin settings commands must use the root:root plugin runtime identity".into());
     }
     let binary_metadata = fs::symlink_metadata(&plugin_binary)
@@ -986,6 +990,14 @@ mod tests {
         ] {
             assert!(parse_feature_status(status).is_err(), "accepted: {status}");
         }
+    }
+
+    #[test]
+    fn plugin_runtime_identity_requires_root_uid_and_gid() {
+        assert!(is_root_plugin_runtime_identity(0, 0));
+        assert!(!is_root_plugin_runtime_identity(0, 1000));
+        assert!(!is_root_plugin_runtime_identity(1000, 0));
+        assert!(!is_root_plugin_runtime_identity(1000, 1000));
     }
 
     #[test]
