@@ -651,6 +651,29 @@ fn run_daemon() -> Result<(), String> {
     if std::env::var_os("LUCX_PLUGIN_SOCKET").is_none() {
         crate::logging::emit("WARN", format_args!("EVENT_SOCKET not configured"));
     }
+    // The HTTP health endpoint is started first. During an update, DNS and
+    // background workers remain gated until the new package and satellites
+    // have passed readiness and the transaction is durably committed.
+    let http_stop = Arc::clone(&stop);
+    let http_data_dir = data_path.to_path_buf();
+    let http_thread = thread::spawn(move || {
+        let result = serve_http(
+            http,
+            status_token,
+            http_data_dir,
+            status_handler,
+            Arc::clone(&http_stop),
+        );
+        http_stop.store(true, Ordering::Release);
+        result
+    });
+
+    if update_pending {
+        transaction::verify_main_readiness(config.http_listen)?;
+        transaction::verify_satellite_readiness(data_path)?;
+        transaction::commit_after_ready(data_path)?;
+    }
+
     let event_thread = std::env::var_os("LUCX_PLUGIN_SOCKET")
         .map(|raw_path| {
             let event_stop = Arc::clone(&stop);
@@ -666,11 +689,7 @@ fn run_daemon() -> Result<(), String> {
         })
         .transpose()
         .map_err(|error| format!("start LucX event listener: {error}"))?;
-    let dns_config = DnsServerConfig::default();
-    let (_wake_tx, wake_rx) = mpsc::channel();
 
-    // SRC refresh owns its own lifecycle and runs independently of the
-    // ActiveDoH scheduler and the Smart Hosts enable switch.
     let src_manager = service.smart_hosts_runtime();
     let src_data_dir = data_path.to_path_buf();
     let src_shutdown = Arc::clone(&stop);
@@ -693,20 +712,6 @@ fn run_daemon() -> Result<(), String> {
             udp_counters,
         );
         udp_stop.store(true, Ordering::Release);
-        result
-    });
-
-    let http_stop = Arc::clone(&stop);
-    let http_data_dir = data_path.to_path_buf();
-    let http_thread = thread::spawn(move || {
-        let result = serve_http(
-            http,
-            status_token,
-            http_data_dir,
-            status_handler,
-            Arc::clone(&http_stop),
-        );
-        http_stop.store(true, Ordering::Release);
         result
     });
 
@@ -740,11 +745,6 @@ fn run_daemon() -> Result<(), String> {
         },
         || thread::spawn(move || service.run(wake_rx, service_shutdown)),
     );
-    if update_pending {
-        transaction::verify_main_readiness(config.http_listen)?;
-        transaction::verify_satellite_readiness(data_path)?;
-        transaction::commit_after_ready(data_path)?;
-    }
     // Wait for an explicit termination signal or a listener/scheduler failure.
     while !SHUTDOWN_REQUESTED.load(Ordering::Acquire)
         && !udp_thread.is_finished()
