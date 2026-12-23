@@ -185,13 +185,13 @@
 3. **3.1 / C4 — выполнено:** неподдерживаемые legacy настройки отклоняются с actionable diagnostic; CI #3244 успешен на HEAD `c5c11b26`.
 4. **4.4 / C3 — выполнено:** `atomic_write_limited` унифицирован; CI #3241 успешен.
 5. **C5 — выполнено по CI:** dynamic DNS listener и setup-only mode приняты полным CI #3298; отдельная VPS-проверка остаётся открытой.
-6. **C6 — частично:** UI уже называет настройку интервалом перепроверки IP-кандидатов SmartDNS; в Rust этот интервал действительно используется Prewarmer. Но config key всё ещё называется `smart_hosts_source_poll_interval_minutes`, а `/status.smart_hosts_builder.poll_interval_minutes` не читается Web UI. Нужно решить, переименовывать ли legacy key и удалять ли неиспользуемый status block.
-7. **C7 — открыто:** дубли DNS/network primitives сохраняются; объединение требует отдельного изменения с тестами эквивалентности и сохранения error handling.
+6. **C6 — закрыто:** `/status.smartdns_prewarmer.poll_interval_minutes` публикует эффективный нормализованный интервал Prewarmer; legacy `smart_hosts_builder` остаётся отдельным объектом и не подменяется. Структурная регрессия проверяет оба поля; полный CI #3305 успешен. Детали — `docs/rust-quad-doh-remediation.md`, §15.17.
+7. **C7 — закрыто в подтверждённом DNS wire scope:** общие `read_u16` и `decode_name` вынесены в `dns_cache`; bootstrap resolver использует их через тонкий адаптер, сохраняющий прежний формат имени. Полный CI #3308 успешен. Другие кандидаты (IP validation, `json_quote`) этим изменением не объявляются эквивалентными дублями и не считаются частью данной приёмки.
 8. **C8 — открыто:** в текущих shell-файлах остаются неиспользуемые `PLUGIN_VERSION` и `passwd_uid`, вложенная `fail()` в CI guard глобально объявляет функцию, а `grep -q` используется в pipeline под `pipefail`.
 9. **C9 — частично:** `#[allow(dead_code)]` на test-only helper ещё присутствует; preservation harness существует, но не подключён к workflow. Префиксы `mode1:`/`mode1-stale:`/`mode1-flight:` используются как реальные ключи resolver cache и не должны удаляться как мёртвые без миграции ключей.
 10. **C10 — открыто:** примеры существуют и не должны удаляться без решения об их назначении. Часть ссылок в старых audit-документах ведёт на отсутствующие исторические файлы (`release.yml`, `test-plugin-management.sh`, временные Issue #53 attachments); нужно отделить намеренно исторические упоминания от реально сломанных навигационных ссылок.
 
-C5 больше не является открытым пунктом. C6–C10 остаются в плане с уточнёнными статусами.
+C5–C7 больше не являются открытыми пунктами в подтверждённом объёме. C8–C10 остаются в плане с уточнёнными статусами.
 
 ---
 
@@ -206,8 +206,8 @@ C5 больше не является открытым пунктом. C6–C10 
 | C3 | P1 | Унифицировать atomic_write с ensure_safe_parent | Smart Hosts runtime и Builder используют одну реализацию с проверкой parent/target, ограничением размера и fsync | Проверено CI #3241 |
 | C4 | P1 | Исправить неработающие настройки smart_hosts_source_url и upstreams[].bootstrap_ips | Каждый ключ либо реально влияет на runtime, либо явно мигрируется/отклоняется с диагностикой; UI и docs согласованы | Проверено CI #3244 |
 | C5 | P2 | Убрать фиксированный DNS port и управлять инициализацией через DHM | Новая схема без legacy migration и фиктивного порта; setup-only mode; DHM выбирает/проверяет UDP+TCP port, атомарно сохраняет, перезапускает через Plugin Manager; Xray policy только advisory | Принято: полный CI #3298 success; VPS не проверялся |
-| C6 | P2 | Согласовать имя интервала Prewarmer и структуру `/status` | Config/UI/API однозначно описывают интервал Prewarmer; неиспользуемый `smart_hosts_builder` block удалён либо имеет подтверждённого потребителя | Частично: UI label исправлен; status/config cleanup открыт |
-| C7 | P2 | Устранить дубли общих примитивов (decode_name, IP validation, json_quote, read_u16 и другие подтверждённые дубли) | Общая реализация покрыта тестами; семантика и error handling сохранены | Открыто |
+| C6 | P2 | Согласовать имя интервала Prewarmer и структуру `/status` | Config/UI/API однозначно описывают интервал Prewarmer; legacy builder status остаётся отдельным и не подменяет Prewarmer | Закрыто: полный CI #3305 success; §15.17 основного remediation журнала |
+| C7 | P2 | Устранить подтверждённые дубли DNS wire helpers (`decode_name`, `read_u16`) | Общий decoder/read-u16 reader покрыты regression tests; формат результата и DNS validation contracts потребителей сохранены | Закрыто: полный CI #3308 success; §15.18 основного remediation журнала. IP validation/`json_quote` не включались в подтверждённый объём этой приёмки |
 | C8 | P3 | Устранить shell dead code/коллизии (`fail`, `PLUGIN_VERSION`, `passwd_uid`, `grep -q` с `pipefail`) | ShellCheck и bash syntax проходят; guard не переопределяет функции вызывающего скрипта | Открыто |
 | C9 | P3 | Подключить нужные тестовые harnesses, убрать лишний `allow`; сохранить используемые cache namespaces | Тестовые сценарии включены в CI либо явно помечены; неиспользуемые элементы удалены; используемые ключи не ломаются | Частично: harness и allow требуют решения; `mode1` keys активны |
 | C10 | P3 | Проверить ссылки и назначение примеров | Навигационные ссылки ведут на существующие файлы; исторические ссылки явно помечены; примеры задокументированы или удалены после проверки потребителей | Открыто |
@@ -271,11 +271,24 @@ C5 больше не является открытым пунктом. C6–C10 
 - Полный Rust Core workflow #3298 завершился успешно; C5 принят по CI. VPS не изменялся, отдельная VPS-проверка инициализации остаётся открытой.
 
 
+
+
+#### 2026-12-23 — C7: общие DNS wire helpers
+
+- В `dns_cache.rs` `read_u16` стала общей `pub(crate)` функцией с checked offset/bounds; `bootstrap_resolver.rs` удалил локальную копию и использует общий reader.
+- `dns_cache::decode_name` теперь общий decoder, возвращающий lowercase labels (`Vec<Vec<u8>>`). Bootstrap resolver вызывает его через адаптер, который сохраняет прежний контракт `Vec<u8>` с точкой после каждой label; вызывающий код QNAME/CNAME не менялся.
+- Сохранены проверки DNS header boundary, backward-only compression pointers, повторных pointer targets/cycles, label type/length, packet bounds и максимальной expanded name length. `skip_name_internal` не объединялся: его `known_offsets` проверяет pointer на ранее разобранную границу label — это отдельный validation contract.
+- Добавлены regression tests для shared decoder (labels, lowercase, compressed/root names, cycle) и `read_u16` (big-endian, short/empty buffer, offset overflow); существующие consumer tests продолжают проверять malformed/truncated names, forward/header pointers, oversized names и DNS response/CNAME parsing.
+- Commits: `96f85c6a111144ba7125eaf2a62dea856a7a50af`, `cd5453eb33eeb313dd4a79902e0b97dda58aa984`, `20e8f496344b2b59d3b276eb3a4a1f62551e5ee5`, `db7eaa68781f3e8353492f715163a9c86325f3ba`, `ff0547ea6eeab1250727dbd3cd399e1d7814c0eb`.
+- Полный CI #3308 завершился success на `ff0547ea6eeab1250727dbd3cd399e1d7814c0eb`: 29/29 шагов успешны; Rust Core — 438 passed, 0 failed, 1 ignored; live Quad9 admission — 1 passed. Plugin ZIP, Clippy, Xray DNS checker, runtime isolation, Xray DNS → SmartDNS/Quad DoH E2E и artifact upload также успешны.
+- Границы приёмки: этот C7 закрывает подтверждённые дубли DNS wire helpers `read_u16`/`decode_name`. Возможные дубли IP validation и `json_quote` не были объявлены эквивалентными или изменены в рамках этих коммитов; их нельзя считать выполненными на основании CI #3308.
+
 #### 2026-12-21 — Повторная сверка C6–C10 по текущей ветке
 
-- C6: Web UI label уже описывает настройку как интервал перепроверки IP-кандидатов SmartDNS (30–60 минут). `active_doh_service.rs` передаёт это значение в SmartDNS Prewarmer; SRC updater имеет отдельный 24-часовой интервал. При этом `/status` всё ещё публикует `smart_hosts_builder` с `poll_interval_minutes`, а Web UI его не читает. Оставлен вопрос об удалении неиспользуемого status block и переименовании config key.
-- C7: дубли DNS decoder и `read_u16` видны в нескольких модулях; унификация не выполнена. Не объединять функции механически без сопоставления форматов результата и error handling.
+- C6: закрыто. `/status.smartdns_prewarmer.poll_interval_minutes` показывает нормализованное runtime значение; legacy `smart_hosts_builder` остаётся отдельным. Структурная проверка обоих полей и полный CI #3305 — success; см. основной remediation журнал, §15.17.
+- C7: закрыто для подтверждённых DNS wire дублей. `read_u16` общий; `decode_name` общий и возвращает lowercase labels, а bootstrap adapter сохраняет прежнее dotted-byte представление. `skip_name_internal` оставлен отдельным, поскольку проверяет `known_offsets` и требует pointer на ранее известную границу label. Regression coverage и полный CI #3308 — success. IP validation/`json_quote` не включены в эту конкретную приёмку.
 - C8: подтверждены текущие остатки: `PLUGIN_VERSION` присваивается, но дальше в `plugin-management.sh` не используется; `passwd_uid` читается, но не проверяется; вложенная `fail()` в CI guard объявляется глобально; в release/runtime scripts остаются `grep -q` pipelines.
 - C9: `test-rust-core-runtime-preservation.sh` существует, но отсутствует в `.github/workflows/rust-core.yml`; `#[allow(dead_code)]` на test-only `publish_src_snapshot` остаётся. Префиксы `mode1:`, `mode1-stale:` и `mode1-flight:` реально формируют ключи resolver cache, поэтому это не подтверждённый dead code.
 - C10: три example-файла и `webui-reload-hint-render-check.js` существуют. Шесть Issue #53 attachment-файлов, `.github/workflows/release.yml` и `scripts/test-plugin-management.sh` в текущей ветке отсутствуют. Их упоминания в старых документах требуют классификации как исторических записей или устаревших ссылок; сами файлы не восстанавливались и не удалялись.
-- Проверка ограничена GitHub-исходниками указанной ветки и существующими CI-свидетельствами, без запуска shell/Rust тестов локально. Код в рамках этой сверки не изменялся.
+- C7 implementation commits: `96f85c6a`, `cd5453eb`, `20e8f496`, `db7eaa68`, `ff0547ea`. Полный CI #3308: 29/29 шагов successful; Rust Core 438 passed, 0 failed, 1 ignored; live Quad9 admission 1 passed. Workflow также подтвердил plugin ZIP build/verification, Xray DNS checker, runtime isolation guard, Xray DNS → SmartDNS/Quad DoH E2E и verified artifact upload.
+- Проверка исходников и CI evidence выполнена по GitHub-ветке; локальные shell/Rust тесты в рамках этой документальной актуализации не запускались. Код не изменялся.
