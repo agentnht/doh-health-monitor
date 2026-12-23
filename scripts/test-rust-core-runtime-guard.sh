@@ -10,6 +10,7 @@ declare -F rust_core_runtime_guard_fail >/dev/null || {
 }
 
 # Sourcing and invoking the guard must not replace a caller's generic fail().
+# SC2024 is excluded in CI because test logs are intentionally opened by this shell.
 fail() {
     printf 'caller fail sentinel'
 }
