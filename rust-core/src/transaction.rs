@@ -22,11 +22,14 @@ const UNITS: [&str; 5] = [
     "doh-health-monitor-telegram-bot-cleanup.service",
     "doh-health-monitor-telegram-bot-cleanup.timer",
     "doh-health-monitor-panel-autostart.service",
+    "doh-health-monitor-backup.service",
+    "doh-health-monitor-backup.timer",
 ];
-const MANAGED_SERVICES: [&str; 3] = [
+const MANAGED_SERVICES: [&str; 4] = [
     "doh-health-monitor-telegram-bot.service",
     "doh-health-monitor-management-broker.service",
     "doh-health-monitor-telegram-bot-cleanup.timer",
+    "doh-health-monitor-backup.timer",
 ];
 
 #[derive(Clone, Debug, Deserialize)]
@@ -65,6 +68,7 @@ struct ServiceState {
     bot: bool,
     broker: bool,
     cleanup_timer: bool,
+    backup_timer: bool,
 }
 
 impl ServiceState {
@@ -75,6 +79,9 @@ impl ServiceState {
         }
         if self.cleanup_timer {
             units.push(MANAGED_SERVICES[2]);
+        }
+        if self.backup_timer {
+            units.push(MANAGED_SERVICES[3]);
         }
         if self.bot {
             units.push(MANAGED_SERVICES[0]);
@@ -348,6 +355,7 @@ fn capture_services() -> ServiceState {
         bot: service_is_active(MANAGED_SERVICES[0]),
         broker: service_is_active(MANAGED_SERVICES[1]),
         cleanup_timer: service_is_active(MANAGED_SERVICES[2]),
+        backup_timer: service_is_active(MANAGED_SERVICES[3]),
     }
 }
 
@@ -362,13 +370,18 @@ fn stop_update_services(services: &ServiceState) -> Result<(), String> {
     if services.cleanup_timer {
         run_systemctl(&["stop", MANAGED_SERVICES[2]])?;
     }
-    if unit_file_exists("doh-health-monitor-telegram-bot-cleanup.service") {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while service_is_active("doh-health-monitor-telegram-bot-cleanup.service") {
-            if Instant::now() >= deadline {
-                return Err("Telegram cleanup oneshot did not finish within 60 seconds".into());
+    if services.backup_timer {
+        run_systemctl(&["stop", MANAGED_SERVICES[3]])?;
+    }
+    for oneshot in ["doh-health-monitor-telegram-bot-cleanup.service", "doh-health-monitor-backup.service"] {
+        if unit_file_exists(oneshot) {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while service_is_active(oneshot) {
+                if Instant::now() >= deadline {
+                    return Err(format!("{oneshot} did not finish within 60 seconds"));
+                }
+                std::thread::sleep(Duration::from_millis(250));
             }
-            std::thread::sleep(Duration::from_millis(250));
         }
     }
     let mut stop = Vec::new();
@@ -1004,7 +1017,7 @@ mod tests {
             target_build_id: "new".into(),
             target_release_id: "1.1".into(),
             target_config_generation: "1.1".into(),
-            services: ServiceState { bot: false, broker: false, cleanup_timer: false },
+            services: ServiceState { bot: false, broker: false, cleanup_timer: false, backup_timer: false },
             config_backup: None,
             rollback_attempted: false,
         };
