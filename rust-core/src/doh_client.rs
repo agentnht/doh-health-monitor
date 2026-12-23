@@ -8,6 +8,7 @@
 
 use futures_util::future::{Either, select};
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -112,45 +113,89 @@ fn validate_bootstrap_ip(endpoint: &HttpsEndpoint, bootstrap_ip: IpAddr) -> Resu
     Ok(())
 }
 
+struct BoundedClientPool<K, V> {
+    entries: HashMap<K, (Arc<V>, u64)>,
+    clock: u64,
+    capacity: usize,
+}
+
+impl<K, V> BoundedClientPool<K, V>
+where
+    K: Eq + Hash,
+{
+    fn new(capacity: usize) -> Self {
+        Self { entries: HashMap::new(), clock: 0, capacity: capacity.max(1) }
+    }
+
+    fn tick(&mut self) -> u64 {
+        self.clock = self.clock.saturating_add(1);
+        self.clock
+    }
+
+    fn get(&mut self, key: &K) -> Option<Arc<V>> {
+        let stamp = self.tick();
+        self.entries.get_mut(key).map(|(client, last_used)| {
+            *last_used = stamp;
+            Arc::clone(client)
+        })
+    }
+
+    fn insert(&mut self, key: K, client: Arc<V>) {
+        if self.entries.contains_key(&key) {
+            let stamp = self.tick();
+            self.entries.insert(key, (client, stamp));
+            return;
+        }
+        while self.entries.len() >= self.capacity {
+            let Some(oldest) = self.entries.iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(key, _)| key).cloned()
+            else { break };
+            // In-flight callers retain their own Arc after cache eviction.
+            self.entries.remove(&oldest);
+        }
+        let stamp = self.tick();
+        self.entries.insert(key, (client, stamp));
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize { self.entries.len() }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ClientKey {
     host: String,
     port: u16,
     bootstrap_ip: IpAddr,
-    timeout: Duration,
 }
 
-static PINNED_CLIENTS: OnceLock<Mutex<HashMap<ClientKey, Arc<reqwest::blocking::Client>>>> =
+const PINNED_CLIENT_POOL_MAX_ENTRIES: usize = 256;
+const BLOCKING_DNS_CLIENT_POOL_MAX_ENTRIES: usize = 64;
+const PINNED_CLIENT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+static PINNED_CLIENTS: OnceLock<Mutex<BoundedClientPool<ClientKey, reqwest::blocking::Client>>> =
     OnceLock::new();
 
 fn pinned_client(
     endpoint: &HttpsEndpoint,
     bootstrap_ip: IpAddr,
-    timeout: Duration,
 ) -> Result<Arc<reqwest::blocking::Client>, DohError> {
     let key = ClientKey {
         host: endpoint.host.to_ascii_lowercase(),
         port: endpoint.port,
-        bootstrap_ip,
-        timeout,
+        bootstrap_ip: bootstrap_ip.to_canonical(),
     };
-    let clients = PINNED_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut clients = clients
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(client) = clients.get(&key) {
-        return Ok(Arc::clone(client));
-    }
-    if clients.len() >= 256 {
-        clients.clear();
-    }
+    let clients = PINNED_CLIENTS.get_or_init(|| {
+        Mutex::new(BoundedClientPool::new(PINNED_CLIENT_POOL_MAX_ENTRIES))
+    });
+    let mut clients = clients.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = clients.get(&key) { return Ok(client); }
     let resolver_address = SocketAddr::new(bootstrap_ip, 0);
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .timeout(timeout)
-        .connect_timeout(timeout)
+        .connect_timeout(PINNED_CLIENT_CONNECT_TIMEOUT)
         .resolve_to_addrs(&endpoint.host, &[resolver_address])
         .build()
         .map_err(|_| DohError::Transport)?;
@@ -440,15 +485,33 @@ fn dns_client_builder(
     builder
 }
 
+static BLOCKING_DNS_CLIENTS: OnceLock<
+    Mutex<BoundedClientPool<DnsPoolKey, reqwest::blocking::Client>>,
+> = OnceLock::new();
+
 fn build_dns_client(
     endpoint: &HttpsEndpoint,
     bootstrap_ip: IpAddr,
     pooled: bool,
 ) -> Result<Arc<reqwest::blocking::Client>, DohError> {
-    dns_client_builder(endpoint, bootstrap_ip, pooled)
-        .build()
-        .map(Arc::new)
-        .map_err(|_| DohError::Transport)
+    if !pooled {
+        return dns_client_builder(endpoint, bootstrap_ip, false)
+            .build().map(Arc::new).map_err(|_| DohError::Transport);
+    }
+    let key = DnsPoolKey {
+        host: endpoint.host.to_ascii_lowercase(),
+        port: endpoint.port,
+        bootstrap_ip: bootstrap_ip.to_canonical(),
+    };
+    let clients = BLOCKING_DNS_CLIENTS.get_or_init(|| {
+        Mutex::new(BoundedClientPool::new(BLOCKING_DNS_CLIENT_POOL_MAX_ENTRIES))
+    });
+    let mut clients = clients.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = clients.get(&key) { return Ok(client); }
+    let client = dns_client_builder(endpoint, bootstrap_ip, true)
+        .build().map(Arc::new).map_err(|_| DohError::Transport)?;
+    clients.insert(key, Arc::clone(&client));
+    Ok(client)
 }
 
 fn dns_response_is_usable_for_latency(response: &[u8]) -> bool {
@@ -625,7 +688,7 @@ fn send_dns_exchange_with_client(
     })
 }
 
-/// Send a single DNS query using a fresh HTTP client (cold probe path).
+/// Send a DNS query through the bounded blocking-client pool (cold probe path).
 pub fn send_dns_query_observed(
     endpoint_url: &str,
     bootstrap_ip: IpAddr,
@@ -635,7 +698,7 @@ pub fn send_dns_query_observed(
     validate_dns_query(query, timeout)?;
     let endpoint = parse_https_endpoint(endpoint_url)?;
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
-    let client = build_dns_client(&endpoint, bootstrap_ip, false)?;
+    let client = build_dns_client(&endpoint, bootstrap_ip, true)?;
     send_dns_exchange_with_client(
         &client,
         endpoint_url,
@@ -800,10 +863,11 @@ pub fn send_pinned_https_post(
     let endpoint = parse_https_endpoint(url)?;
     validate_pinned_endpoint(&endpoint, expected_host)?;
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
-    let client = pinned_client(&endpoint, bootstrap_ip, timeout)?;
+    let client = pinned_client(&endpoint, bootstrap_ip)?;
     let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
     let mut request = client
         .post(url)
+        .timeout(timeout)
         .header(reqwest::header::USER_AGENT, &user_agent)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .header(reqwest::header::ACCEPT, "application/json");
@@ -907,6 +971,7 @@ pub fn send_pinned_https_get_detailed(
     let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
     let response = client
         .get(url)
+        .timeout(timeout)
         .header(reqwest::header::USER_AGENT, &user_agent)
         .send()
         .map_err(|_| DohError::Transport)?;
@@ -1373,19 +1438,49 @@ mod tests {
     }
 
     #[test]
-    fn pinned_client_reuses_connection_pool_for_same_endpoint_and_pin() {
+    fn bounded_client_pool_evicts_lru_without_invalidating_active_clients() {
+        let mut pool = BoundedClientPool::new(2);
+        let first = Arc::new("first");
+        let second = Arc::new("second");
+        let third = Arc::new("third");
+        pool.insert(1, Arc::clone(&first));
+        pool.insert(2, Arc::clone(&second));
+        assert!(Arc::ptr_eq(&pool.get(&1).unwrap(), &first));
+        pool.insert(3, Arc::clone(&third));
+        assert_eq!(pool.len(), 2);
+        assert!(pool.get(&2).is_none());
+        assert!(Arc::ptr_eq(&first, &pool.get(&1).unwrap()));
+        assert!(Arc::ptr_eq(&third, &pool.get(&3).unwrap()));
+        assert_eq!(*second, "second");
+    }
+
+    #[test]
+    fn pinned_client_reuses_pool_for_same_endpoint_and_pin() {
         let host = format!("reuse-{}.example", std::process::id());
         let endpoint = HttpsEndpoint { host, port: 443 };
-        let timeout = Duration::from_secs(2);
         let bootstrap_ip = "192.0.2.10".parse::<IpAddr>().unwrap();
-
-        let first = pinned_client(&endpoint, bootstrap_ip, timeout).unwrap();
-        let second = pinned_client(&endpoint, bootstrap_ip, timeout).unwrap();
+        let first = pinned_client(&endpoint, bootstrap_ip).unwrap();
+        let second = pinned_client(&endpoint, bootstrap_ip).unwrap();
         assert!(Arc::ptr_eq(&first, &second));
-
-        let other_pin =
-            pinned_client(&endpoint, "192.0.2.11".parse::<IpAddr>().unwrap(), timeout).unwrap();
+        let other_pin = pinned_client(&endpoint, "192.0.2.11".parse::<IpAddr>().unwrap()).unwrap();
         assert!(!Arc::ptr_eq(&first, &other_pin));
+    }
+
+    #[test]
+    fn blocking_dns_probe_client_is_reused_and_pool_is_bounded() {
+        let endpoint = HttpsEndpoint {
+            host: format!("probe-{}.example", std::process::id()), port: 443
+        };
+        let bootstrap_ip = "192.0.2.20".parse::<IpAddr>().unwrap();
+        let first = build_dns_client(&endpoint, bootstrap_ip, true).unwrap();
+        let second = build_dns_client(&endpoint, bootstrap_ip, true).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        let mut pool = BoundedClientPool::new(2);
+        pool.insert(1, Arc::clone(&first));
+        pool.insert(2, Arc::clone(&second));
+        pool.insert(3, Arc::new(reqwest::blocking::Client::new()));
+        assert_eq!(pool.len(), 2);
+        assert!(Arc::strong_count(&first) >= 1);
     }
 
     #[test]
