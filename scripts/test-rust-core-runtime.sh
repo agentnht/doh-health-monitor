@@ -25,6 +25,12 @@ exec 9>/tmp/rust-core-runtime-audit.lock
 flock -n 9 || { echo "another Rust Core runtime audit is already running" >&2; exit 1; }
 
 TMP="$(mktemp -d)"
+# Exercise the production root:root plugin-root contract with a binary installed
+# into an isolated package-shaped tree. The CI caller runs this harness as root.
+PLUGIN_ROOT="$TMP/plugin"
+install -d -o root -g root -m 0755 "$PLUGIN_ROOT/bin"
+install -o root -g root -m 0755 "$BIN" "$PLUGIN_ROOT/bin/doh-health-monitor"
+BIN="$PLUGIN_ROOT/bin/doh-health-monitor"
 CERT_PATH="/usr/local/share/ca-certificates/rust-core-audit-ca.crt"
 CERT_BACKUP="$TMP/original-rust-core-audit-ca.crt"
 CERT_PREEXISTING=0
