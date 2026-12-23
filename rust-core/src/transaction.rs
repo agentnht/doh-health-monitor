@@ -1094,7 +1094,6 @@ fn restore_previous_snapshot_slot(snapshot: &Path) -> Result<PathBuf, String> {
 pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     require_root_directory(data_dir)?;
     let root = plugin_root()?;
-    let manifest = validate_manifest(&root)?;
     if let Some(state) = read_update_state(data_dir)? {
         if update_is_pending(&state) {
             if let Err(error) = recover_rollback(data_dir, &root, state.clone()) {
@@ -1115,6 +1114,10 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
             other => return Err(format!("unknown update transaction status {other:?}; refusing startup")),
         }
     }
+    // A pending transaction must be recovered even when the new package
+    // manifest or one of its artifacts is corrupt. Validate the current build
+    // only after the rollback gate has had a chance to restore last-good.
+    let manifest = validate_manifest(&root)?;
 
     let installed = read_installed_state(data_dir)?;
     let raw_config =
