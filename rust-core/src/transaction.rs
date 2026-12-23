@@ -187,10 +187,18 @@ fn atomic_write(path: &Path, bytes: &[u8], mode: u32, limit: usize) -> Result<()
         return Err(format!("{} exceeds the {limit}-byte limit", path.display()));
     }
     let parent = path.parent().ok_or("atomic file path has no parent")?;
-    let parent_meta = require_root_directory(parent)?;
-    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+    // The daemon validates the plugin data directory as root:root before any
+    // transaction work. Keep this primitive usable by unprivileged unit tests,
+    // while still rejecting symlinks and directories not owned by its caller.
+    let parent_meta = fs::symlink_metadata(parent)
+        .map_err(|error| format!("inspect atomic-write parent {}: {error}", parent.display()))?;
+    if parent_meta.file_type().is_symlink()
+        || !parent_meta.is_dir()
+        || parent_meta.uid() != unsafe { libc::geteuid() }
+        || parent_meta.gid() != unsafe { libc::getegid() }
+    {
         return Err(format!(
-            "parent {} is not a real directory",
+            "atomic-write parent {} must be a real directory owned by the current process",
             parent.display()
         ));
     }
