@@ -1732,7 +1732,9 @@ impl ActiveDohService {
                 builder_status.last_prewarm_candidate_domain_count,
                 builder_status.last_prewarm_checked_pairs,
                 builder_status.last_prewarm_resolver_count,
-                settings.smart_hosts_source_poll_interval_minutes,
+                crate::smart_hosts_builder::normalize_poll_interval(
+                    settings.smart_hosts_source_poll_interval_minutes,
+                ),
             );
             let builder_json = format!(
                 "{{\"enabled\":{},\"mode\":{},\"poll_interval_minutes\":{},\"last_src_update_at\":{},\"last_src_update_error\":{},\"last_build_at\":{},\"last_prewarm_attempt_at\":{},\"last_prewarm_error\":{},\"sources\":[{}]}}",
