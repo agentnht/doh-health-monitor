@@ -19,5 +19,7 @@ for example, canonical in PAIRS:
             f"[FAIL] {example} is out of sync with canonical source {canonical}"
         )
 
-json.loads((ROOT / "examples/config.example.json").read_text(encoding="utf-8"))
+config = json.loads((ROOT / "examples/config.example.json").read_text(encoding="utf-8"))
+if not isinstance(config, dict):
+    raise SystemExit("[FAIL] examples/config.example.json must contain a JSON object")
 print("Repository examples are valid and synchronized with defaults.")
