@@ -543,10 +543,10 @@ fn dns_query_ecs_scope_is_zero(query: &[u8]) -> bool {
     };
     let mut cursor = 11usize;
     while cursor < opt.len() {
-        let Some(option_code) = read_u16(&opt, cursor) else {
+        let Some(option_code) = crate::dns_cache::read_u16(&opt, cursor) else {
             return false;
         };
-        let Some(option_length) = read_u16(&opt, cursor + 2) else {
+        let Some(option_length) = crate::dns_cache::read_u16(&opt, cursor + 2) else {
             return false;
         };
         if option_code == 8 && opt.get(cursor + 7) != Some(&0) {
@@ -570,7 +570,7 @@ pub fn validate_dns_query(query: &[u8], timeout: Duration) -> Result<(), DohErro
     if query.len() < 12
         || query.len() > MAX_DOH_RESPONSE
         || timeout.is_zero()
-        || read_u16(query, 2).is_none_or(|flags| flags & (0x8000 | 0x0040) != 0)
+        || crate::dns_cache::read_u16(query, 2).is_none_or(|flags| flags & (0x8000 | 0x0040) != 0)
         || question(query).is_none()
         || !crate::dns_cache::validate_dns_sections(query)
         || !dns_query_ecs_scope_is_zero(query)
@@ -939,70 +939,26 @@ struct Question {
     qclass: u16,
 }
 
-fn read_u16(packet: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(
-        packet.get(offset..offset + 2)?.try_into().ok()?,
-    ))
-}
-
+/// Preserve the DoH validator's historical lowercase dotted-byte question name.
 fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
-    let mut labels = Vec::new();
-    let mut cursor = start;
-    let mut next = None;
-    let mut visited = std::collections::HashSet::new();
-    let mut expanded_len = 0usize;
-    loop {
-        let length = *packet.get(cursor)?;
-        match length & 0xc0 {
-            0xc0 => {
-                let second = *packet.get(cursor + 1)?;
-                let target = (((length & 0x3f) as usize) << 8) | second as usize;
-                // RFC 1035 pointers must refer to a prior occurrence.
-                if target < 12
-                    || target >= cursor
-                    || target >= packet.len()
-                    || !visited.insert(target)
-                {
-                    return None;
-                }
-                next.get_or_insert(cursor + 2);
-                cursor = target;
-            }
-            0x00 => {
-                cursor += 1;
-                if length == 0 {
-                    return (expanded_len < 255).then_some((labels, next.unwrap_or(cursor)));
-                }
-                if length > 63 {
-                    return None;
-                }
-                expanded_len = expanded_len.checked_add(length as usize + 1)?;
-                if expanded_len > 255 {
-                    return None;
-                }
-                let end = cursor.checked_add(length as usize)?;
-                let label = packet.get(cursor..end)?;
-                labels.extend(label.iter().map(u8::to_ascii_lowercase));
-                labels.push(b'.');
-                cursor = end;
-            }
-            _ => return None,
-        }
-        if visited.len() > packet.len() {
-            return None;
-        }
+    let (labels, end) = crate::dns_cache::decode_name(packet, start)?;
+    let mut name = Vec::new();
+    for label in labels {
+        name.extend_from_slice(&label);
+        name.push(b'.');
     }
+    Some((name, end))
 }
 
 fn question(packet: &[u8]) -> Option<Question> {
-    if packet.len() < 12 || read_u16(packet, 4)? != 1 {
+    if packet.len() < 12 || crate::dns_cache::read_u16(packet, 4)? != 1 {
         return None;
     }
     let (name, end) = decode_name(packet, 12)?;
     Some(Question {
         name,
-        qtype: read_u16(packet, end)?,
-        qclass: read_u16(packet, end + 2)?,
+        qtype: crate::dns_cache::read_u16(packet, end)?,
+        qclass: crate::dns_cache::read_u16(packet, end + 2)?,
     })
 }
 
@@ -1010,12 +966,12 @@ pub fn validate_dns_response(query: &[u8], response: &[u8]) -> bool {
     if query.len() < 12 || response.len() < 12 || query[..2] != response[..2] {
         return false;
     }
-    let query_flags = read_u16(query, 2).unwrap_or(0);
-    let response_flags = read_u16(response, 2).unwrap_or(0);
+    let query_flags = crate::dns_cache::read_u16(query, 2).unwrap_or(0);
+    let response_flags = crate::dns_cache::read_u16(response, 2).unwrap_or(0);
     if response_flags & 0x8000 == 0
         || response_flags & 0x0040 != 0
         || response_flags & 0x7800 != query_flags & 0x7800
-        || read_u16(response, 4) != Some(1)
+        || crate::dns_cache::read_u16(response, 4) != Some(1)
     {
         return false;
     }
