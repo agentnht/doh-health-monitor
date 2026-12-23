@@ -151,7 +151,7 @@ resolve_ssh_tunnel_user() {
 
 parse_web_ui_ready_port() {
   local ready="${1:-}" port
-  if [[ ! "$ready" =~ ^WEB_UI_READY\ port=([0-9]{1,5})\ token=[A-Za-z0-9_-]{43}$ ]]; then
+  if [[ ! "$ready" =~ ^WEB_UI_READY\ port=([0-9]{1,5})\ token=[0-9a-f]{64}$ ]]; then
     return 1
   fi
   port="${BASH_REMATCH[1]}"
@@ -161,7 +161,7 @@ parse_web_ui_ready_port() {
 
 parse_web_ui_ready_token() {
   local ready="${1:-}" token
-  if [[ ! "$ready" =~ ^WEB_UI_READY\ port=[0-9]{1,5}\ token=([A-Za-z0-9_-]{43})$ ]]; then
+  if [[ ! "$ready" =~ ^WEB_UI_READY\ port=[0-9]{1,5}\ token=([0-9a-f]{64})$ ]]; then
     return 1
   fi
   token="${BASH_REMATCH[1]}"
