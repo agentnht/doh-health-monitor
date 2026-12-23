@@ -161,7 +161,7 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path, limit: usize) -> Result<
     options
         .read(true)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let mut file = options
+    let file = options
         .open(path)
         .map_err(|error| format!("open {}: {error}", path.display()))?;
     let metadata = file
@@ -230,7 +230,7 @@ fn atomic_write(path: &Path, bytes: &[u8], mode: u32, limit: usize) -> Result<()
         .create_new(true)
         .mode(mode)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let file = options
+    let mut file = options
         .open(&temporary)
         .map_err(|error| format!("create {}: {error}", temporary.display()))?;
     let result = file.write_all(bytes).and_then(|_| file.sync_all());
