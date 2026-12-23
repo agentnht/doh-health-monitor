@@ -820,9 +820,7 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
         // has already happened. Snapshot the current package plus the existing
         // host-level files so a failed metadata migration can still restore the
         // exact pre-transaction config and satellite executables.
-        if !snapshot.join("plugin").is_dir() {
-            snapshot_current(&root, &snapshot)?;
-        }
+        snapshot_current(&root, &snapshot)?;
     } else if !snapshot_matches_build(&snapshot, &previous_build_id) {
         return Err("last-good does not match installed-state; refusing unsafe update".into());
     }
