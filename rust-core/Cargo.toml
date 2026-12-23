@@ -20,6 +20,7 @@ opt-level = 3
 
 [dependencies]
 libc = "0.2.191"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Keep TLS certificate validation on the host OS trust store, matching Go x509.SystemCertPool.
 # HTTP/2 is negotiated through TLS ALPN when supported; HTTP/1.1 remains available.
