@@ -1106,3 +1106,23 @@ Read-only `find` по `/usr/local/x-ui/bin/plugins/doh-health-monitor` подт�
 - Полный Rust Core workflow #3298 (50737472392), commit aa65591e2359cdb7d09929124a77dcc79c07f236: status=completed, conclusion=success.
 - Успешны все jobs/steps: shell syntax и DHM menu contract; Rust/Telegram/broker format, tests и Clippy; сборка полного plugin ZIP; live Quad9 admission; Xray DNS integration checker; runtime CI isolation guard; Xray DNS → SmartDNS / Quad DoH E2E; upload verified plugin ZIP.
 - C5 принят по CI. Отдельная проверка установки/инициализации на VPS ещё не выполнялась; VPS не изменялся.
+
+### 11.17. FD/client lifecycle remediation (23.12.2026)
+
+**Область работ**
+
+Этот пункт продолжает диагностику §11.15. Подтверждённый runtime-факт — исчерпание process-wide FD (`EMFILE`) с остановкой daemon на ошибке `event_socket.accept()`. Найденные исходниками механизмы создания blocking HTTP clients являются конкретными источниками churn, но их доля в исторических пиках FD не была измерена; исправление этих механизмов не следует трактовать как доказательство единственной первопричины без повторного VPS-профилирования.
+
+**План исправления**
+
+1. Убрать request timeout из ключа `PINNED_CLIENTS`: идентичность клиента определяется только endpoint hostname/port и bootstrap IP.
+2. Перенести индивидуальный deadline на каждый blocking request через `RequestBuilder::timeout(timeout)`; сохранить отдельный ограниченный connect timeout.
+3. Заменить полную очистку pinned client map при достижении лимита на bounded LRU eviction. Удаление записи из cache не должно инвалидировать активный запрос, удерживающий `Arc<Client>`.
+4. Заменить создание нового blocking client на каждый cold DNS probe на отдельный bounded reusable pool, keyed by endpoint/port/bootstrap IP; включить ограниченный idle connection reuse.
+5. Добавить regression tests: reuse при разных request deadlines, изоляция разных bootstrap IP, LRU eviction без invalidation активного Arc, повторное использование cold-probe client и жёсткая граница размера pool.
+6. Запустить полный Rust Core workflow, включая production ZIP, runtime E2E и host-state preservation.
+7. После успешного CI выполнить отдельное read-only VPS сравнение FD/thread counts под сопоставимой нагрузкой. Не повышать soft `RLIMIT_NOFILE` и не менять VPS как часть этого исправления.
+
+**Критерий завершения кода/CI:** blocking clients переиспользуются по стабильной endpoint identity; request deadlines не создают новые clients и продолжают ограничивать каждый запрос; оба blocking pools имеют фиксированную ёмкость и вытесняют только cache ownership, не активные `Arc` handles; полный Rust Core CI успешен.
+
+**Текущий статус на момент постановки:** диагностика завершена; remediation ожидает реализации и полного CI. VPS не изменялся.
