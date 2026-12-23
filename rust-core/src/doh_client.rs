@@ -983,6 +983,15 @@ pub fn validate_dns_response(query: &[u8], response: &[u8]) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn shared_name_decoder_preserves_doh_dotted_byte_contract() {
+        let packet = [3, b'W', b'W', b'W', 7, b'E', b'x', b'a', b'm', b'p', b'l', b'e', 0];
+        assert_eq!(
+            decode_name(&packet, 0),
+            Some((b"www.example.".to_vec(), packet.len()))
+        );
+    }
+
     fn query() -> Vec<u8> {
         vec![
             0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 3, b'w', b'w', b'w', 7, b'e', b'x',
