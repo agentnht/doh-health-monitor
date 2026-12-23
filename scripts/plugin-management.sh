@@ -548,7 +548,7 @@ systemd_require_available() {
 
 prepare_transactional_update_baseline() {
   local last_good_root="/var/lib/doh-health-monitor/last-good"
-  local next_snapshot="\${last_good_root}.next.$"
+  local next_snapshot="$last_good_root.next.$BASHPID"
   local previous_build_id previous_release_id previous_generation config_file state_tmp
   [[ -d "$PLUGIN_ROOT_DIR" && ! -L "$PLUGIN_ROOT_DIR" ]] || {
     fail "Plugin root должен быть существующим реальным каталогом."
