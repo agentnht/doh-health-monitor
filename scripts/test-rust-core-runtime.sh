@@ -28,9 +28,15 @@ TMP="$(mktemp -d)"
 # Exercise the production root:root plugin-root contract with a binary installed
 # into an isolated package-shaped tree. The CI caller runs this harness as root.
 PLUGIN_ROOT="$TMP/plugin"
-install -d -o root -g root -m 0755 "$PLUGIN_ROOT/bin"
-install -o root -g root -m 0755 "$BIN" "$PLUGIN_ROOT/bin/doh-health-monitor"
-BIN="$PLUGIN_ROOT/bin/doh-health-monitor"
+PACKAGE_ID="$(jq -r '.id' "$ROOT/manifest.json")"
+PACKAGE_VERSION="$(jq -r '.version' "$ROOT/manifest.json")"
+PACKAGE="$ROOT/dist/$PACKAGE_ID-v$PACKAGE_VERSION.zip"
+[[ -f "$PACKAGE" ]] || { echo "Built plugin package is missing: $PACKAGE" >&2; exit 1; }
+install -d -o root -g root -m 0755 "$PLUGIN_ROOT"
+unzip -q "$PACKAGE" -d "$PLUGIN_ROOT"
+chown -R root:root "$PLUGIN_ROOT"
+BIN="$PLUGIN_ROOT/bin/$PACKAGE_ID"
+[[ -x "$BIN" ]] || { echo "Packaged Rust daemon is not executable: $BIN" >&2; exit 1; }
 CERT_PATH="/usr/local/share/ca-certificates/rust-core-audit-ca.crt"
 CERT_BACKUP="$TMP/original-rust-core-audit-ca.crt"
 CERT_PREEXISTING=0
