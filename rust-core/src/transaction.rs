@@ -263,6 +263,27 @@ fn valid_relative_path(raw: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
+fn packaged_file(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    if !valid_relative_path(relative) {
+        return Err(format!("unsafe packaged source path {relative:?}"));
+    }
+    let mut current = root.to_path_buf();
+    let components = Path::new(relative).components().collect::<Vec<_>>();
+    for (index, component) in components.iter().enumerate() {
+        current.push(component.as_os_str());
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|error| format!("inspect packaged source {}: {error}", current.display()))?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!("packaged source path contains symlink {}", current.display()));
+        }
+        let is_last = index + 1 == components.len();
+        if (is_last && !metadata.is_file()) || (!is_last && !metadata.is_dir()) {
+            return Err(format!("invalid packaged source component {}", current.display()));
+        }
+    }
+    Ok(current)
+}
+
 fn validate_manifest(root: &Path) -> Result<BuildManifest, String> {
     let manifest: BuildManifest = read_json(&root.join("build-manifest.json"), MANIFEST_LIMIT)?;
     if manifest.format_version != 1
@@ -346,7 +367,7 @@ fn validate_manifest(root: &Path) -> Result<BuildManifest, String> {
                 artifact.name
             ));
         }
-        let source = root.join(&artifact.source);
+        let source = packaged_file(root, &artifact.source)?;
         if sha256_file(&source)? != artifact.sha256 {
             return Err(format!(
                 "SHA-256 mismatch for packaged satellite {}",
@@ -681,7 +702,7 @@ fn install_satellites(root: &Path, manifest: &BuildManifest) -> Result<bool, Str
         if artifact.scope == "telegram" && !telegram_registered {
             continue;
         }
-        let source = root.join(&artifact.source);
+        let source = packaged_file(root, &artifact.source)?;
         copy_regular_file(&source, Path::new(&artifact.target), artifact.mode)?;
         let installed_hash = sha256_file(Path::new(&artifact.target))?;
         if installed_hash != artifact.sha256 {
@@ -1322,6 +1343,29 @@ pub fn reexec_after_rollback() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packaged_sources_reject_symlinked_parent_directories() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-packaged-source-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root = directory.join("plugin");
+        let outside = directory.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("tool"), b"outside").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("bin")).unwrap();
+
+        assert!(packaged_file(&root, "bin/tool").is_err());
+        assert!(packaged_file(&root, "../outside/tool").is_err());
+
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn relative_manifest_paths_reject_absolute_and_parent_components() {
