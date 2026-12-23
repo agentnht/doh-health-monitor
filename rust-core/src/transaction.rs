@@ -482,12 +482,13 @@ fn service_restart_count(unit: &str) -> Option<u64> {
 }
 
 fn ensure_no_restart_growth(unit: &str, before: Option<u64>) -> Result<(), String> {
-    if let (Some(before), Some(after)) = (before, service_restart_count(unit)) {
-        if after > before {
-            return Err(format!(
-                "{unit} restarted automatically during the update (NRestarts {before} -> {after})"
-            ));
-        }
+    let before = before.ok_or_else(|| format!("could not capture {unit} NRestarts before update"))?;
+    let after = service_restart_count(unit)
+        .ok_or_else(|| format!("could not read {unit} NRestarts after update"))?;
+    if after > before {
+        return Err(format!(
+            "{unit} restarted automatically during the update (NRestarts {before} -> {after})"
+        ));
     }
     Ok(())
 }
