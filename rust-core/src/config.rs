@@ -1528,3 +1528,38 @@ mod tests {
         assert!(Config::from_json(&raw).is_err());
     }
 }
+
+
+#[cfg(test)]
+mod config_generation_tests {
+    use super::Config;
+
+    const LEGACY: &str = r#"{"initialized":true,"dns_listen_udp":"127.0.0.1:5533","dns_listen_tcp":"127.0.0.1:5533","http_listen":"127.0.0.1:18765","reload_interval_seconds":5,"dns_query_timeout_seconds":15,"doh_timeout_seconds":10,"dns_max_concurrent":256,"health":{"interval_seconds":1500,"timeout_seconds":5,"failure_threshold":1,"success_threshold":1},"cache":{"enabled":false,"min_ttl_seconds":0,"max_ttl_seconds":1,"negative_ttl_seconds":0,"stale_ttl_seconds":0,"max_entries":0,"max_bytes":0},"upstreams":[{"id":"one","name":"One"}],"groups":[{"id":"google","upstreams":["one"]}]}"#;
+
+    #[test]
+    fn legacy_config_without_generation_is_generation_one() {
+        let config = Config::from_json(LEGACY).unwrap();
+        assert_eq!(config.config_generation, "1");
+    }
+
+    #[test]
+    fn explicit_generation_one_point_one_round_trips() {
+        let raw = LEGACY.replace("{\\\"initialized\\\"", "{\\\"config_generation\\\":\\\"1.1\\\",\\\"initialized\\\"");
+        let config = Config::from_json(&raw).unwrap();
+        assert_eq!(config.config_generation, "1.1");
+        let persisted = config.to_json_pretty();
+        assert!(persisted.contains("\\\"config_generation\\\": \\\"1.1\\\""));
+        assert_eq!(Config::from_json(&persisted).unwrap().config_generation, "1.1");
+    }
+
+    #[test]
+    fn unknown_config_generation_is_rejected() {
+        let raw = LEGACY.replace("{\\\"initialized\\\"", "{\\\"config_generation\\\":\\\"9.0\\\",\\\"initialized\\\"");
+        assert!(Config::from_json(&raw).is_err());
+    }
+
+    #[test]
+    fn default_config_targets_generation_one_point_one() {
+        assert_eq!(Config::default_config().config_generation, "1.1");
+    }
+}
