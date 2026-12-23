@@ -658,6 +658,43 @@ fn copy_regular_file(source: &Path, destination: &Path, mode: u32) -> Result<(),
     Ok(())
 }
 
+fn install_satellites(root: &Path, manifest: &BuildManifest) -> Result<bool, String> {
+    let registration = Path::new(REGISTRATION_FILE);
+    let telegram_registered = match fs::symlink_metadata(registration) {
+        Ok(metadata)
+            if metadata.file_type().is_symlink()
+                || !metadata.is_file()
+                || metadata.uid() != 0
+                || metadata.gid() != 0 =>
+        {
+            return Err("Telegram registration must be a root:root regular file".into());
+        }
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            return Err(format!("inspect Telegram registration: {error}"));
+        }
+    };
+
+    let mut installed_any = false;
+    for artifact in &manifest.satellites {
+        if artifact.scope == "telegram" && !telegram_registered {
+            continue;
+        }
+        let source = root.join(&artifact.source);
+        copy_regular_file(&source, Path::new(&artifact.target), artifact.mode)?;
+        let installed_hash = sha256_file(Path::new(&artifact.target))?;
+        if installed_hash != artifact.sha256 {
+            return Err(format!(
+                "installed SHA-256 mismatch for satellite {}",
+                artifact.name
+            ));
+        }
+        installed_any = true;
+    }
+    Ok(installed_any)
+}
+
 fn copy_tree(source: &Path, destination: &Path, skip_runtime_data: bool) -> Result<(), String> {
     let metadata = fs::symlink_metadata(source)
         .map_err(|error| format!("inspect {}: {error}", source.display()))?;
