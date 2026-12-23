@@ -20,6 +20,12 @@ on:
       - "scripts/check-dns-integration.sh"
       - "scripts/test-check-dns-integration.sh"
       - "scripts/test-management-ui-contract.py"
+      - "scripts/test-examples.py"
+      - "webui-reload-hint-render-check.js"
+      - "examples/**"
+      - "defaults/config.json"
+      - "defaults/doh-servers.txt"
+      - "defaults/tst-domen.txt"
       - "scripts/test-rust-core-runtime.sh"
       - "scripts/test-rust-core-runtime-preservation.sh"
       - "scripts/rust-core-runtime-ci-guard.sh"
@@ -68,6 +74,15 @@ jobs:
         run: |
           python3 -m py_compile scripts/test-management-ui-contract.py
           python3 scripts/test-management-ui-contract.py
+      - name: Validate repository examples
+        run: |
+          python3 -m py_compile scripts/test-examples.py
+          python3 scripts/test-examples.py
+      - name: Test Web UI reload hint rendering
+        run: |
+          node --version
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund jsdom@26.1.0
+          node webui-reload-hint-render-check.js "$GITHUB_WORKSPACE"
       - name: Check Telegram bot formatting
         run: cargo fmt --manifest-path telegram-bot/Cargo.toml -- --check
       - name: Ensure --locked rejects a missing Telegram lockfile
