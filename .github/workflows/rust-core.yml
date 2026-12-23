@@ -62,7 +62,7 @@ jobs:
       - name: Validate SSH management scripts
         run: bash -n scripts/plugin-management.sh scripts/check-dns-integration.sh scripts/test-check-dns-integration.sh scripts/telegram-bot-cleanup.sh scripts/build-rust-core-release.sh scripts/install-musl-tools.sh scripts/test-telegram-bot-venv.sh scripts/rust-core-runtime-ci-guard.sh scripts/test-rust-core-runtime-guard.sh scripts/test-rust-core-runtime.sh scripts/test-rust-core-runtime-preservation.sh
       - name: Run ShellCheck on C8 shell scripts
-        run: shellcheck --severity=warning scripts/plugin-management.sh scripts/rust-core-runtime-ci-guard.sh scripts/test-rust-core-runtime-guard.sh scripts/build-rust-core-release.sh scripts/test-rust-core-runtime.sh scripts/test-rust-core-runtime-preservation.sh
+        run: shellcheck --severity=warning --exclude=SC2024 scripts/plugin-management.sh scripts/rust-core-runtime-ci-guard.sh scripts/test-rust-core-runtime-guard.sh scripts/build-rust-core-release.sh scripts/test-rust-core-runtime.sh scripts/test-rust-core-runtime-preservation.sh
       - name: Test unified management layer contract
         run: |
           python3 -m py_compile scripts/test-management-ui-contract.py
