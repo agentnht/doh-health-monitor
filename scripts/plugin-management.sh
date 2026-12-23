@@ -562,11 +562,15 @@ prepare_transactional_update_baseline() {
     fail "Перед подготовкой baseline остановите основной плагин через Panel API."
     return 1
   fi
-  [[ ! -e "$PLUGIN_DATA_DIR/installed-state.json" ]] || {
+  [[ ! -e "$PLUGIN_DATA_DIR/installed-state.json" && ! -L "$PLUGIN_DATA_DIR/installed-state.json" ]] || {
     fail "installed-state.json уже существует; baseline повторно не перезаписывается."
     return 1
   }
-  if [[ -f "$PLUGIN_DATA_DIR/update-state.json" ]]; then
+  if [[ -e "$PLUGIN_DATA_DIR/update-state.json" || -L "$PLUGIN_DATA_DIR/update-state.json" ]]; then
+    [[ ! -L "$PLUGIN_DATA_DIR/update-state.json" ]] || {
+      fail "update-state.json не должен быть symlink."
+      return 1
+    }
     local current_status
     current_status="$(jq -er '.status | strings' "$PLUGIN_DATA_DIR/update-state.json" 2>/dev/null)" || {
       fail "update-state.json повреждён; baseline не создаётся."
@@ -577,7 +581,7 @@ prepare_transactional_update_baseline() {
       *) fail "Нельзя создавать baseline при состоянии транзакции $current_status."; return 1 ;;
     esac
   fi
-  [[ ! -e "$last_good_root" && ! -e "$next_snapshot" ]] || {
+  [[ ! -e "$last_good_root" && ! -L "$last_good_root" && ! -e "$next_snapshot" && ! -L "$next_snapshot" ]] || {
     fail "Last-good уже существует; автоматическая перезапись запрещена."
     return 1
   }
@@ -595,7 +599,7 @@ prepare_transactional_update_baseline() {
   previous_generation="$(jq -er 'if has("config_generation") then .config_generation else "1" end | strings' "$config_file")" || return 1
   case "$previous_generation" in 1|1.1) ;; *) fail "Unsupported config generation: $previous_generation"; return 1 ;; esac
 
-  if [[ -f "$PLUGIN_ROOT_DIR/build-manifest.json" ]]; then
+  if [[ -f "$PLUGIN_ROOT_DIR/build-manifest.json" && ! -L "$PLUGIN_ROOT_DIR/build-manifest.json" ]]; then
     previous_build_id="$(jq -er '.build_id | strings' "$PLUGIN_ROOT_DIR/build-manifest.json")" || return 1
     previous_release_id="$(jq -er '.release_id | strings' "$PLUGIN_ROOT_DIR/build-manifest.json")" || return 1
     local manifest_generation
@@ -610,6 +614,10 @@ prepare_transactional_update_baseline() {
   fi
 
   install -d -o root -g root -m 0700 "$(dirname "$last_good_root")" || return 1
+  [[ ! -L "$(dirname "$last_good_root")" ]] || {
+    fail "Last-good parent не должен быть symlink."
+    return 1
+  }
   mkdir -m 0700 "$next_snapshot" || return 1
   mkdir -m 0755 "$next_snapshot/plugin" "$next_snapshot/host" "$next_snapshot/host/systemd" || {
     rm -rf -- "$next_snapshot"
@@ -660,17 +668,34 @@ prepare_transactional_update_baseline() {
     return 1
   }
 
-  state_tmp="$(mktemp "$PLUGIN_DATA_DIR/.installed-state.XXXXXX")" || return 1
+  state_tmp="$(mktemp "$PLUGIN_DATA_DIR/.installed-state.XXXXXX")" || {
+    rm -rf -- "$last_good_root"
+    return 1
+  }
   jq -n --arg build_id "$previous_build_id" --arg release_id "$previous_release_id" \
     --arg config_generation "$previous_generation" \
     '{installed_build_id:$build_id,release_id:$release_id,config_generation:$config_generation,satellites_build_id:null}' \
     >"$state_tmp" || {
       rm -f -- "$state_tmp"
+      rm -rf -- "$last_good_root"
       return 1
     }
-  chmod 0600 "$state_tmp"
-  chown root:root "$state_tmp"
-  mv -f -- "$state_tmp" "$PLUGIN_DATA_DIR/installed-state.json" || return 1
+  chmod 0600 "$state_tmp" || {
+    rm -f -- "$state_tmp"
+    rm -rf -- "$last_good_root"
+    return 1
+  }
+  chown root:root "$state_tmp" || {
+    rm -f -- "$state_tmp"
+    rm -rf -- "$last_good_root"
+    return 1
+  }
+  mv -f -- "$state_tmp" "$PLUGIN_DATA_DIR/installed-state.json" || {
+    rm -f -- "$state_tmp"
+    rm -rf -- "$last_good_root"
+    return 1
+  }
+  sync
   printf '[OK] First-update rollback baseline saved: %s (build=%s, config=%s).\n' \
     "$last_good_root" "$previous_build_id" "$previous_generation"
 }
