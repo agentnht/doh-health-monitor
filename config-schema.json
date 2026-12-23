@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "current_generation": "1.1",
+  "generations": [
+    {
+      "id": "1",
+      "description": "Legacy configuration format used before explicit generation metadata.",
+      "config_generation_field": "optional",
+      "compatibility": "legacy"
+    },
+    {
+      "id": "1.1",
+      "description": "Same runtime settings as generation 1 with explicit config_generation metadata.",
+      "config_generation_field": "required",
+      "compatibility": "current"
+    }
+  ],
+  "migrations": [
+    {
+      "from": "1",
+      "to": "1.1",
+      "id": "generation-1-to-1.1",
+      "kind": "metadata_only",
+      "operation": "write_config_generation",
+      "value": "1.1",
+      "reversible": false
+    }
+  ]
+}
