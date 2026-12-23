@@ -21,6 +21,7 @@ on:
       - "scripts/test-check-dns-integration.sh"
       - "scripts/test-management-ui-contract.py"
       - "scripts/test-rust-core-runtime.sh"
+      - "scripts/test-rust-core-runtime-preservation.sh"
       - "scripts/rust-core-runtime-ci-guard.sh"
       - "scripts/test-rust-core-runtime-guard.sh"
       - "webui/**"
@@ -136,6 +137,16 @@ jobs:
             GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
             RUNNER_TEMP="$RUNNER_TEMP" \
             bash scripts/test-rust-core-runtime.sh "$GITHUB_WORKSPACE/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor"
+      - name: Test Rust runtime host-state preservation
+        run: |
+          sudo -n env \
+            RUST_CORE_RUNTIME_AUDIT=1 \
+            GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            RUNNER_TEMP="$RUNNER_TEMP" \
+            bash scripts/test-rust-core-runtime-preservation.sh "$GITHUB_WORKSPACE/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor"
       - name: Upload verified plugin ZIP
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
