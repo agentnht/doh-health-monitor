@@ -81,7 +81,32 @@ install -m 0755 "$BIN" "$STAGE/bin/$ID"
 install -m 0755 "$BROKER_BIN" "$STAGE/bin/doh-health-monitor-management-broker"
 install -m 0755 "$BOT_BIN" "$STAGE/bin/doh-health-monitor-telegram-bot"
 install -m 0644 manifest.json "$STAGE/manifest.json"
+install -m 0644 config-schema.json "$STAGE/config-schema.json"
 install -m 0755 scripts/plugin-management.sh scripts/check-dns-integration.sh scripts/telegram-bot-cleanup.sh "$STAGE/scripts/"
+
+GIT_ID="$(git rev-parse --short=12 HEAD 2>/dev/null || printf 'source')"
+BUILD_NONCE="${GITHUB_RUN_ID:-$(date -u +%Y%m%dT%H%M%S%N)}"
+BUILD_ATTEMPT="${GITHUB_RUN_ATTEMPT:-1}"
+BUILD_ID="git-${GIT_ID}-build-${BUILD_NONCE}-${BUILD_ATTEMPT}"
+CONFIG_GENERATION="1.1"
+sha256_of() { sha256sum "$1" | awk '{print $1}'; }
+jq -n \\
+  --arg build_id "$BUILD_ID" \\
+  --arg release_id "$VERSION" \\
+  --arg config_generation "$CONFIG_GENERATION" \\
+  --arg bot_sha "$(sha256_of "$BOT_BIN")" \\
+  --arg broker_sha "$(sha256_of "$BROKER_BIN")" \\
+  --arg management_sha "$(sha256_of scripts/plugin-management.sh)" \\
+  --arg cleanup_sha "$(sha256_of scripts/telegram-bot-cleanup.sh)" \\
+  '{format_version:1, build_id:$build_id, release_id:$release_id, config_generation:$config_generation, satellites:[
+    {name:"telegram-bot", source:"bin/doh-health-monitor-telegram-bot", target:"/usr/local/libexec/doh-health-monitor/doh-health-monitor-telegram-bot", sha256:$bot_sha, mode:493},
+    {name:"management-broker", source:"bin/doh-health-monitor-management-broker", target:"/usr/local/libexec/doh-health-monitor/doh-health-monitor-management-broker", sha256:$broker_sha, mode:493},
+    {name:"plugin-management", source:"scripts/plugin-management.sh", target:"/usr/local/libexec/doh-health-monitor/plugin-management.sh", sha256:$management_sha, mode:493},
+    {name:"telegram-cleanup", source:"scripts/telegram-bot-cleanup.sh", target:"/usr/local/libexec/doh-health-monitor/telegram-bot-cleanup.sh", sha256:$cleanup_sha, mode:493}
+  ]}' > "$STAGE/build-manifest.json"
+jq -e --arg version "$VERSION" --arg generation "$CONFIG_GENERATION" \\
+  '.release_id == $version and .config_generation == $generation and (.build_id | length > 0) and (.satellites | length == 4)' \\
+  "$STAGE/build-manifest.json" >/dev/null
 
 PACKAGE="$DIST/$ID-v$VERSION.zip"
 rm -f "$PACKAGE" "$PACKAGE.sha256"
