@@ -137,6 +137,7 @@ mod plugin_check;
 mod quad_doh;
 mod smart_hosts;
 mod smart_hosts_builder;
+mod transaction;
 
 // Keep the existing UI inside the eventual single executable. These constants
 // intentionally compile the current, unchanged UI into this binary already.
@@ -531,6 +532,13 @@ fn run_daemon() -> Result<(), String> {
         .map_err(|error| format!("create data directory {}: {error}", data_path.display()))?;
     let mut process_lock = acquire_process_lock(data_path)?;
     install_shutdown_handlers()?;
+    let update_pending = match transaction::startup_gate(data_path)? {
+        transaction::StartupGate::Continue { update_pending } => update_pending,
+        transaction::StartupGate::RolledBack => {
+            transaction::reexec_after_rollback()?;
+            return Ok(());
+        }
+    };
     let mut service = ActiveDohService::load(data_path)?;
     let config = service.config().clone();
     if !config.initialized {
@@ -566,6 +574,11 @@ fn run_daemon() -> Result<(), String> {
                 Arc::clone(&http_stop),
             )
         });
+        if update_pending {
+            transaction::verify_main_readiness(config.http_listen)?;
+            transaction::verify_satellite_readiness(data_path)?;
+            transaction::commit_after_ready(data_path)?;
+        }
         while !SHUTDOWN_REQUESTED.load(Ordering::Acquire) && !http_thread.is_finished() {
             thread::sleep(std::time::Duration::from_millis(50));
         }
@@ -726,6 +739,11 @@ fn run_daemon() -> Result<(), String> {
         },
         || thread::spawn(move || service.run(wake_rx, service_shutdown)),
     );
+    if update_pending {
+        transaction::verify_main_readiness(config.http_listen)?;
+        transaction::verify_satellite_readiness(data_path)?;
+        transaction::commit_after_ready(data_path)?;
+    }
     // Wait for an explicit termination signal or a listener/scheduler failure.
     while !SHUTDOWN_REQUESTED.load(Ordering::Acquire)
         && !udp_thread.is_finished()
