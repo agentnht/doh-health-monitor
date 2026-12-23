@@ -258,7 +258,22 @@ else
       policy_warning "DNS outbound $dns_tag должен быть уникальным и использовать UDP rewrite на 127.0.0.1 с допустимым портом"
     fi
 
- fi
+    if jq -e --arg tag "$dns_tag" '
+      .routing.rules as $rules |
+      [$rules | to_entries[] | select(
+        .value.type == "field" and .value.enabled != false and
+        .value.outboundTag == $tag and .value.port == "53" and
+        .value.network == "tcp,udp"
+      ) | .key] as $dns_routes |
+      [$rules | to_entries[] | select((.value.ip // []) | index("geoip:private") != null) | .key] as $private_blocks |
+      ($dns_routes | length) == 1 and
+      (($private_blocks | length) == 0 or ($dns_routes[0] < ($private_blocks | min)))
+    ' "$XRAY_CONFIG" >/dev/null; then
+      pass "Port-53 route расположен до geoip:private block (если он есть)"
+    else
+      policy_warning "Port-53 route отсутствует или расположен после geoip:private block"
+    fi
+  fi
 
   if jq -e '(.dns.servers | type) == "array" and (.dns.servers | length) > 0' "$XRAY_CONFIG" >/dev/null; then
     pass "Для встроенного DNS Xray задан upstream в dns.servers"
