@@ -115,6 +115,7 @@ dependencies = [
  "futures-util",
  "libc",
  "reqwest",
+ "serde",
  "ring",
  "rustls",
  "serde_json",
