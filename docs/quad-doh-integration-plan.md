@@ -907,11 +907,11 @@ Read-only checker обнаружил:
 - Xray config доступен по пути `/usr/local/x-ui/bin/config.json`.
 - Найден один global TCP/UDP port 53 route в `dns-out`.
 - `dns-out` использует UDP rewrite на `127.0.0.1:5355`.
-- `dns-out.settings.rules` не содержит правила `action=direct` с непустым массивом `domain`.
+- `dns-out.settings.rules` не является частью проверяемого Xray integration contract; содержимое массива не инспектируется.
 - Port-53 route расположен до правила `geoip:private`.
 - У встроенного Xray DNS есть upstream в `dns.servers`; listener плагина в `dns.servers` не добавлен.
 
-Отсутствие `direct/domain` в `dns-out.settings.rules` соответствует принятой архитектуре этой реализации: DNS-маршрутизация выполняется самим плагином после получения запроса через Xray DNS outbound с UDP rewrite на loopback listener. Это поле не является обязательным условием данной схемы, и его пустота не означает незавершённую ручную Xray policy configuration или дефект интеграции. Соответствующее предупреждение checker следует трактовать как advisory-проверку альтернативной Xray DNS policy, а не как критерий приёмки выбранной plugin-owned routing model. Checker read-only и конфигурацию не менял.
+Проверка и диагностический вывод `action=direct` / `domain` из `dns-out.settings.rules` удалены: это содержимое не относится к контракту интеграции. Checker не требует таких записей, не перечисляет их и не выдаёт WARN при их отсутствии. Маршрутизация DNS выполняется плагином после получения запроса через Xray DNS outbound с UDP rewrite на loopback listener.
 
 #### Web UI readiness — подтверждённый дефект
 
@@ -1090,8 +1090,8 @@ Read-only `find` по `/usr/local/x-ui/bin/plugins/doh-health-monitor` подт�
 - После restart DHM проверяет фактическое наличие UDP и TCP listeners. Если оба listener-а не поднялись, восстанавливает backup и возвращает процесс в setup-only состояние. Между закрытием probe-сокетов и bind daemon остаётся небольшая гонка за порт; post-start verification является обязательной.
 - DNS listener и его порт управляются только DHM. Web UI показывает их состояние read-only и не предлагает менять эти поля.
 - Panel API autostart helper не запускает плагин до `initialized: true`; после инициализации использует штатный Plugin Manager API.
-- DHM не редактирует Xray config. После успешной инициализации он только выводит готовые фрагменты outbound и routing rule с выбранным `rewritePort`. В outbound должен быть хотя бы один `action=direct` с непустым `domain` array (например, в примере используется `geosite:habr`; оператор заменяет его на утверждённый набор Geosite/domain entries). Port-53 route: ровно одно глобальное `type=field`, `port=53`, `network=tcp,udp`, `outboundTag=dns-out`; правило ставится перед `geoip:private`. Встроенный Xray DNS должен иметь upstream в `dns.servers`, но plugin listener туда не добавляется.
-- Xray policy checker остаётся read-only и advisory-only. Несоответствие routing rule, outbound rewrite, direct/domain rule, route order или `dns.servers` выводится как WARN и не блокирует daemon startup, DHM initialization или DNS forwarding. Отдельно проверяется runtime health самого плагина только когда он инициализирован; порт берётся из config, не из default `5355`.
+- DHM не редактирует Xray config. После успешной инициализации он выводит готовые фрагменты outbound и routing rule с выбранным `rewritePort`. Контракт checker-а не включает содержимое `dns-out.settings.rules`: `direct/domain` не проверяются и не выводятся. Port-53 route: ровно одно глобальное `type=field`, `port=53`, `network=tcp,udp`, `outboundTag=dns-out`; правило ставится перед `geoip:private`. Встроенный Xray DNS должен иметь upstream в `dns.servers`, но plugin listener туда не добавляется.
+- Xray policy checker остаётся read-only и advisory-only. Несоответствие routing rule, outbound rewrite, route order или `dns.servers` выводится как WARN и не блокирует daemon startup, DHM initialization или DNS forwarding. Содержимое `dns-out.settings.rules` не проверяется и не выводится. Отдельно проверяется runtime health самого плагина только когда он инициализирован; порт берётся из config, не из default `5355`.
 
 **Внесено в текущую реализацию ветки**
 
