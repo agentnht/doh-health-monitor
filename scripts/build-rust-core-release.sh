@@ -45,15 +45,15 @@ BOT_BIN="$ROOT/telegram-bot/target/x86_64-unknown-linux-musl/release/doh-health-
 for binary in "$BROKER_BIN" "$BOT_BIN"; do
     [[ -x "$binary" ]] || { echo "Expected executable is missing: $binary" >&2; exit 1; }
     file "$binary"
-    if readelf -l "$binary" | grep -q INTERP; then
+    if readelf -l "$binary" | grep INTERP >/dev/null; then
         echo "Expected a statically linked Linux executable: $binary" >&2
         exit 1
     fi
 done
 "$BIN" --version | grep -Fx "doh-health-monitor $VERSION"
-"$BIN" --self-check | grep -q 'ui=index.html:.*app.js:'
+"$BIN" --self-check | grep 'ui=index.html:.*app.js:' >/dev/null
 file "$BIN"
-if readelf -l "$BIN" | grep -q INTERP; then
+if readelf -l "$BIN" | grep INTERP >/dev/null; then
     echo "Expected a statically linked Linux x86_64 executable" >&2
     exit 1
 fi
