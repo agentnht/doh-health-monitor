@@ -280,12 +280,6 @@ pub fn build_query(hostname: &str, qtype: u16) -> Result<Vec<u8>, BootstrapError
     Ok(packet)
 }
 
-fn read_u16(packet: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(
-        packet.get(offset..offset + 2)?.try_into().ok()?,
-    ))
-}
-
 fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
     let mut cursor = start;
     let mut next = None;
@@ -335,11 +329,11 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
 }
 
 fn extended_rcode(packet: &[u8]) -> Option<u8> {
-    let question_count = read_u16(packet, 4)? as usize;
+    let question_count = crate::dns_cache::read_u16(packet, 4)? as usize;
     let section_counts = [
-        read_u16(packet, 6)? as usize,
-        read_u16(packet, 8)? as usize,
-        read_u16(packet, 10)? as usize,
+        crate::dns_cache::read_u16(packet, 6)? as usize,
+        crate::dns_cache::read_u16(packet, 8)? as usize,
+        crate::dns_cache::read_u16(packet, 10)? as usize,
     ];
     let mut cursor = 12usize;
     for _ in 0..question_count {
@@ -353,9 +347,9 @@ fn extended_rcode(packet: &[u8]) -> Option<u8> {
         for _ in 0..count {
             let (owner, fixed) = decode_name(packet, cursor)?;
             let _ = owner;
-            let kind = read_u16(packet, fixed)?;
+            let kind = crate::dns_cache::read_u16(packet, fixed)?;
             let ttl_offset = fixed.checked_add(4)?;
-            let rdlength = read_u16(packet, fixed.checked_add(8)?)? as usize;
+            let rdlength = crate::dns_cache::read_u16(packet, fixed.checked_add(8)?)? as usize;
             let data_start = fixed.checked_add(10)?;
             let end = data_start.checked_add(rdlength)?;
             if end > packet.len() {
@@ -385,7 +379,7 @@ pub fn parse_response(
         || response[2] & 0x02 != 0
         || response[3] & 0x40 != 0
         || response[2] & 0x78 != query[2] & 0x78
-        || read_u16(response, 4) != Some(1)
+        || crate::dns_cache::read_u16(response, 4) != Some(1)
         || !crate::dns_cache::validate_dns_sections(response)
     {
         return Err(BootstrapError::InvalidResponse);
@@ -403,14 +397,14 @@ pub fn parse_response(
     let (response_name, question_end) =
         decode_name(response, 12).ok_or(BootstrapError::InvalidResponse)?;
     if query_name != response_name
-        || read_u16(query, query_name_end) != Some(qtype)
-        || read_u16(query, query_name_end + 2) != Some(1)
-        || read_u16(response, question_end) != Some(qtype)
-        || read_u16(response, question_end + 2) != Some(1)
+        || crate::dns_cache::read_u16(query, query_name_end) != Some(qtype)
+        || crate::dns_cache::read_u16(query, query_name_end + 2) != Some(1)
+        || crate::dns_cache::read_u16(response, question_end) != Some(qtype)
+        || crate::dns_cache::read_u16(response, question_end + 2) != Some(1)
     {
         return Err(BootstrapError::InvalidResponse);
     }
-    let answer_count = read_u16(response, 6).ok_or(BootstrapError::InvalidResponse)? as usize;
+    let answer_count = crate::dns_cache::read_u16(response, 6).ok_or(BootstrapError::InvalidResponse)? as usize;
     let mut cursor = question_end
         .checked_add(4)
         .ok_or(BootstrapError::InvalidResponse)?;
@@ -420,10 +414,10 @@ pub fn parse_response(
         let (owner, owner_end) =
             decode_name(response, cursor).ok_or(BootstrapError::InvalidResponse)?;
         cursor = owner_end;
-        let rr_type = read_u16(response, cursor).ok_or(BootstrapError::InvalidResponse)?;
-        let rr_class = read_u16(response, cursor + 2).ok_or(BootstrapError::InvalidResponse)?;
+        let rr_type = crate::dns_cache::read_u16(response, cursor).ok_or(BootstrapError::InvalidResponse)?;
+        let rr_class = crate::dns_cache::read_u16(response, cursor + 2).ok_or(BootstrapError::InvalidResponse)?;
         let data_len =
-            read_u16(response, cursor + 8).ok_or(BootstrapError::InvalidResponse)? as usize;
+            crate::dns_cache::read_u16(response, cursor + 8).ok_or(BootstrapError::InvalidResponse)? as usize;
         let data_start = cursor
             .checked_add(10)
             .ok_or(BootstrapError::InvalidResponse)?;
@@ -527,8 +521,8 @@ mod tests {
     fn builds_a_and_aaaa_queries() {
         let a = build_query("dns.example", 1).unwrap();
         let aaaa = build_query("dns.example.", 28).unwrap();
-        assert_eq!(read_u16(&a, a.len() - 4), Some(1));
-        assert_eq!(read_u16(&aaaa, aaaa.len() - 4), Some(28));
+        assert_eq!(crate::dns_cache::read_u16(&a, a.len() - 4), Some(1));
+        assert_eq!(crate::dns_cache::read_u16(&aaaa, aaaa.len() - 4), Some(28));
         assert_eq!(
             &a[12..],
             &[
@@ -540,7 +534,7 @@ mod tests {
     #[test]
     fn accepts_service_labels_with_underscores() {
         let query = build_query("_service._tcp.dns.example", 1).unwrap();
-        assert_eq!(read_u16(&query, query.len() - 4), Some(1));
+        assert_eq!(crate::dns_cache::read_u16(&query, query.len() - 4), Some(1));
     }
 
     #[test]
@@ -881,7 +875,7 @@ mod tests {
                 let mut buffer = [0u8; 512];
                 let (length, peer) = server.recv_from(&mut buffer).unwrap();
                 let query = &buffer[..length];
-                let qtype = read_u16(query, query.len() - 4).unwrap();
+                let qtype = crate::dns_cache::read_u16(query, query.len() - 4).unwrap();
                 let response = if qtype == 1 {
                     answer(query, 1, &[1, 1, 1, 1])
                 } else {
