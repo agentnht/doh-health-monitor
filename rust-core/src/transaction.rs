@@ -730,7 +730,10 @@ fn snapshot_current(root: &Path, destination: &Path) -> Result<(), String> {
     fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
         .map_err(|error| format!("secure last-good parent: {error}"))?;
     let temporary = parent.join(format!(".last-good.next.{}", std::process::id()));
-    if temporary.exists() {
+    if let Ok(metadata) = fs::symlink_metadata(&temporary) {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err("last-good staging path is not a real directory".into());
+        }
         fs::remove_dir_all(&temporary)
             .map_err(|error| format!("remove stale snapshot staging: {error}"))?;
     }
@@ -742,11 +745,17 @@ fn snapshot_current(root: &Path, destination: &Path) -> Result<(), String> {
         return Err(error);
     }
     let previous = parent.join(".last-good.previous");
-    if previous.exists() {
+    if let Ok(metadata) = fs::symlink_metadata(&previous) {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err("previous last-good slot is not a real directory".into());
+        }
         fs::remove_dir_all(&previous)
             .map_err(|error| format!("remove stale previous snapshot: {error}"))?;
     }
-    if destination.exists() {
+    if let Ok(metadata) = fs::symlink_metadata(destination) {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err("last-good destination is not a real directory".into());
+        }
         fs::rename(destination, &previous)
             .map_err(|error| format!("preserve current last-good: {error}"))?;
     }
@@ -935,19 +944,36 @@ fn snapshot_matches_build(snapshot: &Path, build_id: &str) -> bool {
 }
 
 fn restore_previous_snapshot_slot(snapshot: &Path) -> Result<PathBuf, String> {
-    if snapshot.join("plugin").is_dir() {
+    if let Ok(metadata) = fs::symlink_metadata(snapshot) {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() || metadata.uid() != 0 || metadata.gid() != 0 {
+            return Err("last-good snapshot root is unsafe".into());
+        }
+        let plugin = snapshot.join("plugin");
+        let plugin_metadata = fs::symlink_metadata(&plugin)
+            .map_err(|error| format!("inspect last-good plugin snapshot: {error}"))?;
+        if plugin_metadata.file_type().is_symlink() || !plugin_metadata.is_dir() {
+            return Err("last-good plugin snapshot is missing or unsafe".into());
+        }
         return Ok(snapshot.to_path_buf());
     }
     let previous = snapshot
         .parent()
         .ok_or("last-good path has no parent")?
         .join(".last-good.previous");
-    if previous.join("plugin").is_dir() {
-        fs::rename(&previous, snapshot)
-            .map_err(|error| format!("recover previous last-good slot: {error}"))?;
-        return Ok(snapshot.to_path_buf());
+    let metadata = fs::symlink_metadata(&previous)
+        .map_err(|error| format!("inspect previous last-good slot: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() || metadata.uid() != 0 || metadata.gid() != 0 {
+        return Err("previous last-good slot is unsafe".into());
     }
-    Err("last-good snapshot is missing".into())
+    let plugin = previous.join("plugin");
+    let plugin_metadata = fs::symlink_metadata(&plugin)
+        .map_err(|error| format!("inspect previous plugin snapshot: {error}"))?;
+    if plugin_metadata.file_type().is_symlink() || !plugin_metadata.is_dir() {
+        return Err("previous last-good plugin snapshot is missing or unsafe".into());
+    }
+    fs::rename(&previous, snapshot)
+        .map_err(|error| format!("recover previous last-good slot: {error}"))?;
+    Ok(snapshot.to_path_buf())
 }
 
 pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
