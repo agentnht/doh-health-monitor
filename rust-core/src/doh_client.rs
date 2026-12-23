@@ -985,7 +985,9 @@ mod tests {
 
     #[test]
     fn shared_name_decoder_preserves_doh_dotted_byte_contract() {
-        let packet = [3, b'W', b'W', b'W', 7, b'E', b'x', b'a', b'm', b'p', b'l', b'e', 0];
+        let packet = [
+            3, b'W', b'W', b'W', 7, b'E', b'x', b'a', b'm', b'p', b'l', b'e', 0,
+        ];
         assert_eq!(
             decode_name(&packet, 0),
             Some((b"www.example.".to_vec(), packet.len()))
