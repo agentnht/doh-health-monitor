@@ -113,7 +113,10 @@ fn skip_name_internal(
     }
 }
 
-fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<Vec<u8>>, usize)> {
+/// Decode a DNS wire name into lowercase labels and return the end of its
+/// on-wire representation. Compression pointers must refer backwards and
+/// the expanded wire name must not exceed the DNS 255-octet limit.
+pub(crate) fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<Vec<u8>>, usize)> {
     let mut labels = Vec::new();
     let mut cursor = start;
     let mut next = None;
@@ -123,7 +126,8 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<Vec<u8>>, usize)> {
         let length = *packet.get(cursor)?;
         match length & 0xc0 {
             0xc0 => {
-                let second = *packet.get(cursor + 1)?;
+                let second_offset = cursor.checked_add(1)?;
+                let second = *packet.get(second_offset)?;
                 let target = (((length & 0x3f) as usize) << 8) | second as usize;
                 // RFC 1035 compression pointers refer to a prior occurrence.
                 // Reject forward references rather than interpreting arbitrary
@@ -135,11 +139,11 @@ fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<Vec<u8>>, usize)> {
                 {
                     return None;
                 }
-                next.get_or_insert(cursor + 2);
+                next.get_or_insert(cursor.checked_add(2)?);
                 cursor = target;
             }
             0x00 => {
-                cursor += 1;
+                cursor = cursor.checked_add(1)?;
                 if length == 0 {
                     return (expanded_len < 255).then_some((labels, next.unwrap_or(cursor)));
                 }
@@ -1164,6 +1168,35 @@ mod tests {
 
         truncated.push(0);
         assert!(!validate_dns_sections(&truncated));
+    }
+
+    #[test]
+    fn shared_name_decoder_preserves_label_boundaries_and_normalizes_case() {
+        let packet = [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            3, b'W', b'W', b'W', 7, b'E', b'x', b'A', b'M', b'P', b'L', b'E', 0,
+            0xc0, 0x0c,
+        ];
+        let (labels, end) = decode_name(&packet, DNS_HEADER_LEN).unwrap();
+        assert_eq!(labels, vec![b"www".to_vec(), b"example".to_vec()]);
+        assert_eq!(end, 25);
+
+        let (compressed, compressed_end) = decode_name(&packet, 25).unwrap();
+        assert_eq!(compressed, labels);
+        assert_eq!(compressed_end, 27);
+
+        let (root, root_end) = decode_name(&[0], 0).unwrap();
+        assert!(root.is_empty());
+        assert_eq!(root_end, 1);
+    }
+
+    #[test]
+    fn shared_name_decoder_rejects_compression_cycles() {
+        let packet = [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0xc0, 0x0e, 0xc0, 0x0c,
+        ];
+        assert!(decode_name(&packet, DNS_HEADER_LEN).is_none());
     }
 
     #[test]
