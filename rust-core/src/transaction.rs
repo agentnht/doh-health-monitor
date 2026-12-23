@@ -400,6 +400,17 @@ fn capture_services() -> ServiceState {
     }
 }
 
+fn wait_for_oneshot_idle(unit: &str, timeout: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    while service_is_active(unit) {
+        if Instant::now() >= deadline {
+            return Err(format!("{unit} did not finish within {} seconds", timeout.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok(())
+}
+
 fn stop_update_services(services: &ServiceState) -> Result<(), String> {
     let any_managed_unit = MANAGED_SERVICES.iter().any(|unit| unit_file_exists(unit));
     if !any_managed_unit {
@@ -414,16 +425,11 @@ fn stop_update_services(services: &ServiceState) -> Result<(), String> {
     if services.backup_timer {
         run_systemctl(&["stop", MANAGED_SERVICES[3]])?;
     }
-    for oneshot in ["doh-health-monitor-telegram-bot-cleanup.service", "doh-health-monitor-backup.service"] {
-        if unit_file_exists(oneshot) {
-            let deadline = Instant::now() + Duration::from_secs(60);
-            while service_is_active(oneshot) {
-                if Instant::now() >= deadline {
-                    return Err(format!("{oneshot} did not finish within 60 seconds"));
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-        }
+    if unit_file_exists("doh-health-monitor-telegram-bot-cleanup.service") {
+        wait_for_oneshot_idle("doh-health-monitor-telegram-bot-cleanup.service", Duration::from_secs(60))?;
+    }
+    if unit_file_exists("doh-health-monitor-backup.service") {
+        wait_for_oneshot_idle("doh-health-monitor-backup.service", Duration::from_secs(300))?;
     }
     let mut stop = Vec::new();
     if services.bot {
@@ -959,10 +965,11 @@ pub fn verify_satellite_readiness(data_dir: &Path) -> Result<(), String> {
     if state.services.broker {
         ensure_no_restart_growth(MANAGED_SERVICES[1], state.services.broker_n_restarts)?;
     }
-    for oneshot in ["doh-health-monitor-telegram-bot-cleanup.service", "doh-health-monitor-backup.service"] {
-        if unit_file_exists(oneshot) && service_is_active(oneshot) {
-            return Err(format!("{oneshot} is still running during readiness"));
-        }
+    if unit_file_exists("doh-health-monitor-telegram-bot-cleanup.service") {
+        wait_for_oneshot_idle("doh-health-monitor-telegram-bot-cleanup.service", Duration::from_secs(60))?;
+    }
+    if unit_file_exists("doh-health-monitor-backup.service") {
+        wait_for_oneshot_idle("doh-health-monitor-backup.service", Duration::from_secs(300))?;
     }
     if state.services.broker && !Path::new("/run/doh-health-monitor/management.sock").exists() {
         return Err("management broker socket is not ready".into());
