@@ -548,39 +548,38 @@ Regression coverage и исходная приёмка зафиксирован�
 
 **C6 закрыт.**
 
-### 15.18. C7 — выполненная часть: общие DNS wire helpers (23.12.2026)
+### 15.18. C7 — унификация подтверждённых общих примитивов (23.12.2026)
 
-**Scope:** устранить дублирование `read_u16` и `decode_name` между `dns_cache.rs` и `bootstrap_resolver.rs`, сохранив существующие контракты обоих потребителей.
+**Scope:** устранить подтверждённые дубли DNS wire parsing, public-IP policy и JSON string escaping без изменения внешних контрактов потребителей.
 
 **Implementation:**
 
-- `dns_cache::read_u16` стала общей `pub(crate)` функцией; bootstrap resolver использует её вместо локальной копии. Считывание big-endian `u16` выполняется с `checked_add(2)` и проверкой границ.
-- `rust-core/src/dns_diagnostic.rs` переведён на `crate::dns_cache::read_u16`; локальный helper удалён. Коммит `88a4b296` содержит только это изменение (1 insertion, 6 deletions), а EDNS OPT parsing использует общий checked reader без изменения вызывающей логики.
-- **Оставшийся DNS wire дубль:** `rust-core/src/doh_client.rs` всё ещё содержит локальные `read_u16` и `decode_name`. Его decoder формирует прежнее lowercase dotted-byte представление; при унификации нужно сохранить этот контракт через адаптер к общему `dns_cache::decode_name`.
-- `dns_cache::decode_name` стала общей `pub(crate)` реализацией и возвращает lowercase labels как `Vec<Vec<u8>>`. Для чтения pointer byte и вычисления следующего offset используются checked offsets.
-- `bootstrap_resolver::decode_name` оставлена тонким адаптером: вызывает общий wire decoder и восстанавливает прежнее представление — lowercase bytes с точкой после каждой label. Поэтому сравнение QNAME, CNAME owner/target и обработка root name сохраняют прежний контракт без изменений вызывающего кода.
-- Общий decoder сохраняет проверки DNS header boundary (target не ниже offset 12), только backward compression pointers, повторных pointer targets/cycles, label type/length, packet bounds и expanded name length не более 255 octets.
-- `skip_name_internal` в `dns_cache.rs` намеренно остаётся отдельным: он дополнительно ведёт `known_offsets` и проверяет, что compression pointer указывает на ранее разобранную границу label. Это отдельный validation contract, которого у bootstrap decoder нет; сведение этих функций в один проход без общего контекста ослабило бы проверку.
-- Нормализация и политика DNS routing/cache/upstream не менялись.
+- `dns_cache::read_u16` — единственный общий DNS big-endian `u16` reader. Он использует `checked_add(2)` и проверяет границы среза. Его используют `bootstrap_resolver`, `dns_diagnostic` и `doh_client`; локальные копии удалены.
+- `dns_cache::decode_name` — единый wire decoder, возвращающий lowercase labels (`Vec<Vec<u8>>`). `bootstrap_resolver` и `doh_client` используют тонкие адаптеры, восстанавливающие прежнее dotted-byte представление с точкой после каждой label. Для DoH добавлен отдельный regression test этого контракта.
+- Общий decoder сохраняет проверки DNS header boundary, backward-only compression pointers, повторных pointer targets/cycles, label type/length, packet bounds и expanded name length. `skip_name_internal` намеренно остаётся отдельным: его `known_offsets` проверяет указатель на ранее разобранную границу label; это более строгий и отдельный validation contract.
+- `active_doh_candidates::is_public_ip` стал единой реализацией public-IP policy. Дублирующая функция из `active_doh_probe_runner` удалена, обе production-фильтрации используют общий helper. Публичная функция `smart_hosts::is_public_ipv4` сохранена как совместимый wrapper к общей политике. Сверены IPv4 special-use диапазоны; добавлен regression test для границ RFC1918, CGNAT, link-local, documentation, benchmark и multicast диапазонов. IPv6 policy осталась в общем helper без изменений.
+- `config::json_quote` стал единственной реализацией JSON string escaping. Полностью идентичная локальная функция из `active_doh_service` удалена; модуль использует общий helper. Остальные Rust-потребители уже используют `config::json_quote`.
+- Инвентаризация всех Rust source files текущей ветки не выявила других определений этих же примитивов. Специализированные проверки URL/bootstrap endpoint и DNS `skip_name` не объединялись: у них другие входные данные и security contracts.
 
 **Regression coverage:**
 
-- Shared decoder: сохранение границ labels, lowercase normalization, compressed name, root name и отказ на compression cycle.
-- Существующие тесты обоих потребителей сохраняют проверки forward pointer, pointer в DNS header, oversized names, malformed/truncated names, CNAME и DNS response parsing.
-- `read_u16` tests проверяют big-endian, короткий буфер, пустой буфер и overflow offset.
+- DNS: shared `read_u16` проверяет big-endian, short/empty buffers и overflow offset; shared decoder проверяет labels, lowercase normalization, compressed/root names, cycle, forward/header pointers, malformed/truncated names и expanded length.
+- DoH: новый тест подтверждает точное прежнее имя `www.example.` в dotted-byte формате; существующие tests проверяют DNS question/response matching и malformed response rejection.
+- Public IP: существующие ActiveDoH candidate/probe tests плюс новый Smart Hosts boundary test проверяют сохранение публичного IPv4 policy.
+- JSON: существующие config serialization/escaping tests теперь покрывают общий helper и для `active_doh_service`.
 
-**Commits:**
+**Implementation commits:**
 
-- `96f85c6a111144ba7125eaf2a62dea856a7a50af` — expose shared DNS u16 reader.
-- `cd5453eb33eeb313dd4a79902e0b97dda58aa984` — reuse shared DNS u16 reader in bootstrap resolver.
-- `20e8f496344b2b59d3b276eb3a4a1f62551e5ee5` — expose shared DNS name decoder and add focused regression tests.
-- `db7eaa68781f3e8353492f715163a9c86325f3ba` — reuse shared DNS name decoder in bootstrap resolver.
-- `ff0547ea6eeab1250727dbd3cd399e1d7814c0eb` — rustfmt correction for the new tests.
+- DNS shared helpers: `96f85c6a`, `cd5453eb`, `20e8f496`, `db7eaa68`, `ff0547ea`.
+- `dns_diagnostic` reader: `88a4b296`.
+- `doh_client` shared reader/decoder adapter: `25a9759c`.
+- Shared IP policy and Smart Hosts compatibility wrapper: `39741cc8`, `fd7b0fc7`, `01997d52`, `9c21a13d`.
+- Shared JSON escaping: `c1f70c78`.
+- Dotted-name and IPv4 policy regression tests: `c2ddaf04`, `5ab2d9c7`.
+- Rustfmt corrections: `f5a13dce`, `635d506f`, `17717a94`, `8a35cf3c`.
 
-**Проверка выполненных частей:** полный GitHub Actions workflow [#3308](https://github.com/agentnht/doh-health-monitor/actions/runs/51304650205) завершился `success` на HEAD `ff0547ea6eeab1250727dbd3cd399e1d7814c0eb`; он подтвердил общий `read_u16`/`decode_name` для `dns_cache` и `bootstrap_resolver`. Затем полный workflow [#3309](https://github.com/agentnht/doh-health-monitor/actions/runs/51307001104) завершился `success` на HEAD `88a4b2962c8628579a549341c1252343766167a9`: 29/29 шагов успешны, Rust Core — 438 passed, 0 failed, 1 ignored; live Quad9 benchmark — 1 passed. Также прошли cargo fmt/build/tests/Clippy, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, Xray DNS → SmartDNS/Quad DoH E2E и verified artifact upload. CI #3309 подтверждает перевод `dns_diagnostic` на общий reader; он не закрывает оставшиеся локальные `read_u16`/`decode_name` в `doh_client.rs`.
+**Final verification:** полный GitHub Actions workflow [#3321](https://github.com/agentnht/doh-health-monitor/actions/runs/51311061512) завершился `success` на HEAD `8a35cf3ce92358dce66fb38bf0340773a299a089`; все 29/29 шагов успешны, failures — 0. Rust Core: 440 passed, 0 failed, 1 ignored. Также успешны Clippy, полный Linux musl plugin ZIP build/verification, live Quad9 admission benchmark (1 passed), Xray DNS integration checker, runtime isolation guard, Xray DNS → SmartDNS/Quad DoH E2E и verified artifact upload.
 
-Artifact: `doh-health-monitor-v3.2.0-linux-amd64`, ID `17650572400`, размер 5,029,813 bytes, SHA-256 `8c3e213c9e0ce5ea524811026d47b7ccec6f4db4c900a370eae97fcaf0009078`.
+Artifact: `doh-health-monitor-v3.2.0-linux-amd64`, ID `17654150857`, размер ZIP `5,025,184` bytes; package SHA-256 `305d3001ea8b100e098a5539b2d10c29d931fb3cae5e8d6a969410280dff13cf`.
 
-Первый прогон #3307 остановился только на `cargo fmt --check`: форматирование двух новых тестовых массивов было исправлено в `ff0547e`; повторный полный workflow #3308 прошёл успешно.
-
-**C7 частично выполнен.** Общие `read_u16`/`decode_name` для `dns_cache` и `bootstrap_resolver` прошли CI #3308; `dns_diagnostic` переведён на общий `read_u16` и прошёл CI #3309. Полное закрытие C7 требует унифицировать оставшиеся локальные `read_u16`/`decode_name` в `doh_client.rs` и завершить инвентаризацию остальных исходных кандидатов (IP validation, `json_quote` и другие подтверждённые копии).
+**C7 закрыт.** Все подтверждённые дубли исходного аудита сведены; специализированные helpers с отдельными security/validation contracts оставлены раздельными.
