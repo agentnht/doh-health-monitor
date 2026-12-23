@@ -121,7 +121,7 @@ struct BoundedClientPool<K, V> {
 
 impl<K, V> BoundedClientPool<K, V>
 where
-    K: Eq + Hash,
+    K: Eq + Hash + Clone,
 {
     fn new(capacity: usize) -> Self {
         Self { entries: HashMap::new(), clock: 0, capacity: capacity.max(1) }
