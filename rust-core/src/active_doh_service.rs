@@ -7280,9 +7280,25 @@ mod tests {
         assert!(status.contains("\"upstreams\""));
         assert!(status.contains("\"src_updater\":{\"state\":\"pending\""));
         assert!(status.contains("\"smartdns_prewarmer\":{\"state\":\"disabled\""));
-        assert!(status.contains("\"poll_interval_minutes\":60"));
+        let status_json = crate::config::parse_json_value(&status).unwrap();
+        let crate::config::Json::Object(status_object) = status_json else {
+            panic!("status JSON root must be an object");
+        };
+        let crate::config::Json::Object(prewarmer) = &status_object["smartdns_prewarmer"] else {
+            panic!("smartdns_prewarmer status must be an object");
+        };
+        assert_eq!(
+            prewarmer.get("poll_interval_minutes"),
+            Some(&crate::config::Json::Number(60))
+        );
+        let crate::config::Json::Object(builder) = &status_object["smart_hosts_builder"] else {
+            panic!("smart_hosts_builder status must be an object");
+        };
+        assert_eq!(
+            builder.get("poll_interval_minutes"),
+            Some(&crate::config::Json::Number(60))
+        );
         assert!(status.contains("\"endpoint_health\":\"unavailable\""));
-        assert!(crate::config::parse_json_value(&status).is_ok());
         assert!(!status.contains("\"active_doh\""));
         assert!(!status.contains("private"));
         assert!(!status.contains("secret"));
