@@ -798,7 +798,9 @@ fn run() -> Result<(), String> {
     }
 
     if !is_root_plugin_runtime_identity(plugin_uid, plugin_gid) {
-        return Err("plugin settings commands must use the root:root plugin runtime identity".into());
+        return Err(
+            "plugin settings commands must use the root:root plugin runtime identity".into(),
+        );
     }
     let binary_metadata = fs::symlink_metadata(&plugin_binary)
         .map_err(|error| format!("inspect plugin binary: {error}"))?;
@@ -816,7 +818,10 @@ fn run() -> Result<(), String> {
         || data_metadata.gid() != plugin_gid
         || data_metadata.permissions().mode() & 0o022 != 0
     {
-        return Err("plugin data directory must be root:root-owned and not writable by group or others".into());
+        return Err(
+            "plugin data directory must be root:root-owned and not writable by group or others"
+                .into(),
+        );
     }
     let config = BrokerConfig {
         script_path,
