@@ -548,13 +548,14 @@ Regression coverage и исходная приёмка зафиксирован�
 
 **C6 закрыт.**
 
-### 15.18. Приёмка C7 — общие DNS wire helpers (23.12.2026)
+### 15.18. C7 — выполненная часть: общие DNS wire helpers (23.12.2026)
 
 **Scope:** устранить дублирование `read_u16` и `decode_name` между `dns_cache.rs` и `bootstrap_resolver.rs`, сохранив существующие контракты обоих потребителей.
 
 **Implementation:**
 
 - `dns_cache::read_u16` стала общей `pub(crate)` функцией; bootstrap resolver использует её вместо локальной копии. Считывание big-endian `u16` выполняется с `checked_add(2)` и проверкой границ.
+- **Оставшийся дубль:** `rust-core/src/dns_diagnostic.rs` всё ещё содержит собственную `read_u16` (локальный helper используется при разборе EDNS OPT). Этот потребитель не был переведён на общий reader в C7 commits; следовательно, унификация `read_u16` по всему Rust Core ещё не завершена.
 - `dns_cache::decode_name` стала общей `pub(crate)` реализацией и возвращает lowercase labels как `Vec<Vec<u8>>`. Для чтения pointer byte и вычисления следующего offset используются checked offsets.
 - `bootstrap_resolver::decode_name` оставлена тонким адаптером: вызывает общий wire decoder и восстанавливает прежнее представление — lowercase bytes с точкой после каждой label. Поэтому сравнение QNAME, CNAME owner/target и обработка root name сохраняют прежний контракт без изменений вызывающего кода.
 - Общий decoder сохраняет проверки DNS header boundary (target не ниже offset 12), только backward compression pointers, повторных pointer targets/cycles, label type/length, packet bounds и expanded name length не более 255 octets.
@@ -575,10 +576,10 @@ Regression coverage и исходная приёмка зафиксирован�
 - `db7eaa68781f3e8353492f715163a9c86325f3ba` — reuse shared DNS name decoder in bootstrap resolver.
 - `ff0547ea6eeab1250727dbd3cd399e1d7814c0eb` — rustfmt correction for the new tests.
 
-**Acceptance:** полный GitHub Actions workflow [#3308](https://github.com/agentnht/doh-health-monitor/actions/runs/51304650205) завершился `success` на HEAD `ff0547ea6eeab1250727dbd3cd399e1d7814c0eb`. Единственный job `telegram-bot` завершён успешно; все 29/29 шагов успешны, failures отсутствуют. Rust Core — 438 passed, 0 failed, 1 ignored. Отдельный live Quad9 admission benchmark также выполнен в этом workflow: 1 passed, 0 failed. Прошли cargo fmt/build/tests/Clippy, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, полный Xray DNS → SmartDNS/Quad DoH E2E и upload verified plugin ZIP.
+**Проверка выполненной части:** полный GitHub Actions workflow [#3308](https://github.com/agentnht/doh-health-monitor/actions/runs/51304650205) завершился `success` на HEAD `ff0547ea6eeab1250727dbd3cd399e1d7814c0eb`. Единственный job `telegram-bot` завершён успешно; все 29/29 шагов успешны, failures отсутствуют. Rust Core — 438 passed, 0 failed, 1 ignored. Отдельный live Quad9 admission benchmark также выполнен в этом workflow: 1 passed, 0 failed. Прошли cargo fmt/build/tests/Clippy, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, полный Xray DNS → SmartDNS/Quad DoH E2E и upload verified plugin ZIP. Этот CI подтверждает перечисленные изменения `dns_cache`/`bootstrap_resolver`, но не закрывает оставшийся локальный `read_u16` в `dns_diagnostic.rs`.
 
 Artifact: `doh-health-monitor-v3.2.0-linux-amd64`, ID `17650572400`, размер 5,029,813 bytes, SHA-256 `8c3e213c9e0ce5ea524811026d47b7ccec6f4db4c900a370eae97fcaf0009078`.
 
 Первый прогон #3307 остановился только на `cargo fmt --check`: форматирование двух новых тестовых массивов было исправлено в `ff0547e`; повторный полный workflow #3308 прошёл успешно.
 
-**C7 закрыт.**
+**C7 частично выполнен.** Общие `read_u16`/`decode_name` для `dns_cache` и `bootstrap_resolver` реализованы и прошли полный CI #3308. Полное закрытие C7 требует отдельно проверить/устранить оставшийся `dns_diagnostic::read_u16` и завершить инвентаризацию остальных кандидатов из исходного замечания (IP validation, `json_quote`); до этого общий пункт C7 остаётся открытым.
