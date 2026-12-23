@@ -224,7 +224,7 @@ fn validate_manifest(root: &Path) -> Result<BuildManifest, String> {
         || !manifest.build_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
         || manifest.release_id.is_empty()
         || !matches!(manifest.config_generation.as_str(), "1" | "1.1")
-        || manifest.satellites.len() != 4
+        || manifest.satellites.len() != 5
     {
         return Err("build-manifest.json has invalid identity or unsupported schema".into());
     }
