@@ -9,7 +9,7 @@
 
 ## 1. Вердикт
 
-Компилятор мёртвого кода не видит: на всех целях сборки (`--all-targets`) предупреждений нет, `#[allow(dead_code)]` один (и он лишний). В исходном состоянии на commit `c2b5a134` аудит обнаружил перечисленные ниже проблемы. Последующие remediation C1–C4 устранили часть находок; актуальные статусы приведены в таблице раздела 9 и журнале. C5 реализован и принят полным CI workflow #3298; VPS-проверка ещё не выполнялась. C6 закрыт по CI #3305. C7 закрыт: DNS wire helpers, public-IP validation и `json_quote` унифицированы, все потребители проверены полным CI #3321; подробности — `docs/rust-quad-doh-remediation.md`, §15.18. C8 закрыт полным CI #3332; C9–C10 требуют дальнейшей проверки и/или исправлений.
+Компилятор мёртвого кода не видит: на всех целях сборки (`--all-targets`) предупреждений нет, `#[allow(dead_code)]` один (и он лишний). В исходном состоянии на commit `c2b5a134` аудит обнаружил перечисленные ниже проблемы. Последующие remediation C1–C4 устранили часть находок; актуальные статусы приведены в таблице раздела 9 и журнале. C5 реализован и принят полным CI workflow #3298; VPS-проверка ещё не выполнялась. C6 закрыт по CI #3305. C7 закрыт: DNS wire helpers, public-IP validation и `json_quote` унифицированы, все потребители проверены полным CI #3321; подробности — `docs/rust-quad-doh-remediation.md`, §15.18. C8 закрыт полным CI #3332; C9 закрыт полным CI #3333; C10 требует дальнейшей проверки и/или исправлений.
 
 - **2 мёртвых ключа конфигурации**, которые разбираются, проверяются и записываются обратно, но нигде не используются;
 - **параллельная тестовая реализация пула DoH-клиентов** (историческая находка; устранена в C1: тесты переведены на production async pool);
@@ -89,7 +89,7 @@
 |---|---|
 | `plugin-management.sh:90` | `PLUGIN_VERSION` вычисляется из манифеста на каждом запуске и нигде не используется (SC2034) |
 | `plugin-management.sh:1169` | `passwd_uid` читается, но не сравнивается (проверка UID выполняется отдельно через `id -u`) |
-| `test-rust-core-runtime-preservation.sh` | не подключён ни к CI, ни к другим скриптам; защищён косвенно (первый вызов `test-rust-core-runtime.sh` срабатывает на guard до любых изменений хоста) |
+| `test-rust-core-runtime-preservation.sh` | подключён отдельным шагом `Test Rust runtime host-state preservation` в `.github/workflows/rust-core.yml`; вложенный runtime harness проверяет GitHub-hosted runner guard до host mutations |
 
 ### 3.6. [Низкая] Мёртвые файлы и ссылки
 
@@ -188,10 +188,10 @@
 6. **C6 — закрыто:** `/status.smartdns_prewarmer.poll_interval_minutes` публикует эффективный нормализованный интервал Prewarmer; legacy `smart_hosts_builder` остаётся отдельным объектом и не подменяется. Структурная регрессия проверяет оба поля; полный CI #3305 успешен. Детали — `docs/rust-quad-doh-remediation.md`, §15.17.
 7. **C7 — закрыто:** все подтверждённые DNS wire, public-IP validation и `json_quote` дубли сведены к общим реализациям с адаптерами для прежних потребительских контрактов. Полный CI #3321 успешен (29/29 шагов); Rust Core — 440 passed, 0 failed, 1 ignored. Детали и commit range — `docs/rust-quad-doh-remediation.md`, §15.18.
 8. **C8 — закрыто:** `PLUGIN_VERSION` и `passwd_uid` удалены как неиспользуемые; runtime guard использует namespaced diagnostic helper и тестирует сохранение вызывающей `fail()`; все `grep -q` в pipeline под `pipefail` заменены на полное чтение потока. ShellCheck (warning, кроме обоснованного SC2024), `bash -n` и полный CI #3332 успешны.
-9. **C9 — частично:** `#[allow(dead_code)]` на test-only helper ещё присутствует; preservation harness существует, но не подключён к workflow. Префиксы `mode1:`/`mode1-stale:`/`mode1-flight:` используются как реальные ключи resolver cache и не должны удаляться как мёртвые без миграции ключей.
+9. **C9 — закрыто:** preservation harness подключён отдельным CI шагом и проходит clean-state cleanup + byte-for-byte CA restoration + pre-existing loopback preservation; лишний `#[allow(dead_code)]` удалён с test-only helper. `mode1:`/`mode1-stale:`/`mode1-flight:` подтверждены как активные cache namespaces и сохранены.
 10. **C10 — открыто:** примеры существуют и не должны удаляться без решения об их назначении. Часть ссылок в старых audit-документах ведёт на отсутствующие исторические файлы (`release.yml`, `test-plugin-management.sh`, временные Issue #53 attachments); нужно отделить намеренно исторические упоминания от реально сломанных навигационных ссылок.
 
-C5, C6, C7 и C8 закрыты. C9–C10 остаются в плане с уточнёнными статусами.
+C5, C6, C7, C8 и C9 закрыты. C10 остаётся открытым.
 
 ---
 
@@ -209,7 +209,7 @@ C5, C6, C7 и C8 закрыты. C9–C10 остаются в плане с ут
 | C6 | P2 | Согласовать имя интервала Prewarmer и структуру `/status` | Config/UI/API однозначно описывают интервал Prewarmer; legacy builder status остаётся отдельным и не подменяет Prewarmer | Закрыто: полный CI #3305 success; §15.17 основного remediation журнала |
 | C7 | P2 | Устранить подтверждённые дубли общих примитивов: DNS wire helpers (`decode_name`, `read_u16`), IP validation, `json_quote` и прочие найденные копии | Все подтверждённые дубли сведены без ослабления семантики; каждый потребитель покрыт regression tests | Закрыто: общий DNS reader/decoder, public-IP policy и JSON escaping; regression tests; полный CI #3321 success (29/29) |
 | C8 | P3 | Устранить shell dead code/коллизии (`fail`, `PLUGIN_VERSION`, `passwd_uid`, `grep -q` с `pipefail`) | ShellCheck и bash syntax проходят; guard не переопределяет функции вызывающего скрипта | Закрыто: ShellCheck (кроме документированного SC2024), `bash -n`, regression test и полный CI #3332 success (29/29) |
-| C9 | P3 | Подключить нужные тестовые harnesses, убрать лишний `allow`; сохранить используемые cache namespaces | Тестовые сценарии включены в CI либо явно помечены; неиспользуемые элементы удалены; используемые ключи не ломаются | Частично: harness и allow требуют решения; `mode1` keys активны |
+| C9 | P3 | Подключить нужные тестовые harnesses, убрать лишний `allow`; сохранить используемые cache namespaces | Тестовые сценарии включены в CI либо явно помечены; неиспользуемые элементы удалены; используемые ключи не ломаются | Закрыто: preservation harness включён в CI и прошёл оба host-state сценария; избыточный allow удалён; mode1 namespaces сохранены; полный CI #3333 success (30/30 steps) |
 | C10 | P3 | Проверить ссылки и назначение примеров | Навигационные ссылки ведут на существующие файлы; исторические ссылки явно помечены; примеры задокументированы или удалены после проверки потребителей | Открыто |
 
 ### Журнал
@@ -312,6 +312,17 @@ C5, C6, C7 и C8 закрыты. C9–C10 остаются в плане с ут
 - Полный CI #3321 на HEAD `8a35cf3ce92358dce66fb38bf0340773a299a089` завершился success: 29/29 шагов, 0 failures; Rust Core 440 passed, 0 failed, 1 ignored. Clippy, musl plugin ZIP build/verification, live Quad9 admission (1 passed), Xray checker, runtime isolation, Xray DNS → SmartDNS/Quad DoH E2E и artifact upload также успешны.
 - Package SHA-256: `305d3001ea8b100e098a5539b2d10c29d931fb3cae5e8d6a969410280dff13cf`; artifact ID `17654150857`.
 - **C7 закрыт.** Все подтверждённые дубли исходного аудита устранены без изменения потребительских контрактов.
+
+#### 2026-12-23 — C9: runtime host-state preservation в CI и test-only helper
+
+- `.github/workflows/rust-core.yml` теперь запускает `scripts/test-rust-core-runtime-preservation.sh` отдельным шагом после обычного runtime E2E; скрипт также включён в pull-request path filters.
+- Preservation harness прошёл clean-state сценарий (runtime smoke создал и удалил собственные CA/loopback ресурсы), затем pre-existing-state сценарий: заранее установленный CA восстановлен byte-for-byte, существующий loopback address сохранён; утечки audit-owned alias не обнаружены.
+- Избыточный `#[allow(dead_code)]` удалён с `#[cfg(test)]` helper `SmartHostsRuntime::publish_src_snapshot`. Helper сохранён: он используется 11 раз в unit tests. Префиксы `mode1:`, `mode1-stale:`, `mode1-flight:` сохранены как действующие resolver-cache namespaces.
+- Commits: `4064881ba1a39fa486429bd3dfa1064c828aa3fc` (workflow), `e4f76893d7edfd58424be5b8473fc4479b6c785a` (helper attribute).
+- Полный Rust Core workflow #3333 на HEAD `e4f76893d7edfd58424be5b8473fc4479b6c785a` завершился success: 30/30 шагов, 0 failures. Rust Core: 440 passed, 0 failed, 1 ignored; live Quad9 admission: 1 passed; management/broker tests, Clippy, plugin ZIP build/verification, Xray checker, runtime isolation, Xray DNS → SmartDNS/Quad DoH E2E и runtime host-state preservation успешны.
+- Preservation log: `Rust runtime host-state preservation passed: clean-state cleanup and pre-existing CA/loopback restoration.`
+- Artifact ID `17658125299`, size 5,025,194 bytes; uploaded artifact ZIP digest `3be908f64719782c98652ace9b1f94f1fb7927ff17136c992eee05098dcff6e9`.
+- **C9 закрыт.**
 
 #### 2026-12-23 — C8: устранение shell dead code, глобальной коллизии и `grep -q` pipelines
 
