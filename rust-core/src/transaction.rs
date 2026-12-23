@@ -666,6 +666,12 @@ fn install_satellites(root: &Path, manifest: &BuildManifest) -> Result<bool, Str
         }
         installed_any = true;
     }
+    sync_directory_tree(libexec)?;
+    if let Some(parent) = libexec.parent() {
+        fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| format!("sync satellite parent directory: {error}"))?;
+    }
     Ok(installed_any)
 }
 
@@ -866,6 +872,12 @@ fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
                 .map_err(|error| format!("replace host satellite directory: {error}"))?;
         }
         copy_tree(&libexec, target_libexec, false)?;
+        sync_directory_tree(target_libexec)?;
+        if let Some(parent) = target_libexec.parent() {
+            fs::File::open(parent)
+                .and_then(|directory| directory.sync_all())
+                .map_err(|error| format!("sync restored satellite parent: {error}"))?;
+        }
     } else if target_libexec.exists() {
         fs::remove_dir_all(target_libexec)
             .map_err(|error| format!("remove newly-created host satellite directory: {error}"))?;
@@ -883,6 +895,9 @@ fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
                 })?;
             }
         }
+        fs::File::open(Path::new(UNIT_DIR))
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| format!("sync restored systemd units: {error}"))?;
         if systemctl_available() {
             run_systemctl(&["daemon-reload"])?;
         }
