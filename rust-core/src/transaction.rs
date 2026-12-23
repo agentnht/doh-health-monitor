@@ -1106,7 +1106,11 @@ fn restore_previous_snapshot_slot(snapshot: &Path) -> Result<PathBuf, String> {
         .join(".last-good.previous");
     let metadata = fs::symlink_metadata(&previous)
         .map_err(|error| format!("inspect previous last-good slot: {error}"))?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() || metadata.uid() != 0 || metadata.gid() != 0 {
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || metadata.uid() != 0
+        || metadata.gid() != 0
+    {
         return Err("previous last-good slot is unsafe".into());
     }
     let plugin = previous.join("plugin");
