@@ -369,4 +369,3 @@ LUCX_PLUGIN_DATA=/usr/local/x-ui/bin/plugins/doh-health-monitor/data \\
 7. Повторить обычный Stop/Start и подтвердить, что Bot/Broker/Cleanup/Backup units не перезапускаются.
 
 Реальные systemd операции и deployment на VPS в рамках реализации кода не выполняются. До успешного полного Rust Core CI и Docs CI, а затем отдельной VPS-приёмки этап не считается закрытым.
-
