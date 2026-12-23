@@ -1554,7 +1554,7 @@ mod config_generation_tests {
 
     #[test]
     fn unknown_config_generation_is_rejected() {
-        let raw = LEGACY.replacen("{\"initialized\"", "{\"config_generation\":\"1.1\",\"initialized\"", 1);
+        let raw = LEGACY.replacen("{\"initialized\"", "{\"config_generation\":\"9.0\",\"initialized\"", 1);
         assert!(Config::from_json(&raw).is_err());
     }
 
