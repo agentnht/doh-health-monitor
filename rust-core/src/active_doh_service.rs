@@ -11,7 +11,7 @@ use crate::active_doh_runtime::ProbeSchedule;
 use crate::active_doh_selector::{
     Candidate, DEFAULT_ENDPOINT_MAX_AGE, Policy, ProbeResult, Selector,
 };
-use crate::config::{json_quote, Config};
+use crate::config::{Config, json_quote};
 use crate::dns_cache::{
     cache_key, cname_chain_targets, extract_edns_opt, minimum_response_ttl,
     prepare_dns_response_for_cache_with_policy, question_info,
