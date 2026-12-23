@@ -93,7 +93,7 @@ require_contains(management, 'update-state.json', "Panel API autostart checks tr
 require_contains(management, 'rollback_failed', "Panel API autostart blocks failed rollback state")
 require_contains(management, 'install_daily_backup_timer()', "SSH management installs daily backup timer")
 require_contains(management, '--prepare-transactional-update', "first transactional deployment has an explicit baseline preparation command")
-require_contains(management, 'installed-state.json already exists', "baseline preparation refuses to overwrite installed state")
+require_contains(management, 'installed-state.json уже существует', "baseline preparation refuses to overwrite installed state")
 require_contains(management, 'pid_file_running_for_plugin', "baseline preparation requires the daemon to be stopped")
 require_contains(management, 'OnCalendar=*-*-* 03:00:00', "daily package backup schedule")
 require_contains(management, 'doh-health-monitor-backup.timer', "daily backup timer unit name")
