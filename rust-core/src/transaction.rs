@@ -16,7 +16,7 @@ const LAST_GOOD_ROOT: &str = "/var/lib/doh-health-monitor/last-good";
 const HOST_LIBEXEC: &str = "/usr/local/libexec/doh-health-monitor";
 const REGISTRATION_FILE: &str = "/var/lib/doh-health-monitor/telegram-bot-registration.json";
 const UNIT_DIR: &str = "/etc/systemd/system";
-const UNITS: [&str; 5] = [
+const UNITS: [&str; 7] = [
     "doh-health-monitor-telegram-bot.service",
     "doh-health-monitor-management-broker.service",
     "doh-health-monitor-telegram-bot-cleanup.service",
