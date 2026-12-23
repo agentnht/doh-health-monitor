@@ -1023,6 +1023,54 @@ mod tests {
     }
 
     #[test]
+    fn config_migration_backs_up_generation_one_before_atomic_upgrade() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-config-migration-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let config_path = directory.join("config.json");
+        let mut legacy = crate::config::Config::default_config();
+        legacy.config_generation = "1".into();
+        let original = legacy.to_json_pretty();
+        fs::write(&config_path, &original).unwrap();
+
+        let backup = prepare_config_migration(&directory, "1.1").unwrap();
+        assert_eq!(backup.as_deref(), Some("config.json.gen-1.bak"));
+        assert_eq!(fs::read(directory.join("config.json.gen-1.bak")).unwrap(), original.as_bytes());
+
+        apply_config_migration(&directory, "1.1").unwrap();
+        let migrated = fs::read_to_string(&config_path).unwrap();
+        assert_eq!(config_generation(&migrated).unwrap(), "1.1");
+        assert_eq!(crate::config::Config::from_json(&migrated).unwrap().config_generation, "1.1");
+        assert_eq!(fs::read(directory.join("config.json.gen-1.bak")).unwrap(), original.as_bytes());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn migration_does_not_create_backup_for_an_unchanged_generation() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-config-noop-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let mut current = crate::config::Config::default_config();
+        current.config_generation = "1.1".into();
+        fs::write(directory.join("config.json"), current.to_json_pretty()).unwrap();
+        assert!(prepare_config_migration(&directory, "1.1").unwrap().is_none());
+        assert!(!directory.join("config.json.gen-1.bak").exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn update_state_only_treats_incomplete_statuses_as_pending() {
         let state = UpdateState {
             status: "starting".into(),
