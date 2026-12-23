@@ -589,17 +589,22 @@ fn start_services(services: &ServiceState) -> Result<(), String> {
 }
 
 fn copy_regular_file(source: &Path, destination: &Path, mode: u32) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(source)
+    let mut input_options = fs::OpenOptions::new();
+    input_options
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let mut input = input_options
+        .open(source)
+        .map_err(|error| format!("open {}: {error}", source.display()))?;
+    let metadata = input
+        .metadata()
         .map_err(|error| format!("inspect {}: {error}", source.display()))?;
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.uid() != 0
-        || metadata.gid() != 0
-    {
+    if !metadata.is_file() || metadata.uid() != 0 || metadata.gid() != 0 {
         return Err(format!("{} must be a root:root regular file", source.display()));
     }
     let parent = destination.parent().ok_or("destination has no parent")?;
     fs::create_dir_all(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
+    require_root_directory(parent)?;
     let temporary = parent.join(format!(
         ".{}.{}.tmp",
         destination
@@ -608,8 +613,6 @@ fn copy_regular_file(source: &Path, destination: &Path, mode: u32) -> Result<(),
             .unwrap_or("artifact"),
         std::process::id()
     ));
-    let mut input =
-        fs::File::open(source).map_err(|error| format!("open {}: {error}", source.display()))?;
     let mut output = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -625,8 +628,10 @@ fn copy_regular_file(source: &Path, destination: &Path, mode: u32) -> Result<(),
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))
-        .map_err(|error| format!("chmod {}: {error}", temporary.display()))?;
+    if let Err(error) = fs::set_permissions(&temporary, fs::Permissions::from_mode(mode)) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("chmod {}: {error}", temporary.display()));
+    }
     if unsafe {
         libc::chown(
             std::ffi::CString::new(temporary.as_os_str().as_encoded_bytes())
@@ -641,59 +646,15 @@ fn copy_regular_file(source: &Path, destination: &Path, mode: u32) -> Result<(),
         let _ = fs::remove_file(&temporary);
         return Err(format!("chown {}: {error}", temporary.display()));
     }
+    fs::File::open(&temporary)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| format!("sync {}: {error}", temporary.display()))?;
     fs::rename(&temporary, destination)
         .map_err(|error| format!("install {}: {error}", destination.display()))?;
     fs::File::open(parent)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| format!("sync {}: {error}", parent.display()))?;
     Ok(())
-}
-
-fn install_satellites(root: &Path, manifest: &BuildManifest) -> Result<bool, String> {
-    let telegram_registered = Path::new(REGISTRATION_FILE).is_file();
-    let libexec = Path::new(HOST_LIBEXEC);
-    fs::create_dir_all(libexec).map_err(|error| format!("create satellite directory: {error}"))?;
-    let mut installed_any = false;
-    for artifact in &manifest.satellites {
-        if artifact.scope == "telegram" && !telegram_registered {
-            continue;
-        }
-        let source = root.join(&artifact.source);
-        let target = Path::new(&artifact.target);
-        copy_regular_file(&source, target, artifact.mode)?;
-        if sha256_file(target)? != artifact.sha256 {
-            return Err(format!("installed SHA-256 mismatch for {}", artifact.name));
-        }
-        installed_any = true;
-    }
-    sync_directory_tree(libexec)?;
-    if let Some(parent) = libexec.parent() {
-        fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|error| format!("sync satellite parent directory: {error}"))?;
-    }
-    Ok(installed_any)
-}
-
-fn sync_directory_tree(path: &Path) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| format!("inspect {} for sync: {error}", path.display()))?;
-    if metadata.file_type().is_symlink() {
-        return Err(format!("refusing to sync symlink {}", path.display()));
-    }
-    if metadata.is_file() {
-        return Ok(());
-    }
-    if !metadata.is_dir() {
-        return Err(format!("unsupported filesystem object {}", path.display()));
-    }
-    for entry in fs::read_dir(path).map_err(|error| format!("list {} for sync: {error}", path.display()))? {
-        let entry = entry.map_err(|error| format!("read {} for sync: {error}", path.display()))?;
-        sync_directory_tree(&entry.path())?;
-    }
-    fs::File::open(path)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|error| format!("sync directory {}: {error}", path.display()))
 }
 
 fn copy_tree(source: &Path, destination: &Path, skip_runtime_data: bool) -> Result<(), String> {
