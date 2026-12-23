@@ -228,6 +228,23 @@ fn validate_manifest(root: &Path) -> Result<BuildManifest, String> {
     {
         return Err("build-manifest.json has invalid identity or unsupported schema".into());
     }
+    let expected_artifacts = [
+        ("telegram-bot", "telegram", "bin/doh-health-monitor-telegram-bot", "/usr/local/libexec/doh-health-monitor/doh-health-monitor-telegram-bot"),
+        ("management-broker", "telegram", "bin/doh-health-monitor-management-broker", "/usr/local/libexec/doh-health-monitor/doh-health-monitor-management-broker"),
+        ("plugin-management", "telegram", "scripts/plugin-management.sh", "/usr/local/libexec/doh-health-monitor/plugin-management.sh"),
+        ("telegram-cleanup", "telegram", "scripts/telegram-bot-cleanup.sh", "/usr/local/libexec/doh-health-monitor/telegram-bot-cleanup.sh"),
+        ("plugin-backup", "always", "scripts/plugin-backup.sh", "/usr/local/libexec/doh-health-monitor/plugin-backup.sh"),
+    ];
+    for (name, scope, source, target) in expected_artifacts {
+        if !manifest.satellites.iter().any(|artifact| {
+            artifact.name == name
+                && artifact.scope == scope
+                && artifact.source == source
+                && artifact.target == target
+        }) {
+            return Err(format!("build manifest is missing or changes required artifact {name}"));
+        }
+    }
     let mut names = std::collections::BTreeSet::new();
     let mut targets = std::collections::BTreeSet::new();
     for artifact in &manifest.satellites {
