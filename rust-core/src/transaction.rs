@@ -962,20 +962,20 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     let root = plugin_root()?;
     let manifest = validate_manifest(&root)?;
     if let Some(state) = read_update_state(data_dir)? {
+        if update_is_pending(&state) {
+            if let Err(error) = recover_rollback(data_dir, &root, state.clone()) {
+                let mut failed = state;
+                failed.status = "rollback_failed".into();
+                failed.phase = "manual_recovery_required".into();
+                failed.rollback_attempted = true;
+                write_update_state(data_dir, &failed)?;
+                return Err(format!("update rollback failed: {error}"));
+            }
+            return Ok(StartupGate::RolledBack);
+        }
         match state.status.as_str() {
             "rollback_failed" => {
                 return Err("update transaction is rollback_failed; manual recovery is required".into());
-            }
-            "update_pending" | "migration_applied" | "starting" | "rollback_pending" => {
-                if let Err(error) = recover_rollback(data_dir, &root, state.clone()) {
-                    let mut failed = state;
-                    failed.status = "rollback_failed".into();
-                    failed.phase = "manual_recovery_required".into();
-                    failed.rollback_attempted = true;
-                    write_update_state(data_dir, &failed)?;
-                    return Err(format!("update rollback failed: {error}"));
-                }
-                return Ok(StartupGate::RolledBack);
             }
             "committed" | "rolled_back" => {}
             other => return Err(format!("unknown update transaction status {other:?}; refusing startup")),
