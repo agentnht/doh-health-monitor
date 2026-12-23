@@ -26,7 +26,7 @@
 ### Release и CI
 
 - Из Git удалены все tracked-файлы `rust-core/target/**`; `.gitignore` исключает `/rust-core/target/`.
-- `.github/workflows/release.yml` восстановлен из `main`: production tag release снова остаётся Go release. Rust ZIP собирается только как Actions candidate, без публикации в GitHub Releases.
+- Историческая запись для тогдашнего состояния ветки: `.github/workflows/release.yml` был восстановлен из `main`, чтобы production tag release оставался Go release, а Rust ZIP собирался только как Actions candidate. В текущем дереве `experiment/rust-quad-doh-integration` этого workflow-файла нет; это описание прошлого состояния, не ссылка и не действующая инструкция.
 - На коммите `3b61437` полный Rust workflow (fmt, check, 228 unit tests, Clippy, static Linux build, daemon/Plugin Manager smoke, sidecar ZIP и extracted release-layout smoke) и общий Go CI завершились успешно: Rust run `48768580438`, Go run `48768580462`.
 - В этот зелёный прогон вошли Go-подобная cache-key canonicalization и timestamped logging.
 - Приёмка на реальном LucX VPS / Plugin Manager и проверка custom CA остаются обязательными до production switch.
