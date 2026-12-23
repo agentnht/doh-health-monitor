@@ -1173,9 +1173,8 @@ mod tests {
     #[test]
     fn shared_name_decoder_preserves_label_boundaries_and_normalizes_case() {
         let packet = [
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            3, b'W', b'W', b'W', 7, b'E', b'x', b'A', b'M', b'P', b'L', b'E', 0,
-            0xc0, 0x0c,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, b'W', b'W', b'W', 7, b'E', b'x', b'A', b'M',
+            b'P', b'L', b'E', 0, 0xc0, 0x0c,
         ];
         let (labels, end) = decode_name(&packet, DNS_HEADER_LEN).unwrap();
         assert_eq!(labels, vec![b"www".to_vec(), b"example".to_vec()]);
@@ -1192,10 +1191,7 @@ mod tests {
 
     #[test]
     fn shared_name_decoder_rejects_compression_cycles() {
-        let packet = [
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0xc0, 0x0e, 0xc0, 0x0c,
-        ];
+        let packet = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0x0e, 0xc0, 0x0c];
         assert!(decode_name(&packet, DNS_HEADER_LEN).is_none());
     }
 
