@@ -530,9 +530,9 @@ fn run_daemon() -> Result<(), String> {
     let data_path = std::path::Path::new(&data_dir);
     std::fs::create_dir_all(data_path)
         .map_err(|error| format!("create data directory {}: {error}", data_path.display()))?;
-    crate::config_sources::initialize_files(data_path)?;
     let mut process_lock = acquire_process_lock(data_path)?;
     install_shutdown_handlers()?;
+    crate::config_sources::initialize_files(data_path)?;
     let update_pending = match transaction::startup_gate(data_path)? {
         transaction::StartupGate::Continue { update_pending } => update_pending,
         transaction::StartupGate::RolledBack => {
