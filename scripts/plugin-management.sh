@@ -1317,10 +1317,10 @@ telegram_bot_detect_plugin_identity() {
     fail "Каталог плагина должен принадлежать root, чтобы sidecar не мог подменить telegram-bot.env."; return 1; }
   (( (8#$plugin_root_mode & 0022) == 0 )) || {
     fail "Каталог плагина доступен на запись группе/остальным; защищённый telegram-bot.env создать нельзя."; return 1; }
-  [[ "$TELEGRAM_PLUGIN_UID" =~ ^[1-9][0-9]*$ && "$TELEGRAM_PLUGIN_GID" =~ ^[1-9][0-9]*$ ]] || {
-    fail "Не удалось определить непривилегированного владельца DNS binary."; return 1; }
-  [[ "$data_uid" == "$TELEGRAM_PLUGIN_UID" && "$data_gid" == "$TELEGRAM_PLUGIN_GID" ]] || {
-    fail "Владелец/группа plugin data не совпадают с владельцем DNS binary."; return 1; }
+  [[ "$TELEGRAM_PLUGIN_UID" == 0 && "$TELEGRAM_PLUGIN_GID" == 0 ]] || {
+    fail "DNS binary должен принадлежать root:root для root-based plugin runtime."; return 1; }
+  [[ "$data_uid" == 0 && "$data_gid" == 0 ]] || {
+    fail "Plugin data должен принадлежать root:root для root-based plugin runtime."; return 1; }
   (( (8#$binary_mode & 0022) == 0 && (8#$data_mode & 0022) == 0 )) || {
     fail "DNS binary или plugin data доступны на запись группе/остальным; исправьте права."; return 1; }
 }
