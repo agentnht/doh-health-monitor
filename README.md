@@ -19,6 +19,7 @@
 - scripts/telegram-bot-cleanup.sh — cleanup watcher, который устанавливается только при явной активации бота.
 - Определения четырёх systemd units встроены в scripts/plugin-management.sh и генерируются при ручной активации.
 - docs/ — документация разработчика в репозитории; в ZIP не включается.
+- examples/ — справочные копии defaults для разработчиков; daemon их не читает, в ZIP они не включаются.
 
 ## Сборка и проверки
 
@@ -30,6 +31,23 @@ bash scripts/build-rust-core-release.sh
 ~~~
 
 Скрипт собирает sidecar, Telegram bot и management broker под x86_64-unknown-linux-musl, выполняет Rust-тесты и runtime smoke tests, формирует компактный ZIP из manifest, бинарников и необходимых scripts; README, docs, systemd templates и config examples в ZIP не включаются. Результат появляется в dist/. CI также публикует проверенный ZIP и SHA-256 как artifact на 30 дней: [GitHub Actions](https://github.com/agentnht/doh-health-monitor/actions/workflows/rust-core.yml).
+
+### Проверка примеров и Web UI regression
+
+Согласованность справочных копий с каноническими файлами `defaults/` проверяется так:
+
+~~~bash
+python3 scripts/test-examples.py
+~~~
+
+Regression test подсказки о reload в Web UI использует закреплённый `jsdom@26.1.0`:
+
+~~~bash
+npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund jsdom@26.1.0
+node webui-reload-hint-render-check.js "$PWD"
+~~~
+
+Обе проверки запускаются в Rust Core CI. Подробности назначения файлов в `examples/` — [examples/README.md](examples/README.md).
 
 ### Изолированные функциональные тесты Telegram Bot
 
