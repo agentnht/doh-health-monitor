@@ -19,6 +19,7 @@ REQUIRED = {
     "scripts/plugin-management.sh",
     "scripts/check-dns-integration.sh",
     "scripts/telegram-bot-cleanup.sh",
+    "scripts/plugin-backup.sh",
 }
 
 
@@ -72,7 +73,7 @@ def main() -> int:
         check(build.get("config_generation") == schema.get("current_generation"),
               "build manifest config generation mismatch")
         satellites = build.get("satellites")
-        check(isinstance(satellites, list) and len(satellites) == 4,
+        check(isinstance(satellites, list) and len(satellites) == 5,
               "build manifest must enumerate all four host-level artifacts")
         seen_targets: set[str] = set()
         for item in satellites:
@@ -83,6 +84,7 @@ def main() -> int:
                   f"satellite target is outside the managed libexec directory: {target}")
             check(".." not in pathlib.PurePosixPath(source).parts,
                   f"unsafe satellite source path: {source}")
+            check(item.get("scope") in ("always", "telegram"), f"invalid satellite install scope: {source}")
             check(target not in seen_targets, f"duplicate satellite target: {target}")
             seen_targets.add(target)
             digest = hashlib.sha256(archive.read(source)).hexdigest()
