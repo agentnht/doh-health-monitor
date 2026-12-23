@@ -2573,6 +2573,31 @@ mod tests {
     }
 
     #[test]
+    fn public_ipv4_filter_preserves_shared_policy_boundaries() {
+        let cases = [
+            ("1.1.1.1", true),
+            ("0.1.2.3", false),
+            ("10.0.0.1", false),
+            ("100.64.0.1", false),
+            ("127.0.0.1", false),
+            ("169.254.1.1", false),
+            ("172.16.0.1", false),
+            ("192.0.0.1", false),
+            ("192.0.2.1", false),
+            ("192.88.99.1", false),
+            ("192.168.1.1", false),
+            ("198.18.0.1", false),
+            ("198.51.100.1", false),
+            ("203.0.113.1", false),
+            ("224.0.0.1", false),
+        ];
+        for (raw, expected) in cases {
+            let ip = raw.parse::<Ipv4Addr>().unwrap();
+            assert_eq!(is_public_ipv4(&ip), expected, "{raw}");
+        }
+    }
+
+    #[test]
     fn status_reports_independent_src_and_smartdns_list_generations_and_sentinels() {
         let dir = temporary_directory();
         let manager = SmartHostsRuntime::new(Arc::new(|_, _, _| false));
