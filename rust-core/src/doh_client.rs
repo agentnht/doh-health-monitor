@@ -988,7 +988,7 @@ pub fn send_pinned_https_get_detailed(
     let endpoint = parse_https_endpoint(url)?;
     validate_pinned_endpoint(&endpoint, expected_host)?;
     validate_bootstrap_ip(&endpoint, bootstrap_ip)?;
-    let client = pinned_client(&endpoint, bootstrap_ip, timeout)?;
+    let client = pinned_client(&endpoint, bootstrap_ip)?;
     let user_agent = format!("LucX-DoH-HealthMonitor/{}", env!("CARGO_PKG_VERSION"));
     let response = client
         .get(url)
