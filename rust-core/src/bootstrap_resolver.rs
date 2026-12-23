@@ -280,52 +280,16 @@ pub fn build_query(hostname: &str, qtype: u16) -> Result<Vec<u8>, BootstrapError
     Ok(packet)
 }
 
+/// Preserve bootstrap's historical lowercase dotted-name representation
+/// while sharing the wire-level validation with the DNS cache parser.
 fn decode_name(packet: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
-    let mut cursor = start;
-    let mut next = None;
-    let mut labels = Vec::new();
-    let mut visited = BTreeSet::new();
-    let mut expanded_len = 0usize;
-    loop {
-        let length = *packet.get(cursor)?;
-        match length & 0xc0 {
-            0xc0 => {
-                let target = (((length & 0x3f) as usize) << 8) | *packet.get(cursor + 1)? as usize;
-                // RFC 1035 compression pointers must reference a prior occurrence.
-                if target < 12
-                    || target >= cursor
-                    || target >= packet.len()
-                    || !visited.insert(target)
-                {
-                    return None;
-                }
-                next.get_or_insert(cursor.checked_add(2)?);
-                cursor = target;
-            }
-            0x00 => {
-                cursor += 1;
-                if length == 0 {
-                    return (expanded_len < 255).then_some((labels, next.unwrap_or(cursor)));
-                }
-                if length > 63 {
-                    return None;
-                }
-                expanded_len = expanded_len.checked_add(length as usize + 1)?;
-                if expanded_len > 255 {
-                    return None;
-                }
-                let end = cursor.checked_add(length as usize)?;
-                let label = packet.get(cursor..end)?;
-                labels.extend(label.iter().map(u8::to_ascii_lowercase));
-                labels.push(b'.');
-                cursor = end;
-            }
-            _ => return None,
-        }
-        if visited.len() > packet.len() {
-            return None;
-        }
+    let (labels, end) = crate::dns_cache::decode_name(packet, start)?;
+    let mut name = Vec::new();
+    for label in labels {
+        name.extend_from_slice(&label);
+        name.push(b'.');
     }
+    Some((name, end))
 }
 
 fn extended_rcode(packet: &[u8]) -> Option<u8> {
