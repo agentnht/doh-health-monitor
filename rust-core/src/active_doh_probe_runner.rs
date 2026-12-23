@@ -563,37 +563,6 @@ fn validate_http_response(
     Ok(())
 }
 
-/// Match the public-address filter used by the Go ActiveDoH probe path.
-fn is_public_ip(ip: &IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            !ip.is_private()
-                && !ip.is_loopback()
-                && !ip.is_link_local()
-                && !ip.is_multicast()
-                && !ip.is_unspecified()
-                && !ip.is_broadcast()
-                && !(a == 0 || a >= 224)
-                && !(a == 100 && (64..=127).contains(&b))
-                && !(a == 192 && b == 0 && (c == 0 || c == 2))
-                && !(a == 192 && b == 88 && c == 99)
-                && !(a == 198 && (b == 18 || b == 19))
-                && !(a == 198 && b == 51 && c == 100)
-                && !(a == 203 && b == 0 && c == 113)
-        }
-        IpAddr::V6(ip) => {
-            let octets = ip.octets();
-            (octets[0] & 0xe0) == 0x20 // Global unicast allocation 2000::/3.
-                && !(octets[0] == 0x20 && octets[1] == 0x01 && octets[2] <= 0x01)
-                && !(octets[0] == 0x20 && octets[1] == 0x01 && octets[2] == 0x0d && octets[3] == 0xb8)
-                && !(octets[0] == 0x20 && octets[1] == 0x02)
-                // 3f00::/8 is reserved, including the 3fff::/20 documentation prefix.
-                && octets[0] != 0x3f
-        }
-    }
-}
-
 fn build_query(domain: &str, qtype: u16) -> Result<Vec<u8>, QueryBuildError> {
     if qtype == 0 {
         return Err(QueryBuildError::UnsupportedQType);
