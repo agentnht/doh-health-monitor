@@ -1125,4 +1125,21 @@ Read-only `find` по `/usr/local/x-ui/bin/plugins/doh-health-monitor` подт�
 
 **Критерий завершения кода/CI:** blocking clients переиспользуются по стабильной endpoint identity; request deadlines не создают новые clients и продолжают ограничивать каждый запрос; оба blocking pools имеют фиксированную ёмкость и вытесняют только cache ownership, не активные `Arc` handles; полный Rust Core CI успешен.
 
-**Текущий статус:** реализация внесена в `rust-core/src/doh_client.rs` (commits `3600884463b466268fb53ed844b24f5d26b584bd`, `70056cf0db9569709b644171d71a3386f166f028`, `c4c37ac4167a728542ef50694f0576ca71f72502` и `83a6f841a136db1f09644018dd070901ea8710fc`). Первый прогон #3338 остановлен после обязательной коррекции generic bound; прогон #3339 выявил rustfmt-only diff; прогон #3340 прошёл форматирование, но compile обнаружил один пропущенный call site `pinned_client(..., timeout)`, исправленный последним коммитом. Полный Rust Core workflow #3341 (run `51334917869`) запущен на code HEAD `83a6f841a136db1f09644018dd070901ea8710fc`; итог ещё не получен. VPS не изменялся.
+**Результат реализации и CI (23.12.2026):**
+
+- `PINNED_CLIENTS`: стабильный ключ hostname/port/bootstrap IP; request timeout удалён из identity.
+- Blocking GET/POST задают индивидуальный deadline через `RequestBuilder::timeout(timeout)`; connect timeout ограничен отдельно.
+- Полная очистка pinned cache заменена bounded LRU eviction с ёмкостью 256 записей. Вытеснение удаляет только cache ownership; активные запросы продолжают удерживать свой `Arc<Client>`.
+- Cold DNS probe больше не создаёт новый blocking client на каждый вызов: используется отдельный bounded pool ёмкостью 64 клиента с ограниченным idle connection reuse.
+- Добавлены regression tests на LRU eviction, сохранение активного `Arc`, reuse pinned client при стабильной endpoint identity, различие bootstrap IP и reuse cold-probe client.
+
+**Полный Rust Core CI #3341:** [run 51334917869](https://github.com/agentnht/doh-health-monitor/actions/runs/51334917869) — `completed / success`, все 33 шага job успешны на code HEAD `83a6f841a136db1f09644018dd070901ea8710fc`.
+
+- Rust Core: **442 passed, 0 failed, 1 ignored**.
+- Telegram bot: 17 тестов; black-box integration suite прошёл.
+- Management Broker: 13 тестов; Clippy прошёл.
+- Live Quad9 admission: 1 test passed.
+- Xray DNS checker, runtime isolation guard, Xray → SmartDNS/Quad DoH E2E и host-state preservation — успешны.
+- Production plugin ZIP собран и проверен; artifact [doh-health-monitor-v3.2.0-linux-amd64](https://github.com/agentnht/doh-health-monitor/actions/runs/51334917869/artifacts/17663993649), SHA-256 `a2f07b18c65d92aa79b070cb3c0219deb08a230cb2628f947c9eee76999be42d`.
+
+**Статус:** code remediation и полный Rust Core CI приняты. Повторное VPS измерение FD/thread counts под сопоставимой нагрузкой остаётся отдельным read-only этапом приёмки; оно не выполнялось. `RLIMIT_NOFILE` не повышался, VPS не изменялся.
