@@ -469,6 +469,9 @@ readonly TELEGRAM_BOT_UNIT_NAME="doh-health-monitor-telegram-bot.service"
 readonly TELEGRAM_BROKER_UNIT_NAME="doh-health-monitor-management-broker.service"
 readonly TELEGRAM_CLEANUP_SERVICE_NAME="doh-health-monitor-telegram-bot-cleanup.service"
 readonly TELEGRAM_CLEANUP_TIMER_NAME="doh-health-monitor-telegram-bot-cleanup.timer"
+readonly BACKUP_SERVICE_NAME="doh-health-monitor-backup.service"
+readonly BACKUP_TIMER_NAME="doh-health-monitor-backup.timer"
+readonly BACKUP_HELPER_PATH="/usr/local/libexec/doh-health-monitor/plugin-backup.sh"
 readonly TELEGRAM_BOT_USER="doh-health-monitor-bot"
 readonly TELEGRAM_BOT_GROUP="doh-health-monitor-bot"
 readonly TELEGRAM_MANAGEMENT_GROUP="doh-health-monitor-management"
@@ -541,6 +544,69 @@ systemd_require_available() {
     fail "systemd не запущен как системный init; unit нельзя безопасно активировать."
     return 1
   }
+}
+
+install_daily_backup_timer() {
+  local backup_dir="$PLUGIN_ROOT_DIR/backup" service_tmp timer_tmp
+  systemd_require_available || return 1
+  [[ ! -L "$backup_dir" ]] || { fail "Каталог backup не должен быть symlink."; return 1; }
+  [[ -r "$PLUGIN_ROOT_DIR/scripts/plugin-backup.sh" && -f "$PLUGIN_ROOT_DIR/scripts/plugin-backup.sh" ]] || {
+    fail "Не найден scripts/plugin-backup.sh."
+    return 1
+  }
+  install -d -o root -g root -m 0700 "$backup_dir" || return 1
+  install -d -o root -g root -m 0755 "$TELEGRAM_LIBEXEC_DIR" || return 1
+  install -o root -g root -m 0755 "$PLUGIN_ROOT_DIR/scripts/plugin-backup.sh" "$BACKUP_HELPER_PATH" || return 1
+
+  service_tmp="$(mktemp)" || return 1
+  timer_tmp="$(mktemp)" || { rm -f "$service_tmp"; return 1; }
+  cat >"$service_tmp" <<EOF
+[Unit]
+Description=Create the daily DoH Health Monitor package archive
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=$(systemd_quote "$BACKUP_HELPER_PATH") $(systemd_quote "$PLUGIN_ROOT_DIR")
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadOnlyPaths=$(systemd_quote "$PLUGIN_ROOT_DIR")
+ReadWritePaths=$(systemd_quote "$backup_dir")
+EOF
+  cat >"$timer_tmp" <<EOF
+[Unit]
+Description=Daily DoH Health Monitor package backup
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+Unit=$BACKUP_SERVICE_NAME
+
+[Install]
+WantedBy=timers.target
+EOF
+  if ! install -o root -g root -m 0644 "$service_tmp" "$SYSTEMD_UNIT_DIR/$BACKUP_SERVICE_NAME" ||
+     ! install -o root -g root -m 0644 "$timer_tmp" "$SYSTEMD_UNIT_DIR/$BACKUP_TIMER_NAME"; then
+    rm -f "$service_tmp" "$timer_tmp"
+    fail "Не удалось установить backup systemd units."
+    return 1
+  fi
+  rm -f "$service_tmp" "$timer_tmp"
+  systemctl daemon-reload || return 1
+  systemctl enable --now "$BACKUP_TIMER_NAME" || return 1
+  systemctl is-active --quiet "$BACKUP_TIMER_NAME" || {
+    fail "Daily backup timer не перешёл в active."
+    return 1
+  }
+  printf '[OK] Ежедневный архив включён: %s в 03:00, хранится одна последняя копия.\n' "$backup_dir"
 }
 
 pid_file_running_for_plugin() {
@@ -1873,6 +1939,7 @@ main() {
       ;;
   esac
   ensure_dhm_symlink
+  install_daily_backup_timer || printf '[WARN] Не удалось включить ежедневный backup timer.\n' >&2
   trap 'stop_web_ui; exit 130' INT
   trap 'stop_web_ui; exit 129' HUP
   trap 'stop_web_ui; exit 143' TERM
