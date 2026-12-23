@@ -924,6 +924,17 @@ fn recover_rollback(data_dir: &Path, root: &Path, mut state: UpdateState) -> Res
             .map_err(|error| format!("rollback config is incompatible: {error}"))?;
         atomic_write(&data_dir.join("config.json"), text.as_bytes(), 0o600, CONFIG_LIMIT)?;
     }
+    let restored_config =
+        crate::config_sources::read_regular_text(&data_dir.join("config.json"), CONFIG_LIMIT)?;
+    let restored_generation = config_generation(&restored_config)?;
+    if restored_generation != state.previous_config_generation {
+        return Err(format!(
+            "restored config generation {} does not match previous installed generation {}",
+            restored_generation, state.previous_config_generation
+        ));
+    }
+    crate::config::Config::from_json(&restored_config)
+        .map_err(|error| format!("restored config is incompatible: {error}"))?;
 
     write_installed_state(
         data_dir,
