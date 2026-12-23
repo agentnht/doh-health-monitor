@@ -123,7 +123,7 @@ for required in \
     "bin/$ID" \
     "bin/doh-health-monitor-management-broker" \
     "bin/doh-health-monitor-telegram-bot" \
-    "manifest.json" \\
+    "manifest.json" \
     "config-schema.json" \
     "build-manifest.json" \
     "scripts/plugin-management.sh" \
