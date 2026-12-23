@@ -1,0 +1,949 @@
+//! Build identity, config generation and crash-safe update transaction gate.
+//! The gate runs before any DNS, HTTP or scheduler worker is started.
+use ring::digest::{digest, SHA256};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+const MANIFEST_LIMIT: usize = 256 * 1024;
+const STATE_LIMIT: usize = 64 * 1024;
+const CONFIG_LIMIT: usize = 2 * 1024 * 1024;
+const LAST_GOOD_ROOT: &str = "/var/lib/doh-health-monitor/last-good";
+const HOST_LIBEXEC: &str = "/usr/local/libexec/doh-health-monitor";
+const REGISTRATION_FILE: &str = "/var/lib/doh-health-monitor/telegram-bot-registration.json";
+const UNIT_DIR: &str = "/etc/systemd/system";
+const UNITS: [&str; 5] = [
+    "doh-health-monitor-telegram-bot.service",
+    "doh-health-monitor-management-broker.service",
+    "doh-health-monitor-telegram-bot-cleanup.service",
+    "doh-health-monitor-telegram-bot-cleanup.timer",
+    "doh-health-monitor-panel-autostart.service",
+];
+const MANAGED_SERVICES: [&str; 3] = [
+    "doh-health-monitor-telegram-bot.service",
+    "doh-health-monitor-management-broker.service",
+    "doh-health-monitor-telegram-bot-cleanup.timer",
+];
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuildManifest {
+    format_version: u32,
+    build_id: String,
+    release_id: String,
+    config_generation: String,
+    satellites: Vec<SatelliteArtifact>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SatelliteArtifact {
+    name: String,
+    source: String,
+    target: String,
+    sha256: String,
+    mode: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstalledState {
+    installed_build_id: String,
+    release_id: String,
+    config_generation: String,
+    satellites_build_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServiceState {
+    bot: bool,
+    broker: bool,
+    cleanup_timer: bool,
+}
+
+impl ServiceState {
+    fn active_units(&self) -> Vec<&'static str> {
+        let mut units = Vec::new();
+        if self.broker {
+            units.push(MANAGED_SERVICES[1]);
+        }
+        if self.cleanup_timer {
+            units.push(MANAGED_SERVICES[2]);
+        }
+        if self.bot {
+            units.push(MANAGED_SERVICES[0]);
+        }
+        units
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateState {
+    status: String,
+    phase: String,
+    previous_build_id: String,
+    previous_release_id: String,
+    previous_config_generation: String,
+    previous_satellites_build_id: Option<String>,
+    target_build_id: String,
+    target_release_id: String,
+    target_config_generation: String,
+    services: ServiceState,
+    config_backup: Option<String>,
+    rollback_attempted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartupGate {
+    Continue { update_pending: bool },
+    RolledBack,
+}
+
+fn plugin_root() -> Result<PathBuf, String> {
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("resolve plugin executable: {error}"))?;
+    let bin = executable
+        .parent()
+        .ok_or("plugin executable has no parent directory")?;
+    let root = bin
+        .parent()
+        .ok_or("plugin bin directory has no plugin root")?;
+    let metadata = fs::symlink_metadata(root)
+        .map_err(|error| format!("inspect plugin root {}: {error}", root.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("plugin root must be a real directory, not a symlink".into());
+    }
+    Ok(root.to_path_buf())
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path, limit: usize) -> Result<T, String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("inspect {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > limit as u64 {
+        return Err(format!("{} must be a regular file within the size limit", path.display()));
+    }
+    let bytes = fs::read(path).map_err(|error| format!("read {}: {error}", path.display()))?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("parse {}: {error}", path.display()))
+}
+
+fn atomic_write(path: &Path, bytes: &[u8], mode: u32, limit: usize) -> Result<(), String> {
+    if bytes.len() > limit {
+        return Err(format!("{} exceeds the {limit}-byte limit", path.display()));
+    }
+    let parent = path.parent().ok_or("atomic file path has no parent")?;
+    let parent_meta = fs::symlink_metadata(parent)
+        .map_err(|error| format!("inspect parent {}: {error}", parent.display()))?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+        return Err(format!("parent {} is not a real directory", parent.display()));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            return Err(format!("refusing to replace non-regular file {}", path.display()));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("inspect {}: {error}", path.display())),
+    }
+    let temporary = parent.join(format!(
+        ".{}.{}.{}.tmp",
+        path.file_name().and_then(|name| name.to_str()).unwrap_or("state"),
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(mode).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let mut file = options
+        .open(&temporary)
+        .map_err(|error| format!("create {}: {error}", temporary.display()))?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("write {}: {error}", temporary.display()));
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("publish {}: {error}", path.display()));
+    }
+    fs::File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("sync {}: {error}", parent.display()))?;
+    Ok(())
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T, limit: usize) -> Result<(), String> {
+    let mut bytes = serde_json::to_vec_pretty(value)
+        .map_err(|error| format!("serialize {}: {error}", path.display()))?;
+    bytes.push(b'\n');
+    atomic_write(path, &bytes, 0o600, limit)
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("inspect {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(format!("{} must be a regular file", path.display()));
+    }
+    let bytes = fs::read(path).map_err(|error| format!("read {}: {error}", path.display()))?;
+    Ok(digest(&SHA256, &bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn valid_relative_path(raw: &str) -> bool {
+    let path = Path::new(raw);
+    !path.as_os_str().is_empty()
+        && !path.is_absolute()
+        && path.components().all(|part| matches!(part, Component::Normal(_)))
+}
+
+fn validate_manifest(root: &Path) -> Result<BuildManifest, String> {
+    let manifest: BuildManifest = read_json(&root.join("build-manifest.json"), MANIFEST_LIMIT)?;
+    if manifest.format_version != 1
+        || manifest.build_id.is_empty()
+        || manifest.build_id.len() > 160
+        || !manifest.build_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        || manifest.release_id.is_empty()
+        || !matches!(manifest.config_generation.as_str(), "1" | "1.1")
+        || manifest.satellites.len() != 4
+    {
+        return Err("build-manifest.json has invalid identity or unsupported schema".into());
+    }
+    let mut names = std::collections::BTreeSet::new();
+    let mut targets = std::collections::BTreeSet::new();
+    for artifact in &manifest.satellites {
+        if artifact.name.is_empty()
+            || !names.insert(artifact.name.clone())
+            || !valid_relative_path(&artifact.source)
+            || !artifact.target.starts_with(&format!("{HOST_LIBEXEC}/"))
+            || !targets.insert(artifact.target.clone())
+            || artifact.sha256.len() != 64
+            || !artifact.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || artifact.mode != 0o755
+        {
+            return Err(format!("invalid satellite manifest entry {:?}", artifact.name));
+        }
+        let source = root.join(&artifact.source);
+        if sha256_file(&source)? != artifact.sha256 {
+            return Err(format!("SHA-256 mismatch for packaged satellite {}", artifact.name));
+        }
+    }
+    let schema: serde_json::Value = read_json(&root.join("config-schema.json"), MANIFEST_LIMIT)?;
+    if schema.get("schema_version").and_then(serde_json::Value::as_u64) != Some(1)
+        || schema.get("current_generation").and_then(serde_json::Value::as_str)
+            != Some(manifest.config_generation.as_str())
+    {
+        return Err("config-schema.json does not describe the build manifest generation".into());
+    }
+    Ok(manifest)
+}
+
+fn config_generation(raw: &str) -> Result<String, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|error| format!("parse config.json: {error}"))?;
+    match value.get("config_generation") {
+        None => Ok("1".into()),
+        Some(serde_json::Value::String(generation)) if matches!(generation.as_str(), "1" | "1.1") => {
+            Ok(generation.clone())
+        }
+        _ => Err("config.json has an unsupported config_generation".into()),
+    }
+}
+
+fn migrate_config(data_dir: &Path, target_generation: &str) -> Result<Option<String>, String> {
+    let config_path = data_dir.join("config.json");
+    let raw = crate::config_sources::read_regular_text(&config_path, CONFIG_LIMIT)?;
+    let source_generation = config_generation(&raw)?;
+    if source_generation == target_generation {
+        crate::config::Config::from_json(&raw)?;
+        return Ok(None);
+    }
+    if source_generation != "1" || target_generation != "1.1" {
+        return Err(format!(
+            "no supported config migration from generation {source_generation} to {target_generation}"
+        ));
+    }
+    let backup_name = "config.json.gen-1.bak";
+    let backup_path = data_dir.join(backup_name);
+    atomic_write(&backup_path, raw.as_bytes(), 0o600, CONFIG_LIMIT)?;
+    let mut value: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|error| format!("parse config.json for migration: {error}"))?;
+    let object = value
+        .as_object_mut()
+        .ok_or("config.json root must be an object")?;
+    object.insert(
+        "config_generation".into(),
+        serde_json::Value::String("1.1".into()),
+    );
+    let mut migrated = serde_json::to_vec_pretty(&value)
+        .map_err(|error| format!("serialize migrated config: {error}"))?;
+    migrated.push(b'\n');
+    let migrated_text = std::str::from_utf8(&migrated)
+        .map_err(|error| format!("migrated config is not UTF-8: {error}"))?;
+    crate::config::Config::from_json(migrated_text)
+        .map_err(|error| format!("validate migrated config: {error}"))?;
+    atomic_write(&config_path, &migrated, 0o600, CONFIG_LIMIT)?;
+    Ok(Some(backup_name.into()))
+}
+
+fn run_systemctl(args: &[&str]) -> Result<String, String> {
+    let output = Command::new("systemctl")
+        .args(args)
+        .output()
+        .map_err(|error| format!("execute systemctl {}: {error}", args.join(" ")))?;
+    if !output.status.success() {
+        return Err(format!(
+            "systemctl {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn systemctl_available() -> bool {
+    Command::new("systemctl").arg("--version").output().is_ok()
+}
+
+fn unit_file_exists(unit: &str) -> bool {
+    Path::new(UNIT_DIR).join(unit).is_file()
+}
+
+fn service_is_active(unit: &str) -> bool {
+    Command::new("systemctl")
+        .args(["is-active", "--quiet", unit])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn capture_services() -> ServiceState {
+    ServiceState {
+        bot: service_is_active(MANAGED_SERVICES[0]),
+        broker: service_is_active(MANAGED_SERVICES[1]),
+        cleanup_timer: service_is_active(MANAGED_SERVICES[2]),
+    }
+}
+
+fn stop_update_services(services: &ServiceState) -> Result<(), String> {
+    let any_managed_unit = MANAGED_SERVICES.iter().any(|unit| unit_file_exists(unit));
+    if !any_managed_unit {
+        return Ok(());
+    }
+    if !systemctl_available() {
+        return Err("systemd units exist but systemctl is unavailable".into());
+    }
+    if services.cleanup_timer {
+        run_systemctl(&["stop", MANAGED_SERVICES[2]])?;
+    }
+    if unit_file_exists("doh-health-monitor-telegram-bot-cleanup.service") {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while service_is_active("doh-health-monitor-telegram-bot-cleanup.service") {
+            if Instant::now() >= deadline {
+                return Err("Telegram cleanup oneshot did not finish within 60 seconds".into());
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    let mut stop = Vec::new();
+    if services.bot {
+        stop.push(MANAGED_SERVICES[0]);
+    }
+    if services.broker {
+        stop.push(MANAGED_SERVICES[1]);
+    }
+    if !stop.is_empty() {
+        let mut args = vec!["stop"];
+        args.extend(stop);
+        run_systemctl(&args)?;
+    }
+    for unit in services.active_units() {
+        if service_is_active(unit) {
+            return Err(format!("{} remained active after systemctl stop", unit));
+        }
+    }
+    Ok(())
+}
+
+fn start_services(services: &ServiceState) -> Result<(), String> {
+    let units = services.active_units();
+    if units.is_empty() {
+        return Ok(());
+    }
+    if !systemctl_available() {
+        return Err("cannot restore active Telegram services: systemctl is unavailable".into());
+    }
+    let mut args = vec!["start"];
+    args.extend(units.iter().copied());
+    run_systemctl(&args)?;
+    for unit in units {
+        if !service_is_active(unit) {
+            return Err(format!("{} did not become active", unit));
+        }
+    }
+    Ok(())
+}
+
+fn copy_regular_file(source: &Path, destination: &Path, mode: u32) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(source)
+        .map_err(|error| format!("inspect {}: {error}", source.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(format!("{} must be a regular file", source.display()));
+    }
+    let parent = destination.parent().ok_or("destination has no parent")?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("create {}: {error}", parent.display()))?;
+    let temporary = parent.join(format!(
+        ".{}.{}.tmp",
+        destination.file_name().and_then(|name| name.to_str()).unwrap_or("artifact"),
+        std::process::id()
+    ));
+    let mut input = fs::File::open(source)
+        .map_err(|error| format!("open {}: {error}", source.display()))?;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(&temporary)
+        .map_err(|error| format!("create {}: {error}", temporary.display()))?;
+    let result = std::io::copy(&mut input, &mut output)
+        .and_then(|_| output.sync_all())
+        .map_err(|error| format!("copy {}: {error}", source.display()));
+    drop(output);
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))
+        .map_err(|error| format!("chmod {}: {error}", temporary.display()))?;
+    if unsafe { libc::chown(std::ffi::CString::new(temporary.as_os_str().as_encoded_bytes()).unwrap().as_ptr(), 0, 0) } != 0 {
+        let error = std::io::Error::last_os_error();
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("chown {}: {error}", temporary.display()));
+    }
+    fs::rename(&temporary, destination)
+        .map_err(|error| format!("install {}: {error}", destination.display()))?;
+    fs::File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("sync {}: {error}", parent.display()))?;
+    Ok(())
+}
+
+fn install_satellites(root: &Path, manifest: &BuildManifest) -> Result<bool, String> {
+    if !Path::new(REGISTRATION_FILE).is_file() {
+        return Ok(false);
+    }
+    let libexec = Path::new(HOST_LIBEXEC);
+    fs::create_dir_all(libexec)
+        .map_err(|error| format!("create satellite directory: {error}"))?;
+    for artifact in &manifest.satellites {
+        let source = root.join(&artifact.source);
+        let target = Path::new(&artifact.target);
+        copy_regular_file(&source, target, artifact.mode)?;
+        if sha256_file(target)? != artifact.sha256 {
+            return Err(format!("installed SHA-256 mismatch for {}", artifact.name));
+        }
+    }
+    Ok(true)
+}
+
+fn remove_tree_contents(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("inspect {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(format!("{} must be a real directory", path.display()));
+    }
+    for entry in fs::read_dir(path).map_err(|error| format!("list {}: {error}", path.display()))? {
+        let entry = entry.map_err(|error| format!("read directory entry: {error}"))?;
+        let item = entry.path();
+        let item_meta = fs::symlink_metadata(&item)
+            .map_err(|error| format!("inspect {}: {error}", item.display()))?;
+        if item_meta.file_type().is_symlink() {
+            return Err(format!("refusing to remove symlink {}", item.display()));
+        }
+        if item_meta.is_dir() {
+            fs::remove_dir_all(&item).map_err(|error| format!("remove {}: {error}", item.display()))?;
+        } else {
+            fs::remove_file(&item).map_err(|error| format!("remove {}: {error}", item.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_tree(source: &Path, destination: &Path, skip_runtime_data: bool) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(source)
+        .map_err(|error| format!("inspect {}: {error}", source.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(format!("{} must be a real directory", source.display()));
+    }
+    fs::create_dir_all(destination)
+        .map_err(|error| format!("create {}: {error}", destination.display()))?;
+    fs::set_permissions(destination, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("secure {}: {error}", destination.display()))?;
+    for entry in fs::read_dir(source).map_err(|error| format!("list {}: {error}", source.display()))? {
+        let entry = entry.map_err(|error| format!("read directory entry: {error}"))?;
+        let name = entry.file_name();
+        let name_text = name.to_string_lossy();
+        if skip_runtime_data && matches!(name_text.as_ref(), "data" | "backup" | "plugin.log") {
+            continue;
+        }
+        let from = entry.path();
+        let to = destination.join(&name);
+        let item_meta = fs::symlink_metadata(&from)
+            .map_err(|error| format!("inspect {}: {error}", from.display()))?;
+        if item_meta.file_type().is_symlink() {
+            return Err(format!("refusing to snapshot symlink {}", from.display()));
+        }
+        if item_meta.is_dir() {
+            copy_tree(&from, &to, false)?;
+        } else if item_meta.is_file() {
+            let mode = item_meta.permissions().mode() & 0o777;
+            copy_regular_file(&from, &to, mode)?;
+        } else {
+            return Err(format!("unsupported filesystem object {}", from.display()));
+        }
+    }
+    Ok(())
+}
+
+fn snapshot_host(snapshot: &Path) -> Result<(), String> {
+    let host = snapshot.join("host");
+    let libexec_source = Path::new(HOST_LIBEXEC);
+    if libexec_source.is_dir() {
+        copy_tree(libexec_source, &host.join("libexec"), false)?;
+    }
+    let units_dir = host.join("systemd");
+    fs::create_dir_all(&units_dir)
+        .map_err(|error| format!("create snapshot systemd directory: {error}"))?;
+    for unit in UNITS {
+        let source = Path::new(UNIT_DIR).join(unit);
+        if source.is_file() {
+            copy_regular_file(&source, &units_dir.join(unit), 0o644)?;
+        }
+    }
+    Ok(())
+}
+
+fn snapshot_current(root: &Path, destination: &Path) -> Result<(), String> {
+    let parent = destination.parent().ok_or("last-good path has no parent")?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("create last-good parent {}: {error}", parent.display()))?;
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("secure last-good parent: {error}"))?;
+    let temporary = parent.join(format!(".last-good.next.{}", std::process::id()));
+    if temporary.exists() {
+        fs::remove_dir_all(&temporary)
+            .map_err(|error| format!("remove stale snapshot staging: {error}"))?;
+    }
+    fs::create_dir(&temporary)
+        .map_err(|error| format!("create snapshot staging: {error}"))?;
+    if let Err(error) = copy_tree(root, &temporary.join("plugin"), true)
+        .and_then(|_| snapshot_host(&temporary))
+    {
+        let _ = fs::remove_dir_all(&temporary);
+        return Err(error);
+    }
+    let previous = parent.join(".last-good.previous");
+    if previous.exists() {
+        fs::remove_dir_all(&previous)
+            .map_err(|error| format!("remove stale previous snapshot: {error}"))?;
+    }
+    if destination.exists() {
+        fs::rename(destination, &previous)
+            .map_err(|error| format!("preserve current last-good: {error}"))?;
+    }
+    if let Err(error) = fs::rename(&temporary, destination) {
+        if previous.exists() {
+            let _ = fs::rename(&previous, destination);
+        }
+        let _ = fs::remove_dir_all(&temporary);
+        return Err(format!("publish last-good snapshot: {error}"));
+    }
+    fs::File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("sync last-good parent: {error}"))?;
+    if previous.exists() {
+        fs::remove_dir_all(previous)
+            .map_err(|error| format!("remove previous last-good: {error}"))?;
+    }
+    Ok(())
+}
+
+fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
+    let source = snapshot.join("plugin");
+    let metadata = fs::symlink_metadata(&source)
+        .map_err(|error| format!("inspect last-good plugin snapshot: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("last-good plugin snapshot is missing or unsafe".into());
+    }
+    for entry in fs::read_dir(root).map_err(|error| format!("list plugin root: {error}"))? {
+        let entry = entry.map_err(|error| format!("read plugin root entry: {error}"))?;
+        let name = entry.file_name();
+        if matches!(name.to_string_lossy().as_ref(), "data" | "backup" | "plugin.log") {
+            continue;
+        }
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|error| format!("inspect {}: {error}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("refusing to replace symlink {}", path.display()));
+        }
+        if meta.is_dir() {
+            fs::remove_dir_all(&path).map_err(|error| format!("remove {}: {error}", path.display()))?;
+        } else {
+            fs::remove_file(&path).map_err(|error| format!("remove {}: {error}", path.display()))?;
+        }
+    }
+    copy_tree(&source, root, false)
+}
+
+fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
+    let host = snapshot.join("host");
+    let libexec = host.join("libexec");
+    if libexec.is_dir() {
+        let target = Path::new(HOST_LIBEXEC);
+        if target.exists() {
+            fs::remove_dir_all(target)
+                .map_err(|error| format!("replace host satellite directory: {error}"))?;
+        }
+        copy_tree(&libexec, target, false)?;
+    }
+    let units = host.join("systemd");
+    if units.is_dir() {
+        for unit in UNITS {
+            let source = units.join(unit);
+            let target = Path::new(UNIT_DIR).join(unit);
+            if source.is_file() {
+                copy_regular_file(&source, &target, 0o644)?;
+            } else if target.exists() {
+                fs::remove_file(&target)
+                    .map_err(|error| format!("remove obsolete unit {}: {error}", target.display()))?;
+            }
+        }
+        if systemctl_available() {
+            run_systemctl(&["daemon-reload"])?;
+        }
+    }
+    Ok(())
+}
+
+fn last_good_path() -> PathBuf {
+    std::env::var_os("DHM_LAST_GOOD_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(LAST_GOOD_ROOT))
+}
+
+fn read_installed_state(data_dir: &Path) -> Result<Option<InstalledState>, String> {
+    let path = data_dir.join("installed-state.json");
+    match fs::symlink_metadata(&path) {
+        Ok(_) => read_json(&path, STATE_LIMIT).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("inspect installed state: {error}")),
+    }
+}
+
+fn write_installed_state(data_dir: &Path, state: &InstalledState) -> Result<(), String> {
+    write_json(&data_dir.join("installed-state.json"), state, STATE_LIMIT)
+}
+
+fn read_update_state(data_dir: &Path) -> Result<Option<UpdateState>, String> {
+    let path = data_dir.join("update-state.json");
+    match fs::symlink_metadata(&path) {
+        Ok(_) => read_json(&path, STATE_LIMIT).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("inspect update state: {error}")),
+    }
+}
+
+fn write_update_state(data_dir: &Path, state: &UpdateState) -> Result<(), String> {
+    write_json(&data_dir.join("update-state.json"), state, STATE_LIMIT)
+}
+
+fn update_is_pending(state: &UpdateState) -> bool {
+    matches!(
+        state.status.as_str(),
+        "update_pending" | "rollback_pending" | "rollback_failed"
+    ) && state.status != "rollback_failed"
+}
+
+fn recover_rollback(
+    data_dir: &Path,
+    root: &Path,
+    mut state: UpdateState,
+) -> Result<(), String> {
+    if state.rollback_attempted || state.status == "rollback_failed" {
+        state.status = "rollback_failed".into();
+        state.phase = "manual_recovery_required".into();
+        write_update_state(data_dir, &state)?;
+        return Err("previous rollback attempt failed; manual recovery is required".into());
+    }
+    state.rollback_attempted = true;
+    state.status = "rollback_pending".into();
+    state.phase = "rollback_started".into();
+    write_update_state(data_dir, &state)?;
+
+    stop_update_services(&capture_services())?;
+    let snapshot = last_good_path();
+    restore_plugin_snapshot(&snapshot, root)?;
+    restore_host_snapshot(&snapshot)?;
+
+    if let Some(backup) = &state.config_backup {
+        if !valid_relative_path(backup) || !backup.starts_with("config.json.gen-") {
+            return Err("transaction config backup path is invalid".into());
+        }
+        let backup_path = data_dir.join(backup);
+        let bytes = fs::read(&backup_path)
+            .map_err(|error| format!("read rollback config backup {}: {error}", backup_path.display()))?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|error| format!("rollback config backup is not UTF-8: {error}"))?;
+        crate::config::Config::from_json(text)
+            .map_err(|error| format!("rollback config is incompatible: {error}"))?;
+        atomic_write(&data_dir.join("config.json"), &bytes, 0o600, CONFIG_LIMIT)?;
+    }
+
+    write_installed_state(
+        data_dir,
+        &InstalledState {
+            installed_build_id: state.previous_build_id.clone(),
+            release_id: state.previous_release_id.clone(),
+            config_generation: state.previous_config_generation.clone(),
+            satellites_build_id: state.previous_satellites_build_id.clone(),
+        },
+    )?;
+    start_services(&state.services)?;
+    state.status = "rolled_back".into();
+    state.phase = "rollback_complete".into();
+    write_update_state(data_dir, &state)?;
+    Ok(())
+}
+
+pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
+    let root = plugin_root()?;
+    let manifest = validate_manifest(&root)?;
+    if let Some(state) = read_update_state(data_dir)? {
+        if update_is_pending(&state) {
+            recover_rollback(data_dir, &root, state)?;
+            return Ok(StartupGate::RolledBack);
+        }
+    }
+
+    let installed = read_installed_state(data_dir)?;
+    if installed.is_none() {
+        // First adoption of transactional metadata: there is no previous
+        // package to roll back to, so establish the current package as baseline.
+        migrate_config(data_dir, &manifest.config_generation)?;
+        let satellites_installed = install_satellites(&root, &manifest)?;
+        let state = InstalledState {
+            installed_build_id: manifest.build_id.clone(),
+            release_id: manifest.release_id.clone(),
+            config_generation: manifest.config_generation.clone(),
+            satellites_build_id: satellites_installed.then(|| manifest.build_id.clone()),
+        };
+        write_installed_state(data_dir, &state)?;
+        snapshot_current(&root, &last_good_path())?;
+        return Ok(StartupGate::Continue { update_pending: false });
+    }
+
+    let installed = installed.expect("checked above");
+    if installed.installed_build_id == manifest.build_id
+        && installed.config_generation == manifest.config_generation
+    {
+        let raw = crate::config_sources::read_regular_text(&data_dir.join("config.json"), CONFIG_LIMIT)?;
+        if config_generation(&raw)? != manifest.config_generation {
+            return Err("config generation differs from the installed build; refusing ordinary startup".into());
+        }
+        return Ok(StartupGate::Continue { update_pending: false });
+    }
+
+    let snapshot = last_good_path();
+    if !snapshot.join("plugin").is_dir() {
+        return Err("cannot update safely: last-good snapshot is missing".into());
+    }
+    let services = capture_services();
+    let mut state = UpdateState {
+        status: "update_pending".into(),
+        phase: "prepared".into(),
+        previous_build_id: installed.installed_build_id.clone(),
+        previous_release_id: installed.release_id.clone(),
+        previous_config_generation: installed.config_generation.clone(),
+        previous_satellites_build_id: installed.satellites_build_id.clone(),
+        target_build_id: manifest.build_id.clone(),
+        target_release_id: manifest.release_id.clone(),
+        target_config_generation: manifest.config_generation.clone(),
+        services,
+        config_backup: None,
+        rollback_attempted: false,
+    };
+    write_update_state(data_dir, &state)?;
+
+    stop_update_services(&state.services)?;
+    state.phase = "satellites_stopped".into();
+    write_update_state(data_dir, &state)?;
+
+    let satellites_installed = install_satellites(&root, &manifest)?;
+    state.phase = "satellites_installed".into();
+    if satellites_installed {
+        state.target_build_id = manifest.build_id.clone();
+    }
+    write_update_state(data_dir, &state)?;
+
+    state.config_backup = migrate_config(data_dir, &manifest.config_generation)?;
+    state.phase = "migration_applied".into();
+    write_update_state(data_dir, &state)?;
+
+    start_services(&state.services)?;
+    state.status = "starting".into();
+    state.phase = "readiness_pending".into();
+    write_update_state(data_dir, &state)?;
+    Ok(StartupGate::Continue { update_pending: true })
+}
+
+pub fn verify_satellite_readiness(data_dir: &Path) -> Result<(), String> {
+    let Some(state) = read_update_state(data_dir)? else {
+        return Ok(());
+    };
+    if state.status != "starting" {
+        return Ok(());
+    }
+    for unit in state.services.active_units() {
+        if !service_is_active(unit) {
+            return Err(format!("required satellite {} is not active", unit));
+        }
+    }
+    if state.services.broker && !Path::new("/run/doh-health-monitor/management.sock").exists() {
+        return Err("management broker socket is not ready".into());
+    }
+    Ok(())
+}
+
+pub fn verify_main_readiness(address: std::net::SocketAddr) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut last_error = String::new();
+    while Instant::now() < deadline {
+        match TcpStream::connect_timeout(&address, Duration::from_millis(250)) {
+            Ok(mut stream) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+                if let Err(error) = stream.write_all(
+                    b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                ) {
+                    last_error = error.to_string();
+                } else {
+                    let mut response = Vec::new();
+                    if stream.read_to_end(&mut response).is_ok()
+                        && response.starts_with(b"HTTP/1.1 200 ")
+                    {
+                        return Ok(());
+                    }
+                    last_error = "health endpoint did not return HTTP 200".into();
+                }
+            }
+            Err(error) => last_error = error.to_string(),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!("main plugin HTTP readiness failed: {last_error}"))
+}
+
+pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
+    let Some(mut state) = read_update_state(data_dir)? else {
+        return Ok(());
+    };
+    if state.status != "starting" {
+        return Ok(());
+    }
+    verify_satellite_readiness(data_dir)?;
+    let root = plugin_root()?;
+    let manifest = validate_manifest(&root)?;
+    if manifest.build_id != state.target_build_id
+        || manifest.config_generation != state.target_config_generation
+    {
+        return Err("build manifest changed during update transaction".into());
+    }
+    let satellites_installed = Path::new(REGISTRATION_FILE).is_file();
+    let installed = InstalledState {
+        installed_build_id: manifest.build_id.clone(),
+        release_id: manifest.release_id.clone(),
+        config_generation: manifest.config_generation.clone(),
+        satellites_build_id: satellites_installed.then(|| manifest.build_id.clone()),
+    };
+    snapshot_current(&root, &last_good_path())?;
+    write_installed_state(data_dir, &installed)?;
+    state.status = "committed".into();
+    state.phase = "committed".into();
+    write_update_state(data_dir, &state)?;
+    Ok(())
+}
+
+pub fn reexec_after_rollback() -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("resolve restored plugin executable: {error}"))?;
+    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let error = Command::new(executable).args(arguments).exec();
+    Err(format!("execute restored plugin binary: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_manifest_paths_reject_absolute_and_parent_components() {
+        assert!(valid_relative_path("bin/doh-health-monitor-telegram-bot"));
+        assert!(!valid_relative_path("/usr/local/bin/tool"));
+        assert!(!valid_relative_path("../outside"));
+        assert!(!valid_relative_path("bin/../outside"));
+        assert!(!valid_relative_path(""));
+    }
+
+    #[test]
+    fn config_generation_defaults_to_legacy_one() {
+        assert_eq!(config_generation(r#"{"initialized":false}"#).unwrap(), "1");
+        assert_eq!(
+            config_generation(r#"{"config_generation":"1.1"}"#).unwrap(),
+            "1.1"
+        );
+        assert!(config_generation(r#"{"config_generation":"2"}"#).is_err());
+    }
+
+    #[test]
+    fn update_state_only_treats_incomplete_statuses_as_pending() {
+        let state = UpdateState {
+            status: "starting".into(),
+            phase: "readiness_pending".into(),
+            previous_build_id: "old".into(),
+            previous_release_id: "1.0".into(),
+            previous_config_generation: "1".into(),
+            previous_satellites_build_id: None,
+            target_build_id: "new".into(),
+            target_release_id: "1.1".into(),
+            target_config_generation: "1.1".into(),
+            services: ServiceState { bot: false, broker: false, cleanup_timer: false },
+            config_backup: None,
+            rollback_attempted: false,
+        };
+        assert!(update_is_pending(&state));
+        let committed = UpdateState { status: "committed".into(), ..state.clone() };
+        assert!(!update_is_pending(&committed));
+        let rolled_back = UpdateState { status: "rolled_back".into(), ..state.clone() };
+        assert!(!update_is_pending(&rolled_back));
+    }
+}
