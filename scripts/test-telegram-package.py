@@ -96,6 +96,14 @@ def main() -> int:
 
         management_script = archive.read("scripts/plugin-management.sh").decode()
         cleanup_script = archive.read("scripts/telegram-bot-cleanup.sh").decode()
+        backup_script = archive.read("scripts/plugin-backup.sh").decode()
+        check("--exclude='./backup'" in backup_script and "--exclude='./data'" in backup_script
+              and "--exclude='./plugin.log'" in backup_script,
+              "daily archive includes runtime data or the previous archive")
+        check('mv -f -- "$TEMP" "$FINAL"' in backup_script,
+              "daily archive is not atomically published")
+        check("dhm.gen-$GENERATION.tar.gz" in backup_script,
+              "daily archive filename does not encode config generation")
         check("readonly REQUIRED_MISSING_CHECKS=6" in cleanup_script,
               "cleanup uninstall confirmation threshold changed unexpectedly")
         check("waiting to distinguish uninstall from upgrade" in cleanup_script,
