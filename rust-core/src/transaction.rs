@@ -69,6 +69,8 @@ struct ServiceState {
     broker: bool,
     cleanup_timer: bool,
     backup_timer: bool,
+    bot_n_restarts: Option<u64>,
+    broker_n_restarts: Option<u64>,
 }
 
 impl ServiceState {
@@ -367,12 +369,34 @@ fn service_is_active(unit: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+fn service_restart_count(unit: &str) -> Option<u64> {
+    let output = Command::new("systemctl")
+        .args(["show", "--property=NRestarts", "--value", unit])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+}
+
+fn ensure_no_restart_growth(unit: &str, before: Option<u64>) -> Result<(), String> {
+    if let (Some(before), Some(after)) = (before, service_restart_count(unit)) {
+        if after > before {
+            return Err(format!("{unit} restarted automatically during the update (NRestarts {before} -> {after})"));
+        }
+    }
+    Ok(())
+}
+
 fn capture_services() -> ServiceState {
     ServiceState {
         bot: service_is_active(MANAGED_SERVICES[0]),
         broker: service_is_active(MANAGED_SERVICES[1]),
         cleanup_timer: service_is_active(MANAGED_SERVICES[2]),
         backup_timer: service_is_active(MANAGED_SERVICES[3]),
+        bot_n_restarts: service_restart_count(MANAGED_SERVICES[0]),
+        broker_n_restarts: service_restart_count(MANAGED_SERVICES[1]),
     }
 }
 
@@ -432,10 +456,16 @@ fn start_services(services: &ServiceState) -> Result<(), String> {
     let mut args = vec!["start"];
     args.extend(units.iter().copied());
     run_systemctl(&args)?;
-    for unit in units {
+    for unit in units.iter().copied() {
         if !service_is_active(unit) {
             return Err(format!("{} did not become active", unit));
         }
+    }
+    if services.bot {
+        ensure_no_restart_growth(MANAGED_SERVICES[0], services.bot_n_restarts)?;
+    }
+    if services.broker {
+        ensure_no_restart_growth(MANAGED_SERVICES[1], services.broker_n_restarts)?;
     }
     Ok(())
 }
@@ -920,6 +950,17 @@ pub fn verify_satellite_readiness(data_dir: &Path) -> Result<(), String> {
             return Err(format!("required satellite {} is not active", unit));
         }
     }
+    if state.services.bot {
+        ensure_no_restart_growth(MANAGED_SERVICES[0], state.services.bot_n_restarts)?;
+    }
+    if state.services.broker {
+        ensure_no_restart_growth(MANAGED_SERVICES[1], state.services.broker_n_restarts)?;
+    }
+    for oneshot in ["doh-health-monitor-telegram-bot-cleanup.service", "doh-health-monitor-backup.service"] {
+        if unit_file_exists(oneshot) && service_is_active(oneshot) {
+            return Err(format!("{oneshot} is still running during readiness"));
+        }
+    }
     if state.services.broker && !Path::new("/run/doh-health-monitor/management.sock").exists() {
         return Err("management broker socket is not ready".into());
     }
@@ -1082,7 +1123,7 @@ mod tests {
             target_build_id: "new".into(),
             target_release_id: "1.1".into(),
             target_config_generation: "1.1".into(),
-            services: ServiceState { bot: false, broker: false, cleanup_timer: false, backup_timer: false },
+            services: ServiceState { bot: false, broker: false, cleanup_timer: false, backup_timer: false, bot_n_restarts: None, broker_n_restarts: None },
             config_backup: None,
             rollback_attempted: false,
         };
