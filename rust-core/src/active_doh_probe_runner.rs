@@ -365,7 +365,7 @@ fn probe_candidate(
                     && let Ok(parsed) =
                         crate::bootstrap_resolver::parse_response(&query, &response, *qtype)
                 {
-                    website_ips.extend(parsed.into_iter().filter(is_public_ip));
+                    website_ips.extend(parsed.into_iter().filter(|ip| crate::active_doh_candidates::is_public_ip(*ip)));
                 }
                 break;
             }
@@ -421,7 +421,7 @@ fn probe_candidate(
                     if let Ok(parsed) =
                         crate::bootstrap_resolver::parse_response(&query, &response, qtype)
                     {
-                        website_ips.extend(parsed.into_iter().filter(is_public_ip));
+                        website_ips.extend(parsed.into_iter().filter(|ip| crate::active_doh_candidates::is_public_ip(*ip)));
                     }
                     break;
                 }
