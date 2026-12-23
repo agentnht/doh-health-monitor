@@ -940,7 +940,10 @@ impl Config {
     }
     pub fn validate(&self) -> Result<(), String> {
         if !matches!(self.config_generation.as_str(), "1" | "1.1") {
-            return Err(format!("unsupported config_generation {:?}", self.config_generation));
+            return Err(format!(
+                "unsupported config_generation {:?}",
+                self.config_generation
+            ));
         }
         let range = |v: u64, min: u64, max: u64| v >= min && v <= max;
         if !range(self.reload_interval_seconds, 1, 300) {
@@ -1529,7 +1532,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod config_generation_tests {
     use super::Config;
@@ -1544,17 +1546,28 @@ mod config_generation_tests {
 
     #[test]
     fn explicit_generation_one_point_one_round_trips() {
-        let raw = LEGACY.replacen("{\"initialized\"", "{\"config_generation\":\"1.1\",\"initialized\"", 1);
+        let raw = LEGACY.replacen(
+            "{\"initialized\"",
+            "{\"config_generation\":\"1.1\",\"initialized\"",
+            1,
+        );
         let config = Config::from_json(&raw).unwrap();
         assert_eq!(config.config_generation, "1.1");
         let persisted = config.to_json_pretty();
         assert!(persisted.contains("\"config_generation\": \"1.1\""));
-        assert_eq!(Config::from_json(&persisted).unwrap().config_generation, "1.1");
+        assert_eq!(
+            Config::from_json(&persisted).unwrap().config_generation,
+            "1.1"
+        );
     }
 
     #[test]
     fn unknown_config_generation_is_rejected() {
-        let raw = LEGACY.replacen("{\"initialized\"", "{\"config_generation\":\"9.0\",\"initialized\"", 1);
+        let raw = LEGACY.replacen(
+            "{\"initialized\"",
+            "{\"config_generation\":\"9.0\",\"initialized\"",
+            1,
+        );
         assert!(Config::from_json(&raw).is_err());
     }
 
