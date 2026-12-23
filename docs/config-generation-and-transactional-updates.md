@@ -42,7 +42,7 @@ Rust — источник истины для чтения/валидации co
 - описания поколений \`1\` и \`1.1\`;
 - миграцию \`1 → 1.1\` типа \`metadata_only\`.
 
-При запуске Rust сверяет поколение из build manifest с \`current_generation\` в schema registry. Фактическое преобразование выполняется Rust-кодом, а не Bash или JSON.
+При запуске Rust сверяет поколение из build manifest с \`current_generation\` в schema registry. Фактическое преобразование выполняется Rust-кодом, а не Bash или JSON. Config document обязан иметь JSON object в корне; массивы, scalar и null не трактуются как legacy generation 1.
 
 ## 3. Идентификаторы и манифесты
 
@@ -68,7 +68,7 @@ Build ID включает Git SHA, уникальный CI run ID (либо ло
 | Telegram cleanup | \`telegram\` | \`scripts/telegram-bot-cleanup.sh\` | \`/usr/local/libexec/doh-health-monitor/telegram-bot-cleanup.sh\` |
 | Package backup helper | \`always\` | \`scripts/plugin-backup.sh\` | \`/usr/local/libexec/doh-health-monitor/plugin-backup.sh\` |
 
-Каждая запись содержит SHA-256 и mode \`0755\`. Rust проверяет точный набор имён, scope, source и target, безопасные относительные пути, разрешённый host target, mode и SHA-256. Scope \`always\` устанавливается независимо от Telegram activation; entries \`telegram\` устанавливаются только при наличии Telegram registration.
+Каждая запись содержит SHA-256 и mode \`0755\`. Rust проверяет точный набор имён, scope, source и target, безопасные относительные пути и каждый компонент source path (symlink запрещён), разрешённый host target, mode и SHA-256. Scope \`always\` устанавливается независимо от Telegram activation; entries \`telegram\` устанавливаются только при наличии Telegram registration.
 
 SHA проверяется на границе установки. На обычном Stop/Start полный пересчёт SHA сателлитов не выполняется.
 
@@ -87,8 +87,8 @@ SHA проверяется на границе установки. На обыч
 
 Rust gate запускается после захвата process lock и инициализации файлов данных, но до запуска DNS, HTTP и фоновых workers. Последовательность:
 
-1. Проверить build manifest и config schema.
-2. Прочитать update state; незавершённую транзакцию восстановить до обычного запуска.
+1. Прочитать update state. Если транзакция не завершена, выполнить rollback из last-good до проверки нового package manifest: повреждённый manifest или артефакт нового ZIP не должен блокировать восстановление.
+2. При отсутствии pending transaction проверить build manifest и config schema.
 3. Заблокировать запуск при \`rollback_failed\`.
 4. Сравнить текущие build/config generations с installed state.
 5. Выбрать обычный запуск или update transaction.
@@ -367,5 +367,7 @@ LUCX_PLUGIN_DATA=/usr/local/x-ui/bin/plugins/doh-health-monitor/data \\
 5. Провести успешное обновление и проверить installed state, host SHA, активные units и DNS UDP/TCP E2E.
 6. Отдельно проверить rollback на контролируемом отказе, затем подтвердить, что восстановленный старый бинарник запускается и config соответствует его поколению.
 7. Повторить обычный Stop/Start и подтвердить, что Bot/Broker/Cleanup/Backup units не перезапускаются.
+
+Регрессионные unit tests проверяют legacy/default generation, отклонение malformed/non-object/unsupported generation values, успешную миграцию с сохранением исходного backup, отказ при невалидном migrated config без замены рабочего файла, отсутствие лишнего backup при no-op migration, безопасность relative paths (включая symlinked parent directories) и классификацию pending/committed/rolled-back state.
 
 Реальные systemd операции и deployment на VPS в рамках реализации кода не выполняются. До успешного полного Rust Core CI и Docs CI, а затем отдельной VPS-приёмки этап не считается закрытым.
