@@ -1,4 +1,5 @@
 //! Loopback-only DNS diagnostic EDNS option support.
+use crate::dns_cache::read_u16;
 use std::net::SocketAddr;
 
 pub const DIAGNOSTIC_OPTION_CODE: u16 = 65001;
@@ -9,12 +10,6 @@ struct OptBounds {
     rdlength_offset: usize,
     rdata_start: usize,
     rdata_end: usize,
-}
-
-fn read_u16(packet: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(
-        packet.get(offset..offset + 2)?.try_into().ok()?,
-    ))
 }
 
 fn skip_name(packet: &[u8], start: usize) -> Option<usize> {
