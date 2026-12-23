@@ -752,15 +752,23 @@ fn snapshot_current(root: &Path, destination: &Path) -> Result<(), String> {
     }
     let previous = parent.join(".last-good.previous");
     if let Ok(metadata) = fs::symlink_metadata(&previous) {
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err("previous last-good slot is not a real directory".into());
+        if metadata.file_type().is_symlink()
+            || !metadata.is_dir()
+            || metadata.uid() != 0
+            || metadata.gid() != 0
+        {
+            return Err("previous last-good slot is not a root:root real directory".into());
         }
         fs::remove_dir_all(&previous)
             .map_err(|error| format!("remove stale previous snapshot: {error}"))?;
     }
     if let Ok(metadata) = fs::symlink_metadata(destination) {
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err("last-good destination is not a real directory".into());
+        if metadata.file_type().is_symlink()
+            || !metadata.is_dir()
+            || metadata.uid() != 0
+            || metadata.gid() != 0
+        {
+            return Err("last-good destination is not a root:root real directory".into());
         }
         fs::rename(destination, &previous)
             .map_err(|error| format!("preserve current last-good: {error}"))?;
@@ -786,7 +794,11 @@ fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
     let source = snapshot.join("plugin");
     let metadata = fs::symlink_metadata(&source)
         .map_err(|error| format!("inspect last-good plugin snapshot: {error}"))?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || metadata.uid() != 0
+        || metadata.gid() != 0
+    {
         return Err("last-good plugin snapshot is missing or unsafe".into());
     }
     for entry in fs::read_dir(root).map_err(|error| format!("list plugin root: {error}"))? {
