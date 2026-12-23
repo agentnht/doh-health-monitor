@@ -2,10 +2,9 @@
 //! The gate runs before any DNS, HTTP or scheduler worker is started.
 use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -228,6 +227,7 @@ fn validate_manifest(root: &Path) -> Result<BuildManifest, String> {
             || !names.insert(artifact.name.clone())
             || !valid_relative_path(&artifact.source)
             || !artifact.target.starts_with(&format!("{HOST_LIBEXEC}/"))
+            || !valid_relative_path(artifact.target.strip_prefix(&format!("{HOST_LIBEXEC}/")).unwrap_or(""))
             || !targets.insert(artifact.target.clone())
             || artifact.sha256.len() != 64
             || !artifact.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -262,7 +262,7 @@ fn config_generation(raw: &str) -> Result<String, String> {
     }
 }
 
-fn migrate_config(data_dir: &Path, target_generation: &str) -> Result<Option<String>, String> {
+fn prepare_config_migration(data_dir: &Path, target_generation: &str) -> Result<Option<String>, String> {
     let config_path = data_dir.join("config.json");
     let raw = crate::config_sources::read_regular_text(&config_path, CONFIG_LIMIT)?;
     let source_generation = config_generation(&raw)?;
@@ -276,8 +276,23 @@ fn migrate_config(data_dir: &Path, target_generation: &str) -> Result<Option<Str
         ));
     }
     let backup_name = "config.json.gen-1.bak";
-    let backup_path = data_dir.join(backup_name);
-    atomic_write(&backup_path, raw.as_bytes(), 0o600, CONFIG_LIMIT)?;
+    atomic_write(&data_dir.join(backup_name), raw.as_bytes(), 0o600, CONFIG_LIMIT)?;
+    Ok(Some(backup_name.into()))
+}
+
+fn apply_config_migration(data_dir: &Path, target_generation: &str) -> Result<(), String> {
+    let config_path = data_dir.join("config.json");
+    let raw = crate::config_sources::read_regular_text(&config_path, CONFIG_LIMIT)?;
+    let source_generation = config_generation(&raw)?;
+    if source_generation == target_generation {
+        crate::config::Config::from_json(&raw)?;
+        return Ok(());
+    }
+    if source_generation != "1" || target_generation != "1.1" {
+        return Err(format!(
+            "no supported config migration from generation {source_generation} to {target_generation}"
+        ));
+    }
     let mut value: serde_json::Value =
         serde_json::from_str(&raw).map_err(|error| format!("parse config.json for migration: {error}"))?;
     let object = value
@@ -294,10 +309,8 @@ fn migrate_config(data_dir: &Path, target_generation: &str) -> Result<Option<Str
         .map_err(|error| format!("migrated config is not UTF-8: {error}"))?;
     crate::config::Config::from_json(migrated_text)
         .map_err(|error| format!("validate migrated config: {error}"))?;
-    atomic_write(&config_path, &migrated, 0o600, CONFIG_LIMIT)?;
-    Ok(Some(backup_name.into()))
+    atomic_write(&config_path, &migrated, 0o600, CONFIG_LIMIT)
 }
-
 fn run_systemctl(args: &[&str]) -> Result<String, String> {
     let output = Command::new("systemctl")
         .args(args)
@@ -493,8 +506,9 @@ fn copy_tree(source: &Path, destination: &Path, skip_runtime_data: bool) -> Resu
     }
     fs::create_dir_all(destination)
         .map_err(|error| format!("create {}: {error}", destination.display()))?;
-    fs::set_permissions(destination, fs::Permissions::from_mode(0o700))
-        .map_err(|error| format!("secure {}: {error}", destination.display()))?;
+    let directory_mode = metadata.permissions().mode() & 0o777;
+    fs::set_permissions(destination, fs::Permissions::from_mode(directory_mode))
+        .map_err(|error| format!("set permissions on {}: {error}", destination.display()))?;
     for entry in fs::read_dir(source).map_err(|error| format!("list {}: {error}", source.display()))? {
         let entry = entry.map_err(|error| format!("read directory entry: {error}"))?;
         let name = entry.file_name();
@@ -677,8 +691,13 @@ fn write_update_state(data_dir: &Path, state: &UpdateState) -> Result<(), String
 fn update_is_pending(state: &UpdateState) -> bool {
     matches!(
         state.status.as_str(),
-        "update_pending" | "rollback_pending" | "rollback_failed"
-    ) && state.status != "rollback_failed"
+        "update_pending"
+            | "satellites_stopped"
+            | "satellites_installed"
+            | "migration_applied"
+            | "starting"
+            | "rollback_pending"
+    )
 }
 
 fn recover_rollback(
@@ -736,6 +755,9 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     let root = plugin_root()?;
     let manifest = validate_manifest(&root)?;
     if let Some(state) = read_update_state(data_dir)? {
+        if state.status == "rollback_failed" {
+            return Err("update transaction is rollback_failed; manual recovery is required".into());
+        }
         if update_is_pending(&state) {
             recover_rollback(data_dir, &root, state)?;
             return Ok(StartupGate::RolledBack);
