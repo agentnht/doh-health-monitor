@@ -9,7 +9,7 @@
 
 ## 1. Вердикт
 
-Компилятор мёртвого кода не видит: на всех целях сборки (`--all-targets`) предупреждений нет, `#[allow(dead_code)]` один (и он лишний). В исходном состоянии на commit `c2b5a134` аудит обнаружил перечисленные ниже проблемы. Последующие remediation C1–C4 устранили часть находок; актуальные статусы приведены в таблице раздела 9 и журнале. C5 реализован и принят полным CI workflow #3298; VPS-проверка ещё не выполнялась. C6 закрыт по CI #3305. C7 закрыт: DNS wire helpers, public-IP validation и `json_quote` унифицированы, все потребители проверены полным CI #3321; подробности — `docs/rust-quad-doh-remediation.md`, §15.18. C8–C10 требуют дальнейшей проверки и/или исправлений.
+Компилятор мёртвого кода не видит: на всех целях сборки (`--all-targets`) предупреждений нет, `#[allow(dead_code)]` один (и он лишний). В исходном состоянии на commit `c2b5a134` аудит обнаружил перечисленные ниже проблемы. Последующие remediation C1–C4 устранили часть находок; актуальные статусы приведены в таблице раздела 9 и журнале. C5 реализован и принят полным CI workflow #3298; VPS-проверка ещё не выполнялась. C6 закрыт по CI #3305. C7 закрыт: DNS wire helpers, public-IP validation и `json_quote` унифицированы, все потребители проверены полным CI #3321; подробности — `docs/rust-quad-doh-remediation.md`, §15.18. C8 закрыт полным CI #3332; C9–C10 требуют дальнейшей проверки и/или исправлений.
 
 - **2 мёртвых ключа конфигурации**, которые разбираются, проверяются и записываются обратно, но нигде не используются;
 - **параллельная тестовая реализация пула DoH-клиентов** (историческая находка; устранена в C1: тесты переведены на production async pool);
@@ -131,9 +131,9 @@
 
 ### 4.5. [Низкая] Shell: коллизии имён и латентные ошибки
 
-- **Три функции `fail()` с разной семантикой:** `plugin-management.sh:23`, `telegram-bot-cleanup.sh:23` (`log` + `exit 1`) и вложенная в `rust-core-runtime-ci-guard.sh:9` (`return 1`). Вложенная функция при вызове guard **глобально** переопределяет `fail()` в подключившем скрипте. Сейчас `test-rust-core-runtime.sh` её не использует, поэтому столкновения нет, но это ловушка.
-- **`cmd | grep -q` при `pipefail` (SC2337)** в `build-rust-core-release.sh` (строки 48, 54, 56) и в рантайм-тестах. Проверка «бинарник статический» (`readelf -l | grep -q INTERP`) теоретически может ложно пройти из-за SIGPIPE. Практически риск мал (вывод `readelf` короткий).
-- `sudo cmd > file` (SC2024) в `test-rust-core-runtime.sh`: перенаправление идёт в каталог пользователя намеренно, ложное срабатывание.
+- **Разные функции `fail()` в самостоятельных shell-скриптах** имеют разные контракты и не объединяются. Реальная коллизия устранена: runtime guard больше не объявляет вложенную глобальную `fail()`, а использует отдельную `rust_core_runtime_guard_fail()`. Regression test подтверждает, что `fail()` вызывающего скрипта не меняется.
+- **`cmd | grep -q` при `pipefail`** в release/runtime scripts устранены: grep теперь дочитывает поток полностью, а его вывод перенаправляется в `/dev/null`. Это сохраняет семантику поиска и исключает SIGPIPE от раннего закрытия pipe.
+- ShellCheck `SC2024` остаётся единственным осознанно исключённым предупреждением: runtime harness запускает команды через `sudo`, но журналы намеренно открывает непривилегированная оболочка в своём временном каталоге. Это поведение сохранено; CI исключает только `SC2024`, остальные предупреждения уровня warning проверяются.
 
 ### 4.6. [Низкая] Остаток
 
@@ -187,11 +187,11 @@
 5. **C5 — выполнено по CI:** dynamic DNS listener и setup-only mode приняты полным CI #3298; отдельная VPS-проверка остаётся открытой.
 6. **C6 — закрыто:** `/status.smartdns_prewarmer.poll_interval_minutes` публикует эффективный нормализованный интервал Prewarmer; legacy `smart_hosts_builder` остаётся отдельным объектом и не подменяется. Структурная регрессия проверяет оба поля; полный CI #3305 успешен. Детали — `docs/rust-quad-doh-remediation.md`, §15.17.
 7. **C7 — закрыто:** все подтверждённые DNS wire, public-IP validation и `json_quote` дубли сведены к общим реализациям с адаптерами для прежних потребительских контрактов. Полный CI #3321 успешен (29/29 шагов); Rust Core — 440 passed, 0 failed, 1 ignored. Детали и commit range — `docs/rust-quad-doh-remediation.md`, §15.18.
-8. **C8 — открыто:** в текущих shell-файлах остаются неиспользуемые `PLUGIN_VERSION` и `passwd_uid`, вложенная `fail()` в CI guard глобально объявляет функцию, а `grep -q` используется в pipeline под `pipefail`.
+8. **C8 — закрыто:** `PLUGIN_VERSION` и `passwd_uid` удалены как неиспользуемые; runtime guard использует namespaced diagnostic helper и тестирует сохранение вызывающей `fail()`; все `grep -q` в pipeline под `pipefail` заменены на полное чтение потока. ShellCheck (warning, кроме обоснованного SC2024), `bash -n` и полный CI #3332 успешны.
 9. **C9 — частично:** `#[allow(dead_code)]` на test-only helper ещё присутствует; preservation harness существует, но не подключён к workflow. Префиксы `mode1:`/`mode1-stale:`/`mode1-flight:` используются как реальные ключи resolver cache и не должны удаляться как мёртвые без миграции ключей.
 10. **C10 — открыто:** примеры существуют и не должны удаляться без решения об их назначении. Часть ссылок в старых audit-документах ведёт на отсутствующие исторические файлы (`release.yml`, `test-plugin-management.sh`, временные Issue #53 attachments); нужно отделить намеренно исторические упоминания от реально сломанных навигационных ссылок.
 
-C5, C6 и C7 закрыты. C8–C10 остаются в плане с уточнёнными статусами.
+C5, C6, C7 и C8 закрыты. C9–C10 остаются в плане с уточнёнными статусами.
 
 ---
 
@@ -208,7 +208,7 @@ C5, C6 и C7 закрыты. C8–C10 остаются в плане с уточ
 | C5 | P2 | Убрать фиксированный DNS port и управлять инициализацией через DHM | Новая схема без legacy migration и фиктивного порта; setup-only mode; DHM выбирает/проверяет UDP+TCP port, атомарно сохраняет, перезапускает через Plugin Manager; Xray policy только advisory | Принято: полный CI #3298 success; VPS не проверялся |
 | C6 | P2 | Согласовать имя интервала Prewarmer и структуру `/status` | Config/UI/API однозначно описывают интервал Prewarmer; legacy builder status остаётся отдельным и не подменяет Prewarmer | Закрыто: полный CI #3305 success; §15.17 основного remediation журнала |
 | C7 | P2 | Устранить подтверждённые дубли общих примитивов: DNS wire helpers (`decode_name`, `read_u16`), IP validation, `json_quote` и прочие найденные копии | Все подтверждённые дубли сведены без ослабления семантики; каждый потребитель покрыт regression tests | Закрыто: общий DNS reader/decoder, public-IP policy и JSON escaping; regression tests; полный CI #3321 success (29/29) |
-| C8 | P3 | Устранить shell dead code/коллизии (`fail`, `PLUGIN_VERSION`, `passwd_uid`, `grep -q` с `pipefail`) | ShellCheck и bash syntax проходят; guard не переопределяет функции вызывающего скрипта | Открыто |
+| C8 | P3 | Устранить shell dead code/коллизии (`fail`, `PLUGIN_VERSION`, `passwd_uid`, `grep -q` с `pipefail`) | ShellCheck и bash syntax проходят; guard не переопределяет функции вызывающего скрипта | Закрыто: ShellCheck (кроме документированного SC2024), `bash -n`, regression test и полный CI #3332 success (29/29) |
 | C9 | P3 | Подключить нужные тестовые harnesses, убрать лишний `allow`; сохранить используемые cache namespaces | Тестовые сценарии включены в CI либо явно помечены; неиспользуемые элементы удалены; используемые ключи не ломаются | Частично: harness и allow требуют решения; `mode1` keys активны |
 | C10 | P3 | Проверить ссылки и назначение примеров | Навигационные ссылки ведут на существующие файлы; исторические ссылки явно помечены; примеры задокументированы или удалены после проверки потребителей | Открыто |
 
@@ -312,3 +312,14 @@ C5, C6 и C7 закрыты. C8–C10 остаются в плане с уточ
 - Полный CI #3321 на HEAD `8a35cf3ce92358dce66fb38bf0340773a299a089` завершился success: 29/29 шагов, 0 failures; Rust Core 440 passed, 0 failed, 1 ignored. Clippy, musl plugin ZIP build/verification, live Quad9 admission (1 passed), Xray checker, runtime isolation, Xray DNS → SmartDNS/Quad DoH E2E и artifact upload также успешны.
 - Package SHA-256: `305d3001ea8b100e098a5539b2d10c29d931fb3cae5e8d6a969410280dff13cf`; artifact ID `17654150857`.
 - **C7 закрыт.** Все подтверждённые дубли исходного аудита устранены без изменения потребительских контрактов.
+
+#### 2026-12-23 — C8: устранение shell dead code, глобальной коллизии и `grep -q` pipelines
+
+- Из `plugin-management.sh` удалено неиспользуемое вычисление `PLUGIN_VERSION`; `passwd_uid` исключён из локальных переменных и заменён пропуском соответствующего поля `getent passwd` при разборе записи. Проверки primary GID, home и nologin/false shell сохранены.
+- `rust-core-runtime-ci-guard.sh` больше не объявляет вложенную `fail()` (которая фактически глобально переопределяла вызывающую функцию). Добавлена `rust_core_runtime_guard_fail()` с уникальным именем. `test-rust-core-runtime-guard.sh` проверяет, что пользовательская `fail()` остаётся неизменной после отказа guard.
+- В `build-rust-core-release.sh`, `test-rust-core-runtime.sh` и `test-rust-core-runtime-preservation.sh` все `grep -q` в pipeline заменены на grep, дочитывающий вход целиком, с выводом в `/dev/null`. Отдельные `grep -q` по файлам/here-strings оставлены: там нет раннего закрытия upstream pipe.
+- В `.github/workflows/rust-core.yml` добавлены `bash -n` для всех затронутых C8 scripts и ShellCheck с уровнем `warning`. Исключён только SC2024: `sudo` не управляет shell redirection, но в runtime harness журналы намеренно создаются оболочкой пользователя в её временном каталоге; менять это на `sudo tee` означало бы изменить права/владение файлов.
+- Implementation commits: `12f3123e`, `643ab805`, `0f51be4a`, `33a1ba93`, `c373ccbf`, `b4a103a1`, `8a613f7b`, `3cf91913`, `8aaddd0a`, `732a3acf`, `a0ecc241`, `bc6be2ea`, `18f8e9ec`, `c0ec83f6`.
+- Полный CI #3332 на HEAD `c0ec83f6e57c87230c19074c70ca677b28bce585` завершился success: 29/29 шагов, 0 failures. ShellCheck, bash syntax, management contract, Telegram bot tests/Clippy, broker tests/Clippy, Rust Core 440 passed / 0 failed / 1 ignored, live Quad9 admission 1 passed, ZIP build/verification, Xray checker, runtime isolation guard и Xray DNS → SmartDNS/Quad DoH E2E успешны.
+- Package SHA-256: `e3513a0fee6ec1f0b49cb813110d4ccb3de25a63e5dd35f56b3cb8fc79b51253`; uploaded artifact ID `17657155130` (5,025,110 bytes; artifact archive digest `2b48ed1a8fc88949a5a28fbe50f6f0bdeabf3ae55a6013b96be97133cbdee0d6`).
+- **C8 закрыт.**
