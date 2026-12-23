@@ -27,6 +27,7 @@ management = read("scripts/plugin-management.sh")
 telegram = read("telegram-bot/src/main.rs")
 broker = read("rust-core/src/bin/management-broker.rs")
 cli = read("rust-core/src/main.rs")
+transaction = read("rust-core/src/transaction.rs")
 
 for label, source in (
     ("Web HTML", html),
@@ -80,5 +81,15 @@ require_contains(broker, 'if !is_root_plugin_runtime_identity(plugin_uid, plugin
 require_contains(broker, 'binary_metadata.gid() != plugin_gid', "broker validates plugin binary group")
 require_contains(broker, 'data_metadata.gid() != plugin_gid', "broker validates plugin data group")
 require_contains(management, "Re-running activation after a plugin ZIP update", "activation documents upgrade behavior")
+require_contains(cli, "transaction::startup_gate(data_path)?", "Rust early update gate precedes runtime startup")
+require_contains(cli, "transaction::commit_after_ready(data_path)?", "update commit follows main readiness")
+require_contains(transaction, "config.json.gen-1.bak", "generation migration keeps a source-generation backup")
+require_contains(transaction, "installed-state.json", "transaction tracks installed build identity")
+require_contains(transaction, "update-state.json", "transaction persists recovery phase")
+require_contains(transaction, "last-good", "transaction preserves a rollback snapshot outside plugin data")
+require_contains(transaction, "rollback_failed", "failed rollback blocks normal startup")
+require_contains(transaction, "systemctl", "transaction controls host satellite lifecycle")
+require_contains(management, 'update-state.json', "Panel API autostart checks transaction state")
+require_contains(management, 'rollback_failed', "Panel API autostart blocks failed rollback state")
 
 print("Management UI contract checks passed.")
