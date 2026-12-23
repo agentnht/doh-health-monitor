@@ -46,6 +46,7 @@ def main() -> int:
             "bin/doh-health-monitor-management-broker",
             "scripts/plugin-management.sh",
             "scripts/telegram-bot-cleanup.sh",
+            "scripts/plugin-backup.sh",
         ):
             mode = (archive.getinfo(name).external_attr >> 16) & 0o777
             check(mode & 0o111, f"{name} is not executable in ZIP (mode {mode:o})")
@@ -90,6 +91,8 @@ def main() -> int:
             digest = hashlib.sha256(archive.read(source)).hexdigest()
             check(digest == item.get("sha256"), f"satellite SHA-256 mismatch: {source}")
             check(item.get("mode") == 0o755, f"unexpected satellite mode: {source}")
+        if source == "scripts/plugin-backup.sh":
+            check(item.get("scope") == "always", "plugin backup helper must be installed regardless of Telegram activation")
 
         management_script = archive.read("scripts/plugin-management.sh").decode()
         cleanup_script = archive.read("scripts/telegram-bot-cleanup.sh").decode()
