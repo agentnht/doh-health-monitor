@@ -393,7 +393,10 @@ fn validate_manifest(root: &Path) -> Result<BuildManifest, String> {
 fn config_generation(raw: &str) -> Result<String, String> {
     let value: serde_json::Value =
         serde_json::from_str(raw).map_err(|error| format!("parse config.json: {error}"))?;
-    match value.get("config_generation") {
+    let object = value
+        .as_object()
+        .ok_or("config.json root must be an object")?;
+    match object.get("config_generation") {
         None => Ok("1".into()),
         Some(serde_json::Value::String(generation))
             if matches!(generation.as_str(), "1" | "1.1") =>
