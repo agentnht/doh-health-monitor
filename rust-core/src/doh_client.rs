@@ -124,7 +124,11 @@ where
     K: Eq + Hash + Clone,
 {
     fn new(capacity: usize) -> Self {
-        Self { entries: HashMap::new(), clock: 0, capacity: capacity.max(1) }
+        Self {
+            entries: HashMap::new(),
+            clock: 0,
+            capacity: capacity.max(1),
+        }
     }
 
     fn tick(&mut self) -> u64 {
@@ -147,10 +151,15 @@ where
             return;
         }
         while self.entries.len() >= self.capacity {
-            let Some(oldest) = self.entries.iter()
+            let Some(oldest) = self
+                .entries
+                .iter()
                 .min_by_key(|(_, (_, last_used))| *last_used)
-                .map(|(key, _)| key).cloned()
-            else { break };
+                .map(|(key, _)| key)
+                .cloned()
+            else {
+                break;
+            };
             // In-flight callers retain their own Arc after cache eviction.
             self.entries.remove(&oldest);
         }
@@ -159,7 +168,9 @@ where
     }
 
     #[cfg(test)]
-    fn len(&self) -> usize { self.entries.len() }
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -185,11 +196,14 @@ fn pinned_client(
         port: endpoint.port,
         bootstrap_ip: bootstrap_ip.to_canonical(),
     };
-    let clients = PINNED_CLIENTS.get_or_init(|| {
-        Mutex::new(BoundedClientPool::new(PINNED_CLIENT_POOL_MAX_ENTRIES))
-    });
-    let mut clients = clients.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(client) = clients.get(&key) { return Ok(client); }
+    let clients = PINNED_CLIENTS
+        .get_or_init(|| Mutex::new(BoundedClientPool::new(PINNED_CLIENT_POOL_MAX_ENTRIES)));
+    let mut clients = clients
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = clients.get(&key) {
+        return Ok(client);
+    }
     let resolver_address = SocketAddr::new(bootstrap_ip, 0);
     let client = reqwest::blocking::Client::builder()
         .https_only(true)
@@ -496,20 +510,27 @@ fn build_dns_client(
 ) -> Result<Arc<reqwest::blocking::Client>, DohError> {
     if !pooled {
         return dns_client_builder(endpoint, bootstrap_ip, false)
-            .build().map(Arc::new).map_err(|_| DohError::Transport);
+            .build()
+            .map(Arc::new)
+            .map_err(|_| DohError::Transport);
     }
     let key = DnsPoolKey {
         host: endpoint.host.to_ascii_lowercase(),
         port: endpoint.port,
         bootstrap_ip: bootstrap_ip.to_canonical(),
     };
-    let clients = BLOCKING_DNS_CLIENTS.get_or_init(|| {
-        Mutex::new(BoundedClientPool::new(BLOCKING_DNS_CLIENT_POOL_MAX_ENTRIES))
-    });
-    let mut clients = clients.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(client) = clients.get(&key) { return Ok(client); }
+    let clients = BLOCKING_DNS_CLIENTS
+        .get_or_init(|| Mutex::new(BoundedClientPool::new(BLOCKING_DNS_CLIENT_POOL_MAX_ENTRIES)));
+    let mut clients = clients
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = clients.get(&key) {
+        return Ok(client);
+    }
     let client = dns_client_builder(endpoint, bootstrap_ip, true)
-        .build().map(Arc::new).map_err(|_| DohError::Transport)?;
+        .build()
+        .map(Arc::new)
+        .map_err(|_| DohError::Transport)?;
     clients.insert(key, Arc::clone(&client));
     Ok(client)
 }
@@ -1469,7 +1490,8 @@ mod tests {
     #[test]
     fn blocking_dns_probe_client_is_reused_and_pool_is_bounded() {
         let endpoint = HttpsEndpoint {
-            host: format!("probe-{}.example", std::process::id()), port: 443
+            host: format!("probe-{}.example", std::process::id()),
+            port: 443,
         };
         let bootstrap_ip = "192.0.2.20".parse::<IpAddr>().unwrap();
         let first = build_dns_client(&endpoint, bootstrap_ip, true).unwrap();
