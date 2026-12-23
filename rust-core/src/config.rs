@@ -93,6 +93,7 @@ fn json_number_array(values: &[u16]) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
+    pub config_generation: String,
     pub local_hosts: BTreeMap<String, LocalHost>,
     pub smart_hosts_enabled: bool,
     pub smart_hosts_source_url: String,
@@ -448,6 +449,7 @@ impl Config {
             return Err("config.json exceeds 2 MiB".into());
         }
         let mut root = obj(JsonParser::new(data).parse()?)?;
+        let config_generation = string(take(&mut root, "config_generation"), "1")?;
         let local_hosts = match take(&mut root, "local_hosts") {
             None | Some(Json::Null) => BTreeMap::new(),
             Some(v) => {
@@ -735,6 +737,7 @@ impl Config {
         };
         ensure_empty(root, "config")?;
         let c = Self {
+            config_generation,
             local_hosts,
             smart_hosts_enabled,
             smart_hosts_source_url,
@@ -782,7 +785,7 @@ impl Config {
             .collect::<Vec<_>>();
         let checks = parse_health(include_str!("../../defaults/tst-domen.txt"))
             .expect("embedded health checks are valid");
-        Self{local_hosts:BTreeMap::new(),smart_hosts_enabled:false,smart_hosts_source_url:"https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts".into(),smart_hosts_source_mode:"multi-source".into(),smart_hosts_source_poll_interval_minutes:60,ipv6_enabled:false,initialized:false,dns_listen_udp:None,dns_listen_tcp:None,http_listen:"127.0.0.1:18765".parse().unwrap(),reload_interval_seconds:5,dns_query_timeout_seconds:15,doh_timeout_seconds:10,dns_max_concurrent:256,health:HealthConfig{interval_seconds:1500,timeout_seconds:5,failure_threshold:1,success_threshold:1},cache:CacheConfig{enabled:true,min_ttl_seconds:5,max_ttl_seconds:300,negative_ttl_seconds:15,stale_ttl_seconds:1800,max_entries:8192,max_bytes:8<<20},upstreams:upstreams.clone(),bootstrap_resolvers:vec!["1.1.1.1".parse().unwrap(),"8.8.8.8".parse().unwrap()],quad_doh_url:"https://dns.quad9.net/dns-query".into(),quad_doh_timeout_seconds:10,quad_doh_bootstrap_resolvers:vec!["9.9.9.9".parse().unwrap(),"149.112.112.112".parse().unwrap()],groups:vec![Group{id:"google".into(),upstreams:upstreams.iter().map(|u|u.id.clone()).collect(),checks}],gemini_api:GeminiApi{enabled:false,required_for_group:false,group_id:"google".into(),model:"gemini-3.8-flash".into(),interval_seconds:1800,key_file:"gemini_api_key".into(),prompt:"Reply with exactly OK.".into(),max_output_tokens:8}}
+        Self{config_generation:"1.1".into(),local_hosts:BTreeMap::new(),smart_hosts_enabled:false,smart_hosts_source_url:"https://raw.githubusercontent.com/Noktomezo/RussiaFancyLists/main/lists/hosts/smart.hosts".into(),smart_hosts_source_mode:"multi-source".into(),smart_hosts_source_poll_interval_minutes:60,ipv6_enabled:false,initialized:false,dns_listen_udp:None,dns_listen_tcp:None,http_listen:"127.0.0.1:18765".parse().unwrap(),reload_interval_seconds:5,dns_query_timeout_seconds:15,doh_timeout_seconds:10,dns_max_concurrent:256,health:HealthConfig{interval_seconds:1500,timeout_seconds:5,failure_threshold:1,success_threshold:1},cache:CacheConfig{enabled:true,min_ttl_seconds:5,max_ttl_seconds:300,negative_ttl_seconds:15,stale_ttl_seconds:1800,max_entries:8192,max_bytes:8<<20},upstreams:upstreams.clone(),bootstrap_resolvers:vec!["1.1.1.1".parse().unwrap(),"8.8.8.8".parse().unwrap()],quad_doh_url:"https://dns.quad9.net/dns-query".into(),quad_doh_timeout_seconds:10,quad_doh_bootstrap_resolvers:vec!["9.9.9.9".parse().unwrap(),"149.112.112.112".parse().unwrap()],groups:vec![Group{id:"google".into(),upstreams:upstreams.iter().map(|u|u.id.clone()).collect(),checks}],gemini_api:GeminiApi{enabled:false,required_for_group:false,group_id:"google".into(),model:"gemini-3.8-flash".into(),interval_seconds:1800,key_file:"gemini_api_key".into(),prompt:"Reply with exactly OK.".into(),max_output_tokens:8}}
     }
     pub fn to_json_pretty(&self) -> String {
         let local_hosts = self
@@ -855,6 +858,7 @@ impl Config {
             self.gemini_api.max_output_tokens
         );
         let fields = vec![
+            ("config_generation", json_quote(&self.config_generation)),
             ("local_hosts", format!("{{{local_hosts}}}")),
             ("smart_hosts_enabled", self.smart_hosts_enabled.to_string()),
             (
@@ -935,6 +939,9 @@ impl Config {
         )
     }
     pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.config_generation.as_str(), "1" | "1.1") {
+            return Err(format!("unsupported config_generation {:?}", self.config_generation));
+        }
         let range = |v: u64, min: u64, max: u64| v >= min && v <= max;
         if !range(self.reload_interval_seconds, 1, 300) {
             return Err("reload_interval_seconds must be 1..300".into());
