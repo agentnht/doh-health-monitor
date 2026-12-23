@@ -704,6 +704,12 @@ install_daily_backup_timer() {
   local backup_dir="$PLUGIN_ROOT_DIR/backup" service_tmp timer_tmp
   systemd_require_available || return 1
   [[ ! -L "$backup_dir" ]] || { fail "Каталог backup не должен быть symlink."; return 1; }
+  [[ ! -L "$BACKUP_HELPER_PATH" &&
+     ! -L "$SYSTEMD_UNIT_DIR/$BACKUP_SERVICE_NAME" &&
+     ! -L "$SYSTEMD_UNIT_DIR/$BACKUP_TIMER_NAME" ]] || {
+    fail "Backup helper и systemd units не должны быть symlink."
+    return 1
+  }
   [[ -r "$PLUGIN_ROOT_DIR/scripts/plugin-backup.sh" && -f "$PLUGIN_ROOT_DIR/scripts/plugin-backup.sh" ]] || {
     fail "Не найден scripts/plugin-backup.sh."
     return 1
