@@ -472,32 +472,6 @@ fn install_satellites(root: &Path, manifest: &BuildManifest) -> Result<bool, Str
     Ok(true)
 }
 
-fn remove_tree_contents(path: &Path) -> Result<(), String> {
-    if !path.exists() {
-        return Ok(());
-    }
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| format!("inspect {}: {error}", path.display()))?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(format!("{} must be a real directory", path.display()));
-    }
-    for entry in fs::read_dir(path).map_err(|error| format!("list {}: {error}", path.display()))? {
-        let entry = entry.map_err(|error| format!("read directory entry: {error}"))?;
-        let item = entry.path();
-        let item_meta = fs::symlink_metadata(&item)
-            .map_err(|error| format!("inspect {}: {error}", item.display()))?;
-        if item_meta.file_type().is_symlink() {
-            return Err(format!("refusing to remove symlink {}", item.display()));
-        }
-        if item_meta.is_dir() {
-            fs::remove_dir_all(&item).map_err(|error| format!("remove {}: {error}", item.display()))?;
-        } else {
-            fs::remove_file(&item).map_err(|error| format!("remove {}: {error}", item.display()))?;
-        }
-    }
-    Ok(())
-}
-
 fn copy_tree(source: &Path, destination: &Path, skip_runtime_data: bool) -> Result<(), String> {
     let metadata = fs::symlink_metadata(source)
         .map_err(|error| format!("inspect {}: {error}", source.display()))?;
@@ -717,7 +691,7 @@ fn recover_rollback(
     write_update_state(data_dir, &state)?;
 
     stop_update_services(&capture_services())?;
-    let snapshot = last_good_path();
+    let snapshot = restore_previous_snapshot_slot(&last_good_path())?;
     restore_plugin_snapshot(&snapshot, root)?;
     restore_host_snapshot(&snapshot)?;
 
@@ -751,6 +725,28 @@ fn recover_rollback(
     Ok(())
 }
 
+fn snapshot_matches_build(snapshot: &Path, build_id: &str) -> bool {
+    let path = snapshot.join("plugin/build-manifest.json");
+    read_json::<BuildManifest>(&path, MANIFEST_LIMIT)
+        .is_ok_and(|manifest| manifest.build_id == build_id)
+}
+
+fn restore_previous_snapshot_slot(snapshot: &Path) -> Result<PathBuf, String> {
+    if snapshot.join("plugin").is_dir() {
+        return Ok(snapshot.to_path_buf());
+    }
+    let previous = snapshot
+        .parent()
+        .ok_or("last-good path has no parent")?
+        .join(".last-good.previous");
+    if previous.join("plugin").is_dir() {
+        fs::rename(&previous, snapshot)
+            .map_err(|error| format!("recover previous last-good slot: {error}"))?;
+        return Ok(snapshot.to_path_buf());
+    }
+    Err("last-good snapshot is missing".into())
+}
+
 pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     let root = plugin_root()?;
     let manifest = validate_manifest(&root)?;
@@ -765,45 +761,80 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     }
 
     let installed = read_installed_state(data_dir)?;
-    if installed.is_none() {
-        // First adoption of transactional metadata: there is no previous
-        // package to roll back to, so establish the current package as baseline.
-        migrate_config(data_dir, &manifest.config_generation)?;
-        let satellites_installed = install_satellites(&root, &manifest)?;
-        let state = InstalledState {
-            installed_build_id: manifest.build_id.clone(),
-            release_id: manifest.release_id.clone(),
-            config_generation: manifest.config_generation.clone(),
-            satellites_build_id: satellites_installed.then(|| manifest.build_id.clone()),
-        };
-        write_installed_state(data_dir, &state)?;
-        snapshot_current(&root, &last_good_path())?;
-        return Ok(StartupGate::Continue { update_pending: false });
+    let raw_config = crate::config_sources::read_regular_text(&data_dir.join("config.json"), CONFIG_LIMIT)?;
+    let actual_generation = config_generation(&raw_config)?;
+
+    if let Some(state) = read_update_state(data_dir)? {
+        if state.status == "rolled_back"
+            && state.target_build_id == manifest.build_id
+            && state.previous_config_generation == actual_generation
+        {
+            // The one automatic rollback for this build has already happened.
+            // Keep the compatible previous config and wait for a later build.
+            crate::config::Config::from_json(&raw_config)?;
+            return Ok(StartupGate::Continue { update_pending: false });
+        }
     }
 
-    let installed = installed.expect("checked above");
-    if installed.installed_build_id == manifest.build_id
-        && installed.config_generation == manifest.config_generation
-    {
-        let raw = crate::config_sources::read_regular_text(&data_dir.join("config.json"), CONFIG_LIMIT)?;
-        if config_generation(&raw)? != manifest.config_generation {
-            return Err("config generation differs from the installed build; refusing ordinary startup".into());
+    if let Some(installed) = installed.as_ref() {
+        if installed.installed_build_id == manifest.build_id
+            && installed.config_generation == manifest.config_generation
+            && actual_generation == manifest.config_generation
+        {
+            crate::config::Config::from_json(&raw_config)?;
+            let snapshot = last_good_path();
+            if !snapshot_matches_build(&snapshot, &manifest.build_id) {
+                // Commit metadata is durable before last-good rotation. If the
+                // process stopped between those writes, finish the snapshot now.
+                snapshot_current(&root, &snapshot)?;
+            }
+            return Ok(StartupGate::Continue { update_pending: false });
         }
-        return Ok(StartupGate::Continue { update_pending: false });
+        if actual_generation != installed.config_generation {
+            return Err(format!(
+                "installed-state config generation {} differs from config.json generation {}",
+                installed.config_generation, actual_generation
+            ));
+        }
     }
 
     let snapshot = last_good_path();
-    if !snapshot.join("plugin").is_dir() {
-        return Err("cannot update safely: last-good snapshot is missing".into());
+    let previous_build_id = installed
+        .as_ref()
+        .map(|state| state.installed_build_id.clone())
+        .unwrap_or_else(|| manifest.build_id.clone());
+    let previous_release_id = installed
+        .as_ref()
+        .map(|state| state.release_id.clone())
+        .unwrap_or_else(|| manifest.release_id.clone());
+    let previous_config_generation = installed
+        .as_ref()
+        .map(|state| state.config_generation.clone())
+        .unwrap_or_else(|| actual_generation.clone());
+    let previous_satellites_build_id = installed
+        .as_ref()
+        .and_then(|state| state.satellites_build_id.clone());
+
+    if installed.is_none() {
+        // First adoption has no old plugin binary to recover: the ZIP overlay
+        // has already happened. Snapshot the current package plus the existing
+        // host-level files so a failed metadata migration can still restore the
+        // exact pre-transaction config and satellite executables.
+        if !snapshot.join("plugin").is_dir() {
+            snapshot_current(&root, &snapshot)?;
+        }
+    } else if !snapshot_matches_build(&snapshot, &previous_build_id) {
+        return Err("last-good does not match installed-state; refusing unsafe update".into());
     }
+
     let services = capture_services();
     let mut state = UpdateState {
         status: "update_pending".into(),
         phase: "prepared".into(),
-        previous_build_id: installed.installed_build_id.clone(),
-        previous_release_id: installed.release_id.clone(),
-        previous_config_generation: installed.config_generation.clone(),
-        previous_satellites_build_id: installed.satellites_build_id.clone(),
+        previous_build_id,
+        previous_release_id,
+        previous_config_generation,
+        previous_satellites_build_id,
         target_build_id: manifest.build_id.clone(),
         target_release_id: manifest.release_id.clone(),
         target_config_generation: manifest.config_generation.clone(),
@@ -819,12 +850,13 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
 
     let satellites_installed = install_satellites(&root, &manifest)?;
     state.phase = "satellites_installed".into();
-    if satellites_installed {
-        state.target_build_id = manifest.build_id.clone();
-    }
     write_update_state(data_dir, &state)?;
 
-    state.config_backup = migrate_config(data_dir, &manifest.config_generation)?;
+    state.config_backup = prepare_config_migration(data_dir, &manifest.config_generation)?;
+    state.phase = "config_backup_created".into();
+    write_update_state(data_dir, &state)?;
+    apply_config_migration(data_dir, &manifest.config_generation)?;
+    state.status = "migration_applied".into();
     state.phase = "migration_applied".into();
     write_update_state(data_dir, &state)?;
 
@@ -832,9 +864,9 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     state.status = "starting".into();
     state.phase = "readiness_pending".into();
     write_update_state(data_dir, &state)?;
+    let _ = satellites_installed;
     Ok(StartupGate::Continue { update_pending: true })
 }
-
 pub fn verify_satellite_readiness(data_dir: &Path) -> Result<(), String> {
     let Some(state) = read_update_state(data_dir)? else {
         return Ok(());
@@ -906,11 +938,14 @@ pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
         config_generation: manifest.config_generation.clone(),
         satellites_build_id: satellites_installed.then(|| manifest.build_id.clone()),
     };
-    snapshot_current(&root, &last_good_path())?;
     write_installed_state(data_dir, &installed)?;
     state.status = "committed".into();
     state.phase = "committed".into();
     write_update_state(data_dir, &state)?;
+    // Rotate last-good only after the commit record is durable. A crash before
+    // this point keeps the old rollback snapshot; a crash after it is repaired
+    // on the next startup by comparing the snapshot build_id.
+    snapshot_current(&root, &last_good_path())?;
     Ok(())
 }
 
