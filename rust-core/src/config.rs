@@ -1544,17 +1544,17 @@ mod config_generation_tests {
 
     #[test]
     fn explicit_generation_one_point_one_round_trips() {
-        let raw = LEGACY.replace("{\\\"initialized\\\"", "{\\\"config_generation\\\":\\\"1.1\\\",\\\"initialized\\\"");
+        let raw = LEGACY.replacen("{\"initialized\"", "{\"config_generation\":\"1.1\",\"initialized\"", 1);
         let config = Config::from_json(&raw).unwrap();
         assert_eq!(config.config_generation, "1.1");
         let persisted = config.to_json_pretty();
-        assert!(persisted.contains("\\\"config_generation\\\": \\\"1.1\\\""));
+        assert!(persisted.contains("\"config_generation\": \"1.1\""));
         assert_eq!(Config::from_json(&persisted).unwrap().config_generation, "1.1");
     }
 
     #[test]
     fn unknown_config_generation_is_rejected() {
-        let raw = LEGACY.replace("{\\\"initialized\\\"", "{\\\"config_generation\\\":\\\"9.0\\\",\\\"initialized\\\"");
+        let raw = LEGACY.replacen("{\"initialized\"", "{\"config_generation\":\"1.1\",\"initialized\"", 1);
         assert!(Config::from_json(&raw).is_err());
     }
 
