@@ -546,6 +546,130 @@ systemd_require_available() {
   }
 }
 
+prepare_transactional_update_baseline() {
+  local last_good_root="/var/lib/doh-health-monitor/last-good"
+  local next_snapshot="\${last_good_root}.next.$"
+  local previous_build_id previous_release_id previous_generation config_file state_tmp
+  [[ -d "$PLUGIN_ROOT_DIR" && ! -L "$PLUGIN_ROOT_DIR" ]] || {
+    fail "Plugin root должен быть существующим реальным каталогом."
+    return 1
+  }
+  [[ -d "$PLUGIN_DATA_DIR" && -f "$PLUGIN_DATA_DIR/config.json" && ! -L "$PLUGIN_DATA_DIR/config.json" ]] || {
+    fail "Не найден безопасный рабочий config.json."
+    return 1
+  }
+  if pid_file_running_for_plugin; then
+    fail "Перед подготовкой baseline остановите основной плагин через Panel API."
+    return 1
+  fi
+  [[ ! -e "$PLUGIN_DATA_DIR/installed-state.json" ]] || {
+    fail "installed-state.json уже существует; baseline повторно не перезаписывается."
+    return 1
+  }
+  if [[ -f "$PLUGIN_DATA_DIR/update-state.json" ]]; then
+    local current_status
+    current_status="$(jq -er '.status | strings' "$PLUGIN_DATA_DIR/update-state.json" 2>/dev/null)" || {
+      fail "update-state.json повреждён; baseline не создаётся."
+      return 1
+    }
+    case "$current_status" in
+      committed|rolled_back) ;;
+      *) fail "Нельзя создавать baseline при состоянии транзакции $current_status."; return 1 ;;
+    esac
+  fi
+  [[ ! -e "$last_good_root" && ! -e "$next_snapshot" ]] || {
+    fail "Last-good уже существует; автоматическая перезапись запрещена."
+    return 1
+  }
+  if find "$PLUGIN_ROOT_DIR" -type l -print -quit | grep -q .; then
+    fail "Plugin root содержит symlink; безопасный baseline не создан."
+    return 1
+  fi
+  if [[ -d "$TELEGRAM_LIBEXEC_DIR" ]] &&
+     find "$TELEGRAM_LIBEXEC_DIR" -type l -print -quit | grep -q .; then
+    fail "Host libexec содержит symlink; безопасный baseline не создан."
+    return 1
+  fi
+
+  config_file="$PLUGIN_DATA_DIR/config.json"
+  previous_generation="$(jq -er 'if has("config_generation") then .config_generation else "1" end | strings' "$config_file")" || return 1
+  case "$previous_generation" in 1|1.1) ;; *) fail "Unsupported config generation: $previous_generation"; return 1 ;; esac
+
+  if [[ -f "$PLUGIN_ROOT_DIR/build-manifest.json" ]]; then
+    previous_build_id="$(jq -er '.build_id | strings' "$PLUGIN_ROOT_DIR/build-manifest.json")" || return 1
+    previous_release_id="$(jq -er '.release_id | strings' "$PLUGIN_ROOT_DIR/build-manifest.json")" || return 1
+    previous_generation="$(jq -er '.config_generation | strings' "$PLUGIN_ROOT_DIR/build-manifest.json")" || return 1
+  else
+    previous_build_id="legacy-$(sha256sum "$PLUGIN_BIN" | awk '{print substr($1,1,24)}')"
+    previous_release_id="$(jq -er '.version | strings' "$PLUGIN_ROOT_DIR/manifest.json" 2>/dev/null || printf 'legacy')"
+  fi
+
+  install -d -o root -g root -m 0700 "$(dirname "$last_good_root")" || return 1
+  mkdir -m 0700 "$next_snapshot" || return 1
+  mkdir -m 0755 "$next_snapshot/plugin" "$next_snapshot/host" "$next_snapshot/host/systemd" || {
+    rm -rf -- "$next_snapshot"
+    return 1
+  }
+  if ! tar --exclude='./data' --exclude='./backup' --exclude='./plugin.log' \
+      -C "$PLUGIN_ROOT_DIR" -cf - . | tar -C "$next_snapshot/plugin" -xf -; then
+    rm -rf -- "$next_snapshot"
+    fail "Не удалось сохранить текущий plugin package."
+    return 1
+  fi
+  if [[ ! -f "$next_snapshot/plugin/build-manifest.json" ]]; then
+    jq -n --arg build_id "$previous_build_id" --arg release_id "$previous_release_id" \
+      --arg config_generation "$previous_generation" \
+      '{format_version:1,build_id:$build_id,release_id:$release_id,config_generation:$config_generation,satellites:[]}' \
+      >"$next_snapshot/plugin/build-manifest.json" || {
+        rm -rf -- "$next_snapshot"
+        return 1
+      }
+    chmod 0644 "$next_snapshot/plugin/build-manifest.json"
+  fi
+  if [[ -d "$TELEGRAM_LIBEXEC_DIR" ]]; then
+    cp -a "$TELEGRAM_LIBEXEC_DIR" "$next_snapshot/host/libexec" || {
+      rm -rf -- "$next_snapshot"
+      return 1
+    }
+  fi
+  local unit
+  for unit in \
+    "$TELEGRAM_BOT_UNIT_NAME" \
+    "$TELEGRAM_BROKER_UNIT_NAME" \
+    "$TELEGRAM_CLEANUP_SERVICE_NAME" \
+    "$TELEGRAM_CLEANUP_TIMER_NAME" \
+    "doh-health-monitor-panel-autostart.service" \
+    "$BACKUP_SERVICE_NAME" \
+    "$BACKUP_TIMER_NAME"; do
+    if [[ -f "$SYSTEMD_UNIT_DIR/$unit" && ! -L "$SYSTEMD_UNIT_DIR/$unit" ]]; then
+      cp -a "$SYSTEMD_UNIT_DIR/$unit" "$next_snapshot/host/systemd/$unit" || {
+        rm -rf -- "$next_snapshot"
+        return 1
+      }
+    fi
+  done
+  chown -R root:root "$next_snapshot"
+  chmod 0700 "$next_snapshot"
+  mv -- "$next_snapshot" "$last_good_root" || {
+    rm -rf -- "$next_snapshot"
+    return 1
+  }
+
+  state_tmp="$(mktemp "$PLUGIN_DATA_DIR/.installed-state.XXXXXX")" || return 1
+  jq -n --arg build_id "$previous_build_id" --arg release_id "$previous_release_id" \
+    --arg config_generation "$previous_generation" \
+    '{installed_build_id:$build_id,release_id:$release_id,config_generation:$config_generation,satellites_build_id:null}' \
+    >"$state_tmp" || {
+      rm -f -- "$state_tmp"
+      return 1
+    }
+  chmod 0600 "$state_tmp"
+  chown root:root "$state_tmp"
+  mv -f -- "$state_tmp" "$PLUGIN_DATA_DIR/installed-state.json" || return 1
+  printf '[OK] First-update rollback baseline saved: %s (build=%s, config=%s).\n' \
+    "$last_good_root" "$previous_build_id" "$previous_generation"
+}
+
 install_daily_backup_timer() {
   local backup_dir="$PLUGIN_ROOT_DIR/backup" service_tmp timer_tmp
   systemd_require_available || return 1
@@ -1921,6 +2045,11 @@ main() {
   require_root
   resolve_plugin_paths || exit 1
   case "${1:-}" in
+    --prepare-transactional-update)
+      [[ "$#" -eq 1 ]] || { fail "Команда не принимает аргументы."; exit 2; }
+      prepare_transactional_update_baseline || exit 1
+      exit 0
+      ;;
     --panel-api-start-on-boot)
       [[ "$#" -eq 1 ]] || { fail "Команда не принимает аргументы."; exit 2; }
       panel_api_start_on_boot || exit 1
