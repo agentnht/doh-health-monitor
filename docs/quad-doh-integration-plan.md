@@ -1063,7 +1063,7 @@ Read-only `find` по `/usr/local/x-ui/bin/plugins/doh-health-monitor` подт�
 
 | Область | Результат |
 |---|---|
-| Установка sidecar binaries | Не подтверждена; в plugin bin отсутствовали |
+| Установка sidecar binaries | Наличие бинарников в установленном `bin/` подтверждено последующей проверкой; первоначальное сообщение об их отсутствии было ошибочным |
 | Daemon startup и healthz | Успешны при первоначальной проверке |
 | SRC updater | Healthy, 2126 domains, 0 source errors |
 | SmartDNS/ActiveDoH и Prewarmer | Degraded; endpoint недоступен, sentinel=0 |
@@ -1074,9 +1074,9 @@ Read-only `find` по `/usr/local/x-ui/bin/plugins/doh-health-monitor` подт�
 | Client DNS smoke test | Ответ после timeout; маршрут через plugin не доказан |
 | Lifecycle | Два exit 1 наблюдались, причина неизвестна; повторно не воспроизведены |
 
-**Статус:** VPS-обкатка выявила один подтверждённый кодовый дефект Web UI readiness contract и несколько незавершённых интеграционных условий. End-to-end приёмка Quad DoH на VPS не пройдена: успешная маршрутизация non-SRC клиентского запроса через Xray и plugin не доказана. Повторный live-monitor тест не поймал отвала. Никакие исправления в рамках этой VPS диагностики не выполнялись.
+**Статус:** VPS-обкатка выявила один подтверждённый кодовый дефект Web UI readiness contract и несколько незавершённых интеграционных условий. Первоначальное сообщение об отсутствии sidecar binaries после установки отозвано: последующей проверкой их наличие в установленном `bin/` подтвердилось. End-to-end приёмка Quad DoH на VPS не пройдена: успешная маршрутизация non-SRC клиентского запроса через Xray и plugin не доказана. Повторный live-monitor тест не поймал отвала. Никакие исправления в рамках этой VPS диагностики не выполнялись.
 
-**Остаётся проверить отдельно:** корректное размещение sidecar binaries после установки; фактические UID/GID plugin binary и Telegram activation; настройку Xray direct/domain rule; доступность SmartDNS/ActiveDoH и Quad DoH upstream; маршрутизацию контрольного non-SRC QNAME с одновременным наблюдением DNS Runtime logs; сбор stderr transient service LucX и диагностику exit 1.
+**Остаётся проверить отдельно:** фактические UID/GID plugin binary и Telegram activation; настройку Xray direct/domain rule; доступность SmartDNS/ActiveDoH и Quad DoH upstream; маршрутизацию контрольного non-SRC QNAME с одновременным наблюдением DNS Runtime logs; сбор stderr transient service LucX и диагностику exit 1.
 
 
 
