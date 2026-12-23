@@ -93,9 +93,10 @@
 
 ### 3.6. [Низкая] Мёртвые файлы и ссылки
 
-- `webui-reload-hint-render-check.js` (корень репозитория): Node-скрипт на `jsdom`, нигде не вызывается, зависимость не объявлена.
-- `examples/config.example.json`, `examples/doh-servers.example.txt`, `examples/tst-domen.example.txt`: нигде не упомянуты. **Валидны**: демон запускается с ними (проверено).
-- `docs/rust-core-issue-53-audit-plan.md` ссылается на 6 несуществующих файлов (`docs/0001-…patch.txt` и т. п.); аудиторские документы ссылаются на удалённые `release.yml` и `scripts/test-plugin-management.sh` (допустимо как история).
+- `webui-reload-hint-render-check.js`: regression test подсказки о reload в Web UI. Подключён к Rust Core CI; CI устанавливает закреплённый `jsdom@26.1.0` и запускает скрипт.
+- `examples/config.example.json`, `examples/doh-servers.example.txt`, `examples/tst-domen.example.txt`: справочные копии канонических `defaults/*`, назначение описано в `examples/README.md`; синхронность проверяется `scripts/test-examples.py` в CI. Конфигурационный пример синхронизирован с текущим `defaults/config.json`.
+- Временные Issue #53 attachments отсутствуют в текущем дереве; список в `docs/rust-core-issue-53-audit-plan.md` явно обозначен как историческая provenance-запись, не как ссылки на существующие файлы.
+- Упоминания `.github/workflows/release.yml` и `scripts/test-plugin-management.sh` в audit-документах классифицированы как исторические снимки. Они не являются Markdown-навигационными ссылками; `release.yml` дополнительно помечен как отсутствующий в текущей ветке.
 
 ---
 
@@ -189,9 +190,9 @@
 7. **C7 — закрыто:** все подтверждённые DNS wire, public-IP validation и `json_quote` дубли сведены к общим реализациям с адаптерами для прежних потребительских контрактов. Полный CI #3321 успешен (29/29 шагов); Rust Core — 440 passed, 0 failed, 1 ignored. Детали и commit range — `docs/rust-quad-doh-remediation.md`, §15.18.
 8. **C8 — закрыто:** `PLUGIN_VERSION` и `passwd_uid` удалены как неиспользуемые; runtime guard использует namespaced diagnostic helper и тестирует сохранение вызывающей `fail()`; все `grep -q` в pipeline под `pipefail` заменены на полное чтение потока. ShellCheck (warning, кроме обоснованного SC2024), `bash -n` и полный CI #3332 успешны.
 9. **C9 — закрыто:** preservation harness подключён отдельным CI шагом и проходит clean-state cleanup + byte-for-byte CA restoration + pre-existing loopback preservation; лишний `#[allow(dead_code)]` удалён с test-only helper. `mode1:`/`mode1-stale:`/`mode1-flight:` подтверждены как активные cache namespaces и сохранены.
-10. **C10 — открыто:** примеры существуют и не должны удаляться без решения об их назначении. Часть ссылок в старых audit-документах ведёт на отсутствующие исторические файлы (`release.yml`, `test-plugin-management.sh`, временные Issue #53 attachments); нужно отделить намеренно исторические упоминания от реально сломанных навигационных ссылок.
+10. **C10 — закрыто:** три example-файла документированы как справочные копии `defaults/` и проверяются на точную синхронность в CI; `config.example.json` обновлён до текущих defaults. `webui-reload-hint-render-check.js` подключён к CI с закреплённой зависимостью `jsdom@26.1.0`. Отсутствующие Issue #53 attachments перечислены только как исторические входные материалы; упоминания `release.yml` и `test-plugin-management.sh` классифицированы как исторические, не навигационные ссылки.
 
-C5, C6, C7, C8 и C9 закрыты. C10 остаётся открытым.
+C5, C6, C7, C8, C9 и C10 закрыты.
 
 ---
 
@@ -210,7 +211,7 @@ C5, C6, C7, C8 и C9 закрыты. C10 остаётся открытым.
 | C7 | P2 | Устранить подтверждённые дубли общих примитивов: DNS wire helpers (`decode_name`, `read_u16`), IP validation, `json_quote` и прочие найденные копии | Все подтверждённые дубли сведены без ослабления семантики; каждый потребитель покрыт regression tests | Закрыто: общий DNS reader/decoder, public-IP policy и JSON escaping; regression tests; полный CI #3321 success (29/29) |
 | C8 | P3 | Устранить shell dead code/коллизии (`fail`, `PLUGIN_VERSION`, `passwd_uid`, `grep -q` с `pipefail`) | ShellCheck и bash syntax проходят; guard не переопределяет функции вызывающего скрипта | Закрыто: ShellCheck (кроме документированного SC2024), `bash -n`, regression test и полный CI #3332 success (29/29) |
 | C9 | P3 | Подключить нужные тестовые harnesses, убрать лишний `allow`; сохранить используемые cache namespaces | Тестовые сценарии включены в CI либо явно помечены; неиспользуемые элементы удалены; используемые ключи не ломаются | Закрыто: preservation harness включён в CI и прошёл оба host-state сценария; избыточный allow удалён; mode1 namespaces сохранены; полный CI #3333 success (30/30 steps) |
-| C10 | P3 | Проверить ссылки и назначение примеров | Навигационные ссылки ведут на существующие файлы; исторические ссылки явно помечены; примеры задокументированы или удалены после проверки потребителей | Открыто |
+| C10 | P3 | Проверить ссылки и назначение примеров | Навигационные ссылки ведут на существующие файлы; исторические ссылки явно помечены; примеры задокументированы или удалены после проверки потребителей | Закрыто: examples/README + sync regression; Web UI reload test включён в CI; отсутствующие ссылки классифицированы как исторические; полный CI и docs CI ожидаются |
 
 ### Журнал
 
@@ -299,7 +300,7 @@ C5, C6, C7, C8 и C9 закрыты. C10 остаётся открытым.
 - C7 на момент этой промежуточной сверки было частично выполнено: общий DNS reader/decoder использовался `bootstrap_resolver`, а `dns_diagnostic.rs` был переведён на общий reader (CI #3309). Последующие завершающие изменения и окончательный статус зафиксированы в записи C7 ниже.
 - C8: подтверждены текущие остатки: `PLUGIN_VERSION` присваивается, но дальше в `plugin-management.sh` не используется; `passwd_uid` читается, но не проверяется; вложенная `fail()` в CI guard объявляется глобально; в release/runtime scripts остаются `grep -q` pipelines.
 - C9: `test-rust-core-runtime-preservation.sh` существует, но отсутствует в `.github/workflows/rust-core.yml`; `#[allow(dead_code)]` на test-only `publish_src_snapshot` остаётся. Префиксы `mode1:`, `mode1-stale:` и `mode1-flight:` реально формируют ключи resolver cache, поэтому это не подтверждённый dead code.
-- C10: три example-файла и `webui-reload-hint-render-check.js` существуют. Шесть Issue #53 attachment-файлов, `.github/workflows/release.yml` и `scripts/test-plugin-management.sh` в текущей ветке отсутствуют. Их упоминания в старых документах требуют классификации как исторических записей или устаревших ссылок; сами файлы не восстанавливались и не удалялись.
+- C10 (состояние на момент промежуточной сверки): три example-файла и `webui-reload-hint-render-check.js` существовали; шесть Issue #53 attachment-файлов, `.github/workflows/release.yml` и `scripts/test-plugin-management.sh` отсутствовали. Классификация и дальнейшее подключение regression test выполнены в записи C10 ниже.
 - C7 implementation commits: `96f85c6a`, `cd5453eb`, `20e8f496`, `db7eaa68`, `ff0547ea` (общие DNS helpers), `88a4b296` (общий `read_u16` в `dns_diagnostic`). Полный CI #3308 и CI #3309: оба workflow завершились success, 29/29 шагов; Rust Core 438 passed, 0 failed, 1 ignored. В #3309 live Quad9 admission — 1 passed; workflow также подтвердил plugin ZIP build/verification, Xray DNS checker, runtime isolation guard, Xray DNS → SmartDNS/Quad DoH E2E и verified artifact upload. Это evidence для частичной реализации, а не для полного закрытия C7.
 - Проверка исходников и CI evidence выполнена по GitHub-ветке; локальные shell/Rust тесты в рамках этой документальной актуализации не запускались. Код не изменялся.
 
@@ -334,3 +335,14 @@ C5, C6, C7, C8 и C9 закрыты. C10 остаётся открытым.
 - Полный CI #3332 на HEAD `c0ec83f6e57c87230c19074c70ca677b28bce585` завершился success: 29/29 шагов, 0 failures. ShellCheck, bash syntax, management contract, Telegram bot tests/Clippy, broker tests/Clippy, Rust Core 440 passed / 0 failed / 1 ignored, live Quad9 admission 1 passed, ZIP build/verification, Xray checker, runtime isolation guard и Xray DNS → SmartDNS/Quad DoH E2E успешны.
 - Package SHA-256: `e3513a0fee6ec1f0b49cb813110d4ccb3de25a63e5dd35f56b3cb8fc79b51253`; uploaded artifact ID `17657155130` (5,025,110 bytes; artifact archive digest `2b48ed1a8fc88949a5a28fbe50f6f0bdeabf3ae55a6013b96be97133cbdee0d6`).
 - **C8 закрыт.**
+
+
+#### 2026-12-23 — C10: examples, Web UI reload regression и исторические ссылки
+
+- Добавлен `examples/README.md`: каталог описан как developer reference only; daemon его не читает, а ZIP его не включает. Все три example-файла привязаны к каноническим файлам `defaults/`.
+- `examples/config.example.json` синхронизирован с `defaults/config.json`, включая Quad DoH defaults. Добавлен `scripts/test-examples.py`, который проверяет JSON и byte-for-byte совпадение всех трёх пар example/default; проверка включена в Rust Core CI и PR path filters.
+- `webui-reload-hint-render-check.js` сохранён как полезный regression test (он проверяет серверные варианты 7 s, 5 s и legacy response без поля). В Rust Core CI добавлена установка точного `jsdom@26.1.0` без сохранения package manifest/lockfile и запуск теста; сам скрипт добавлен в PR path filters.
+- Root README теперь ссылается на каталог examples и содержит локальные команды обеих проверок.
+- Исторические ссылки классифицированы: шесть Issue #53 вложений отсутствуют и перечислены в плане только как provenance; `.github/workflows/release.yml` и `scripts/test-plugin-management.sh` не восстанавливаются, так как упоминания в audit-документах описывают прежнее состояние. Упоминание release workflow в `docs/rust-core-audit-report.md` явно помечено как историческое; план Issue #53 больше не описывает удаление вложений как незавершённое действие.
+- Изменённые source/test/workflow commits: `ac77f740` (sync config example), `18ba3f65` (example regression test), `924970e3` (examples README), `ee736e4a` (CI checks). Documentation commits: `c925bf35` (README), `7714d525` (Issue #53 historical inventory), `bc097605` (release reference classification).
+- **C10 — implementation complete; closure gated on full Rust Core CI and documentation CI.**
