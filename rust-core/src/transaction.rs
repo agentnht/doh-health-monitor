@@ -776,6 +776,33 @@ fn copy_tree(source: &Path, destination: &Path, skip_runtime_data: bool) -> Resu
     Ok(())
 }
 
+fn sync_directory_tree(path: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("inspect directory {} before sync: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(format!("{} must be a real directory before sync", path.display()));
+    }
+    for entry in
+        fs::read_dir(path).map_err(|error| format!("list {} before sync: {error}", path.display()))?
+    {
+        let entry = entry.map_err(|error| format!("read directory entry before sync: {error}"))?;
+        let child = entry.path();
+        let child_metadata = fs::symlink_metadata(&child)
+            .map_err(|error| format!("inspect {} before sync: {error}", child.display()))?;
+        if child_metadata.file_type().is_symlink() {
+            return Err(format!("refusing to sync symlink {}", child.display()));
+        }
+        if child_metadata.is_dir() {
+            sync_directory_tree(&child)?;
+        } else if !child_metadata.is_file() {
+            return Err(format!("unsupported filesystem object {}", child.display()));
+        }
+    }
+    fs::File::open(path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("sync directory {}: {error}", path.display()))
+}
+
 fn snapshot_host(snapshot: &Path) -> Result<(), String> {
     let host = snapshot.join("host");
     let libexec_source = Path::new(HOST_LIBEXEC);
