@@ -1326,7 +1326,7 @@ telegram_bot_detect_plugin_identity() {
 }
 
 telegram_bot_ensure_accounts() {
-  local passwd_line passwd_uid passwd_gid passwd_home passwd_shell nologin
+  local passwd_line passwd_gid passwd_home passwd_shell nologin
   if getent group "$TELEGRAM_MANAGEMENT_GROUP" >/dev/null; then
     TELEGRAM_CREATED_MANAGEMENT_GROUP=0
   else
