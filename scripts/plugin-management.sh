@@ -585,12 +585,12 @@ prepare_transactional_update_baseline() {
     fail "Last-good уже существует; автоматическая перезапись запрещена."
     return 1
   }
-  if find "$PLUGIN_ROOT_DIR" -type l -print -quit | grep -q .; then
+  if [[ -n "$(find "$PLUGIN_ROOT_DIR" -type l -print -quit)" ]]; then
     fail "Plugin root содержит symlink; безопасный baseline не создан."
     return 1
   fi
   if [[ -d "$TELEGRAM_LIBEXEC_DIR" ]] &&
-     find "$TELEGRAM_LIBEXEC_DIR" -type l -print -quit | grep -q .; then
+     [[ -n "$(find "$TELEGRAM_LIBEXEC_DIR" -type l -print -quit)" ]]; then
     fail "Host libexec содержит symlink; безопасный baseline не создан."
     return 1
   fi
