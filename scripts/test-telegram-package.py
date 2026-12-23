@@ -2,6 +2,7 @@
 """Validate the assembled LucX plugin ZIP without installing or activating it."""
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
 import sys
@@ -10,6 +11,8 @@ import zipfile
 
 REQUIRED = {
     "manifest.json",
+    "config-schema.json",
+    "build-manifest.json",
     "bin/doh-health-monitor",
     "bin/doh-health-monitor-telegram-bot",
     "bin/doh-health-monitor-management-broker",
@@ -50,6 +53,41 @@ def main() -> int:
         check(manifest.get("id") == "doh-health-monitor", "unexpected plugin ID")
         check(manifest.get("entrypoint") == "bin/doh-health-monitor", "invalid sidecar entrypoint")
         check(manifest.get("architectures") == ["amd64"], "unexpected package architecture")
+
+        schema = json.loads(archive.read("config-schema.json"))
+        check(schema.get("schema_version") == 1, "unsupported config schema registry")
+        check(schema.get("current_generation") == "1.1", "unexpected current config generation")
+        check(any(item.get("id") == "1" for item in schema.get("generations", [])),
+              "legacy generation 1 is not declared")
+        check(any(item.get("id") == "1.1" for item in schema.get("generations", [])),
+              "generation 1.1 is not declared")
+        check(any(item.get("from") == "1" and item.get("to") == "1.1"
+                  for item in schema.get("migrations", [])),
+              "generation 1 -> 1.1 migration is not declared")
+
+        build = json.loads(archive.read("build-manifest.json"))
+        check(build.get("format_version") == 1, "unsupported build manifest version")
+        check(bool(build.get("build_id")), "build manifest has no unique build_id")
+        check(build.get("release_id") == manifest.get("version"), "build manifest release mismatch")
+        check(build.get("config_generation") == schema.get("current_generation"),
+              "build manifest config generation mismatch")
+        satellites = build.get("satellites")
+        check(isinstance(satellites, list) and len(satellites) == 4,
+              "build manifest must enumerate all four host-level artifacts")
+        seen_targets: set[str] = set()
+        for item in satellites:
+            source = item.get("source", "")
+            target = item.get("target", "")
+            check(source in names, f"satellite source is missing from ZIP: {source}")
+            check(target.startswith("/usr/local/libexec/doh-health-monitor/"),
+                  f"satellite target is outside the managed libexec directory: {target}")
+            check(".." not in pathlib.PurePosixPath(source).parts,
+                  f"unsafe satellite source path: {source}")
+            check(target not in seen_targets, f"duplicate satellite target: {target}")
+            seen_targets.add(target)
+            digest = hashlib.sha256(archive.read(source)).hexdigest()
+            check(digest == item.get("sha256"), f"satellite SHA-256 mismatch: {source}")
+            check(item.get("mode") == 0o755, f"unexpected satellite mode: {source}")
 
         management_script = archive.read("scripts/plugin-management.sh").decode()
         cleanup_script = archive.read("scripts/telegram-bot-cleanup.sh").decode()
