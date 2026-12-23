@@ -755,9 +755,9 @@ mod tests {
             "198.51.100.1",
             "203.0.113.1",
         ] {
-            assert!(!is_public_ip(&raw.parse().unwrap()), "{raw}");
+            assert!(!crate::active_doh_candidates::is_public_ip(raw.parse().unwrap()), "{raw}");
         }
-        assert!(is_public_ip(&"1.1.1.1".parse().unwrap()));
+        assert!(crate::active_doh_candidates::is_public_ip("1.1.1.1".parse().unwrap()));
     }
 
     #[test]
@@ -772,9 +772,9 @@ mod tests {
             "3fff::1",
             "5f00::1",
         ] {
-            assert!(!is_public_ip(&raw.parse().unwrap()), "{raw}");
+            assert!(!crate::active_doh_candidates::is_public_ip(raw.parse().unwrap()), "{raw}");
         }
-        assert!(is_public_ip(&"2606:4700:4700::1111".parse().unwrap()));
+        assert!(crate::active_doh_candidates::is_public_ip("2606:4700:4700::1111".parse().unwrap()));
     }
 
     #[test]
