@@ -16,7 +16,7 @@ command -v update-ca-certificates >/dev/null
 sudo -n true
 
 "$BIN" --version | grep -Eq '^doh-health-monitor [0-9]+\.[0-9]+\.[0-9]+$'
-"$BIN" --self-check | grep -q 'ui=index.html:.*app.js:'
+"$BIN" --self-check | grep 'ui=index.html:.*app.js:' >/dev/null
 
 # The emulator uses fixed host resources (1.1.1.1/32 and a system CA path).
 # Serialize before allocating test state so a rejected parallel run leaks nothing.
@@ -560,10 +560,10 @@ for _ in $(seq 1 200); do
         && grep -Fq "certificate has expired" "$TMP/expired-cert-verify.log" \
         && awk '/UDP duplicate.bootstrap-audit.invalid qtype=1 response=TC/ { first=NR } /UDP duplicate.bootstrap-audit.invalid qtype=1 response=duplicate-TC/ { duplicate=NR } END { exit !(first > 0 && duplicate > first) }' "$TMP/bootstrap-dns.log" \
         && awk '/UDP valid.bootstrap-audit.invalid qtype=1 response=TC/ { fast=NR } /UDP delay.bootstrap-audit.invalid qtype=1 response=delayed-TC/ { delayed=NR } END { exit !(fast > 0 && delayed > fast) }' "$TMP/bootstrap-dns.log" \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=10' "$LOG" | grep -Fq 'resolved=6' \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=10' "$LOG" | grep -Fq 'resolution_failed=4' \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=10' "$LOG" | grep -Fq 'endpoint_probe_successes=1' \
-        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=10' "$LOG" | grep -Fq 'endpoint_probe_failures=5' \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=10' "$LOG" | grep -F 'resolved=6' >/dev/null \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=10' "$LOG" | grep -F 'resolution_failed=4' >/dev/null \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=10' "$LOG" | grep -F 'endpoint_probe_successes=1' >/dev/null \
+        && grep -F 'ACTIVE_DOH bootstrap refresh completed configured=10' "$LOG" | grep -F 'endpoint_probe_failures=5' >/dev/null \
         && grep -Fq 'ACTIVE_DOH selected server=valid' "$LOG" \
         && grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=example.com qtype=1 status=200' "$TMP/doh-https.log" \
         && grep -Fq 'POST host=valid.bootstrap-audit.invalid qname=probe.bootstrap-audit.invalid qtype=1 status=200' "$TMP/doh-https.log" \
