@@ -1,5 +1,5 @@
 # id;url
-# The provider ID is stable; endpoint hostname can change.
+# The provider ID stays stable when its endpoint hostname changes.
 geohide-eu;https://eu.geohide.ru/dns-query
 dagami;https://dns.dagami.ru/dns-query
 bezmezhau;https://dns.bezmezhau.com/dns-query
