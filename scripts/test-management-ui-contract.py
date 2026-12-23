@@ -76,7 +76,7 @@ require_contains(management, 'systemctl restart "$TELEGRAM_BROKER_UNIT_NAME"', "
 require_contains(management, 'systemctl restart "$TELEGRAM_BOT_UNIT_NAME"', "activation restarts upgraded bot")
 require_contains(management, '[[ "$TELEGRAM_PLUGIN_UID" == 0 && "$TELEGRAM_PLUGIN_GID" == 0 ]]', "root-owned plugin binary identity")
 require_contains(management, '[[ "$data_uid" == 0 && "$data_gid" == 0 ]]', "root-owned plugin data identity")
-require_contains(broker, 'if plugin_uid != 0 || plugin_gid != 0', "broker enforces root:root plugin identity")
+require_contains(broker, 'if !is_root_plugin_runtime_identity(plugin_uid, plugin_gid)', "broker enforces root:root plugin identity")
 require_contains(broker, 'binary_metadata.gid() != plugin_gid', "broker validates plugin binary group")
 require_contains(broker, 'data_metadata.gid() != plugin_gid', "broker validates plugin data group")
 require_contains(management, "Re-running activation after a plugin ZIP update", "activation documents upgrade behavior")
