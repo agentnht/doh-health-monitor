@@ -81,13 +81,13 @@
 2. Regression tests из патчей перенесены вместе с изменениями.
 3. Rust CI на HEAD `525a075a8dc0af1e6e88d218dd5f928015621b68` завершился success: `cargo fmt --check`, `cargo check --all-targets --locked`, `cargo test --locked`, `cargo clippy --all-targets --locked -- -D warnings`, Linux x86_64 musl build, daemon/Plugin Manager smoke, canonical release-layout build и оба archive smoke tests.
 4. Go CI на том же HEAD завершился success: `go vet`, Go tests/coverage, race detector, fuzz/benchmark smoke, staticcheck, govulncheck и Linux amd64 test package.
-5. Удалить шесть временных входных файлов отдельным commit; сохранить этот план и проверить итоговый diff PR #52.
+5. Выполнено: все шесть временных входных файлов отсутствуют в текущем дереве `experiment/rust-quad-doh-integration`; их имена ниже сохранены только как исторический перечень входных материалов.
 
-## Исходные материалы Issue #53 и обязательная очистка
+## Исходные материалы Issue #53 — историческая запись
 
 Пользователь временно разместил все шесть вложений Issue #53 в `docs/`, чтобы их можно было прочитать через GitHub API. Эти файлы являются только входными материалами аудита, не частью конечной документации или поставки.
 
-**Обязательное завершающее действие:** после того как аудит и все четыре патча проверены, необходимые изменения перенесены в код, а результаты проверок зафиксированы, удалить из ветки `experiment/rust-core` все шесть временных файлов:
+**Статус очистки:** проверка дерева текущей ветки `experiment/rust-quad-doh-integration` подтверждает, что все шесть временных входных файлов отсутствуют. Удаление завершено ранее; повторно удалять или восстанавливать их не требуется. Список ниже оставлен как provenance-аудита, а не как перечень существующих файлов или активных ссылок.
 
 - `docs/rust-core-reaudit-63d27f1.md.txt`
 - `docs/rust-core-patches-description.md.txt`
@@ -96,9 +96,7 @@
 - `docs/0003-fix-rust-scope-the-SERVFAIL-cache-to-the-published-s.patch.txt`
 - `docs/0004-feat-rust-log-daemon-lifecycle-selection-health-relo.patch.txt`
 
-Не удалять их до завершения сверки и не удалять другие файлы в `docs/`. После удаления проверить diff ветки и убедиться, что временные материалы отсутствуют. Удаление выполнить отдельным понятным commit в рамках PR #52.
-
-Вложения теперь доступны через GitHub API в `docs/`; ограничение загрузчика `user-attachments/files` больше не блокирует аудит.
+Упоминания этих имён в этом разделе — историческая инвентаризация; они не должны интерпретироваться как навигационные ссылки.
 
 ## Вопросы, не закрываемые серией Issue #53
 
