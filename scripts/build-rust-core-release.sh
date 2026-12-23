@@ -124,8 +124,8 @@ for required in \
     "bin/doh-health-monitor-management-broker" \
     "bin/doh-health-monitor-telegram-bot" \
     "manifest.json" \\
-    "config-schema.json" \\
-    "build-manifest.json" \\
+    "config-schema.json" \
+    "build-manifest.json" \
     "scripts/plugin-management.sh" \
     "scripts/check-dns-integration.sh" \
     "scripts/telegram-bot-cleanup.sh"; do
