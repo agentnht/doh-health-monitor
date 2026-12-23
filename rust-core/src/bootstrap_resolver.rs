@@ -404,7 +404,8 @@ pub fn parse_response(
     {
         return Err(BootstrapError::InvalidResponse);
     }
-    let answer_count = crate::dns_cache::read_u16(response, 6).ok_or(BootstrapError::InvalidResponse)? as usize;
+    let answer_count =
+        crate::dns_cache::read_u16(response, 6).ok_or(BootstrapError::InvalidResponse)? as usize;
     let mut cursor = question_end
         .checked_add(4)
         .ok_or(BootstrapError::InvalidResponse)?;
@@ -414,10 +415,12 @@ pub fn parse_response(
         let (owner, owner_end) =
             decode_name(response, cursor).ok_or(BootstrapError::InvalidResponse)?;
         cursor = owner_end;
-        let rr_type = crate::dns_cache::read_u16(response, cursor).ok_or(BootstrapError::InvalidResponse)?;
-        let rr_class = crate::dns_cache::read_u16(response, cursor + 2).ok_or(BootstrapError::InvalidResponse)?;
-        let data_len =
-            crate::dns_cache::read_u16(response, cursor + 8).ok_or(BootstrapError::InvalidResponse)? as usize;
+        let rr_type =
+            crate::dns_cache::read_u16(response, cursor).ok_or(BootstrapError::InvalidResponse)?;
+        let rr_class = crate::dns_cache::read_u16(response, cursor + 2)
+            .ok_or(BootstrapError::InvalidResponse)?;
+        let data_len = crate::dns_cache::read_u16(response, cursor + 8)
+            .ok_or(BootstrapError::InvalidResponse)? as usize;
         let data_start = cursor
             .checked_add(10)
             .ok_or(BootstrapError::InvalidResponse)?;
