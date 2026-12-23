@@ -100,9 +100,9 @@ jq -n \
   --arg cleanup_sha "$(sha256_of scripts/telegram-bot-cleanup.sh)" \
   --arg backup_sha "$(sha256_of scripts/plugin-backup.sh)" \
   '{format_version:1, build_id:$build_id, release_id:$release_id, config_generation:$config_generation, satellites:[
-    {name:"telegram-bot", source:"bin/doh-health-monitor-telegram-bot", target:"/usr/local/libexec/doh-health-monitor/doh-health-monitor-telegram-bot", sha256:$bot_sha, mode:493},
-    {name:"management-broker", source:"bin/doh-health-monitor-management-broker", target:"/usr/local/libexec/doh-health-monitor/doh-health-monitor-management-broker", sha256:$broker_sha, mode:493},
-    {name:"plugin-management", source:"scripts/plugin-management.sh", target:"/usr/local/libexec/doh-health-monitor/plugin-management.sh", sha256:$management_sha, mode:493},
+    {name:"telegram-bot", scope:"telegram", source:"bin/doh-health-monitor-telegram-bot", target:"/usr/local/libexec/doh-health-monitor/doh-health-monitor-telegram-bot", sha256:$bot_sha, mode:493},
+    {name:"management-broker", scope:"telegram", source:"bin/doh-health-monitor-management-broker", target:"/usr/local/libexec/doh-health-monitor/doh-health-monitor-management-broker", sha256:$broker_sha, mode:493},
+    {name:"plugin-management", scope:"telegram", source:"scripts/plugin-management.sh", target:"/usr/local/libexec/doh-health-monitor/plugin-management.sh", sha256:$management_sha, mode:493},
     {name:"telegram-cleanup", scope:"telegram", source:"scripts/telegram-bot-cleanup.sh", target:"/usr/local/libexec/doh-health-monitor/telegram-bot-cleanup.sh", sha256:$cleanup_sha, mode:493},
     {name:"plugin-backup", scope:"always", source:"scripts/plugin-backup.sh", target:"/usr/local/libexec/doh-health-monitor/plugin-backup.sh", sha256:$backup_sha, mode:493}
   ]}' > "$STAGE/build-manifest.json"
