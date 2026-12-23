@@ -603,13 +603,21 @@ fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
 fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
     let host = snapshot.join("host");
     let libexec = host.join("libexec");
+    let target_libexec = Path::new(HOST_LIBEXEC);
     if libexec.is_dir() {
-        let target = Path::new(HOST_LIBEXEC);
-        if target.exists() {
-            fs::remove_dir_all(target)
+        if target_libexec.exists() {
+            let metadata = fs::symlink_metadata(target_libexec)
+                .map_err(|error| format!("inspect host satellite directory: {error}"))?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err("host satellite directory is not a real directory".into());
+            }
+            fs::remove_dir_all(target_libexec)
                 .map_err(|error| format!("replace host satellite directory: {error}"))?;
         }
-        copy_tree(&libexec, target, false)?;
+        copy_tree(&libexec, target_libexec, false)?;
+    } else if target_libexec.exists() {
+        fs::remove_dir_all(target_libexec)
+            .map_err(|error| format!("remove newly-created host satellite directory: {error}"))?;
     }
     let units = host.join("systemd");
     if units.is_dir() {
