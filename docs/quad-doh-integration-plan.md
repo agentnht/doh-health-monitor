@@ -929,10 +929,11 @@ Read-only checker обнаружил:
 
 - Telegram menu показывало Registration отсутствует, broker и bot inactive, cleanup timer inactive.
 - Активация завершилась сообщением: `Не удалось определить непривилегированного владельца DNS binary`.
-- Код проверяет UID/GID владельца plugin binary и требует числовые значения строго больше нуля. Фактические UID/GID файла на VPS в этой диагностике не были получены, поэтому гипотеза о владельце `root:root` остаётся неподтверждённой.
+- Первоначально код требовал UID/GID DNS binary строго больше нуля. Позднее пользователь подтвердил, что и каталог плагина, и DNS binary принадлежат `root:root`. Это объясняет исходный отказ: root UID/GID не проходили проверку на непривилегированную identity.
+- Ownership data directory отдельно не был зафиксирован в исходной VPS-диагностике; новая root-based модель явно требует `root:root` также для plugin data и проверяет это до запуска Broker.
 - Предположение о том, что sidecar binaries отсутствовали в plugin `bin/`, отозвано: первоначально был проверен не тот каталог. Этот факт не используется для объяснения неудачной активации.
 
-Telegram/Broker activation на VPS не принят; точная причина ownership check требует фактического `stat` целевого DNS binary. Расположение sidecar-файлов не считается установленной проблемой.
+Исходный отказ Telegram/Broker activation локализован в несовместимости ownership policy с фактической root:root моделью установленного плагина. Исправление внесено в §11.19 и принято по CI; повторная активация на VPS ещё не выполнялась. Расположение sidecar-файлов не считается установленной проблемой.
 
 #### Клиентский DNS smoke test
 
@@ -1160,3 +1161,33 @@ Read-only `find` по `/usr/local/x-ui/bin/plugins/doh-health-monitor` подт�
 - Production artifact: [doh-health-monitor-v3.2.0-linux-amd64](https://github.com/agentnht/doh-health-monitor/actions/runs/51351200972/artifacts/17671567233), SHA-256 6e1cfc9246ca809288680a7b4dcd4a0644d9bbc9eec58474d406c35625889fcf.
 
 **Статус:** Web UI readiness code fix и полный Rust Core CI приняты. Повторный запуск Web UI на VPS сознательно отложен вместе с остальными VPS-проверками; VPS не изменялся в рамках этой работы.
+
+
+### 11.19. Telegram/Broker activation: root:root plugin runtime identity (23.12.2026)
+
+**Причина**
+
+На VPS каталог плагина и DNS binary принадлежат `root:root`. Предыдущий activation contract требовал UID/GID binary строго больше нуля и отвергал корректную для данной установки root identity. Management Broker также явно запрещал `plugin_uid=0`. Следовательно, shell activation и Broker не поддерживали фактическую ownership model установленного plugin runtime.
+
+**Принятое решение**
+
+- DNS binary и plugin data directory должны принадлежать строго `root:root`; shell activation проверяет оба UID/GID как нулевые значения.
+- Management Broker принимает только plugin runtime identity `UID=0, GID=0`, проверяет совпадение UID и GID как для binary, так и для data directory, и сохраняет проверки regular file/directory, отсутствие group/other write и защиту путей.
+- Broker запускается от root и выполняет plugin management CLI с root identity. Ограничения на фиксированный набор операций, проверку Unix peer credentials (`SO_PEERCRED`), socket group/ACL, process-group timeout, защищённые root-owned host files и systemd sandboxing сохранены.
+- Telegram Bot продолжает работать под отдельной непривилегированной системной учётной записью. Root используется только внутри Broker для выполнения разрешённых plugin CLI операций.
+- Автоматический `chown` на VPS не выполнялся. Activation не меняет ownership установленных файлов.
+
+**Regression coverage**
+
+- Добавлена Rust unit test проверка root runtime identity: принимается только пара `0:0`; UID или GID, отличные от нуля, отклоняются.
+- Обновлён `scripts/test-management-ui-contract.py`: проверяет root ownership contract в shell activation, UID/GID validation в Broker и проверку group ownership binary/data.
+- В Rust Core workflow тест включён в существующий management contract step; broker formatting, tests и Clippy выполняются отдельно.
+
+**Результат полного Rust Core CI #3351**
+
+- [Run 51355701985](https://github.com/agentnht/doh-health-monitor/actions/runs/51355701985) — `completed / success`, code HEAD `e21cf4f5272f4cb8549ad9db426e4c2b0c94be1c`.
+- Все 32 рабочих шага завершились успешно: shell validation/ShellCheck, Web UI readiness regression, unified management contract, Telegram bot tests и black-box integration, Broker formatting/tests/Clippy/build, полный production ZIP build/test, live Quad9 admission, Xray DNS checker, runtime isolation guard, Xray → SmartDNS/Quad DoH E2E, host-state preservation и artifact upload.
+- Rust Core: **442 passed, 0 failed, 1 ignored**. Management Broker: **14 passed, 0 failed**.
+- Production artifact: [doh-health-monitor-v3.2.0-linux-amd64](https://github.com/agentnht/doh-health-monitor/actions/runs/51355701985/artifacts/17671334601), SHA-256 `8700d6610d57e93d9bac19e243691effcf641b3537f5d74ccf9b0f6a5afcd82a`.
+
+**Статус:** root:root activation contract исправлен и принят полным Rust Core CI. VPS не изменялся; повторная Telegram/Broker activation на VPS и проверка фактического ownership plugin data directory остаются отдельным эксплуатационным шагом.
