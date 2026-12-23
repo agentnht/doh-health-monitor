@@ -1026,7 +1026,7 @@ panel_api_start_on_boot() {
         return 0
         ;;
       *)
-        fail "Неизвестное состояние транзакции %s; обычный Start заблокирован." "$update_status"
+        fail "Неизвестное состояние транзакции: $update_status; обычный Start заблокирован."
         return 1
         ;;
     esac
