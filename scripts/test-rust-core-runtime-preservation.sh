@@ -18,7 +18,7 @@ cleanup_fixture() {
     local status=$?
     trap - EXIT INT TERM
     if [[ "$IP_ADD_ATTEMPTED" == "1" ]] \
-        && sudo -n ip -o -4 addr show dev lo | grep -Fq " $PREEXISTING_LABEL"; then
+        && sudo -n ip -o -4 addr show dev lo | grep -F " $PREEXISTING_LABEL" >/dev/null; then
         if ! sudo -n ip addr del 1.1.1.1/32 dev lo label "$PREEXISTING_LABEL"; then
             echo "failed to remove pre-existing-address fixture" >&2
             [[ "$status" != "0" ]] || status=1
@@ -57,7 +57,7 @@ if sudo -n test -e "$CERT_PATH"; then
     echo "audit CA file leaked after clean-state runtime smoke" >&2
     exit 1
 fi
-if sudo -n ip -o -4 addr show dev lo | grep -Fq ' lo:ra-'; then
+if sudo -n ip -o -4 addr show dev lo | grep -F ' lo:ra-' >/dev/null; then
     echo "audit-owned loopback address leaked after clean-state runtime smoke" >&2
     exit 1
 fi
@@ -80,11 +80,11 @@ if ! sudo -n cmp -s "$TMP/preexisting-ca.crt" "$CERT_PATH"; then
     echo "pre-existing CA fixture was not restored byte-for-byte" >&2
     exit 1
 fi
-if ! sudo -n ip -o -4 addr show dev lo | grep -Fq " $PREEXISTING_LABEL"; then
+if ! sudo -n ip -o -4 addr show dev lo | grep -F " $PREEXISTING_LABEL" >/dev/null; then
     echo "pre-existing loopback address was removed by runtime smoke" >&2
     exit 1
 fi
-if sudo -n ip -o -4 addr show dev lo | grep -Fq ' lo:ra-'; then
+if sudo -n ip -o -4 addr show dev lo | grep -F ' lo:ra-' >/dev/null; then
     echo "runtime smoke leaked its own loopback alias during pre-existing-state pass" >&2
     exit 1
 fi
