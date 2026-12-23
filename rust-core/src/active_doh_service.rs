@@ -11,7 +11,7 @@ use crate::active_doh_runtime::ProbeSchedule;
 use crate::active_doh_selector::{
     Candidate, DEFAULT_ENDPOINT_MAX_AGE, Policy, ProbeResult, Selector,
 };
-use crate::config::Config;
+use crate::config::{json_quote, Config};
 use crate::dns_cache::{
     cache_key, cname_chain_targets, extract_edns_opt, minimum_response_ttl,
     prepare_dns_response_for_cache_with_policy, question_info,
@@ -4337,24 +4337,6 @@ fn endpoint_hostname(url: &str) -> String {
     } else {
         authority.split(':').next().unwrap_or("").to_string()
     }
-}
-
-fn json_quote(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for ch in value.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c < ' ' => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 fn json_string_array(values: &[String]) -> String {
