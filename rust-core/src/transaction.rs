@@ -1369,6 +1369,57 @@ mod tests {
     }
 
     #[test]
+    fn config_generation_rejects_malformed_and_non_string_values() {
+        for raw in [
+            "{",
+            "null",
+            "[]",
+            r#"{"config_generation":null}"#,
+            r#"{"config_generation":1}"#,
+            r#"{"config_generation":true}"#,
+            r#"{"config_generation":"1.0"}"#,
+            r#"{"config_generation":"2"}"#,
+        ] {
+            assert!(
+                config_generation(raw).is_err(),
+                "unexpectedly accepted config generation input: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_migration_never_replaces_working_config() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-config-invalid-migration-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let config_path = directory.join("config.json");
+        let mut value: serde_json::Value =
+            serde_json::from_str(&crate::config::Config::default_config().to_json_pretty())
+                .unwrap();
+        value["config_generation"] = serde_json::Value::String("1".into());
+        value["initialized"] = serde_json::Value::String("not-a-boolean".into());
+        let original = serde_json::to_string_pretty(&value).unwrap() + "\n";
+        fs::write(&config_path, &original).unwrap();
+
+        let backup = prepare_config_migration(&directory, "1.1").unwrap();
+        assert_eq!(backup.as_deref(), Some("config.json.gen-1.bak"));
+        assert!(apply_config_migration(&directory, "1.1").is_err());
+
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), original);
+        assert_eq!(
+            fs::read_to_string(directory.join("config.json.gen-1.bak")).unwrap(),
+            original
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn update_state_only_treats_incomplete_statuses_as_pending() {
         let state = UpdateState {
             status: "starting".into(),
