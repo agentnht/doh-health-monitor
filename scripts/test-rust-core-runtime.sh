@@ -239,35 +239,35 @@ cleanup() {
         wait "$BOOTSTRAP_LAUNCH_PID" 2>/dev/null || true
     fi
     if [[ "$IPV6_ADDR_ADD_ATTEMPTED" == "1" ]] \
-        && sudo -n ip -o -6 addr show dev lo | grep -Fq "$IPV6_ADDRESS/128"; then
+        && sudo -n ip -o -6 addr show dev lo | grep -F "$IPV6_ADDRESS/128" >/dev/null; then
         if ! sudo -n ip -6 addr del "$IPV6_ADDRESS/128" dev lo; then
             echo "failed to remove audit-owned IPv6 loopback address $IPV6_ADDRESS" >&2
             [[ "$status" != "0" ]] || status=1
-        elif sudo -n ip -o -6 addr show dev lo | grep -Fq "$IPV6_ADDRESS/128"; then
+        elif sudo -n ip -o -6 addr show dev lo | grep -F "$IPV6_ADDRESS/128" >/dev/null; then
             echo "audit-owned IPv6 loopback address remains after cleanup: $IPV6_ADDRESS" >&2
             [[ "$status" != "0" ]] || status=1
         fi
     fi
     if [[ "$SECONDARY_ADDR_ADD_ATTEMPTED" == "1" ]] \
-        && sudo -n ip -o -4 addr show dev lo | grep -Fq " $SECONDARY_LOOPBACK_LABEL"; then
+        && sudo -n ip -o -4 addr show dev lo | grep -F " $SECONDARY_LOOPBACK_LABEL" >/dev/null; then
         if ! sudo -n ip addr del 1.0.0.1/32 dev lo label "$SECONDARY_LOOPBACK_LABEL"; then
             echo "failed to remove audit-owned secondary loopback address $SECONDARY_LOOPBACK_LABEL" >&2
             [[ "$status" != "0" ]] || status=1
         fi
     fi
     if [[ "$QUAD_ADDR_ADD_ATTEMPTED" == "1" ]] \
-        && sudo -n ip -o -4 addr show dev lo | grep -Fq " $QUAD_LOOPBACK_LABEL"; then
+        && sudo -n ip -o -4 addr show dev lo | grep -F " $QUAD_LOOPBACK_LABEL" >/dev/null; then
         if ! sudo -n ip addr del 1.0.0.2/32 dev lo label "$QUAD_LOOPBACK_LABEL"; then
             echo "failed to remove audit-owned Quad loopback address $QUAD_LOOPBACK_LABEL" >&2
             [[ "$status" != "0" ]] || status=1
         fi
     fi
     if [[ "$LOOPBACK_ADD_ATTEMPTED" == "1" ]] \
-        && sudo -n ip -o -4 addr show dev lo | grep -Fq " $LOOPBACK_LABEL"; then
+        && sudo -n ip -o -4 addr show dev lo | grep -F " $LOOPBACK_LABEL" >/dev/null; then
         if ! sudo -n ip addr del 1.1.1.1/32 dev lo label "$LOOPBACK_LABEL"; then
             echo "failed to remove audit-owned loopback address $LOOPBACK_LABEL" >&2
             [[ "$status" != "0" ]] || status=1
-        elif sudo -n ip -o -4 addr show dev lo | grep -Fq " $LOOPBACK_LABEL"; then
+        elif sudo -n ip -o -4 addr show dev lo | grep -F " $LOOPBACK_LABEL" >/dev/null; then
             echo "audit-owned loopback address remains after cleanup: $LOOPBACK_LABEL" >&2
             [[ "$status" != "0" ]] || status=1
         fi
@@ -1013,7 +1013,7 @@ QUAD_HTTPS_LAUNCH_PID=""
 
 # Exercise an AAAA-only DoH endpoint through the real bootstrap resolver and
 # a TLS server bound exclusively to a globally-routable IPv6 loopback address.
-if ! sudo -n ip -o -6 addr show dev lo | grep -Fq "$IPV6_ADDRESS/128"; then
+if ! sudo -n ip -o -6 addr show dev lo | grep -F "$IPV6_ADDRESS/128" >/dev/null; then
     IPV6_ADDR_ADD_ATTEMPTED=1
     if ! sudo -n ip -6 addr add "$IPV6_ADDRESS/128" dev lo nodad; then
         IPV6_ADDR_ADD_ATTEMPTED=0
