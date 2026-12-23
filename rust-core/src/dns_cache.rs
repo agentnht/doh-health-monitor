@@ -23,8 +23,9 @@ struct Question {
     qtype: u16,
 }
 
-fn read_u16(packet: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(packet.get(at..at + 2)?.try_into().ok()?))
+pub(crate) fn read_u16(packet: &[u8], at: usize) -> Option<u16> {
+    let end = at.checked_add(2)?;
+    Some(u16::from_be_bytes(packet.get(at..end)?.try_into().ok()?))
 }
 
 fn read_u32(packet: &[u8], at: usize) -> Option<u32> {
@@ -805,6 +806,14 @@ pub fn prepare_dns_response_for_cache_with_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_u16_is_big_endian_and_bounds_checked() {
+        assert_eq!(read_u16(&[0x12, 0x34], 0), Some(0x1234));
+        assert_eq!(read_u16(&[0x12, 0x34], 1), None);
+        assert_eq!(read_u16(&[], 0), None);
+        assert_eq!(read_u16(&[0x12, 0x34], usize::MAX), None);
+    }
 
     fn base_packet(flags: u16, qtype: u16, answers: u16, authority: u16) -> Vec<u8> {
         let mut p = vec![0x12, 0x34];
