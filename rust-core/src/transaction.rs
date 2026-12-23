@@ -961,6 +961,30 @@ fn snapshot_matches_build(snapshot: &Path, build_id: &str) -> bool {
         .is_ok_and(|manifest| manifest.build_id == build_id)
 }
 
+fn ensure_snapshot_slot(snapshot: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(snapshot) {
+        Ok(_) => {
+            restore_previous_snapshot_slot(snapshot)?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let previous = snapshot
+                .parent()
+                .ok_or("last-good path has no parent")?
+                .join(".last-good.previous");
+            match fs::symlink_metadata(&previous) {
+                Ok(_) => {
+                    restore_previous_snapshot_slot(snapshot)?;
+                    Ok(true)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(format!("inspect previous last-good slot: {error}")),
+            }
+        }
+        Err(error) => Err(format!("inspect last-good slot: {error}")),
+    }
+}
+
 fn restore_previous_snapshot_slot(snapshot: &Path) -> Result<PathBuf, String> {
     if let Ok(metadata) = fs::symlink_metadata(snapshot) {
         if metadata.file_type().is_symlink() || !metadata.is_dir() || metadata.uid() != 0 || metadata.gid() != 0 {
@@ -1045,7 +1069,8 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
         {
             crate::config::Config::from_json(&raw_config)?;
             let snapshot = last_good_path();
-            if !snapshot_matches_build(&snapshot, &manifest.build_id) {
+            let snapshot_available = ensure_snapshot_slot(&snapshot)?;
+            if !snapshot_available || !snapshot_matches_build(&snapshot, &manifest.build_id) {
                 // Commit metadata is durable before last-good rotation. If the
                 // process stopped between those writes, finish the snapshot now.
                 snapshot_current(&root, &snapshot)?;
@@ -1085,8 +1110,13 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
         // host-level files so a failed metadata migration can still restore the
         // exact pre-transaction config and satellite executables.
         snapshot_current(&root, &snapshot)?;
-    } else if !snapshot_matches_build(&snapshot, &previous_build_id) {
-        return Err("last-good does not match installed-state; refusing unsafe update".into());
+    } else {
+        if !ensure_snapshot_slot(&snapshot)? {
+            return Err("last-good snapshot is missing; refusing unsafe update".into());
+        }
+        if !snapshot_matches_build(&snapshot, &previous_build_id) {
+            return Err("last-good does not match installed-state; refusing unsafe update".into());
+        }
     }
 
     let services = capture_services();
