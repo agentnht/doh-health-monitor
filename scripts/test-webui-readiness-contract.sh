@@ -19,6 +19,11 @@ if parse_web_ui_ready_port "WEB_UI_READY port=40303 token=$legacy_token" >/dev/n
 fi
 
 invalid_token="${token%a}g"
+if parse_web_ui_ready_port "WEB_UI_READY port=40303 token=$invalid_token" >/dev/null 2>&1; then
+  printf '[FAIL] port parser accepted a non-hex bootstrap token\\n' >&2
+  exit 1
+fi
+
 if parse_web_ui_ready_token "WEB_UI_READY port=40303 token=$invalid_token" >/dev/null 2>&1; then
   printf '[FAIL] non-hex bootstrap token was accepted\n' >&2
   exit 1
