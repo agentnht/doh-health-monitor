@@ -1143,3 +1143,20 @@ Read-only `find` по `/usr/local/x-ui/bin/plugins/doh-health-monitor` подт�
 - Production plugin ZIP собран и проверен; artifact [doh-health-monitor-v3.2.0-linux-amd64](https://github.com/agentnht/doh-health-monitor/actions/runs/51334917869/artifacts/17663993649), SHA-256 `a2f07b18c65d92aa79b070cb3c0219deb08a230cb2628f947c9eee76999be42d`.
 
 **Статус:** code remediation и полный Rust Core CI приняты. Повторное VPS измерение FD/thread counts под сопоставимой нагрузкой остаётся отдельным read-only этапом приёмки; оно не выполнялось. `RLIMIT_NOFILE` не повышался, VPS не изменялся.
+
+
+### 11.18. Web UI readiness token contract remediation (23.12.2026)
+
+**Подтверждённая причина (§11.15):** Rust create_webui_bootstrap_token() генерирует 32 случайных байта и кодирует их в lowercase hex, то есть выдаёт ровно 64 символа [0-9a-f]. SSH launcher в scripts/plugin-management.sh проверял readiness token как 43 символа [A-Za-z0-9_-]. Из-за этого корректная строка WEB_UI_READY port=<port> token=<token> отвергалась обоими shell parser-ами (parse_web_ui_ready_port и parse_web_ui_ready_token), после чего supervisor pipe закрывался и запуск Web UI прекращался.
+
+**Исправление:**
+- Оба readiness parser-а приведены к реальному producer contract: token должен состоять ровно из 64 lowercase hex символов ([0-9a-f]{64}).
+- Формат генератора Rust и его 256-bit entropy не менялись; ослабление проверки до произвольной длины или общего URL-safe alphabet не вводилось.
+- Добавлен scripts/test-webui-readiness-contract.sh, который source-ит реальный launcher и проверяет приём 64-символьного token, корректное извлечение port/token, отказ от старого 43-символьного формата, отказ от non-hex token обоими parser-ами и отказ от порта вне диапазона.
+- Regression test подключён к Rust Core workflow: syntax validation, ShellCheck и отдельный исполняемый CI step Test Web UI readiness contract.
+
+**Полный Rust Core CI #3345:** [run 51351200972](https://github.com/agentnht/doh-health-monitor/actions/runs/51351200972) — completed / success на code HEAD a4866e7e604011ccaada2327eff7cb780e7ceaa3. Все workflow steps завершились успешно; отдельный Web UI readiness regression step, ShellCheck, полный plugin ZIP build/test, runtime E2E и host-state preservation прошли.
+
+- Production artifact: [doh-health-monitor-v3.2.0-linux-amd64](https://github.com/agentnht/doh-health-monitor/actions/runs/51351200972/artifacts/17671567233), SHA-256 6e1cfc9246ca809288680a7b4dcd4a0644d9bbc9eec58474d406c35625889fcf.
+
+**Статус:** Web UI readiness code fix и полный Rust Core CI приняты. Повторный запуск Web UI на VPS сознательно отложен вместе с остальными VPS-проверками; VPS не изменялся в рамках этой работы.
