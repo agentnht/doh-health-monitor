@@ -598,7 +598,12 @@ prepare_transactional_update_baseline() {
   if [[ -f "$PLUGIN_ROOT_DIR/build-manifest.json" ]]; then
     previous_build_id="$(jq -er '.build_id | strings' "$PLUGIN_ROOT_DIR/build-manifest.json")" || return 1
     previous_release_id="$(jq -er '.release_id | strings' "$PLUGIN_ROOT_DIR/build-manifest.json")" || return 1
-    previous_generation="$(jq -er '.config_generation | strings' "$PLUGIN_ROOT_DIR/build-manifest.json")" || return 1
+    local manifest_generation
+    manifest_generation="$(jq -er '.config_generation | strings' "$PLUGIN_ROOT_DIR/build-manifest.json")" || return 1
+    [[ "$manifest_generation" == "$previous_generation" ]] || {
+      fail "Installed build manifest and config.json generations do not match."
+      return 1
+    }
   else
     previous_build_id="legacy-$(sha256sum "$PLUGIN_BIN" | awk '{print substr($1,1,24)}')"
     previous_release_id="$(jq -er '.version | strings' "$PLUGIN_ROOT_DIR/manifest.json" 2>/dev/null || printf 'legacy')"
