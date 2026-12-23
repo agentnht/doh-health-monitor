@@ -4,7 +4,7 @@
 
 **Рабочая ветка:** experiment/rust-quad-doh-integration  
 **Последняя ревизия с подтверждённым полным CI этапов 7–9:** `24f4dde988f2f0f429f243687db8b9f736d29e01` (19.12.2026; CI #50455629621 / #3109, success).  
-**Последняя ревизия журнала remediation:** `d34c78377027ff71cd973012f7921535e465841d` (23.12.2026; полный CI #3305, success). Полный workflow подтвердил A-only DNS QTYPE-политику, независимые runtime status/metrics, согласованный управляющий слой, runtime E2E и Xray DNS → TCP → TLS/SNI.  
+**Последняя ревизия журнала remediation:** `ff0547ea6eeab1250727dbd3cd399e1d7814c0eb` (23.12.2026; полный CI #3308, success). Workflow подтвердил C7 DNS helper consolidation вместе с Rust Core tests, plugin ZIP build/verification, live Quad9 admission, Xray DNS integration checker, runtime isolation guard, Xray DNS → SmartDNS/Quad DoH E2E и artifact upload.  
 **Последние кодовые изменения:** A-only DNS policy — `3d1667431fbb75a545827af1b34cc0732e2ba70a`; runtime E2E harness — `11ebd760f892144baea7dd4d165ceccabe18a6d5`; stage 8 status/metrics и Prewarmer persistence — до `450080a63a91d00e92ce0ed84163e53f88524580`; stage 9 management layer — до `24f4dde988f2f0f429f243687db8b9f736d29e01`. Полный CI #50455629621 успешно прошёл на этом HEAD.  
 **Статус:** этапы A–F и исходный этап 7 подтверждены успешными полными CI; A-only DNS policy и повторная интеграционная проверка исходного этапа 7 закрыты полным CI #50450098790 на `008cd4f2cc8c01a4de481e401313543761963840`. Исходный этап 8 закрыт полным CI #50452183901 на `450080a63a91d00e92ce0ed84163e53f88524580`; исходный этап 9 закрыт полным CI #50455629621 на `24f4dde988f2f0f429f243687db8b9f736d29e01`. Этап 7 ранее подтвердил полный Xray DNS → TCP → TLS/SNI путь. D0 выровнял архитектурную модель и миграцию legacy config; D1 закрыл Broker/L1. Ранее подтверждённые concurrency/deadline/process-group исправления 4.4 сохранены. 4.10/L3 (`ReadWritePaths`) подтверждено package test. Полный CI #50399559279 успешно прошёл на commit `975b61cda79135db403bd3fa8e3060cb4e7e4ecf`.
 
@@ -547,3 +547,38 @@ Regression coverage и исходная приёмка зафиксирован�
 **Commits:** `c57c42069581dc76d5d031859b1f9eea9478160f` (добавление поля), `de89d55ccb1b20e3fadac53a04b5eb7ce05d1a49` (нормализация значения), `d34c78377027ff71cd973012f7921535e465841d` (структурная регрессионная проверка и сохранение legacy builder status).
 
 **C6 закрыт.**
+
+### 15.18. Приёмка C7 — общие DNS wire helpers (23.12.2026)
+
+**Scope:** устранить дублирование `read_u16` и `decode_name` между `dns_cache.rs` и `bootstrap_resolver.rs`, сохранив существующие контракты обоих потребителей.
+
+**Implementation:**
+
+- `dns_cache::read_u16` стала общей `pub(crate)` функцией; bootstrap resolver использует её вместо локальной копии. Считывание big-endian `u16` выполняется с `checked_add(2)` и проверкой границ.
+- `dns_cache::decode_name` стала общей `pub(crate)` реализацией и возвращает lowercase labels как `Vec<Vec<u8>>`. Для чтения pointer byte и вычисления следующего offset используются checked offsets.
+- `bootstrap_resolver::decode_name` оставлена тонким адаптером: вызывает общий wire decoder и восстанавливает прежнее представление — lowercase bytes с точкой после каждой label. Поэтому сравнение QNAME, CNAME owner/target и обработка root name сохраняют прежний контракт без изменений вызывающего кода.
+- Общий decoder сохраняет проверки DNS header boundary (target не ниже offset 12), только backward compression pointers, повторных pointer targets/cycles, label type/length, packet bounds и expanded name length не более 255 octets.
+- `skip_name_internal` в `dns_cache.rs` намеренно остаётся отдельным: он дополнительно ведёт `known_offsets` и проверяет, что compression pointer указывает на ранее разобранную границу label. Это отдельный validation contract, которого у bootstrap decoder нет; сведение этих функций в один проход без общего контекста ослабило бы проверку.
+- Нормализация и политика DNS routing/cache/upstream не менялись.
+
+**Regression coverage:**
+
+- Shared decoder: сохранение границ labels, lowercase normalization, compressed name, root name и отказ на compression cycle.
+- Существующие тесты обоих потребителей сохраняют проверки forward pointer, pointer в DNS header, oversized names, malformed/truncated names, CNAME и DNS response parsing.
+- `read_u16` tests проверяют big-endian, короткий буфер, пустой буфер и overflow offset.
+
+**Commits:**
+
+- `96f85c6a111144ba7125eaf2a62dea856a7a50af` — expose shared DNS u16 reader.
+- `cd5453eb33eeb313dd4a79902e0b97dda58aa984` — reuse shared DNS u16 reader in bootstrap resolver.
+- `20e8f496344b2b59d3b276eb3a4a1f62551e5ee5` — expose shared DNS name decoder and add focused regression tests.
+- `db7eaa68781f3e8353492f715163a9c86325f3ba` — reuse shared DNS name decoder in bootstrap resolver.
+- `ff0547ea6eeab1250727dbd3cd399e1d7814c0eb` — rustfmt correction for the new tests.
+
+**Acceptance:** полный GitHub Actions workflow [#3308](https://github.com/agentnht/doh-health-monitor/actions/runs/51304650205) завершился `success` на HEAD `ff0547ea6eeab1250727dbd3cd399e1d7814c0eb`. Единственный job `telegram-bot` завершён успешно; все 29/29 шагов успешны, failures отсутствуют. Rust Core — 438 passed, 0 failed, 1 ignored. Отдельный live Quad9 admission benchmark также выполнен в этом workflow: 1 passed, 0 failed. Прошли cargo fmt/build/tests/Clippy, plugin ZIP build/verification, Xray DNS integration checker, runtime isolation guard, полный Xray DNS → SmartDNS/Quad DoH E2E и upload verified plugin ZIP.
+
+Artifact: `doh-health-monitor-v3.2.0-linux-amd64`, ID `17650572400`, размер 5,029,813 bytes, SHA-256 `8c3e213c9e0ce5ea524811026d47b7ccec6f4db4c900a370eae97fcaf0009078`.
+
+Первый прогон #3307 остановился только на `cargo fmt --check`: форматирование двух новых тестовых массивов было исправлено в `ff0547e`; повторный полный workflow #3308 прошёл успешно.
+
+**C7 закрыт.**
