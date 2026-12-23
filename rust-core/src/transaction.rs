@@ -230,7 +230,7 @@ fn atomic_write(path: &Path, bytes: &[u8], mode: u32, limit: usize) -> Result<()
         .create_new(true)
         .mode(mode)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    let mut file = options
+    let file = options
         .open(&temporary)
         .map_err(|error| format!("create {}: {error}", temporary.display()))?;
     let result = file.write_all(bytes).and_then(|_| file.sync_all());
@@ -1201,18 +1201,17 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
         crate::config_sources::read_regular_text(&data_dir.join("config.json"), CONFIG_LIMIT)?;
     let actual_generation = config_generation(&raw_config)?;
 
-    if let Some(state) = read_update_state(data_dir)? {
-        if state.status == "rolled_back"
-            && state.target_build_id == manifest.build_id
-            && state.previous_config_generation == actual_generation
-        {
-            // The one automatic rollback for this build has already happened.
-            // Keep the compatible previous config and wait for a later build.
-            crate::config::Config::from_json(&raw_config)?;
-            return Ok(StartupGate::Continue {
-                update_pending: false,
-            });
-        }
+    if let Some(state) = read_update_state(data_dir)?
+        && state.status == "rolled_back"
+        && state.target_build_id == manifest.build_id
+        && state.previous_config_generation == actual_generation
+    {
+        // The one automatic rollback for this build has already happened.
+        // Keep the compatible previous config and wait for a later build.
+        crate::config::Config::from_json(&raw_config)?;
+        return Ok(StartupGate::Continue {
+            update_pending: false,
+        });
     }
 
     if let Some(installed) = installed.as_ref() {
