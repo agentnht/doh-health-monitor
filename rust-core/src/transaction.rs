@@ -780,10 +780,13 @@ fn sync_directory_tree(path: &Path) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("inspect directory {} before sync: {error}", path.display()))?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(format!("{} must be a real directory before sync", path.display()));
+        return Err(format!(
+            "{} must be a real directory before sync",
+            path.display()
+        ));
     }
-    for entry in
-        fs::read_dir(path).map_err(|error| format!("list {} before sync: {error}", path.display()))?
+    for entry in fs::read_dir(path)
+        .map_err(|error| format!("list {} before sync: {error}", path.display()))?
     {
         let entry = entry.map_err(|error| format!("read directory entry before sync: {error}"))?;
         let child = entry.path();
