@@ -669,6 +669,27 @@ fn install_satellites(root: &Path, manifest: &BuildManifest) -> Result<bool, Str
     Ok(installed_any)
 }
 
+fn sync_directory_tree(path: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("inspect {} for sync: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() {
+        return Err(format!("refusing to sync symlink {}", path.display()));
+    }
+    if metadata.is_file() {
+        return Ok(());
+    }
+    if !metadata.is_dir() {
+        return Err(format!("unsupported filesystem object {}", path.display()));
+    }
+    for entry in fs::read_dir(path).map_err(|error| format!("list {} for sync: {error}", path.display()))? {
+        let entry = entry.map_err(|error| format!("read {} for sync: {error}", path.display()))?;
+        sync_directory_tree(&entry.path())?;
+    }
+    fs::File::open(path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("sync directory {}: {error}", path.display()))
+}
+
 fn copy_tree(source: &Path, destination: &Path, skip_runtime_data: bool) -> Result<(), String> {
     let metadata = fs::symlink_metadata(source)
         .map_err(|error| format!("inspect {}: {error}", source.display()))?;
@@ -750,6 +771,7 @@ fn snapshot_current(root: &Path, destination: &Path) -> Result<(), String> {
         let _ = fs::remove_dir_all(&temporary);
         return Err(error);
     }
+    sync_directory_tree(&temporary)?;
     let previous = parent.join(".last-good.previous");
     if let Ok(metadata) = fs::symlink_metadata(&previous) {
         if metadata.file_type().is_symlink()
@@ -824,7 +846,8 @@ fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
                 .map_err(|error| format!("remove {}: {error}", path.display()))?;
         }
     }
-    copy_tree(&source, root, false)
+    copy_tree(&source, root, false)?;
+    sync_directory_tree(root)
 }
 
 fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
