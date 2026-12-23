@@ -791,7 +791,10 @@ fn recover_rollback(
             satellites_build_id: state.previous_satellites_build_id.clone(),
         },
     )?;
-    start_services(&state.services)?;
+    let mut rollback_services = state.services.clone();
+    rollback_services.bot_n_restarts = service_restart_count(MANAGED_SERVICES[0]);
+    rollback_services.broker_n_restarts = service_restart_count(MANAGED_SERVICES[1]);
+    start_services(&rollback_services)?;
     state.status = "rolled_back".into();
     state.phase = "rollback_complete".into();
     write_update_state(data_dir, &state)?;
