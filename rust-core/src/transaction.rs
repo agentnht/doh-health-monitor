@@ -3,8 +3,8 @@
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::io::{Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -115,6 +115,19 @@ pub enum StartupGate {
     RolledBack,
 }
 
+fn require_root_directory(path: &Path) -> Result<fs::Metadata, String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("inspect directory {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || metadata.uid() != 0
+        || metadata.gid() != 0
+    {
+        return Err(format!("{} must be a root:root real directory", path.display()));
+    }
+    Ok(metadata)
+}
+
 fn plugin_root() -> Result<PathBuf, String> {
     let executable =
         std::env::current_exe().map_err(|error| format!("resolve plugin executable: {error}"))?;
@@ -126,32 +139,43 @@ fn plugin_root() -> Result<PathBuf, String> {
         .ok_or("plugin bin directory has no plugin root")?;
     let metadata = fs::symlink_metadata(root)
         .map_err(|error| format!("inspect plugin root {}: {error}", root.display()))?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err("plugin root must be a real directory, not a symlink".into());
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || metadata.uid() != 0
+        || metadata.gid() != 0
+    {
+        return Err("plugin root must be a root:root real directory".into());
     }
     Ok(root.to_path_buf())
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path, limit: usize) -> Result<T, String> {
-    let metadata = fs::symlink_metadata(path)
+    let mut options = fs::OpenOptions::new();
+    options.read(true).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    let mut file = options
+        .open(path)
+        .map_err(|error| format!("open {}: {error}", path.display()))?;
+    let metadata = file
+        .metadata()
         .map_err(|error| format!("inspect {}: {error}", path.display()))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > limit as u64 {
-        return Err(format!(
-            "{} must be a regular file within the size limit",
-            path.display()
-        ));
+    if !metadata.is_file() || metadata.len() > limit as u64 {
+        return Err(format!("{} must be a regular file within the size limit", path.display()));
     }
-    let bytes = fs::read(path).map_err(|error| format!("read {}: {error}", path.display()))?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    if bytes.len() > limit {
+        return Err(format!("{} exceeds the size limit", path.display()));
+    }
     serde_json::from_slice(&bytes).map_err(|error| format!("parse {}: {error}", path.display()))
 }
-
 fn atomic_write(path: &Path, bytes: &[u8], mode: u32, limit: usize) -> Result<(), String> {
     if bytes.len() > limit {
         return Err(format!("{} exceeds the {limit}-byte limit", path.display()));
     }
     let parent = path.parent().ok_or("atomic file path has no parent")?;
-    let parent_meta = fs::symlink_metadata(parent)
-        .map_err(|error| format!("inspect parent {}: {error}", parent.display()))?;
+    let parent_meta = require_root_directory(parent)?; 
     if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
         return Err(format!(
             "parent {} is not a real directory",
@@ -698,6 +722,7 @@ fn snapshot_current(root: &Path, destination: &Path) -> Result<(), String> {
     let parent = destination.parent().ok_or("last-good path has no parent")?;
     fs::create_dir_all(parent)
         .map_err(|error| format!("create last-good parent {}: {error}", parent.display()))?;
+    require_root_directory(parent)?;
     fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
         .map_err(|error| format!("secure last-good parent: {error}"))?;
     let temporary = parent.join(format!(".last-good.next.{}", std::process::id()));
@@ -811,9 +836,7 @@ fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
 }
 
 fn last_good_path() -> PathBuf {
-    std::env::var_os("DHM_LAST_GOOD_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(LAST_GOOD_ROOT))
+    PathBuf::from(LAST_GOOD_ROOT)
 }
 
 fn read_installed_state(data_dir: &Path) -> Result<Option<InstalledState>, String> {
@@ -931,6 +954,7 @@ fn restore_previous_snapshot_slot(snapshot: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
+    require_root_directory(data_dir)?;
     let root = plugin_root()?;
     let manifest = validate_manifest(&root)?;
     if let Some(state) = read_update_state(data_dir)? {
