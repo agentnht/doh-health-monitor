@@ -197,14 +197,17 @@ mv "$TMP_DIR/mutated.json" "$CONFIG"
 expect_pass "DNS rules may contain any order and additional rules"
 
 write_approved_config
-jq '(.outbounds[] | select(.tag == "dns-out") | .settings.rules[0].action) = "hijack"' "$CONFIG" >"$TMP_DIR/mutated.json"
+jq '(.outbounds[] | select(.tag == "dns-out") | .settings.rules) = [{"action":"hijack"}]' "$CONFIG" >"$TMP_DIR/mutated.json"
 mv "$TMP_DIR/mutated.json" "$CONFIG"
-expect_warning "at least one direct rule is required"
+expect_pass "dns-out rules do not require direct/domain entries"
+if grep -Eq 'direct rule|direct domain|DNS policy содержит direct' "$OUTPUT"; then
+  fail "checker must not validate or print dns-out direct/domain rules"
+fi
 
 write_approved_config
-jq '(.outbounds[] | select(.tag == "dns-out") | .settings.rules[0]) = {"action":"direct"}' "$CONFIG" >"$TMP_DIR/mutated.json"
+jq '(.outbounds[] | select(.tag == "dns-out") | .settings.rules) = [{"action":"direct"}]' "$CONFIG" >"$TMP_DIR/mutated.json"
 mv "$TMP_DIR/mutated.json" "$CONFIG"
-expect_warning "direct rule must contain a non-empty domain array"
+expect_pass "dns-out direct rule without domain is not inspected"
 
 write_approved_config
 jq '(.outbounds[] | select(.tag == "dns-out") | .settings.rewriteNetwork) = "tcp"' "$CONFIG" >"$TMP_DIR/mutated.json"
