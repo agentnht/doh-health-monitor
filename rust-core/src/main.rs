@@ -700,6 +700,9 @@ fn run_daemon() -> Result<(), String> {
         })
         .map_err(|error| format!("start independent SRC updater: {error}"))?;
 
+    let dns_config = DnsServerConfig::default();
+    let (_wake_tx, wake_rx) = mpsc::channel();
+
     let udp_stop = Arc::clone(&stop);
     let udp_counters = Arc::clone(&counters);
     let udp_handler = Arc::clone(&handler);
