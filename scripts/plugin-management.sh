@@ -1344,7 +1344,7 @@ telegram_bot_ensure_accounts() {
   [[ "$TELEGRAM_BOT_GID" =~ ^[0-9]+$ && "$TELEGRAM_MANAGEMENT_GID" =~ ^[0-9]+$ ]] || {
     fail "Не удалось определить GID системных групп."; return 1; }
   if passwd_line="$(getent passwd "$TELEGRAM_BOT_USER")"; then
-    IFS=: read -r _ _ passwd_uid passwd_gid _ passwd_home passwd_shell <<< "$passwd_line"
+    IFS=: read -r _ _ _ passwd_gid _ passwd_home passwd_shell <<< "$passwd_line"
     [[ "$passwd_gid" == "$TELEGRAM_BOT_GID" && "$passwd_home" == "/nonexistent" &&
        ( "$passwd_shell" == */nologin || "$passwd_shell" == */false ) ]] || {
       fail "Существующий пользователь $TELEGRAM_BOT_USER не соответствует ожидаемой системной учётной записи."; return 1; }
