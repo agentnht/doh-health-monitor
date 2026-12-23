@@ -899,21 +899,14 @@ fn recover_rollback(data_dir: &Path, root: &Path, mut state: UpdateState) -> Res
     restore_host_snapshot(&snapshot)?;
 
     if let Some(backup) = &state.config_backup {
-        if !valid_relative_path(backup) || !backup.starts_with("config.json.gen-") {
-            return Err("transaction config backup path is invalid".into());
+        if backup != "config.json.gen-1.bak" {
+            return Err("transaction config backup path is not an allowed generation backup".into());
         }
         let backup_path = data_dir.join(backup);
-        let bytes = fs::read(&backup_path).map_err(|error| {
-            format!(
-                "read rollback config backup {}: {error}",
-                backup_path.display()
-            )
-        })?;
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|error| format!("rollback config backup is not UTF-8: {error}"))?;
-        crate::config::Config::from_json(text)
+        let text = crate::config_sources::read_regular_text(&backup_path, CONFIG_LIMIT)?;
+        crate::config::Config::from_json(&text)
             .map_err(|error| format!("rollback config is incompatible: {error}"))?;
-        atomic_write(&data_dir.join("config.json"), &bytes, 0o600, CONFIG_LIMIT)?;
+        atomic_write(&data_dir.join("config.json"), text.as_bytes(), 0o600, CONFIG_LIMIT)?;
     }
 
     write_installed_state(
