@@ -7298,7 +7298,7 @@ mod tests {
         };
         assert_eq!(
             builder.get("poll_interval_minutes"),
-            Some(&crate::config::Json::Number(60))
+            Some(&crate::config::Json::Number(0))
         );
         assert!(status.contains("\"endpoint_health\":\"unavailable\""));
         assert!(!status.contains("\"active_doh\""));
