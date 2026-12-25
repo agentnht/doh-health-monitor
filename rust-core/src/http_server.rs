@@ -4131,7 +4131,7 @@ mod tests {
     fn webui_process_lock_diagnostic_reads_the_daemon_pid_marker() {
         let data_dir = fresh_config_data_dir();
         let pid_path = data_dir.join("doh-health-monitor.pid");
-        std::fs::write(&pid_path, format!("{}\\n", std::process::id())).unwrap();
+        std::fs::write(&pid_path, format!("{}\n", std::process::id())).unwrap();
 
         let result = daemon_process_lock_diagnostic(&data_dir);
         assert_eq!(result.status, "OK");
@@ -4140,7 +4140,7 @@ mod tests {
         std::fs::remove_file(&pid_path).unwrap();
         std::fs::write(
             data_dir.join("daemon.lock"),
-            format!("{}\\n", std::process::id()),
+            format!("{}\n", std::process::id()),
         )
         .unwrap();
         let legacy_name_result = daemon_process_lock_diagnostic(&data_dir);
