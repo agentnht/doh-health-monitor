@@ -944,7 +944,10 @@ fn optional_safe_plugin_entry(path: &Path, require_root_owner: bool) -> Result<b
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() || (!metadata.is_dir() && !metadata.is_file()) {
-                return Err(format!("{} is not a regular file or directory", path.display()));
+                return Err(format!(
+                    "{} is not a regular file or directory",
+                    path.display()
+                ));
             }
             if require_root_owner && (metadata.uid() != 0 || metadata.gid() != 0) {
                 return Err(format!("{} must be root:root", path.display()));
@@ -1014,9 +1017,7 @@ fn restore_staged_plugin_entry(
     if target_exists {
         move_plugin_entry_to_previous(target, previous, require_root_owner)?;
     }
-    let parent = target
-        .parent()
-        .ok_or("plugin target entry has no parent")?;
+    let parent = target.parent().ok_or("plugin target entry has no parent")?;
     fs::rename(staged, target)
         .map_err(|error| format!("publish staged plugin entry {}: {error}", target.display()))?;
     fs::File::open(parent)
@@ -1104,7 +1105,10 @@ fn restore_plugin_tree(
             let metadata = fs::symlink_metadata(&path)
                 .map_err(|error| format!("inspect preserved {}: {error}", path.display()))?;
             if expect_dir != metadata.is_dir() {
-                return Err(format!("preserved runtime path {} has wrong type", path.display()));
+                return Err(format!(
+                    "preserved runtime path {} has wrong type",
+                    path.display()
+                ));
             }
         }
     }
@@ -1117,18 +1121,30 @@ fn restore_plugin_tree(
     require_plugin_directory(&staged_bin, require_root_owner)?;
     require_plugin_directory(&source_bin, require_root_owner)?;
     let snapshot_executable = source_bin.join(executable_name);
-    let snapshot_executable_metadata = fs::symlink_metadata(&snapshot_executable)
-        .map_err(|error| format!("inspect snapshot executable {}: {error}", snapshot_executable.display()))?;
+    let snapshot_executable_metadata =
+        fs::symlink_metadata(&snapshot_executable).map_err(|error| {
+            format!(
+                "inspect snapshot executable {}: {error}",
+                snapshot_executable.display()
+            )
+        })?;
     if snapshot_executable_metadata.file_type().is_symlink()
         || !snapshot_executable_metadata.is_file()
         || (require_root_owner
             && (snapshot_executable_metadata.uid() != 0 || snapshot_executable_metadata.gid() != 0))
     {
-        return Err("snapshot does not contain a safe executable matching the running daemon".into());
+        return Err(
+            "snapshot does not contain a safe executable matching the running daemon".into(),
+        );
     }
     let current_executable = target_bin.join(executable_name);
-    let current_executable_metadata = fs::symlink_metadata(&current_executable)
-        .map_err(|error| format!("inspect current executable {}: {error}", current_executable.display()))?;
+    let current_executable_metadata =
+        fs::symlink_metadata(&current_executable).map_err(|error| {
+            format!(
+                "inspect current executable {}: {error}",
+                current_executable.display()
+            )
+        })?;
     if current_executable_metadata.file_type().is_symlink()
         || !current_executable_metadata.is_file()
         || (require_root_owner
@@ -1166,13 +1182,20 @@ fn restore_plugin_tree(
             require_root_owner,
         )?;
     }
-    for entry in fs::read_dir(root).map_err(|error| format!("list current plugin root: {error}"))? {
+    for entry in
+        fs::read_dir(root).map_err(|error| format!("list current plugin root: {error}"))?
+    {
         let entry = entry.map_err(|error| format!("read current plugin root entry: {error}"))?;
         let name = entry.file_name();
-        if matches!(name.to_string_lossy().as_ref(), "data" | "backup" | "plugin.log" | "bin") {
+        if matches!(
+            name.to_string_lossy().as_ref(),
+            "data" | "backup" | "plugin.log" | "bin"
+        ) {
             continue;
         }
-        if !source_root_names.iter().any(|snapshot_name| snapshot_name == &name)
+        if !source_root_names
+            .iter()
+            .any(|snapshot_name| snapshot_name == &name)
             && !optional_safe_plugin_entry(&previous.join(&name), require_root_owner)?
         {
             move_plugin_entry_to_previous(
@@ -1199,13 +1222,15 @@ fn restore_plugin_tree(
             require_root_owner,
         )?;
     }
-    for entry in fs::read_dir(&target_bin)
-        .map_err(|error| format!("list current plugin bin: {error}"))?
+    for entry in
+        fs::read_dir(&target_bin).map_err(|error| format!("list current plugin bin: {error}"))?
     {
         let entry = entry.map_err(|error| format!("read current plugin bin entry: {error}"))?;
         let name = entry.file_name();
         if name.as_os_str() != executable_name
-            && !source_bin_names.iter().any(|snapshot_name| snapshot_name == &name)
+            && !source_bin_names
+                .iter()
+                .any(|snapshot_name| snapshot_name == &name)
             && !optional_safe_plugin_entry(&previous_bin.join(&name), require_root_owner)?
         {
             move_plugin_entry_to_previous(
@@ -1248,8 +1273,7 @@ fn restore_plugin_tree(
 
     fs::remove_dir_all(&previous)
         .map_err(|error| format!("remove plugin previous tree: {error}"))?;
-    fs::remove_dir_all(&staging)
-        .map_err(|error| format!("remove plugin staging tree: {error}"))?;
+    fs::remove_dir_all(&staging).map_err(|error| format!("remove plugin staging tree: {error}"))?;
     sync_parent_directory(root)?;
     Ok(())
 }
@@ -1488,7 +1512,9 @@ fn update_is_pending(state: &UpdateState) -> bool {
 
 fn recover_rollback(data_dir: &Path, root: &Path, mut state: UpdateState) -> Result<(), String> {
     if state.status == "rollback_failed" {
-        return Err("previous rollback attempt was marked failed; manual recovery is required".into());
+        return Err(
+            "previous rollback attempt was marked failed; manual recovery is required".into(),
+        );
     }
     state.rollback_attempted = true;
     state.status = "rollback_pending".into();
@@ -1887,14 +1913,25 @@ pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
 
 pub fn reexec_after_rollback(executable: &Path) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
-    let metadata = fs::symlink_metadata(executable)
-        .map_err(|error| format!("inspect restored plugin executable {}: {error}", executable.display()))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.uid() != 0 || metadata.gid() != 0 {
+    let metadata = fs::symlink_metadata(executable).map_err(|error| {
+        format!(
+            "inspect restored plugin executable {}: {error}",
+            executable.display()
+        )
+    })?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.uid() != 0
+        || metadata.gid() != 0
+    {
         return Err("restored plugin executable is not a root:root regular file".into());
     }
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     let error = Command::new(executable).args(arguments).exec();
-    Err(format!("execute restored plugin binary {}: {error}", executable.display()))
+    Err(format!(
+        "execute restored plugin binary {}: {error}",
+        executable.display()
+    ))
 }
 
 #[cfg(test)]
@@ -2025,16 +2062,40 @@ mod tests {
 
         restore_plugin_tree(&source, &root, std::ffi::OsStr::new("daemon"), false).unwrap();
 
-        assert_eq!(fs::read(root.join("bin/daemon")).unwrap(), b"restored-daemon");
-        assert_eq!(fs::read(root.join("bin/helper")).unwrap(), b"restored-helper");
-        assert_eq!(fs::read(root.join("bin/new-helper")).unwrap(), b"new-helper");
+        assert_eq!(
+            fs::read(root.join("bin/daemon")).unwrap(),
+            b"restored-daemon"
+        );
+        assert_eq!(
+            fs::read(root.join("bin/helper")).unwrap(),
+            b"restored-helper"
+        );
+        assert_eq!(
+            fs::read(root.join("bin/new-helper")).unwrap(),
+            b"new-helper"
+        );
         assert!(!root.join("bin/obsolete").exists());
-        assert_eq!(fs::read(root.join("etc/config")).unwrap(), b"snapshot-config");
-        assert_eq!(fs::read(root.join("new-plugin-file")).unwrap(), b"new-plugin-file");
+        assert_eq!(
+            fs::read(root.join("etc/config")).unwrap(),
+            b"snapshot-config"
+        );
+        assert_eq!(
+            fs::read(root.join("new-plugin-file")).unwrap(),
+            b"new-plugin-file"
+        );
         assert!(!root.join("obsolete").exists());
-        assert_eq!(fs::read(root.join("data/state.json")).unwrap(), b"persistent-state");
-        assert_eq!(fs::read(root.join("backup/archive.tar.gz")).unwrap(), b"persistent-backup");
-        assert_eq!(fs::read(root.join("plugin.log")).unwrap(), b"persistent-log");
+        assert_eq!(
+            fs::read(root.join("data/state.json")).unwrap(),
+            b"persistent-state"
+        );
+        assert_eq!(
+            fs::read(root.join("backup/archive.tar.gz")).unwrap(),
+            b"persistent-backup"
+        );
+        assert_eq!(
+            fs::read(root.join("plugin.log")).unwrap(),
+            b"persistent-log"
+        );
         assert!(!staging.exists());
         assert!(!previous.exists());
 
@@ -2049,10 +2110,22 @@ mod tests {
         fs::write(root.join("bin/daemon"), b"restored-daemon").unwrap();
 
         restore_plugin_tree(&source, &root, std::ffi::OsStr::new("daemon"), false).unwrap();
-        assert_eq!(fs::read(root.join("bin/daemon")).unwrap(), b"restored-daemon");
-        assert_eq!(fs::read(root.join("bin/new-helper")).unwrap(), b"new-helper");
-        assert_eq!(fs::read(root.join("new-plugin-file")).unwrap(), b"new-plugin-file");
-        assert_eq!(fs::read(root.join("data/state.json")).unwrap(), b"persistent-state");
+        assert_eq!(
+            fs::read(root.join("bin/daemon")).unwrap(),
+            b"restored-daemon"
+        );
+        assert_eq!(
+            fs::read(root.join("bin/new-helper")).unwrap(),
+            b"new-helper"
+        );
+        assert_eq!(
+            fs::read(root.join("new-plugin-file")).unwrap(),
+            b"new-plugin-file"
+        );
+        assert_eq!(
+            fs::read(root.join("data/state.json")).unwrap(),
+            b"persistent-state"
+        );
         assert!(!staging.exists());
         assert!(!previous.exists());
 
