@@ -982,35 +982,150 @@ fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
     sync_directory_tree(root)
 }
 
+fn optional_real_directory(path: &Path, require_root_owner: bool) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(format!("{} must be a real directory", path.display()));
+            }
+            if require_root_owner && (metadata.uid() != 0 || metadata.gid() != 0) {
+                return Err(format!("{} must be root:root", path.display()));
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("inspect {}: {error}", path.display())),
+    }
+}
+
+fn sync_parent_directory(path: &Path) -> Result<(), String> {
+    let parent = path.parent().ok_or("directory path has no parent")?;
+    fs::File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("sync directory parent {}: {error}", parent.display()))
+}
+
+// Reconcile the three durable states left by a directory replacement:
+// old target + stage, backup + stage, or new target + backup.
+fn recover_directory_swap(
+    target: &Path,
+    staging: &Path,
+    previous: &Path,
+    require_root_owner: bool,
+) -> Result<(), String> {
+    let target_exists = optional_real_directory(target, require_root_owner)?;
+    let staging_exists = optional_real_directory(staging, require_root_owner)?;
+    let previous_exists = optional_real_directory(previous, require_root_owner)?;
+
+    match (target_exists, staging_exists, previous_exists) {
+        (true, true, false) => {
+            fs::remove_dir_all(staging)
+                .map_err(|error| format!("remove abandoned staging {}: {error}", staging.display()))?;
+        }
+        (false, true, true) => {
+            fs::rename(staging, target)
+                .map_err(|error| format!("finish staged directory restore {}: {error}", target.display()))?;
+            sync_parent_directory(target)?;
+            fs::remove_dir_all(previous)
+                .map_err(|error| format!("remove previous directory {}: {error}", previous.display()))?;
+            sync_parent_directory(target)?;
+        }
+        (false, false, true) => {
+            fs::rename(previous, target)
+                .map_err(|error| format!("recover previous directory {}: {error}", target.display()))?;
+            sync_parent_directory(target)?;
+        }
+        (true, false, true) => {
+            fs::remove_dir_all(previous)
+                .map_err(|error| format!("remove superseded directory {}: {error}", previous.display()))?;
+            sync_parent_directory(target)?;
+        }
+        (false, true, false) => {
+            fs::rename(staging, target)
+                .map_err(|error| format!("publish staged directory {}: {error}", target.display()))?;
+            sync_parent_directory(target)?;
+        }
+        (true, false, false) | (false, false, false) => {}
+        (true, true, true) => {
+            return Err(format!(
+                "ambiguous directory restore state for {} (target, staging and previous all exist)",
+                target.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn publish_staged_directory(
+    staging: &Path,
+    target: &Path,
+    previous: &Path,
+    require_root_owner: bool,
+) -> Result<(), String> {
+    if !optional_real_directory(staging, require_root_owner)? {
+        return Err(format!("staged directory {} is missing", staging.display()));
+    }
+    if optional_real_directory(previous, require_root_owner)? {
+        return Err(format!("previous directory slot {} is occupied", previous.display()));
+    }
+    if optional_real_directory(target, require_root_owner)? {
+        fs::rename(target, previous)
+            .map_err(|error| format!("preserve current directory {}: {error}", target.display()))?;
+        sync_parent_directory(target)?;
+    }
+    if let Err(error) = fs::rename(staging, target) {
+        if optional_real_directory(previous, require_root_owner)? {
+            let _ = fs::rename(previous, target);
+            let _ = sync_parent_directory(target);
+        }
+        return Err(format!("publish staged directory {}: {error}", target.display()));
+    }
+    sync_parent_directory(target)?;
+    if optional_real_directory(previous, require_root_owner)? {
+        fs::remove_dir_all(previous)
+            .map_err(|error| format!("remove previous directory {}: {error}", previous.display()))?;
+        sync_parent_directory(target)?;
+    }
+    Ok(())
+}
+
 fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
     require_root_directory(Path::new(UNIT_DIR))?;
     let host = snapshot.join("host");
     let libexec = host.join("libexec");
     let target_libexec = Path::new(HOST_LIBEXEC);
+    let parent = target_libexec.parent().ok_or("host satellite path has no parent")?;
+    require_root_directory(parent)?;
+    let name = target_libexec
+        .file_name()
+        .ok_or("host satellite path has no file name")?
+        .to_string_lossy();
+    let staging = parent.join(format!(".{name}.restore-stage"));
+    let previous = parent.join(format!(".{name}.restore-previous"));
+
+    recover_directory_swap(target_libexec, &staging, &previous, true)?;
     if libexec.is_dir() {
         validate_snapshot_tree(&libexec, true)?;
-        if target_libexec.exists() {
-            let metadata = fs::symlink_metadata(target_libexec)
-                .map_err(|error| format!("inspect host satellite directory: {error}"))?;
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err("host satellite directory is not a real directory".into());
-            }
-            fs::remove_dir_all(target_libexec)
-                .map_err(|error| format!("replace host satellite directory: {error}"))?;
+        if optional_real_directory(&staging, true)? {
+            fs::remove_dir_all(&staging)
+                .map_err(|error| format!("remove stale host staging directory: {error}"))?;
         }
-        copy_tree(&libexec, target_libexec, false)?;
-        sync_directory_tree(target_libexec)?;
-        if let Some(parent) = target_libexec.parent() {
-            fs::File::open(parent)
-                .and_then(|directory| directory.sync_all())
-                .map_err(|error| format!("sync restored satellite parent: {error}"))?;
-        }
-    } else if target_libexec.exists() {
-        fs::remove_dir_all(target_libexec)
-            .map_err(|error| format!("remove newly-created host satellite directory: {error}"))?;
+        copy_tree(&libexec, &staging, false)?;
+        validate_snapshot_tree(&staging, true)?;
+        sync_directory_tree(&staging)?;
+        publish_staged_directory(&staging, target_libexec, &previous, true)?;
+    } else if optional_real_directory(target_libexec, true)? {
+        // The snapshot intentionally has no host satellites. Build an empty
+        // staged directory and publish it through the same recoverable swap.
+        fs::create_dir(&staging)
+            .map_err(|error| format!("create empty host staging directory: {error}"))?;
+        sync_directory_tree(&staging)?;
+        publish_staged_directory(&staging, target_libexec, &previous, true)?;
     }
+
     let units = host.join("systemd");
     if units.is_dir() {
+        validate_snapshot_tree(&units, true)?;
         for unit in UNITS {
             let source = units.join(unit);
             let target = Path::new(UNIT_DIR).join(unit);
@@ -1031,7 +1146,6 @@ fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-
 fn last_good_path() -> PathBuf {
     PathBuf::from(LAST_GOOD_ROOT)
 }
@@ -1515,6 +1629,48 @@ mod tests {
             fs::read(current.join("working-binary")).unwrap(),
             b"still-working"
         );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn staged_directory_restore_recovers_each_rename_boundary() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-directory-swap-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("target");
+        let staging = directory.join(".target.restore-stage");
+        let previous = directory.join(".target.restore-previous");
+
+        // Crash before target rotation: discard incomplete staging and retain target.
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("old"), b"old").unwrap();
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("new"), b"new").unwrap();
+        recover_directory_swap(&target, &staging, &previous, false).unwrap();
+        assert!(target.join("old").exists());
+        assert!(!staging.exists());
+
+        // Crash after target -> previous but before staging -> target: finish restore.
+        fs::rename(&target, &previous).unwrap();
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("new"), b"new").unwrap();
+        recover_directory_swap(&target, &staging, &previous, false).unwrap();
+        assert!(target.join("new").exists());
+        assert!(!previous.exists());
+
+        // Crash after staging -> target but before previous cleanup: retain new target.
+        fs::rename(&target, &previous).unwrap();
+        fs::rename(&staging, &target).unwrap_err(); // staging is absent in this state
+        recover_directory_swap(&target, &staging, &previous, false).unwrap();
+        assert!(target.join("new").exists());
+        assert!(!previous.exists());
 
         fs::remove_dir_all(directory).unwrap();
     }
