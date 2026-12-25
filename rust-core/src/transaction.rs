@@ -1121,7 +1121,7 @@ fn restore_plugin_tree(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("read plugin staging root: {error}"))?;
     for name in &staged_root_names {
-        if name == "bin" {
+        if name.as_os_str() == std::ffi::OsStr::new("bin") {
             continue;
         }
         restore_staged_plugin_entry(
@@ -1154,7 +1154,7 @@ fn restore_plugin_tree(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("read staged plugin bin: {error}"))?;
     for name in &staged_bin_names {
-        if name == executable_name {
+        if name.as_os_str() == executable_name {
             continue;
         }
         restore_staged_plugin_entry(
@@ -1169,7 +1169,7 @@ fn restore_plugin_tree(
     {
         let entry = entry.map_err(|error| format!("read current plugin bin entry: {error}"))?;
         let name = entry.file_name();
-        if name != executable_name
+        if name.as_os_str() != executable_name
             && !staged_bin.join(&name).exists()
             && !optional_safe_plugin_entry(&previous_bin.join(&name), require_root_owner)?
         {
