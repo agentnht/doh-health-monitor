@@ -1024,56 +1024,21 @@ fn restore_staged_plugin_entry(
     Ok(())
 }
 
+fn require_plugin_directory(path: &Path, require_root_owner: bool) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("inspect plugin directory {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(format!("{} must be a real directory", path.display()));
+    }
+    if require_root_owner && (metadata.uid() != 0 || metadata.gid() != 0) {
+        return Err(format!("{} must be root:root", path.display()));
+    }
+    Ok(())
+}
+
 fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
     let source = snapshot.join("plugin");
     validate_snapshot_tree(&source, true)?;
-    require_root_directory(root)?;
-    let parent = root.parent().ok_or("plugin root has no parent directory")?;
-    require_root_directory(parent)?;
-    let root_name = root
-        .file_name()
-        .ok_or("plugin root has no directory name")?
-        .to_string_lossy();
-    let staging = parent.join(format!(".{root_name}.rollback-stage"));
-    let previous = parent.join(format!(".{root_name}.rollback-previous"));
-
-    let staging_exists = optional_real_directory(&staging, true)?;
-    let previous_exists = optional_real_directory(&previous, true)?;
-    if !staging_exists && previous_exists {
-        // The stage is removed only after all snapshot entries, including the
-        // executable, have been published. A surviving previous tree here is
-        // therefore cleanup left by a completed restore.
-        fs::remove_dir_all(&previous)
-            .map_err(|error| format!("remove completed plugin previous tree: {error}"))?;
-        sync_parent_directory(root)?;
-        return Ok(());
-    }
-    if !staging_exists {
-        copy_tree(&source, &staging, true)?;
-        validate_snapshot_tree(&staging, true)?;
-        sync_directory_tree(&staging)?;
-    } else {
-        validate_snapshot_tree(&staging, true)?;
-    }
-    if !previous_exists {
-        fs::create_dir(&previous)
-            .map_err(|error| format!("create plugin previous tree: {error}"))?;
-        sync_parent_directory(&previous)?;
-    }
-
-    // Runtime state is deliberately outside this replacement set. Validate
-    // its top-level objects but never move, copy, or truncate their contents.
-    for (name, expect_dir) in [("data", true), ("backup", true), ("plugin.log", false)] {
-        let path = root.join(name);
-        if optional_safe_plugin_entry(&path, true)? {
-            let metadata = fs::symlink_metadata(&path)
-                .map_err(|error| format!("inspect preserved {}: {error}", path.display()))?;
-            if expect_dir != metadata.is_dir() {
-                return Err(format!("preserved runtime path {} has wrong type", path.display()));
-            }
-        }
-    }
-
     let executable = std::env::current_exe()
         .map_err(|error| format!("resolve running plugin executable: {error}"))?;
     if executable.parent() != Some(root.join("bin").as_path()) {
@@ -1082,17 +1047,66 @@ fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
     let executable_name = executable
         .file_name()
         .ok_or("running plugin executable has no file name")?;
+    restore_plugin_tree(&source, root, executable_name, true)
+}
+
+fn restore_plugin_tree(
+    source: &Path,
+    root: &Path,
+    executable_name: &std::ffi::OsStr,
+    require_root_owner: bool,
+) -> Result<(), String> {
+    validate_snapshot_tree(source, require_root_owner)?;
+    require_plugin_directory(root, require_root_owner)?;
+    let parent = root.parent().ok_or("plugin root has no parent directory")?;
+    require_plugin_directory(parent, require_root_owner)?;
+    let root_name = root
+        .file_name()
+        .ok_or("plugin root has no directory name")?
+        .to_string_lossy();
+    let staging = parent.join(format!(".{root_name}.rollback-stage"));
+    let previous = parent.join(format!(".{root_name}.rollback-previous"));
+
+    let staging_exists = optional_real_directory(&staging, require_root_owner)?;
+    let previous_exists = optional_real_directory(&previous, require_root_owner)?;
+    if !staging_exists && previous_exists {
+        fs::remove_dir_all(&previous)
+            .map_err(|error| format!("remove completed plugin previous tree: {error}"))?;
+        sync_parent_directory(root)?;
+        return Ok(());
+    }
+    if !staging_exists {
+        copy_tree(source, &staging, true)?;
+        validate_snapshot_tree(&staging, require_root_owner)?;
+        sync_directory_tree(&staging)?;
+    } else {
+        validate_snapshot_tree(&staging, require_root_owner)?;
+    }
+    if !previous_exists {
+        fs::create_dir(&previous)
+            .map_err(|error| format!("create plugin previous tree: {error}"))?;
+        sync_parent_directory(&previous)?;
+    }
+
+    for (name, expect_dir) in [("data", true), ("backup", true), ("plugin.log", false)] {
+        let path = root.join(name);
+        if optional_safe_plugin_entry(&path, require_root_owner)? {
+            let metadata = fs::symlink_metadata(&path)
+                .map_err(|error| format!("inspect preserved {}: {error}", path.display()))?;
+            if expect_dir != metadata.is_dir() {
+                return Err(format!("preserved runtime path {} has wrong type", path.display()));
+            }
+        }
+    }
+
     let target_bin = root.join("bin");
     let staged_bin = staging.join("bin");
     let previous_bin = previous.join("bin");
-    require_root_directory(&target_bin)?;
-    validate_snapshot_tree(&staged_bin, true)?;
+    require_plugin_directory(&target_bin, require_root_owner)?;
+    require_plugin_directory(&staged_bin, require_root_owner)?;
     fs::create_dir_all(&previous_bin)
         .map_err(|error| format!("create plugin bin previous directory: {error}"))?;
 
-    // Replace all non-executable plugin entries first. The live daemon binary
-    // remains runnable throughout this phase, so a process restart can re-enter
-    // the transaction gate and resume from the durable stage/previous trees.
     let staged_root_names = fs::read_dir(&staging)
         .map_err(|error| format!("list plugin staging root: {error}"))?
         .map(|entry| entry.map(|entry| entry.file_name()))
@@ -1106,7 +1120,7 @@ fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
             &staging.join(name),
             &root.join(name),
             &previous.join(name),
-            true,
+            require_root_owner,
         )?;
     }
     for entry in fs::read_dir(root).map_err(|error| format!("list current plugin root: {error}"))? {
@@ -1119,7 +1133,7 @@ fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
             move_plugin_entry_to_previous(
                 &root.join(&name),
                 &previous.join(&name),
-                true,
+                require_root_owner,
             )?;
         }
     }
@@ -1137,7 +1151,7 @@ fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
             &staged_bin.join(name),
             &target_bin.join(name),
             &previous_bin.join(name),
-            true,
+            require_root_owner,
         )?;
     }
     for entry in fs::read_dir(&target_bin)
@@ -1149,28 +1163,27 @@ fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
             move_plugin_entry_to_previous(
                 &target_bin.join(&name),
                 &previous_bin.join(&name),
-                true,
+                require_root_owner,
             )?;
         }
     }
 
     let staged_executable = staged_bin.join(executable_name);
     let target_executable = target_bin.join(executable_name);
-    if optional_safe_plugin_entry(&staged_executable, true)? {
-        let target_metadata = match fs::symlink_metadata(&target_executable) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() || !metadata.is_file() {
-                    return Err("current plugin executable is not a regular file".into());
-                }
-                Some(metadata)
+    if optional_safe_plugin_entry(&staged_executable, require_root_owner)? {
+        let staged_metadata = fs::symlink_metadata(&staged_executable)
+            .map_err(|error| format!("inspect staged plugin executable: {error}"))?;
+        if !staged_metadata.is_file() {
+            return Err("staged plugin executable is not a regular file".into());
+        }
+        match fs::symlink_metadata(&target_executable) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                return Err("current plugin executable is not a regular file".into());
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("inspect current plugin executable: {error}")),
-        };
-        let _ = target_metadata;
-        // rename(2) over a regular file is atomic on the same filesystem. This
-        // is the final publication operation: either the old executable is
-        // still launchable, or the restored executable is launchable.
+        }
         fs::rename(&staged_executable, &target_executable)
             .map_err(|error| format!("publish restored plugin executable: {error}"))?;
         fs::File::open(&target_bin)
@@ -1184,8 +1197,6 @@ fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
         }
     }
 
-    // Keep both recovery trees until the restored executable is durably
-    // published. A crash before this point leaves enough state to resume.
     fs::remove_dir_all(&previous)
         .map_err(|error| format!("remove plugin previous tree: {error}"))?;
     fs::remove_dir_all(&staging)
@@ -1193,7 +1204,6 @@ fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
     sync_parent_directory(root)?;
     Ok(())
 }
-
 fn optional_real_directory(path: &Path, require_root_owner: bool) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
