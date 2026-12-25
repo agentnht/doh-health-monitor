@@ -997,7 +997,7 @@ fn collect_snapshot_integrity_entries(
         mode: metadata.mode() & 0o7777,
         uid: metadata.uid(),
         gid: metadata.gid(),
-        size: metadata.len(),
+        size: if kind == "file" { metadata.len() } else { 0 },
         sha256,
     });
     if metadata.is_dir() {
@@ -1045,6 +1045,7 @@ fn validate_last_good_snapshot(snapshot: &Path, require_root_owner: bool) -> Res
     if metadata.file_type().is_symlink()
         || !metadata.is_file()
         || (require_root_owner && (metadata.uid() != 0 || metadata.gid() != 0))
+        || metadata.mode() & 0o7777 != 0o600
         || metadata.len() > SNAPSHOT_MANIFEST_LIMIT as u64
     {
         return Err("last-good integrity manifest is unsafe or oversized".into());
@@ -2061,6 +2062,52 @@ pub fn reexec_after_rollback(executable: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_good_integrity_detects_modified_added_removed_and_mode_changed_files() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-snapshot-integrity-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let snapshot = directory.join("snapshot");
+        fs::create_dir_all(snapshot.join("plugin/bin")).unwrap();
+        fs::create_dir_all(snapshot.join("host/systemd")).unwrap();
+        fs::write(snapshot.join("plugin/bin/daemon"), b"known-good").unwrap();
+        fs::write(snapshot.join("host/systemd/example.service"), b"[Unit]\\n").unwrap();
+        write_snapshot_integrity_manifest(&snapshot).unwrap();
+        validate_last_good_snapshot(&snapshot, false).unwrap();
+
+        fs::write(snapshot.join("plugin/bin/daemon"), b"tampered").unwrap();
+        assert!(validate_last_good_snapshot(&snapshot, false)
+            .unwrap_err()
+            .contains("integrity mismatch"));
+
+        fs::write(snapshot.join("plugin/bin/daemon"), b"known-good").unwrap();
+        write_snapshot_integrity_manifest(&snapshot).unwrap();
+        fs::write(snapshot.join("plugin/bin/unexpected"), b"extra").unwrap();
+        assert!(validate_last_good_snapshot(&snapshot, false)
+            .unwrap_err()
+            .contains("integrity mismatch"));
+
+        fs::remove_file(snapshot.join("plugin/bin/unexpected")).unwrap();
+        write_snapshot_integrity_manifest(&snapshot).unwrap();
+        fs::set_permissions(
+            snapshot.join("plugin/bin/daemon"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        assert!(validate_last_good_snapshot(&snapshot, false)
+            .unwrap_err()
+            .contains("integrity mismatch"));
+
+        fs::remove_file(snapshot.join("integrity.json")).unwrap();
+        assert!(validate_last_good_snapshot(&snapshot, false).is_err());
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn snapshot_validation_rejects_nested_symlink_before_restore_mutation() {
