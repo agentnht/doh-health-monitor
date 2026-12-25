@@ -976,6 +976,7 @@ fn move_plugin_entry_to_previous(
         .ok_or("plugin previous-entry path has no parent")?;
     fs::create_dir_all(previous_parent)
         .map_err(|error| format!("create {}: {error}", previous_parent.display()))?;
+    require_plugin_directory(previous_parent, require_root_owner)?;
     fs::rename(target, previous).map_err(|error| {
         format!(
             "move existing plugin entry {} to previous: {error}",
@@ -1147,6 +1148,7 @@ fn restore_plugin_tree(
         .map_err(|error| format!("read plugin snapshot bin: {error}"))?;
     fs::create_dir_all(&previous_bin)
         .map_err(|error| format!("create plugin bin previous directory: {error}"))?;
+    require_plugin_directory(&previous_bin, require_root_owner)?;
 
     let staged_root_names = fs::read_dir(&staging)
         .map_err(|error| format!("list plugin staging root: {error}"))?
