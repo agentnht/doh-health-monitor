@@ -1587,13 +1587,7 @@ fn restore_systemd_units_snapshot(snapshot_units: &Path) -> Result<(), String> {
     let parent = units_dir
         .parent()
         .ok_or("systemd unit directory has no parent")?;
-    restore_systemd_units_snapshot_with_paths(
-        snapshot_units,
-        units_dir,
-        parent,
-        true,
-        |_| Ok(()),
-    )?;
+    restore_systemd_units_snapshot_with_paths(snapshot_units, units_dir, parent, true, |_| Ok(()))?;
     if systemctl_available() {
         run_systemctl(&["daemon-reload"])?;
     }
@@ -1683,12 +1677,7 @@ where
         let target = units_dir.join(unit);
         match fs::symlink_metadata(&staged) {
             Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                copy_regular_file_with_owner(
-                    &staged,
-                    &target,
-                    0o644,
-                    require_root_owner,
-                )?;
+                copy_regular_file_with_owner(&staged, &target, 0o644, require_root_owner)?;
             }
             Ok(_) => {
                 return Err(format!(
@@ -1699,12 +1688,7 @@ where
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 remove_unit_file_if_present(&target)?;
             }
-            Err(error) => {
-                return Err(format!(
-                    "inspect staged unit {}: {error}",
-                    staged.display()
-                ));
-            }
+            Err(error) => return Err(format!("inspect staged unit {}: {error}", staged.display())),
         }
         after_unit(index)?;
     }
@@ -2274,22 +2258,35 @@ mod tests {
             },
         );
         assert!(interrupted.unwrap_err().contains("simulated interruption"));
-        assert_eq!(fs::read(units_dir.join(UNITS[0])).unwrap(), b"restored-first");
+        assert_eq!(
+            fs::read(units_dir.join(UNITS[0])).unwrap(),
+            b"restored-first"
+        );
         assert_eq!(fs::read(units_dir.join(UNITS[1])).unwrap(), b"old-second");
-        assert!(directory.join(".doh-health-monitor-systemd-rollback-stage").is_dir());
+        assert!(
+            directory
+                .join(".doh-health-monitor-systemd-rollback-stage")
+                .is_dir()
+        );
 
-        restore_systemd_units_snapshot_with_paths(
-            &snapshot,
-            &units_dir,
-            &directory,
-            false,
-            |_| Ok(()),
-        )
+        restore_systemd_units_snapshot_with_paths(&snapshot, &units_dir, &directory, false, |_| {
+            Ok(())
+        })
         .unwrap();
-        assert_eq!(fs::read(units_dir.join(UNITS[0])).unwrap(), b"restored-first");
-        assert_eq!(fs::read(units_dir.join(UNITS[1])).unwrap(), b"restored-second");
+        assert_eq!(
+            fs::read(units_dir.join(UNITS[0])).unwrap(),
+            b"restored-first"
+        );
+        assert_eq!(
+            fs::read(units_dir.join(UNITS[1])).unwrap(),
+            b"restored-second"
+        );
         assert!(!units_dir.join(UNITS[2]).exists());
-        assert!(!directory.join(".doh-health-monitor-systemd-rollback-stage").exists());
+        assert!(
+            !directory
+                .join(".doh-health-monitor-systemd-rollback-stage")
+                .exists()
+        );
         fs::remove_dir_all(directory).unwrap();
     }
 
