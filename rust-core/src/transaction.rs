@@ -1019,30 +1019,42 @@ fn recover_directory_swap(
 
     match (target_exists, staging_exists, previous_exists) {
         (true, true, false) => {
-            fs::remove_dir_all(staging)
-                .map_err(|error| format!("remove abandoned staging {}: {error}", staging.display()))?;
+            fs::remove_dir_all(staging).map_err(|error| {
+                format!("remove abandoned staging {}: {error}", staging.display())
+            })?;
         }
         (false, true, true) => {
-            fs::rename(staging, target)
-                .map_err(|error| format!("finish staged directory restore {}: {error}", target.display()))?;
+            fs::rename(staging, target).map_err(|error| {
+                format!(
+                    "finish staged directory restore {}: {error}",
+                    target.display()
+                )
+            })?;
             sync_parent_directory(target)?;
-            fs::remove_dir_all(previous)
-                .map_err(|error| format!("remove previous directory {}: {error}", previous.display()))?;
+            fs::remove_dir_all(previous).map_err(|error| {
+                format!("remove previous directory {}: {error}", previous.display())
+            })?;
             sync_parent_directory(target)?;
         }
         (false, false, true) => {
-            fs::rename(previous, target)
-                .map_err(|error| format!("recover previous directory {}: {error}", target.display()))?;
+            fs::rename(previous, target).map_err(|error| {
+                format!("recover previous directory {}: {error}", target.display())
+            })?;
             sync_parent_directory(target)?;
         }
         (true, false, true) => {
-            fs::remove_dir_all(previous)
-                .map_err(|error| format!("remove superseded directory {}: {error}", previous.display()))?;
+            fs::remove_dir_all(previous).map_err(|error| {
+                format!(
+                    "remove superseded directory {}: {error}",
+                    previous.display()
+                )
+            })?;
             sync_parent_directory(target)?;
         }
         (false, true, false) => {
-            fs::rename(staging, target)
-                .map_err(|error| format!("publish staged directory {}: {error}", target.display()))?;
+            fs::rename(staging, target).map_err(|error| {
+                format!("publish staged directory {}: {error}", target.display())
+            })?;
             sync_parent_directory(target)?;
         }
         (true, false, false) | (false, false, false) => {}
@@ -1066,7 +1078,10 @@ fn publish_staged_directory(
         return Err(format!("staged directory {} is missing", staging.display()));
     }
     if optional_real_directory(previous, require_root_owner)? {
-        return Err(format!("previous directory slot {} is occupied", previous.display()));
+        return Err(format!(
+            "previous directory slot {} is occupied",
+            previous.display()
+        ));
     }
     if optional_real_directory(target, require_root_owner)? {
         fs::rename(target, previous)
@@ -1078,12 +1093,16 @@ fn publish_staged_directory(
             let _ = fs::rename(previous, target);
             let _ = sync_parent_directory(target);
         }
-        return Err(format!("publish staged directory {}: {error}", target.display()));
+        return Err(format!(
+            "publish staged directory {}: {error}",
+            target.display()
+        ));
     }
     sync_parent_directory(target)?;
     if optional_real_directory(previous, require_root_owner)? {
-        fs::remove_dir_all(previous)
-            .map_err(|error| format!("remove previous directory {}: {error}", previous.display()))?;
+        fs::remove_dir_all(previous).map_err(|error| {
+            format!("remove previous directory {}: {error}", previous.display())
+        })?;
         sync_parent_directory(target)?;
     }
     Ok(())
@@ -1100,7 +1119,9 @@ fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
         false
     };
     let target_libexec = Path::new(HOST_LIBEXEC);
-    let parent = target_libexec.parent().ok_or("host satellite path has no parent")?;
+    let parent = target_libexec
+        .parent()
+        .ok_or("host satellite path has no parent")?;
     require_root_directory(parent)?;
     let name = target_libexec
         .file_name()
