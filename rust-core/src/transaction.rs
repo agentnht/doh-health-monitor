@@ -1028,7 +1028,7 @@ fn write_snapshot_integrity_manifest(snapshot: &Path) -> Result<(), String> {
     };
     let mut bytes = serde_json::to_vec_pretty(&manifest)
         .map_err(|error| format!("serialize snapshot integrity manifest: {error}"))?;
-    bytes.push(b'\\n');
+    bytes.push(b'\n');
     atomic_write(
         &snapshot.join("integrity.json"),
         &bytes,
