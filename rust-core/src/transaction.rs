@@ -676,13 +676,28 @@ fn copy_regular_file(source: &Path, destination: &Path, mode: u32) -> Result<(),
     let parent = destination.parent().ok_or("destination has no parent")?;
     fs::create_dir_all(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
     require_root_directory(parent)?;
+    match fs::symlink_metadata(destination) {
+        Ok(metadata) if metadata.file_type().is_symlink() || metadata.is_file() => {}
+        Ok(_) => {
+            return Err(format!(
+                "destination {} is not a regular file",
+                destination.display()
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("inspect {}: {error}", destination.display())),
+    }
     let temporary = parent.join(format!(
-        ".{}.{}.tmp",
+        ".{}.{}.{}.tmp",
         destination
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("artifact"),
-        std::process::id()
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
     ));
     let mut output = fs::OpenOptions::new()
         .write(true)
@@ -720,8 +735,10 @@ fn copy_regular_file(source: &Path, destination: &Path, mode: u32) -> Result<(),
     fs::File::open(&temporary)
         .and_then(|file| file.sync_all())
         .map_err(|error| format!("sync {}: {error}", temporary.display()))?;
-    fs::rename(&temporary, destination)
-        .map_err(|error| format!("install {}: {error}", destination.display()))?;
+    if let Err(error) = fs::rename(&temporary, destination) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("install {}: {error}", destination.display()));
+    }
     fs::File::open(parent)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| format!("sync {}: {error}", parent.display()))?;
@@ -1532,6 +1549,105 @@ fn publish_staged_directory(
     Ok(())
 }
 
+fn remove_unit_file_if_present(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || metadata.is_file() => {
+            fs::remove_file(path)
+                .map_err(|error| format!("remove unit file {}: {error}", path.display()))?;
+        }
+        Ok(_) => {
+            return Err(format!(
+                "managed systemd unit path {} is not a regular file",
+                path.display()
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("inspect unit file {}: {error}", path.display())),
+    }
+    Ok(())
+}
+
+fn restore_systemd_units_snapshot(snapshot_units: &Path) -> Result<(), String> {
+    validate_snapshot_tree(snapshot_units, true)?;
+    let units_dir = Path::new(UNIT_DIR);
+    require_root_directory(units_dir)?;
+    let parent = units_dir
+        .parent()
+        .ok_or("systemd unit directory has no parent")?;
+    require_root_directory(parent)?;
+    let staging = parent.join(".doh-health-monitor-systemd-rollback-stage");
+    match fs::symlink_metadata(&staging) {
+        Ok(metadata)
+            if metadata.file_type().is_symlink()
+                || !metadata.is_dir()
+                || metadata.uid() != 0
+                || metadata.gid() != 0 =>
+        {
+            return Err("systemd rollback staging path is unsafe".into());
+        }
+        Ok(_) => fs::remove_dir_all(&staging)
+            .map_err(|error| format!("remove stale systemd rollback stage: {error}"))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("inspect systemd rollback stage: {error}")),
+    }
+    fs::create_dir(&staging)
+        .map_err(|error| format!("create systemd rollback stage: {error}"))?;
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("secure systemd rollback stage: {error}"))?;
+
+    for unit in UNITS {
+        let source = snapshot_units.join(unit);
+        match fs::symlink_metadata(&source) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                copy_regular_file(&source, &staging.join(unit), 0o644)?;
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "snapshot systemd unit {} is not a regular file",
+                    source.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("inspect snapshot unit {}: {error}", source.display())),
+        }
+    }
+    sync_directory_tree(&staging)?;
+
+    // Publication is atomic per file and deliberately replayable. If recovery
+    // stops between unit files, rollback_pending remains durable and the next
+    // start rebuilds this stage from the immutable snapshot and reapplies all
+    // managed units before daemon-reload.
+    for unit in UNITS {
+        let staged = staging.join(unit);
+        let target = units_dir.join(unit);
+        match fs::symlink_metadata(&staged) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                copy_regular_file(&staged, &target, 0o644)?;
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "staged systemd unit {} is not a regular file",
+                    staged.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                remove_unit_file_if_present(&target)?;
+            }
+            Err(error) => return Err(format!("inspect staged unit {}: {error}", staged.display())),
+        }
+    }
+    fs::File::open(units_dir)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("sync restored systemd units: {error}"))?;
+    if systemctl_available() {
+        run_systemctl(&["daemon-reload"])?;
+    }
+    fs::remove_dir_all(&staging)
+        .map_err(|error| format!("remove systemd rollback stage: {error}"))?;
+    sync_parent_directory(&staging)?;
+    Ok(())
+}
+
 fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
     require_root_directory(Path::new(UNIT_DIR))?;
     let host = snapshot.join("host");
@@ -1576,24 +1692,7 @@ fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
 
     let units = host.join("systemd");
     if has_host && optional_real_directory(&units, true)? {
-        validate_snapshot_tree(&units, true)?;
-        for unit in UNITS {
-            let source = units.join(unit);
-            let target = Path::new(UNIT_DIR).join(unit);
-            if source.is_file() {
-                copy_regular_file(&source, &target, 0o644)?;
-            } else if target.exists() {
-                fs::remove_file(&target).map_err(|error| {
-                    format!("remove obsolete unit {}: {error}", target.display())
-                })?;
-            }
-        }
-        fs::File::open(Path::new(UNIT_DIR))
-            .and_then(|directory| directory.sync_all())
-            .map_err(|error| format!("sync restored systemd units: {error}"))?;
-        if systemctl_available() {
-            run_systemctl(&["daemon-reload"])?;
-        }
+        restore_systemd_units_snapshot(&units)?;
     }
     Ok(())
 }
@@ -2069,6 +2168,36 @@ pub fn reexec_after_rollback(executable: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remove_unit_file_if_present_handles_missing_regular_and_symlink_paths() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-unit-remove-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let regular = directory.join("managed.service");
+        fs::write(&regular, b"[Unit]").unwrap();
+        remove_unit_file_if_present(&regular).unwrap();
+        assert!(!regular.exists());
+        remove_unit_file_if_present(&regular).unwrap();
+
+        let target = directory.join("target");
+        let link = directory.join("masked.service");
+        fs::write(&target, b"target").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        remove_unit_file_if_present(&link).unwrap();
+        assert!(!fs::symlink_metadata(&link).is_ok());
+
+        let directory_target = directory.join("directory.service");
+        fs::create_dir(&directory_target).unwrap();
+        assert!(remove_unit_file_if_present(&directory_target).is_err());
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn last_good_integrity_detects_modified_added_removed_and_mode_changed_files() {
