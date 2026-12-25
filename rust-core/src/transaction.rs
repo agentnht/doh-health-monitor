@@ -901,12 +901,20 @@ fn validate_snapshot_tree(path: &Path, require_root_owner: bool) -> Result<(), S
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("inspect snapshot {}: {error}", path.display()))?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(format!("snapshot {} must be a real directory", path.display()));
+        return Err(format!(
+            "snapshot {} must be a real directory",
+            path.display()
+        ));
     }
     if require_root_owner && (metadata.uid() != 0 || metadata.gid() != 0) {
-        return Err(format!("snapshot directory {} must be root:root", path.display()));
+        return Err(format!(
+            "snapshot directory {} must be root:root",
+            path.display()
+        ));
     }
-    for entry in fs::read_dir(path).map_err(|error| format!("list snapshot {}: {error}", path.display()))? {
+    for entry in
+        fs::read_dir(path).map_err(|error| format!("list snapshot {}: {error}", path.display()))?
+    {
         let entry = entry.map_err(|error| format!("read snapshot entry: {error}"))?;
         let child = entry.path();
         let child_metadata = fs::symlink_metadata(&child)
@@ -915,12 +923,18 @@ fn validate_snapshot_tree(path: &Path, require_root_owner: bool) -> Result<(), S
             return Err(format!("snapshot contains symlink {}", child.display()));
         }
         if require_root_owner && (child_metadata.uid() != 0 || child_metadata.gid() != 0) {
-            return Err(format!("snapshot entry {} must be root:root", child.display()));
+            return Err(format!(
+                "snapshot entry {} must be root:root",
+                child.display()
+            ));
         }
         if child_metadata.is_dir() {
             validate_snapshot_tree(&child, require_root_owner)?;
         } else if !child_metadata.is_file() {
-            return Err(format!("snapshot contains unsupported object {}", child.display()));
+            return Err(format!(
+                "snapshot contains unsupported object {}",
+                child.display()
+            ));
         }
     }
     Ok(())
@@ -1492,9 +1506,11 @@ mod tests {
         std::os::unix::fs::symlink(directory.join("outside"), snapshot.join("nested/escape"))
             .unwrap();
 
-        assert!(validate_snapshot_tree(&snapshot, false)
-            .unwrap_err()
-            .contains("symlink"));
+        assert!(
+            validate_snapshot_tree(&snapshot, false)
+                .unwrap_err()
+                .contains("symlink")
+        );
         assert_eq!(
             fs::read(current.join("working-binary")).unwrap(),
             b"still-working"
