@@ -1110,8 +1110,20 @@ fn restore_plugin_tree(
     let target_bin = root.join("bin");
     let staged_bin = staging.join("bin");
     let previous_bin = previous.join("bin");
+    let source_bin = source.join("bin");
     require_plugin_directory(&target_bin, require_root_owner)?;
     require_plugin_directory(&staged_bin, require_root_owner)?;
+    require_plugin_directory(&source_bin, require_root_owner)?;
+    let source_root_names = fs::read_dir(source)
+        .map_err(|error| format!("list plugin snapshot root: {error}"))?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("read plugin snapshot root: {error}"))?;
+    let source_bin_names = fs::read_dir(&source_bin)
+        .map_err(|error| format!("list plugin snapshot bin: {error}"))?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("read plugin snapshot bin: {error}"))?;
     fs::create_dir_all(&previous_bin)
         .map_err(|error| format!("create plugin bin previous directory: {error}"))?;
 
@@ -1137,7 +1149,7 @@ fn restore_plugin_tree(
         if matches!(name.to_string_lossy().as_ref(), "data" | "backup" | "plugin.log" | "bin") {
             continue;
         }
-        if !staged_root_names.iter().any(|staged_name| staged_name == &name)
+        if !source_root_names.iter().any(|snapshot_name| snapshot_name == &name)
             && !optional_safe_plugin_entry(&previous.join(&name), require_root_owner)?
         {
             move_plugin_entry_to_previous(
@@ -1170,7 +1182,7 @@ fn restore_plugin_tree(
         let entry = entry.map_err(|error| format!("read current plugin bin entry: {error}"))?;
         let name = entry.file_name();
         if name.as_os_str() != executable_name
-            && !staged_bin_names.iter().any(|staged_name| staged_name == &name)
+            && !source_bin_names.iter().any(|snapshot_name| snapshot_name == &name)
             && !optional_safe_plugin_entry(&previous_bin.join(&name), require_root_owner)?
         {
             move_plugin_entry_to_previous(
