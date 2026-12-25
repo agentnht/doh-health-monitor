@@ -1590,8 +1590,7 @@ fn restore_systemd_units_snapshot(snapshot_units: &Path) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("inspect systemd rollback stage: {error}")),
     }
-    fs::create_dir(&staging)
-        .map_err(|error| format!("create systemd rollback stage: {error}"))?;
+    fs::create_dir(&staging).map_err(|error| format!("create systemd rollback stage: {error}"))?;
     fs::set_permissions(&staging, fs::Permissions::from_mode(0o700))
         .map_err(|error| format!("secure systemd rollback stage: {error}"))?;
 
@@ -1608,7 +1607,12 @@ fn restore_systemd_units_snapshot(snapshot_units: &Path) -> Result<(), String> {
                 ));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("inspect snapshot unit {}: {error}", source.display())),
+            Err(error) => {
+                return Err(format!(
+                    "inspect snapshot unit {}: {error}",
+                    source.display()
+                ));
+            }
         }
     }
     sync_directory_tree(&staging)?;
@@ -2191,7 +2195,7 @@ mod tests {
         fs::write(&target, b"target").unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
         remove_unit_file_if_present(&link).unwrap();
-        assert!(!fs::symlink_metadata(&link).is_ok());
+        assert!(fs::symlink_metadata(&link).is_err());
 
         let directory_target = directory.join("directory.service");
         fs::create_dir(&directory_target).unwrap();
