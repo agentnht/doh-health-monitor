@@ -1005,7 +1005,7 @@ fn collect_snapshot_integrity_entries(
             .map_err(|error| format!("list snapshot directory {}: {error}", current.display()))?
         {
             let entry = entry.map_err(|error| format!("read snapshot directory entry: {error}"))?;
-            if current == root && entry.file_name() == "integrity.json" {
+            if current == root && entry.file_name() == std::ffi::OsStr::new("integrity.json") {
                 continue;
             }
             collect_snapshot_integrity_entries(root, &entry.path(), entries)?;
@@ -1642,12 +1642,11 @@ fn recover_rollback(data_dir: &Path, root: &Path, mut state: UpdateState) -> Res
     state.phase = "rollback_started".into();
     write_update_state(data_dir, &state)?;
 
-    stop_update_services(&capture_services())?;
+    // Verify the complete snapshot before stopping any service or mutating
+    // plugin/host state. A corrupt backup must not turn rollback into downtime.
     let snapshot = restore_previous_snapshot_slot(&last_good_path())?;
-    // Validate every snapshot subtree before either plugin or host files are
-    // modified. This prevents a corrupt host snapshot from being discovered
-    // only after the plugin root has already been replaced.
     validate_last_good_snapshot(&snapshot, true)?;
+    stop_update_services(&capture_services())?;
     let plugin_snapshot = snapshot.join("plugin");
     validate_snapshot_tree(&plugin_snapshot, true)?;
     let host_libexec_snapshot = snapshot.join("host/libexec");
@@ -2094,6 +2093,13 @@ mod tests {
             .contains("integrity mismatch"));
 
         fs::remove_file(snapshot.join("plugin/bin/unexpected")).unwrap();
+        write_snapshot_integrity_manifest(&snapshot).unwrap();
+        fs::remove_file(snapshot.join("host/systemd/example.service")).unwrap();
+        assert!(validate_last_good_snapshot(&snapshot, false)
+            .unwrap_err()
+            .contains("integrity mismatch"));
+
+        fs::write(snapshot.join("host/systemd/example.service"), b"[Unit]\\n").unwrap();
         write_snapshot_integrity_manifest(&snapshot).unwrap();
         fs::set_permissions(
             snapshot.join("plugin/bin/daemon"),
