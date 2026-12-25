@@ -1021,6 +1021,7 @@ fn restore_staged_plugin_entry(
     fs::File::open(parent)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| format!("sync plugin directory {}: {error}", parent.display()))?;
+    sync_parent_directory(staged)?;
     Ok(())
 }
 
@@ -1214,6 +1215,7 @@ fn restore_plugin_tree(
         fs::File::open(&target_bin)
             .and_then(|directory| directory.sync_all())
             .map_err(|error| format!("sync restored plugin executable directory: {error}"))?;
+        sync_parent_directory(&staged_executable)?;
     } else {
         let expected = sha256_file(&source.join("bin").join(executable_name))?;
         let actual = sha256_file(&target_executable)?;
