@@ -657,6 +657,15 @@ fn start_services(services: &ServiceState) -> Result<(), String> {
 }
 
 fn copy_regular_file(source: &Path, destination: &Path, mode: u32) -> Result<(), String> {
+    copy_regular_file_with_owner(source, destination, mode, true)
+}
+
+fn copy_regular_file_with_owner(
+    source: &Path,
+    destination: &Path,
+    mode: u32,
+    require_root_owner: bool,
+) -> Result<(), String> {
     let mut input_options = fs::OpenOptions::new();
     input_options
         .read(true)
@@ -667,15 +676,20 @@ fn copy_regular_file(source: &Path, destination: &Path, mode: u32) -> Result<(),
     let metadata = input
         .metadata()
         .map_err(|error| format!("inspect {}: {error}", source.display()))?;
-    if !metadata.is_file() || metadata.uid() != 0 || metadata.gid() != 0 {
+    if !metadata.is_file()
+        || (require_root_owner && (metadata.uid() != 0 || metadata.gid() != 0))
+        || (!require_root_owner
+            && (metadata.uid() != unsafe { libc::geteuid() }
+                || metadata.gid() != unsafe { libc::getegid() }))
+    {
         return Err(format!(
-            "{} must be a root:root regular file",
+            "{} has an unsafe owner or is not a regular file",
             source.display()
         ));
     }
     let parent = destination.parent().ok_or("destination has no parent")?;
     fs::create_dir_all(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
-    require_root_directory(parent)?;
+    require_plugin_directory(parent, require_root_owner)?;
     match fs::symlink_metadata(destination) {
         Ok(metadata) if metadata.file_type().is_symlink() || metadata.is_file() => {}
         Ok(_) => {
@@ -718,15 +732,16 @@ fn copy_regular_file(source: &Path, destination: &Path, mode: u32) -> Result<(),
         let _ = fs::remove_file(&temporary);
         return Err(format!("chmod {}: {error}", temporary.display()));
     }
-    if unsafe {
-        libc::chown(
-            std::ffi::CString::new(temporary.as_os_str().as_encoded_bytes())
-                .unwrap()
-                .as_ptr(),
-            0,
-            0,
-        )
-    } != 0
+    if require_root_owner
+        && unsafe {
+            libc::chown(
+                std::ffi::CString::new(temporary.as_os_str().as_encoded_bytes())
+                    .unwrap()
+                    .as_ptr(),
+                0,
+                0,
+            )
+        } != 0
     {
         let error = std::io::Error::last_os_error();
         let _ = fs::remove_file(&temporary);
@@ -1568,20 +1583,42 @@ fn remove_unit_file_if_present(path: &Path) -> Result<(), String> {
 }
 
 fn restore_systemd_units_snapshot(snapshot_units: &Path) -> Result<(), String> {
-    validate_snapshot_tree(snapshot_units, true)?;
     let units_dir = Path::new(UNIT_DIR);
-    require_root_directory(units_dir)?;
     let parent = units_dir
         .parent()
         .ok_or("systemd unit directory has no parent")?;
-    require_root_directory(parent)?;
-    let staging = parent.join(".doh-health-monitor-systemd-rollback-stage");
+    restore_systemd_units_snapshot_with_paths(
+        snapshot_units,
+        units_dir,
+        parent,
+        true,
+        |_| Ok(()),
+    )?;
+    if systemctl_available() {
+        run_systemctl(&["daemon-reload"])?;
+    }
+    Ok(())
+}
+
+fn restore_systemd_units_snapshot_with_paths<F>(
+    snapshot_units: &Path,
+    units_dir: &Path,
+    staging_parent: &Path,
+    require_root_owner: bool,
+    mut after_unit: F,
+) -> Result<(), String>
+where
+    F: FnMut(usize) -> Result<(), String>,
+{
+    validate_snapshot_tree(snapshot_units, require_root_owner)?;
+    require_plugin_directory(units_dir, require_root_owner)?;
+    require_plugin_directory(staging_parent, require_root_owner)?;
+    let staging = staging_parent.join(".doh-health-monitor-systemd-rollback-stage");
     match fs::symlink_metadata(&staging) {
         Ok(metadata)
             if metadata.file_type().is_symlink()
                 || !metadata.is_dir()
-                || metadata.uid() != 0
-                || metadata.gid() != 0 =>
+                || (require_root_owner && (metadata.uid() != 0 || metadata.gid() != 0)) =>
         {
             return Err("systemd rollback staging path is unsafe".into());
         }
@@ -1594,11 +1631,31 @@ fn restore_systemd_units_snapshot(snapshot_units: &Path) -> Result<(), String> {
     fs::set_permissions(&staging, fs::Permissions::from_mode(0o700))
         .map_err(|error| format!("secure systemd rollback stage: {error}"))?;
 
+    for entry in fs::read_dir(snapshot_units)
+        .map_err(|error| format!("list snapshot systemd units: {error}"))?
+    {
+        let entry = entry.map_err(|error| format!("read snapshot systemd entry: {error}"))?;
+        if !UNITS
+            .iter()
+            .any(|unit| entry.file_name() == std::ffi::OsStr::new(unit))
+        {
+            return Err(format!(
+                "snapshot contains unexpected systemd unit {}",
+                entry.path().display()
+            ));
+        }
+    }
+
     for unit in UNITS {
         let source = snapshot_units.join(unit);
         match fs::symlink_metadata(&source) {
             Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                copy_regular_file(&source, &staging.join(unit), 0o644)?;
+                copy_regular_file_with_owner(
+                    &source,
+                    &staging.join(unit),
+                    0o644,
+                    require_root_owner,
+                )?;
             }
             Ok(_) => {
                 return Err(format!(
@@ -1621,12 +1678,17 @@ fn restore_systemd_units_snapshot(snapshot_units: &Path) -> Result<(), String> {
     // stops between unit files, rollback_pending remains durable and the next
     // start rebuilds this stage from the immutable snapshot and reapplies all
     // managed units before daemon-reload.
-    for unit in UNITS {
+    for (index, unit) in UNITS.iter().enumerate() {
         let staged = staging.join(unit);
         let target = units_dir.join(unit);
         match fs::symlink_metadata(&staged) {
             Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
-                copy_regular_file(&staged, &target, 0o644)?;
+                copy_regular_file_with_owner(
+                    &staged,
+                    &target,
+                    0o644,
+                    require_root_owner,
+                )?;
             }
             Ok(_) => {
                 return Err(format!(
@@ -1637,18 +1699,23 @@ fn restore_systemd_units_snapshot(snapshot_units: &Path) -> Result<(), String> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 remove_unit_file_if_present(&target)?;
             }
-            Err(error) => return Err(format!("inspect staged unit {}: {error}", staged.display())),
+            Err(error) => {
+                return Err(format!(
+                    "inspect staged unit {}: {error}",
+                    staged.display()
+                ));
+            }
         }
+        after_unit(index)?;
     }
     fs::File::open(units_dir)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| format!("sync restored systemd units: {error}"))?;
-    if systemctl_available() {
-        run_systemctl(&["daemon-reload"])?;
-    }
     fs::remove_dir_all(&staging)
         .map_err(|error| format!("remove systemd rollback stage: {error}"))?;
-    sync_parent_directory(&staging)?;
+    fs::File::open(staging_parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("sync systemd staging parent: {error}"))?;
     Ok(())
 }
 
@@ -2172,6 +2239,59 @@ pub fn reexec_after_rollback(executable: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn systemd_unit_restore_replays_after_interruption_between_publications() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-systemd-restore-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let snapshot = directory.join("snapshot");
+        let units_dir = directory.join("systemd");
+        fs::create_dir_all(&snapshot).unwrap();
+        fs::create_dir_all(&units_dir).unwrap();
+        fs::write(snapshot.join(UNITS[0]), b"restored-first").unwrap();
+        fs::write(snapshot.join(UNITS[1]), b"restored-second").unwrap();
+        fs::write(units_dir.join(UNITS[0]), b"old-first").unwrap();
+        fs::write(units_dir.join(UNITS[1]), b"old-second").unwrap();
+        fs::write(units_dir.join(UNITS[2]), b"obsolete").unwrap();
+
+        let interrupted = restore_systemd_units_snapshot_with_paths(
+            &snapshot,
+            &units_dir,
+            &directory,
+            false,
+            |index| {
+                if index == 0 {
+                    Err("simulated interruption after first unit".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(interrupted.unwrap_err().contains("simulated interruption"));
+        assert_eq!(fs::read(units_dir.join(UNITS[0])).unwrap(), b"restored-first");
+        assert_eq!(fs::read(units_dir.join(UNITS[1])).unwrap(), b"old-second");
+        assert!(directory.join(".doh-health-monitor-systemd-rollback-stage").is_dir());
+
+        restore_systemd_units_snapshot_with_paths(
+            &snapshot,
+            &units_dir,
+            &directory,
+            false,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(fs::read(units_dir.join(UNITS[0])).unwrap(), b"restored-first");
+        assert_eq!(fs::read(units_dir.join(UNITS[1])).unwrap(), b"restored-second");
+        assert!(!units_dir.join(UNITS[2]).exists());
+        assert!(!directory.join(".doh-health-monitor-systemd-rollback-stage").exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn remove_unit_file_if_present_handles_missing_regular_and_symlink_paths() {
