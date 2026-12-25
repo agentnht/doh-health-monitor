@@ -1129,7 +1129,9 @@ fn restore_plugin_tree(
         if matches!(name.to_string_lossy().as_ref(), "data" | "backup" | "plugin.log" | "bin") {
             continue;
         }
-        if !staging.join(&name).exists() {
+        if !staging.join(&name).exists()
+            && !optional_safe_plugin_entry(&previous.join(&name), require_root_owner)?
+        {
             move_plugin_entry_to_previous(
                 &root.join(&name),
                 &previous.join(&name),
@@ -1159,7 +1161,10 @@ fn restore_plugin_tree(
     {
         let entry = entry.map_err(|error| format!("read current plugin bin entry: {error}"))?;
         let name = entry.file_name();
-        if name != executable_name && !staged_bin.join(&name).exists() {
+        if name != executable_name
+            && !staged_bin.join(&name).exists()
+            && !optional_safe_plugin_entry(&previous_bin.join(&name), require_root_owner)?
+        {
             move_plugin_entry_to_previous(
                 &target_bin.join(&name),
                 &previous_bin.join(&name),
