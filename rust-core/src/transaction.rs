@@ -988,9 +988,16 @@ fn collect_snapshot_integrity_entries(
     } else if metadata.is_file() {
         "file"
     } else {
-        return Err(format!("snapshot contains unsupported object {}", current.display()));
+        return Err(format!(
+            "snapshot contains unsupported object {}",
+            current.display()
+        ));
     };
-    let sha256 = if kind == "file" { Some(sha256_file(current)?) } else { None };
+    let sha256 = if kind == "file" {
+        Some(sha256_file(current)?)
+    } else {
+        None
+    };
     entries.push(SnapshotIntegrityEntry {
         path,
         kind: kind.to_owned(),
