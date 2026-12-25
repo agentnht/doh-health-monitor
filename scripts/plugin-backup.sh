@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-PLUGIN_ROOT="\${1:-}"
+PLUGIN_ROOT="${1:-}"
 if [[ -z "$PLUGIN_ROOT" || "$PLUGIN_ROOT" != /* || ! -d "$PLUGIN_ROOT" || -L "$PLUGIN_ROOT" ]]; then
   printf '[FAIL] Plugin root must be an existing absolute non-symlink directory.\n' >&2
   exit 1
 fi
+
+command -v jq >/dev/null 2>&1 || {
+  printf '[FAIL] jq is required to read build-manifest.json.\n' >&2
+  exit 1
+}
 
 MANIFEST="$PLUGIN_ROOT/build-manifest.json"
 if [[ ! -f "$MANIFEST" || -L "$MANIFEST" ]]; then
