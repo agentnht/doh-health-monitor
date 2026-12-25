@@ -121,6 +121,11 @@ rm -f "$PACKAGE" "$PACKAGE.sha256"
     zip -qr "$PACKAGE" .
 )
 unzip -t "$PACKAGE"
+if [[ "$EUID" -eq 0 ]]; then
+    bash scripts/test-plugin-backup.sh "$STAGE/scripts/plugin-backup.sh"
+else
+    sudo -n bash scripts/test-plugin-backup.sh "$STAGE/scripts/plugin-backup.sh"
+fi
 for required in \
     "bin/$ID" \
     "bin/doh-health-monitor-management-broker" \
