@@ -536,8 +536,8 @@ fn run_daemon() -> Result<(), String> {
     crate::config_sources::initialize_files(data_path)?;
     let update_pending = match transaction::startup_gate(data_path)? {
         transaction::StartupGate::Continue { update_pending } => update_pending,
-        transaction::StartupGate::RolledBack => {
-            transaction::reexec_after_rollback()?;
+        transaction::StartupGate::RolledBack { executable } => {
+            transaction::reexec_after_rollback(&executable)?;
             return Ok(());
         }
     };
