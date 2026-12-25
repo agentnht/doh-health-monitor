@@ -109,10 +109,10 @@ struct UpdateState {
     rollback_attempted: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartupGate {
     Continue { update_pending: bool },
-    RolledBack,
+    RolledBack { executable: PathBuf },
 }
 
 pub fn validate_data_directory(path: &Path) -> Result<(), String> {
@@ -940,46 +940,258 @@ fn validate_snapshot_tree(path: &Path, require_root_owner: bool) -> Result<(), S
     Ok(())
 }
 
+fn optional_safe_plugin_entry(path: &Path, require_root_owner: bool) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || (!metadata.is_dir() && !metadata.is_file()) {
+                return Err(format!("{} is not a regular file or directory", path.display()));
+            }
+            if require_root_owner && (metadata.uid() != 0 || metadata.gid() != 0) {
+                return Err(format!("{} must be root:root", path.display()));
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("inspect {}: {error}", path.display())),
+    }
+}
+
+fn move_plugin_entry_to_previous(
+    target: &Path,
+    previous: &Path,
+    require_root_owner: bool,
+) -> Result<(), String> {
+    if !optional_safe_plugin_entry(target, require_root_owner)? {
+        return Ok(());
+    }
+    if optional_safe_plugin_entry(previous, require_root_owner)? {
+        return Err(format!(
+            "ambiguous plugin restore state: both {} and {} exist",
+            target.display(),
+            previous.display()
+        ));
+    }
+    let previous_parent = previous
+        .parent()
+        .ok_or("plugin previous-entry path has no parent")?;
+    fs::create_dir_all(previous_parent)
+        .map_err(|error| format!("create {}: {error}", previous_parent.display()))?;
+    fs::rename(target, previous).map_err(|error| {
+        format!(
+            "move existing plugin entry {} to previous: {error}",
+            target.display()
+        )
+    })?;
+    sync_parent_directory(target)?;
+    sync_parent_directory(previous)?;
+    Ok(())
+}
+
+fn restore_staged_plugin_entry(
+    staged: &Path,
+    target: &Path,
+    previous: &Path,
+    require_root_owner: bool,
+) -> Result<(), String> {
+    let staged_exists = optional_safe_plugin_entry(staged, require_root_owner)?;
+    let target_exists = optional_safe_plugin_entry(target, require_root_owner)?;
+    let previous_exists = optional_safe_plugin_entry(previous, require_root_owner)?;
+
+    if !staged_exists {
+        // No staged entry means either the snapshot intentionally omitted it,
+        // or a previous attempt already published it. The previous tree is
+        // retained until the entire plugin restore (including the executable)
+        // has completed.
+        return Ok(());
+    }
+    if target_exists && previous_exists {
+        return Err(format!(
+            "ambiguous staged plugin entry state for {}",
+            target.display()
+        ));
+    }
+    if target_exists {
+        move_plugin_entry_to_previous(target, previous, require_root_owner)?;
+    }
+    let parent = target
+        .parent()
+        .ok_or("plugin target entry has no parent")?;
+    fs::rename(staged, target)
+        .map_err(|error| format!("publish staged plugin entry {}: {error}", target.display()))?;
+    fs::File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("sync plugin directory {}: {error}", parent.display()))?;
+    Ok(())
+}
+
 fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
     let source = snapshot.join("plugin");
-    let metadata = fs::symlink_metadata(&source)
-        .map_err(|error| format!("inspect last-good plugin snapshot: {error}"))?;
-    if metadata.file_type().is_symlink()
-        || !metadata.is_dir()
-        || metadata.uid() != 0
-        || metadata.gid() != 0
-    {
-        return Err("last-good plugin snapshot is missing or unsafe".into());
-    }
-    // Validate the complete tree before removing even one file from the
-    // currently installed plugin. A nested symlink or special file must not
-    // turn a corrupt snapshot into a destructive partial restore.
     validate_snapshot_tree(&source, true)?;
-    for entry in fs::read_dir(root).map_err(|error| format!("list plugin root: {error}"))? {
-        let entry = entry.map_err(|error| format!("read plugin root entry: {error}"))?;
-        let name = entry.file_name();
-        if matches!(
-            name.to_string_lossy().as_ref(),
-            "data" | "backup" | "plugin.log"
-        ) {
+    require_root_directory(root)?;
+    let parent = root.parent().ok_or("plugin root has no parent directory")?;
+    require_root_directory(parent)?;
+    let root_name = root
+        .file_name()
+        .ok_or("plugin root has no directory name")?
+        .to_string_lossy();
+    let staging = parent.join(format!(".{root_name}.rollback-stage"));
+    let previous = parent.join(format!(".{root_name}.rollback-previous"));
+
+    let staging_exists = optional_real_directory(&staging, true)?;
+    let previous_exists = optional_real_directory(&previous, true)?;
+    if !staging_exists && previous_exists {
+        // The stage is removed only after all snapshot entries, including the
+        // executable, have been published. A surviving previous tree here is
+        // therefore cleanup left by a completed restore.
+        fs::remove_dir_all(&previous)
+            .map_err(|error| format!("remove completed plugin previous tree: {error}"))?;
+        sync_parent_directory(root)?;
+        return Ok(());
+    }
+    if !staging_exists {
+        copy_tree(&source, &staging, true)?;
+        validate_snapshot_tree(&staging, true)?;
+        sync_directory_tree(&staging)?;
+    } else {
+        validate_snapshot_tree(&staging, true)?;
+    }
+    if !previous_exists {
+        fs::create_dir(&previous)
+            .map_err(|error| format!("create plugin previous tree: {error}"))?;
+        sync_parent_directory(&previous)?;
+    }
+
+    // Runtime state is deliberately outside this replacement set. Validate
+    // its top-level objects but never move, copy, or truncate their contents.
+    for (name, expect_dir) in [("data", true), ("backup", true), ("plugin.log", false)] {
+        let path = root.join(name);
+        if optional_safe_plugin_entry(&path, true)? {
+            let metadata = fs::symlink_metadata(&path)
+                .map_err(|error| format!("inspect preserved {}: {error}", path.display()))?;
+            if expect_dir != metadata.is_dir() {
+                return Err(format!("preserved runtime path {} has wrong type", path.display()));
+            }
+        }
+    }
+
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("resolve running plugin executable: {error}"))?;
+    if executable.parent() != Some(root.join("bin").as_path()) {
+        return Err("running plugin executable is not directly inside plugin-root/bin".into());
+    }
+    let executable_name = executable
+        .file_name()
+        .ok_or("running plugin executable has no file name")?;
+    let target_bin = root.join("bin");
+    let staged_bin = staging.join("bin");
+    let previous_bin = previous.join("bin");
+    require_root_directory(&target_bin)?;
+    validate_snapshot_tree(&staged_bin, true)?;
+    fs::create_dir_all(&previous_bin)
+        .map_err(|error| format!("create plugin bin previous directory: {error}"))?;
+
+    // Replace all non-executable plugin entries first. The live daemon binary
+    // remains runnable throughout this phase, so a process restart can re-enter
+    // the transaction gate and resume from the durable stage/previous trees.
+    let staged_root_names = fs::read_dir(&staging)
+        .map_err(|error| format!("list plugin staging root: {error}"))?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("read plugin staging root: {error}"))?;
+    for name in &staged_root_names {
+        if name == "bin" {
             continue;
         }
-        let path = entry.path();
-        let meta = fs::symlink_metadata(&path)
-            .map_err(|error| format!("inspect {}: {error}", path.display()))?;
-        if meta.file_type().is_symlink() {
-            return Err(format!("refusing to replace symlink {}", path.display()));
+        restore_staged_plugin_entry(
+            &staging.join(name),
+            &root.join(name),
+            &previous.join(name),
+            true,
+        )?;
+    }
+    for entry in fs::read_dir(root).map_err(|error| format!("list current plugin root: {error}"))? {
+        let entry = entry.map_err(|error| format!("read current plugin root entry: {error}"))?;
+        let name = entry.file_name();
+        if matches!(name.to_string_lossy().as_ref(), "data" | "backup" | "plugin.log" | "bin") {
+            continue;
         }
-        if meta.is_dir() {
-            fs::remove_dir_all(&path)
-                .map_err(|error| format!("remove {}: {error}", path.display()))?;
-        } else {
-            fs::remove_file(&path)
-                .map_err(|error| format!("remove {}: {error}", path.display()))?;
+        if !staging.join(&name).exists() {
+            move_plugin_entry_to_previous(
+                &root.join(&name),
+                &previous.join(&name),
+                true,
+            )?;
         }
     }
-    copy_tree(&source, root, false)?;
-    sync_directory_tree(root)
+
+    let staged_bin_names = fs::read_dir(&staged_bin)
+        .map_err(|error| format!("list staged plugin bin: {error}"))?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("read staged plugin bin: {error}"))?;
+    for name in &staged_bin_names {
+        if name == executable_name {
+            continue;
+        }
+        restore_staged_plugin_entry(
+            &staged_bin.join(name),
+            &target_bin.join(name),
+            &previous_bin.join(name),
+            true,
+        )?;
+    }
+    for entry in fs::read_dir(&target_bin)
+        .map_err(|error| format!("list current plugin bin: {error}"))?
+    {
+        let entry = entry.map_err(|error| format!("read current plugin bin entry: {error}"))?;
+        let name = entry.file_name();
+        if name != executable_name && !staged_bin.join(&name).exists() {
+            move_plugin_entry_to_previous(
+                &target_bin.join(&name),
+                &previous_bin.join(&name),
+                true,
+            )?;
+        }
+    }
+
+    let staged_executable = staged_bin.join(executable_name);
+    let target_executable = target_bin.join(executable_name);
+    if optional_safe_plugin_entry(&staged_executable, true)? {
+        let target_metadata = match fs::symlink_metadata(&target_executable) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_file() {
+                    return Err("current plugin executable is not a regular file".into());
+                }
+                Some(metadata)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("inspect current plugin executable: {error}")),
+        };
+        let _ = target_metadata;
+        // rename(2) over a regular file is atomic on the same filesystem. This
+        // is the final publication operation: either the old executable is
+        // still launchable, or the restored executable is launchable.
+        fs::rename(&staged_executable, &target_executable)
+            .map_err(|error| format!("publish restored plugin executable: {error}"))?;
+        fs::File::open(&target_bin)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| format!("sync restored plugin executable directory: {error}"))?;
+    } else {
+        let expected = sha256_file(&source.join("bin").join(executable_name))?;
+        let actual = sha256_file(&target_executable)?;
+        if actual != expected {
+            return Err("staged plugin executable is absent and published executable does not match snapshot".into());
+        }
+    }
+
+    // Keep both recovery trees until the restored executable is durably
+    // published. A crash before this point leaves enough state to resume.
+    fs::remove_dir_all(&previous)
+        .map_err(|error| format!("remove plugin previous tree: {error}"))?;
+    fs::remove_dir_all(&staging)
+        .map_err(|error| format!("remove plugin staging tree: {error}"))?;
+    sync_parent_directory(root)?;
+    Ok(())
 }
 
 fn optional_real_directory(path: &Path, require_root_owner: bool) -> Result<bool, String> {
@@ -1216,11 +1428,8 @@ fn update_is_pending(state: &UpdateState) -> bool {
 }
 
 fn recover_rollback(data_dir: &Path, root: &Path, mut state: UpdateState) -> Result<(), String> {
-    if state.rollback_attempted || state.status == "rollback_failed" {
-        state.status = "rollback_failed".into();
-        state.phase = "manual_recovery_required".into();
-        write_update_state(data_dir, &state)?;
-        return Err("previous rollback attempt failed; manual recovery is required".into());
+    if state.status == "rollback_failed" {
+        return Err("previous rollback attempt was marked failed; manual recovery is required".into());
     }
     state.rollback_attempted = true;
     state.status = "rollback_pending".into();
@@ -1369,6 +1578,8 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     let root = plugin_root()?;
     if let Some(state) = read_update_state(data_dir)? {
         if update_is_pending(&state) {
+            let executable = std::env::current_exe()
+                .map_err(|error| format!("resolve plugin executable before rollback: {error}"))?;
             if let Err(error) = recover_rollback(data_dir, &root, state.clone()) {
                 let mut failed = state;
                 failed.status = "rollback_failed".into();
@@ -1377,7 +1588,7 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
                 write_update_state(data_dir, &failed)?;
                 return Err(format!("update rollback failed: {error}"));
             }
-            return Ok(StartupGate::RolledBack);
+            return Ok(StartupGate::RolledBack { executable });
         }
         match state.status.as_str() {
             "rollback_failed" => {
@@ -1615,13 +1826,16 @@ pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn reexec_after_rollback() -> Result<(), String> {
+pub fn reexec_after_rollback(executable: &Path) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
-    let executable = std::env::current_exe()
-        .map_err(|error| format!("resolve restored plugin executable: {error}"))?;
+    let metadata = fs::symlink_metadata(executable)
+        .map_err(|error| format!("inspect restored plugin executable {}: {error}", executable.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.uid() != 0 || metadata.gid() != 0 {
+        return Err("restored plugin executable is not a root:root regular file".into());
+    }
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     let error = Command::new(executable).args(arguments).exec();
-    Err(format!("execute restored plugin binary: {error}"))
+    Err(format!("execute restored plugin binary {}: {error}", executable.display()))
 }
 
 #[cfg(test)]
@@ -1892,5 +2106,15 @@ mod tests {
             ..state.clone()
         };
         assert!(!update_is_pending(&rolled_back));
+
+        // A process killed during rollback leaves rollback_pending durable.
+        // The next process must be allowed to resume even though the first
+        // attempt already set rollback_attempted=true.
+        let interrupted_rollback = UpdateState {
+            status: "rollback_pending".into(),
+            rollback_attempted: true,
+            ..state.clone()
+        };
+        assert!(update_is_pending(&interrupted_rollback));
     }
 }
