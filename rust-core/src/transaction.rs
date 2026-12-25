@@ -1932,6 +1932,82 @@ mod tests {
     }
 
     #[test]
+    fn staged_plugin_restore_preserves_runtime_state_and_resumes_interrupted_swaps() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-plugin-restore-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let source = directory.join("snapshot/plugin");
+        let root = directory.join("plugin");
+        let staging = directory.join(".plugin.rollback-stage");
+        let previous = directory.join(".plugin.rollback-previous");
+
+        fs::create_dir_all(source.join("bin")).unwrap();
+        fs::create_dir_all(source.join("etc")).unwrap();
+        fs::write(source.join("bin/daemon"), b"restored-daemon").unwrap();
+        fs::write(source.join("bin/helper"), b"restored-helper").unwrap();
+        fs::write(source.join("etc/config"), b"snapshot-config").unwrap();
+
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::create_dir_all(root.join("data")).unwrap();
+        fs::create_dir_all(root.join("backup")).unwrap();
+        fs::write(root.join("bin/daemon"), b"current-daemon").unwrap();
+        fs::write(root.join("bin/helper"), b"current-helper").unwrap();
+        fs::write(root.join("bin/obsolete"), b"obsolete-helper").unwrap();
+        fs::write(root.join("etc/config"), b"current-config").unwrap();
+        fs::write(root.join("obsolete"), b"obsolete-plugin-file").unwrap();
+        fs::write(root.join("data/state.json"), b"persistent-state").unwrap();
+        fs::write(root.join("backup/archive.tar.gz"), b"persistent-backup").unwrap();
+        fs::write(root.join("plugin.log"), b"persistent-log").unwrap();
+
+        // Simulate a crash after the old root entry was moved aside but before
+        // the staged snapshot entry was published.
+        fs::create_dir_all(staging.join("bin")).unwrap();
+        fs::create_dir_all(staging.join("etc")).unwrap();
+        fs::write(staging.join("bin/daemon"), b"restored-daemon").unwrap();
+        fs::write(staging.join("bin/helper"), b"restored-helper").unwrap();
+        fs::write(staging.join("etc/config"), b"snapshot-config").unwrap();
+        fs::create_dir_all(&previous).unwrap();
+        fs::rename(root.join("etc"), previous.join("etc")).unwrap();
+
+        restore_plugin_tree(&source, &root, std::ffi::OsStr::new("daemon"), false).unwrap();
+
+        assert_eq!(fs::read(root.join("bin/daemon")).unwrap(), b"restored-daemon");
+        assert_eq!(fs::read(root.join("bin/helper")).unwrap(), b"restored-helper");
+        assert!(!root.join("bin/obsolete").exists());
+        assert_eq!(fs::read(root.join("etc/config")).unwrap(), b"snapshot-config");
+        assert!(!root.join("obsolete").exists());
+        assert_eq!(fs::read(root.join("data/state.json")).unwrap(), b"persistent-state");
+        assert_eq!(fs::read(root.join("backup/archive.tar.gz")).unwrap(), b"persistent-backup");
+        assert_eq!(fs::read(root.join("plugin.log")).unwrap(), b"persistent-log");
+        assert!(!staging.exists());
+        assert!(!previous.exists());
+
+        // Simulate a second crash after the snapshot entry and executable were
+        // published, but before previous/staging cleanup completed.
+        fs::create_dir_all(staging.join("bin")).unwrap();
+        fs::create_dir_all(&previous).unwrap();
+        fs::create_dir_all(previous.join("etc")).unwrap();
+        fs::write(previous.join("etc/old-config"), b"old").unwrap();
+        fs::write(staging.join("etc-config-placeholder"), b"not-in-snapshot").unwrap();
+        fs::remove_file(staging.join("etc-config-placeholder")).unwrap();
+        fs::write(root.join("bin/daemon"), b"restored-daemon").unwrap();
+
+        restore_plugin_tree(&source, &root, std::ffi::OsStr::new("daemon"), false).unwrap();
+        assert_eq!(fs::read(root.join("bin/daemon")).unwrap(), b"restored-daemon");
+        assert_eq!(fs::read(root.join("data/state.json")).unwrap(), b"persistent-state");
+        assert!(!staging.exists());
+        assert!(!previous.exists());
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn packaged_sources_reject_symlinked_parent_directories() {
         let directory = std::env::temp_dir().join(format!(
             "dhm-packaged-source-{}-{}",
