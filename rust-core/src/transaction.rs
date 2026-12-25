@@ -1092,7 +1092,13 @@ fn publish_staged_directory(
 fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
     require_root_directory(Path::new(UNIT_DIR))?;
     let host = snapshot.join("host");
+    let has_host = optional_real_directory(&host, true)?;
     let libexec = host.join("libexec");
+    let has_libexec = if has_host {
+        optional_real_directory(&libexec, true)?
+    } else {
+        false
+    };
     let target_libexec = Path::new(HOST_LIBEXEC);
     let parent = target_libexec.parent().ok_or("host satellite path has no parent")?;
     require_root_directory(parent)?;
@@ -1104,7 +1110,7 @@ fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
     let previous = parent.join(format!(".{name}.restore-previous"));
 
     recover_directory_swap(target_libexec, &staging, &previous, true)?;
-    if libexec.is_dir() {
+    if has_libexec {
         validate_snapshot_tree(&libexec, true)?;
         if optional_real_directory(&staging, true)? {
             fs::remove_dir_all(&staging)
@@ -1124,7 +1130,7 @@ fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
     }
 
     let units = host.join("systemd");
-    if units.is_dir() {
+    if has_host && optional_real_directory(&units, true)? {
         validate_snapshot_tree(&units, true)?;
         for unit in UNITS {
             let source = units.join(unit);
@@ -1666,8 +1672,8 @@ mod tests {
         assert!(!previous.exists());
 
         // Crash after staging -> target but before previous cleanup: retain new target.
-        fs::rename(&target, &previous).unwrap();
-        fs::rename(&staging, &target).unwrap_err(); // staging is absent in this state
+        fs::create_dir(&previous).unwrap();
+        fs::write(previous.join("obsolete"), b"obsolete").unwrap();
         recover_directory_swap(&target, &staging, &previous, false).unwrap();
         assert!(target.join("new").exists());
         assert!(!previous.exists());
