@@ -2026,6 +2026,8 @@ mod tests {
 
         restore_plugin_tree(&source, &root, std::ffi::OsStr::new("daemon"), false).unwrap();
         assert_eq!(fs::read(root.join("bin/daemon")).unwrap(), b"restored-daemon");
+        assert_eq!(fs::read(root.join("bin/new-helper")).unwrap(), b"new-helper");
+        assert_eq!(fs::read(root.join("new-plugin-file")).unwrap(), b"new-plugin-file");
         assert_eq!(fs::read(root.join("data/state.json")).unwrap(), b"persistent-state");
         assert!(!staging.exists());
         assert!(!previous.exists());
