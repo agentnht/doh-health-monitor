@@ -1964,6 +1964,33 @@ fn run_webui_xray_policy_check(
     }
 }
 
+fn daemon_process_lock_diagnostic(data_dir: &Path) -> AdminTestResult {
+    match read_source_nofollow(&data_dir.join("doh-health-monitor.pid")) {
+        Ok(bytes) => {
+            let pid = std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|value| value.trim().parse::<u32>().ok());
+            if pid == Some(std::process::id()) {
+                admin_test(
+                    "Rust daemon process lock",
+                    "OK",
+                    format!(
+                        "data-directory PID marker belongs to this daemon (PID {})",
+                        std::process::id()
+                    ),
+                )
+            } else {
+                admin_test(
+                    "Rust daemon process lock",
+                    "NotOK",
+                    "doh-health-monitor.pid is absent or does not contain this process PID",
+                )
+            }
+        }
+        Err(error) => admin_test("Rust daemon process lock", "NotOK", error),
+    }
+}
+
 fn run_webui_admin_tests(data_dir: &Path, shutdown: &AtomicBool) -> String {
     use crate::config::Config;
     use crate::config_sources::read_sources;
@@ -1988,30 +2015,7 @@ fn run_webui_admin_tests(data_dir: &Path, shutdown: &AtomicBool) -> String {
         }
     }
 
-    match read_source_nofollow(&root.join("daemon.lock")) {
-        Ok(bytes) => {
-            let pid = std::str::from_utf8(&bytes)
-                .ok()
-                .and_then(|value| value.trim().parse::<u32>().ok());
-            if pid == Some(std::process::id()) {
-                results.push(admin_test(
-                    "Rust daemon process lock",
-                    "OK",
-                    format!(
-                        "data-directory lock belongs to this daemon (PID {})",
-                        std::process::id()
-                    ),
-                ));
-            } else {
-                results.push(admin_test(
-                    "Rust daemon process lock",
-                    "NotOK",
-                    "daemon.lock is absent or does not contain this process PID",
-                ));
-            }
-        }
-        Err(error) => results.push(admin_test("Rust daemon process lock", "NotOK", error)),
-    }
+    results.push(daemon_process_lock_diagnostic(&root));
 
     let config_bytes = match read_config_nofollow(&root.join("config.json")) {
         Ok(bytes) => bytes,
@@ -4120,6 +4124,29 @@ mod tests {
             !marker.exists(),
             "a shell descendant must not survive shutdown and complete later"
         );
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn webui_process_lock_diagnostic_reads_the_daemon_pid_marker() {
+        let data_dir = fresh_config_data_dir();
+        let pid_path = data_dir.join("doh-health-monitor.pid");
+        std::fs::write(&pid_path, format!("{}\\n", std::process::id())).unwrap();
+
+        let result = daemon_process_lock_diagnostic(&data_dir);
+        assert_eq!(result.status, "OK");
+        assert!(result.reason.contains(&std::process::id().to_string()));
+
+        std::fs::remove_file(&pid_path).unwrap();
+        std::fs::write(
+            data_dir.join("daemon.lock"),
+            format!("{}\\n", std::process::id()),
+        )
+        .unwrap();
+        let legacy_name_result = daemon_process_lock_diagnostic(&data_dir);
+        assert_eq!(legacy_name_result.status, "NotOK");
+        assert!(legacy_name_result.reason.contains("doh-health-monitor.pid"));
+
         std::fs::remove_dir_all(data_dir).unwrap();
     }
 
