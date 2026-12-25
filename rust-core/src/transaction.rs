@@ -1182,9 +1182,7 @@ fn restore_plugin_tree(
             require_root_owner,
         )?;
     }
-    for entry in
-        fs::read_dir(root).map_err(|error| format!("list current plugin root: {error}"))?
-    {
+    for entry in fs::read_dir(root).map_err(|error| format!("list current plugin root: {error}"))? {
         let entry = entry.map_err(|error| format!("read current plugin root entry: {error}"))?;
         let name = entry.file_name();
         if matches!(
