@@ -1137,7 +1137,7 @@ fn restore_plugin_tree(
         if matches!(name.to_string_lossy().as_ref(), "data" | "backup" | "plugin.log" | "bin") {
             continue;
         }
-        if !staging.join(&name).exists()
+        if !staged_root_names.iter().any(|staged_name| staged_name == &name)
             && !optional_safe_plugin_entry(&previous.join(&name), require_root_owner)?
         {
             move_plugin_entry_to_previous(
@@ -1170,7 +1170,7 @@ fn restore_plugin_tree(
         let entry = entry.map_err(|error| format!("read current plugin bin entry: {error}"))?;
         let name = entry.file_name();
         if name.as_os_str() != executable_name
-            && !staged_bin.join(&name).exists()
+            && !staged_bin_names.iter().any(|staged_name| staged_name == &name)
             && !optional_safe_plugin_entry(&previous_bin.join(&name), require_root_owner)?
         {
             move_plugin_entry_to_previous(
@@ -1958,7 +1958,9 @@ mod tests {
         fs::create_dir_all(source.join("etc")).unwrap();
         fs::write(source.join("bin/daemon"), b"restored-daemon").unwrap();
         fs::write(source.join("bin/helper"), b"restored-helper").unwrap();
+        fs::write(source.join("bin/new-helper"), b"new-helper").unwrap();
         fs::write(source.join("etc/config"), b"snapshot-config").unwrap();
+        fs::write(source.join("new-plugin-file"), b"new-plugin-file").unwrap();
 
         fs::create_dir_all(root.join("bin")).unwrap();
         fs::create_dir_all(root.join("etc")).unwrap();
@@ -1979,7 +1981,9 @@ mod tests {
         fs::create_dir_all(staging.join("etc")).unwrap();
         fs::write(staging.join("bin/daemon"), b"restored-daemon").unwrap();
         fs::write(staging.join("bin/helper"), b"restored-helper").unwrap();
+        fs::write(staging.join("bin/new-helper"), b"new-helper").unwrap();
         fs::write(staging.join("etc/config"), b"snapshot-config").unwrap();
+        fs::write(staging.join("new-plugin-file"), b"new-plugin-file").unwrap();
         fs::create_dir_all(&previous).unwrap();
         fs::rename(root.join("etc"), previous.join("etc")).unwrap();
 
@@ -1987,8 +1991,10 @@ mod tests {
 
         assert_eq!(fs::read(root.join("bin/daemon")).unwrap(), b"restored-daemon");
         assert_eq!(fs::read(root.join("bin/helper")).unwrap(), b"restored-helper");
+        assert_eq!(fs::read(root.join("bin/new-helper")).unwrap(), b"new-helper");
         assert!(!root.join("bin/obsolete").exists());
         assert_eq!(fs::read(root.join("etc/config")).unwrap(), b"snapshot-config");
+        assert_eq!(fs::read(root.join("new-plugin-file")).unwrap(), b"new-plugin-file");
         assert!(!root.join("obsolete").exists());
         assert_eq!(fs::read(root.join("data/state.json")).unwrap(), b"persistent-state");
         assert_eq!(fs::read(root.join("backup/archive.tar.gz")).unwrap(), b"persistent-backup");
