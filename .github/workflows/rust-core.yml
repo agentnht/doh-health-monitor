@@ -17,6 +17,8 @@ on:
       - "systemd/doh-health-monitor-telegram-bot-cleanup.service"
       - "systemd/doh-health-monitor-telegram-bot-cleanup.timer"
       - "scripts/plugin-management.sh"
+      - "scripts/plugin-backup.sh"
+      - "scripts/test-plugin-backup.sh"
       - "scripts/check-dns-integration.sh"
       - "scripts/test-check-dns-integration.sh"
       - "scripts/test-management-ui-contract.py"
@@ -67,9 +69,9 @@ jobs:
           rustup default stable
           rustup component add rustfmt clippy
       - name: Validate SSH management scripts
-        run: bash -n scripts/plugin-management.sh scripts/check-dns-integration.sh scripts/test-check-dns-integration.sh scripts/telegram-bot-cleanup.sh scripts/build-rust-core-release.sh scripts/install-musl-tools.sh scripts/test-telegram-bot-venv.sh scripts/rust-core-runtime-ci-guard.sh scripts/test-rust-core-runtime-guard.sh scripts/test-rust-core-runtime.sh scripts/test-rust-core-runtime-preservation.sh scripts/test-webui-readiness-contract.sh scripts/plugin-backup.sh
+        run: bash -n scripts/plugin-management.sh scripts/check-dns-integration.sh scripts/test-check-dns-integration.sh scripts/telegram-bot-cleanup.sh scripts/build-rust-core-release.sh scripts/install-musl-tools.sh scripts/test-telegram-bot-venv.sh scripts/rust-core-runtime-ci-guard.sh scripts/test-rust-core-runtime-guard.sh scripts/test-rust-core-runtime.sh scripts/test-rust-core-runtime-preservation.sh scripts/test-webui-readiness-contract.sh scripts/plugin-backup.sh scripts/test-plugin-backup.sh
       - name: Run ShellCheck on C8 shell scripts
-        run: shellcheck --severity=warning --exclude=SC2024 scripts/plugin-management.sh scripts/rust-core-runtime-ci-guard.sh scripts/test-rust-core-runtime-guard.sh scripts/build-rust-core-release.sh scripts/test-rust-core-runtime.sh scripts/test-rust-core-runtime-preservation.sh scripts/test-webui-readiness-contract.sh scripts/plugin-backup.sh
+        run: shellcheck --severity=warning --exclude=SC2024 scripts/plugin-management.sh scripts/rust-core-runtime-ci-guard.sh scripts/test-rust-core-runtime-guard.sh scripts/build-rust-core-release.sh scripts/test-rust-core-runtime.sh scripts/test-rust-core-runtime-preservation.sh scripts/test-webui-readiness-contract.sh scripts/plugin-backup.sh scripts/test-plugin-backup.sh
       - name: Test Web UI readiness contract
         run: bash scripts/test-webui-readiness-contract.sh
       - name: Test unified management layer contract
