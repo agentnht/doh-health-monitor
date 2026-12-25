@@ -897,6 +897,35 @@ fn snapshot_current(root: &Path, destination: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_snapshot_tree(path: &Path, require_root_owner: bool) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("inspect snapshot {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(format!("snapshot {} must be a real directory", path.display()));
+    }
+    if require_root_owner && (metadata.uid() != 0 || metadata.gid() != 0) {
+        return Err(format!("snapshot directory {} must be root:root", path.display()));
+    }
+    for entry in fs::read_dir(path).map_err(|error| format!("list snapshot {}: {error}", path.display()))? {
+        let entry = entry.map_err(|error| format!("read snapshot entry: {error}"))?;
+        let child = entry.path();
+        let child_metadata = fs::symlink_metadata(&child)
+            .map_err(|error| format!("inspect snapshot entry {}: {error}", child.display()))?;
+        if child_metadata.file_type().is_symlink() {
+            return Err(format!("snapshot contains symlink {}", child.display()));
+        }
+        if require_root_owner && (child_metadata.uid() != 0 || child_metadata.gid() != 0) {
+            return Err(format!("snapshot entry {} must be root:root", child.display()));
+        }
+        if child_metadata.is_dir() {
+            validate_snapshot_tree(&child, require_root_owner)?;
+        } else if !child_metadata.is_file() {
+            return Err(format!("snapshot contains unsupported object {}", child.display()));
+        }
+    }
+    Ok(())
+}
+
 fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
     let source = snapshot.join("plugin");
     let metadata = fs::symlink_metadata(&source)
@@ -908,6 +937,10 @@ fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
     {
         return Err("last-good plugin snapshot is missing or unsafe".into());
     }
+    // Validate the complete tree before removing even one file from the
+    // currently installed plugin. A nested symlink or special file must not
+    // turn a corrupt snapshot into a destructive partial restore.
+    validate_snapshot_tree(&source, true)?;
     for entry in fs::read_dir(root).map_err(|error| format!("list plugin root: {error}"))? {
         let entry = entry.map_err(|error| format!("read plugin root entry: {error}"))?;
         let name = entry.file_name();
@@ -941,6 +974,7 @@ fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
     let libexec = host.join("libexec");
     let target_libexec = Path::new(HOST_LIBEXEC);
     if libexec.is_dir() {
+        validate_snapshot_tree(&libexec, true)?;
         if target_libexec.exists() {
             let metadata = fs::symlink_metadata(target_libexec)
                 .map_err(|error| format!("inspect host satellite directory: {error}"))?;
@@ -1040,6 +1074,19 @@ fn recover_rollback(data_dir: &Path, root: &Path, mut state: UpdateState) -> Res
 
     stop_update_services(&capture_services())?;
     let snapshot = restore_previous_snapshot_slot(&last_good_path())?;
+    // Validate every snapshot subtree before either plugin or host files are
+    // modified. This prevents a corrupt host snapshot from being discovered
+    // only after the plugin root has already been replaced.
+    let plugin_snapshot = snapshot.join("plugin");
+    validate_snapshot_tree(&plugin_snapshot, true)?;
+    let host_libexec_snapshot = snapshot.join("host/libexec");
+    if host_libexec_snapshot.exists() {
+        validate_snapshot_tree(&host_libexec_snapshot, true)?;
+    }
+    let host_units_snapshot = snapshot.join("host/systemd");
+    if host_units_snapshot.exists() {
+        validate_snapshot_tree(&host_units_snapshot, true)?;
+    }
     restore_plugin_snapshot(&snapshot, root)?;
     restore_host_snapshot(&snapshot)?;
 
@@ -1425,6 +1472,36 @@ pub fn reexec_after_rollback() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_validation_rejects_nested_symlink_before_restore_mutation() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-snapshot-validation-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let snapshot = directory.join("snapshot");
+        let current = directory.join("current");
+        fs::create_dir_all(snapshot.join("nested")).unwrap();
+        fs::create_dir_all(&current).unwrap();
+        fs::write(current.join("working-binary"), b"still-working").unwrap();
+        fs::write(directory.join("outside"), b"outside").unwrap();
+        std::os::unix::fs::symlink(directory.join("outside"), snapshot.join("nested/escape"))
+            .unwrap();
+
+        assert!(validate_snapshot_tree(&snapshot, false)
+            .unwrap_err()
+            .contains("symlink"));
+        assert_eq!(
+            fs::read(current.join("working-binary")).unwrap(),
+            b"still-working"
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn packaged_sources_reject_symlinked_parent_directories() {
