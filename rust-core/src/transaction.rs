@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 const MANIFEST_LIMIT: usize = 256 * 1024;
 const STATE_LIMIT: usize = 64 * 1024;
 const CONFIG_LIMIT: usize = 2 * 1024 * 1024;
+const SNAPSHOT_MANIFEST_LIMIT: usize = 16 * 1024 * 1024;
 const LAST_GOOD_ROOT: &str = "/var/lib/doh-health-monitor/last-good";
 const HOST_LIBEXEC: &str = "/usr/local/libexec/doh-health-monitor";
 const REGISTRATION_FILE: &str = "/var/lib/doh-health-monitor/telegram-bot-registration.json";
@@ -51,6 +52,25 @@ struct SatelliteArtifact {
     target: String,
     sha256: String,
     mode: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct SnapshotIntegrityManifest {
+    format_version: u32,
+    entries: Vec<SnapshotIntegrityEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct SnapshotIntegrityEntry {
+    path: String,
+    kind: String,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    size: u64,
+    sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -856,7 +876,9 @@ fn snapshot_current(root: &Path, destination: &Path) -> Result<(), String> {
         let _ = fs::remove_dir_all(&temporary);
         return Err(error);
     }
+    write_snapshot_integrity_manifest(&temporary)?;
     sync_directory_tree(&temporary)?;
+    validate_last_good_snapshot(&temporary, true)?;
     let previous = parent.join(".last-good.previous");
     if let Ok(metadata) = fs::symlink_metadata(&previous) {
         if metadata.file_type().is_symlink()
@@ -936,6 +958,105 @@ fn validate_snapshot_tree(path: &Path, require_root_owner: bool) -> Result<(), S
                 child.display()
             ));
         }
+    }
+    Ok(())
+}
+
+fn collect_snapshot_integrity_entries(
+    root: &Path,
+    current: &Path,
+    entries: &mut Vec<SnapshotIntegrityEntry>,
+) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(current)
+        .map_err(|error| format!("inspect snapshot entry {}: {error}", current.display()))?;
+    if metadata.file_type().is_symlink() {
+        return Err(format!("snapshot contains symlink {}", current.display()));
+    }
+    let relative = current
+        .strip_prefix(root)
+        .map_err(|error| format!("resolve snapshot relative path: {error}"))?;
+    let path = if relative.as_os_str().is_empty() {
+        ".".to_owned()
+    } else {
+        relative
+            .to_str()
+            .ok_or_else(|| format!("snapshot path is not UTF-8: {}", current.display()))?
+            .to_owned()
+    };
+    let kind = if metadata.is_dir() {
+        "directory"
+    } else if metadata.is_file() {
+        "file"
+    } else {
+        return Err(format!("snapshot contains unsupported object {}", current.display()));
+    };
+    let sha256 = if kind == "file" { Some(sha256_file(current)?) } else { None };
+    entries.push(SnapshotIntegrityEntry {
+        path,
+        kind: kind.to_owned(),
+        mode: metadata.mode() & 0o7777,
+        uid: metadata.uid(),
+        gid: metadata.gid(),
+        size: metadata.len(),
+        sha256,
+    });
+    if metadata.is_dir() {
+        for entry in fs::read_dir(current)
+            .map_err(|error| format!("list snapshot directory {}: {error}", current.display()))?
+        {
+            let entry = entry.map_err(|error| format!("read snapshot directory entry: {error}"))?;
+            if current == root && entry.file_name() == "integrity.json" {
+                continue;
+            }
+            collect_snapshot_integrity_entries(root, &entry.path(), entries)?;
+        }
+    }
+    Ok(())
+}
+
+fn snapshot_integrity_entries(root: &Path) -> Result<Vec<SnapshotIntegrityEntry>, String> {
+    let mut entries = Vec::new();
+    collect_snapshot_integrity_entries(root, root, &mut entries)?;
+    entries.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(entries)
+}
+
+fn write_snapshot_integrity_manifest(snapshot: &Path) -> Result<(), String> {
+    let manifest = SnapshotIntegrityManifest {
+        format_version: 1,
+        entries: snapshot_integrity_entries(snapshot)?,
+    };
+    let mut bytes = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| format!("serialize snapshot integrity manifest: {error}"))?;
+    bytes.push(b'\\n');
+    atomic_write(
+        &snapshot.join("integrity.json"),
+        &bytes,
+        0o600,
+        SNAPSHOT_MANIFEST_LIMIT,
+    )
+}
+
+fn validate_last_good_snapshot(snapshot: &Path, require_root_owner: bool) -> Result<(), String> {
+    validate_snapshot_tree(snapshot, require_root_owner)?;
+    let manifest_path = snapshot.join("integrity.json");
+    let metadata = fs::symlink_metadata(&manifest_path)
+        .map_err(|error| format!("last-good integrity manifest is missing: {error}"))?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || (require_root_owner && (metadata.uid() != 0 || metadata.gid() != 0))
+        || metadata.len() > SNAPSHOT_MANIFEST_LIMIT as u64
+    {
+        return Err("last-good integrity manifest is unsafe or oversized".into());
+    }
+    let manifest: SnapshotIntegrityManifest =
+        read_json(&manifest_path, SNAPSHOT_MANIFEST_LIMIT)?;
+    if manifest.format_version != 1 {
+        return Err("unsupported last-good integrity manifest version".into());
+    }
+    let actual = snapshot_integrity_entries(snapshot)?;
+    if actual != manifest.entries {
+        return Err("last-good snapshot integrity mismatch (tree, metadata, or SHA-256 differs)".into());
     }
     Ok(())
 }
@@ -1040,6 +1161,7 @@ fn require_plugin_directory(path: &Path, require_root_owner: bool) -> Result<(),
 }
 
 fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
+    validate_last_good_snapshot(snapshot, true)?;
     let source = snapshot.join("plugin");
     validate_snapshot_tree(&source, true)?;
     let executable = std::env::current_exe()
@@ -1524,6 +1646,7 @@ fn recover_rollback(data_dir: &Path, root: &Path, mut state: UpdateState) -> Res
     // Validate every snapshot subtree before either plugin or host files are
     // modified. This prevents a corrupt host snapshot from being discovered
     // only after the plugin root has already been replaced.
+    validate_last_good_snapshot(&snapshot, true)?;
     let plugin_snapshot = snapshot.join("plugin");
     validate_snapshot_tree(&plugin_snapshot, true)?;
     let host_libexec_snapshot = snapshot.join("host/libexec");
@@ -1586,6 +1709,9 @@ fn recover_rollback(data_dir: &Path, root: &Path, mut state: UpdateState) -> Res
 }
 
 fn snapshot_matches_build(snapshot: &Path, build_id: &str) -> bool {
+    if validate_last_good_snapshot(snapshot, true).is_err() {
+        return false;
+    }
     let path = snapshot.join("plugin/build-manifest.json");
     read_json::<BuildManifest>(&path, MANIFEST_LIMIT)
         .is_ok_and(|manifest| manifest.build_id == build_id)
