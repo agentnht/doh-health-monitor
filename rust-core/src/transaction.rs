@@ -1115,6 +1115,26 @@ fn restore_plugin_tree(
     require_plugin_directory(&target_bin, require_root_owner)?;
     require_plugin_directory(&staged_bin, require_root_owner)?;
     require_plugin_directory(&source_bin, require_root_owner)?;
+    let snapshot_executable = source_bin.join(executable_name);
+    let snapshot_executable_metadata = fs::symlink_metadata(&snapshot_executable)
+        .map_err(|error| format!("inspect snapshot executable {}: {error}", snapshot_executable.display()))?;
+    if snapshot_executable_metadata.file_type().is_symlink()
+        || !snapshot_executable_metadata.is_file()
+        || (require_root_owner
+            && (snapshot_executable_metadata.uid() != 0 || snapshot_executable_metadata.gid() != 0))
+    {
+        return Err("snapshot does not contain a safe executable matching the running daemon".into());
+    }
+    let current_executable = target_bin.join(executable_name);
+    let current_executable_metadata = fs::symlink_metadata(&current_executable)
+        .map_err(|error| format!("inspect current executable {}: {error}", current_executable.display()))?;
+    if current_executable_metadata.file_type().is_symlink()
+        || !current_executable_metadata.is_file()
+        || (require_root_owner
+            && (current_executable_metadata.uid() != 0 || current_executable_metadata.gid() != 0))
+    {
+        return Err("current plugin executable is not a safe regular file".into());
+    }
     let source_root_names = fs::read_dir(source)
         .map_err(|error| format!("list plugin snapshot root: {error}"))?
         .map(|entry| entry.map(|entry| entry.file_name()))
