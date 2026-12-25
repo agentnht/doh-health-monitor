@@ -1075,17 +1075,25 @@ fn restore_plugin_tree(
         sync_parent_directory(root)?;
         return Ok(());
     }
-    if !staging_exists {
+    if !previous_exists {
+        // No live entry has been moved yet. Rebuild the stage from the
+        // immutable snapshot so an interrupted/partial stage copy cannot be
+        // mistaken for a complete restore image.
+        if staging_exists {
+            fs::remove_dir_all(&staging)
+                .map_err(|error| format!("remove incomplete plugin staging tree: {error}"))?;
+        }
         copy_tree(source, &staging, true)?;
         validate_snapshot_tree(&staging, require_root_owner)?;
         sync_directory_tree(&staging)?;
-    } else {
-        validate_snapshot_tree(&staging, require_root_owner)?;
-    }
-    if !previous_exists {
         fs::create_dir(&previous)
             .map_err(|error| format!("create plugin previous tree: {error}"))?;
         sync_parent_directory(&previous)?;
+    } else {
+        if !staging_exists {
+            return Err("plugin rollback previous tree exists but staging tree is missing".into());
+        }
+        validate_snapshot_tree(&staging, require_root_owner)?;
     }
 
     for (name, expect_dir) in [("data", true), ("backup", true), ("plugin.log", false)] {
