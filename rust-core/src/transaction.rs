@@ -1050,14 +1050,15 @@ fn validate_last_good_snapshot(snapshot: &Path, require_root_owner: bool) -> Res
     {
         return Err("last-good integrity manifest is unsafe or oversized".into());
     }
-    let manifest: SnapshotIntegrityManifest =
-        read_json(&manifest_path, SNAPSHOT_MANIFEST_LIMIT)?;
+    let manifest: SnapshotIntegrityManifest = read_json(&manifest_path, SNAPSHOT_MANIFEST_LIMIT)?;
     if manifest.format_version != 1 {
         return Err("unsupported last-good integrity manifest version".into());
     }
     let actual = snapshot_integrity_entries(snapshot)?;
     if actual != manifest.entries {
-        return Err("last-good snapshot integrity mismatch (tree, metadata, or SHA-256 differs)".into());
+        return Err(
+            "last-good snapshot integrity mismatch (tree, metadata, or SHA-256 differs)".into(),
+        );
     }
     Ok(())
 }
@@ -2081,23 +2082,29 @@ mod tests {
         validate_last_good_snapshot(&snapshot, false).unwrap();
 
         fs::write(snapshot.join("plugin/bin/daemon"), b"tampered").unwrap();
-        assert!(validate_last_good_snapshot(&snapshot, false)
-            .unwrap_err()
-            .contains("integrity mismatch"));
+        assert!(
+            validate_last_good_snapshot(&snapshot, false)
+                .unwrap_err()
+                .contains("integrity mismatch")
+        );
 
         fs::write(snapshot.join("plugin/bin/daemon"), b"known-good").unwrap();
         write_snapshot_integrity_manifest(&snapshot).unwrap();
         fs::write(snapshot.join("plugin/bin/unexpected"), b"extra").unwrap();
-        assert!(validate_last_good_snapshot(&snapshot, false)
-            .unwrap_err()
-            .contains("integrity mismatch"));
+        assert!(
+            validate_last_good_snapshot(&snapshot, false)
+                .unwrap_err()
+                .contains("integrity mismatch")
+        );
 
         fs::remove_file(snapshot.join("plugin/bin/unexpected")).unwrap();
         write_snapshot_integrity_manifest(&snapshot).unwrap();
         fs::remove_file(snapshot.join("host/systemd/example.service")).unwrap();
-        assert!(validate_last_good_snapshot(&snapshot, false)
-            .unwrap_err()
-            .contains("integrity mismatch"));
+        assert!(
+            validate_last_good_snapshot(&snapshot, false)
+                .unwrap_err()
+                .contains("integrity mismatch")
+        );
 
         fs::write(snapshot.join("host/systemd/example.service"), b"[Unit]\\n").unwrap();
         write_snapshot_integrity_manifest(&snapshot).unwrap();
@@ -2106,9 +2113,11 @@ mod tests {
             fs::Permissions::from_mode(0o600),
         )
         .unwrap();
-        assert!(validate_last_good_snapshot(&snapshot, false)
-            .unwrap_err()
-            .contains("integrity mismatch"));
+        assert!(
+            validate_last_good_snapshot(&snapshot, false)
+                .unwrap_err()
+                .contains("integrity mismatch")
+        );
 
         fs::remove_file(snapshot.join("integrity.json")).unwrap();
         assert!(validate_last_good_snapshot(&snapshot, false).is_err());
