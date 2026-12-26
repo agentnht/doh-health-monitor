@@ -1818,6 +1818,26 @@ fn update_is_pending(state: &UpdateState) -> bool {
     )
 }
 
+fn persist_rollback_failure(
+    data_dir: &Path,
+    state: &UpdateState,
+    error: &str,
+) -> Result<(), String> {
+    let mut failed = state.clone();
+    failed.rollback_attempted = true;
+    if error.starts_with(RETRYABLE_ROLLBACK_PREFIX) {
+        // Keep the transaction pending so the next process start can replay
+        // the idempotent restore and retry daemon-reload. A transient
+        // systemd/D-Bus failure must not permanently disable recovery.
+        failed.status = "rollback_pending".into();
+        failed.phase = "rollback_retry_pending".into();
+    } else {
+        failed.status = "rollback_failed".into();
+        failed.phase = "manual_recovery_required".into();
+    }
+    write_update_state(data_dir, &failed)
+}
+
 fn recover_rollback(data_dir: &Path, root: &Path, mut state: UpdateState) -> Result<(), String> {
     if state.status == "rollback_failed" {
         return Err(
@@ -1977,20 +1997,7 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
             let executable = std::env::current_exe()
                 .map_err(|error| format!("resolve plugin executable before rollback: {error}"))?;
             if let Err(error) = recover_rollback(data_dir, &root, state.clone()) {
-                let mut failed = state;
-                failed.rollback_attempted = true;
-                if error.starts_with(RETRYABLE_ROLLBACK_PREFIX) {
-                    // Keep the transaction pending so the next process start can
-                    // replay the idempotent restore and retry daemon-reload. A
-                    // transient systemd/D-Bus failure must not permanently
-                    // disable the only automatic recovery path.
-                    failed.status = "rollback_pending".into();
-                    failed.phase = "rollback_retry_pending".into();
-                } else {
-                    failed.status = "rollback_failed".into();
-                    failed.phase = "manual_recovery_required".into();
-                }
-                write_update_state(data_dir, &failed)?;
+                persist_rollback_failure(data_dir, &state, &error)?;
                 return Err(format!("update rollback failed: {error}"));
             }
             return Ok(StartupGate::RolledBack { executable });
@@ -2958,6 +2965,61 @@ mod tests {
             fs::read_to_string(directory.join("config.json.gen-1.bak")).unwrap(),
             original
         );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn tx03_daemon_reload_failure_keeps_rollback_pending_for_retry() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-tx03-retry-state-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let state = UpdateState {
+            status: "starting".into(),
+            phase: "readiness_pending".into(),
+            previous_build_id: "old".into(),
+            previous_release_id: "1.0".into(),
+            previous_config_generation: "1".into(),
+            previous_satellites_build_id: None,
+            target_build_id: "new".into(),
+            target_release_id: "1.1".into(),
+            target_config_generation: "1.1".into(),
+            services: ServiceState {
+                bot: false,
+                broker: false,
+                cleanup_timer: false,
+                backup_timer: false,
+                bot_n_restarts: None,
+                broker_n_restarts: None,
+            },
+            config_backup: None,
+            rollback_attempted: false,
+        };
+
+        persist_rollback_failure(
+            &directory,
+            &state,
+            "retryable rollback: systemd daemon-reload failed: D-Bus unavailable",
+        )
+        .unwrap();
+        let retry = read_update_state(&directory).unwrap().unwrap();
+        assert_eq!(retry.status, "rollback_pending");
+        assert_eq!(retry.phase, "rollback_retry_pending");
+        assert!(retry.rollback_attempted);
+        assert!(update_is_pending(&retry));
+
+        persist_rollback_failure(&directory, &state, "snapshot integrity validation failed")
+            .unwrap();
+        let fatal = read_update_state(&directory).unwrap().unwrap();
+        assert_eq!(fatal.status, "rollback_failed");
+        assert_eq!(fatal.phase, "manual_recovery_required");
+        assert!(!update_is_pending(&fatal));
+
         fs::remove_dir_all(directory).unwrap();
     }
 
