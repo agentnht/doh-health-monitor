@@ -113,8 +113,8 @@ fn main() {
     let result = (|| {
         let installed = read_installed_state(&directory)?
             .ok_or("baseline reader found no installed-state.json")?;
-        let update = read_update_state(&directory)?
-            .ok_or("baseline reader found no update-state.json")?;
+        let update =
+            read_update_state(&directory)?.ok_or("baseline reader found no update-state.json")?;
         // Serialize the decoded frozen structs, not raw input JSON. This makes
         // successful output evidence that the baseline schema accepted both files.
         serde_json::to_string(&serde_json::json!({
