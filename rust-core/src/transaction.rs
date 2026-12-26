@@ -2699,6 +2699,15 @@ mod tests {
         Ok(())
     }
 
+    fn tx03_fail_stop_services(services: &ServiceState) -> Result<(), String> {
+        TX03_STOP_SERVICE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        TX03_STOP_SERVICE_MASK.store(
+            tx03_service_mask(services),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        Err("injected service stop failure".into())
+    }
+
     fn tx03_fail_start_services(services: &ServiceState) -> Result<(), String> {
         TX03_START_SERVICE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         TX03_START_SERVICE_MASK.store(
@@ -4055,6 +4064,93 @@ mod tests {
             fs::read(data_dir.join("config.json")).unwrap(),
             previous_config.as_bytes()
         );
+
+        // If services cannot be stopped, no plugin/host/config mutation may
+        // begin. The external recovery wrapper must persist manual recovery.
+        fs::write(root.join("plugin.marker"), b"new-plugin").unwrap();
+        fs::write(host_libexec.join("recovery.marker"), b"new-host").unwrap();
+        fs::write(unit_dir.join(UNITS[0]), b"new-bot-unit").unwrap();
+        fs::write(unit_dir.join(UNITS[1]), b"new-broker-unit").unwrap();
+        for unit in UNITS.iter().skip(2) {
+            fs::write(unit_dir.join(unit), b"new-unit-not-in-snapshot").unwrap();
+        }
+        fs::write(data_dir.join("config.json"), format!("{previous_config}\n")).unwrap();
+        write_installed_state(
+            &data_dir,
+            &InstalledState {
+                installed_build_id: "new-build".into(),
+                release_id: "2.0".into(),
+                config_generation: "1.1".into(),
+                satellites_build_id: None,
+            },
+        )
+        .unwrap();
+        write_update_state(&data_dir, &state).unwrap();
+        TX03_STOP_SERVICE_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+        TX03_STOP_SERVICE_MASK.store(0, std::sync::atomic::Ordering::SeqCst);
+        TX03_START_SERVICE_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+        let stop_failure_paths = || RollbackRecoveryPaths {
+            snapshot_root: &snapshot,
+            host_libexec: &host_libexec,
+            unit_dir: &unit_dir,
+            capture_services: tx03_capture_current_services,
+            stop_services: tx03_fail_stop_services,
+            start_services: tx03_record_started_services,
+            reload_systemd: true,
+            systemd_reload: tx03_fail_first_daemon_reload,
+        };
+        let stop_failure = recover_pending_rollback_with_paths(
+            &data_dir,
+            Some(&root),
+            Some(&helper_fixture),
+            stop_failure_paths(),
+        )
+        .unwrap_err();
+        assert!(
+            stop_failure.contains("injected service stop failure"),
+            "{stop_failure}"
+        );
+        let failed = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(failed.status, "rollback_failed");
+        assert_eq!(failed.phase, "manual_recovery_required");
+        assert!(failed.rollback_attempted);
+        assert_eq!(
+            TX03_STOP_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            TX03_STOP_SERVICE_MASK.load(std::sync::atomic::Ordering::SeqCst),
+            0b0011
+        );
+        assert_eq!(
+            TX03_START_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "services must not be restarted when the stop operation fails"
+        );
+        assert_eq!(fs::read(root.join("plugin.marker")).unwrap(), b"new-plugin");
+        assert_eq!(
+            fs::read(host_libexec.join("recovery.marker")).unwrap(),
+            b"new-host"
+        );
+        assert_eq!(fs::read(unit_dir.join(UNITS[0])).unwrap(), b"new-bot-unit");
+        assert_eq!(
+            fs::read(unit_dir.join(UNITS[1])).unwrap(),
+            b"new-broker-unit"
+        );
+        for unit in UNITS.iter().skip(2) {
+            assert_eq!(
+                fs::read(unit_dir.join(unit)).unwrap(),
+                b"new-unit-not-in-snapshot"
+            );
+        }
+        assert_eq!(
+            fs::read(data_dir.join("config.json")).unwrap(),
+            format!("{previous_config}\n").as_bytes()
+        );
+        let installed = read_installed_state(&data_dir).unwrap().unwrap();
+        assert_eq!(installed.installed_build_id, "new-build");
+        assert_eq!(installed.release_id, "2.0");
+        assert_eq!(installed.config_generation, "1.1");
         fs::remove_dir_all(&directory).unwrap();
     }
 
