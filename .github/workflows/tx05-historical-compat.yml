@@ -1,4 +1,4 @@
-name: TX-05 historical Rust state compatibility
+name: TX-05 baseline Rust state-reader compatibility
 
 on:
   push:
@@ -28,6 +28,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Experimental pre-release Rust Core revision used as a frozen reader baseline.
+          # It was not a previously deployed or released Rust production binary.
           historical_sha=872b80369371854c086db3e791f40fa4fe92dc91
           historical_dir="$RUNNER_TEMP/dhm-historical-rust"
           git worktree add --detach "$historical_dir" "$historical_sha"
@@ -41,8 +43,9 @@ jobs:
           source = transaction.read_text()
           probe = r"""
 
-          // CI-only probe added to the historical source tree. It delegates to
-          // the historical production readers; it does not reimplement schemas.
+          // CI-only probe added to the experimental baseline source tree. It delegates
+          // to the unchanged state-reader functions from that revision; it does
+          // not reimplement schemas. This source was not a deployed Rust release.
           pub fn tx05_read_state_probe(data_dir: &Path) -> Result<serde_json::Value, String> {
               let installed = read_installed_state(data_dir)?
                   .ok_or("historical reader found no installed-state.json")?;
@@ -87,7 +90,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/tx05-bin"
           install -m 0755 "$historical_dir/rust-core/target/debug/doh-health-monitor" "$RUNNER_TEMP/tx05-bin/doh-health-monitor-historical"
 
-      - name: Run current writers against historical production readers
+      - name: Run current writers against baseline state-reader functions
         env:
           TX05_HISTORICAL_BINARY: ${{ runner.temp }}/tx05-bin/doh-health-monitor-historical
         run: cargo test --manifest-path rust-core/Cargo.toml transaction::tests::tx05_actual_historical_binary_reads_current_writer_state -- --exact --ignored --nocapture
