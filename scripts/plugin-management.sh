@@ -1235,10 +1235,14 @@ manage_panel_api_autostart() {
 }
 
 panel_api_start_on_boot() {
-  local state i update_status=""
+  local state i update_status="" update_phase="" recovery_executable=""
   if [[ -e "$PLUGIN_DATA_DIR/update-state.json" ]]; then
     update_status="$(jq -er '.status | strings' "$PLUGIN_DATA_DIR/update-state.json" 2>/dev/null)" || {
       fail "Транзакционное состояние отсутствует или повреждено; обычный Start заблокирован."
+      return 1
+    }
+    update_phase="$(jq -er '.phase | strings' "$PLUGIN_DATA_DIR/update-state.json" 2>/dev/null)" || {
+      fail "Фаза транзакции отсутствует или повреждена; обычный Start заблокирован."
       return 1
     }
     case "$update_status" in
@@ -1247,9 +1251,34 @@ panel_api_start_on_boot() {
         fail "Предыдущий rollback завершился ошибкой; требуется ручная диагностика."
         return 1
         ;;
-      update_pending|satellites_stopped|satellites_installed|config_backup_created|migration_applied|starting|rollback_pending)
-        printf '[INFO] Автозапуск пропущен: транзакция обновления находится в состоянии %s.\n' "$update_status"
-        return 0
+      starting)
+        # Keep the one durable readiness retry in startup_gate(). Calling the
+        # external helper here would consume the wrong phase and could turn
+        # the permitted retry into an immediate rollback.
+        if [[ "$update_phase" == "readiness_pending" ]]; then
+          :
+        else
+          recovery_executable="$TELEGRAM_LIBEXEC_DIR/doh-health-monitor-recovery"
+          [[ -f "$recovery_executable" && -x "$recovery_executable" ]] || {
+            fail "Нет host-level recovery executable; обычный Start заблокирован."
+            return 1
+          }
+          LUCX_PLUGIN_DATA="$PLUGIN_DATA_DIR" "$recovery_executable" --recover-rollback || {
+            fail "Внешнее восстановление транзакции не удалось; запуск через Panel API заблокирован."
+            return 1
+          }
+        fi
+        ;;
+      update_pending|satellites_stopped|satellites_installed|config_backup_created|migration_applied|rollback_pending)
+        recovery_executable="$TELEGRAM_LIBEXEC_DIR/doh-health-monitor-recovery"
+        [[ -f "$recovery_executable" && -x "$recovery_executable" ]] || {
+          fail "Нет host-level recovery executable; обычный Start заблокирован."
+          return 1
+        }
+        LUCX_PLUGIN_DATA="$PLUGIN_DATA_DIR" "$recovery_executable" --recover-rollback || {
+          fail "Внешнее восстановление транзакции не удалось; запуск через Panel API заблокирован."
+          return 1
+        }
         ;;
       *)
         fail "Неизвестное состояние транзакции: $update_status; обычный Start заблокирован."
