@@ -469,3 +469,16 @@ VPS acceptance допускается только после прохожден
 - Атомарная запись мигрированного файла и резервное копирование `config.json.gen-1.bak` сохранены.
 - Проверка: GitHub Actions run [#3493](https://github.com/agentnht/doh-health-monitor/actions/runs/51902530354) — **success**; включая Rust Core tests, сборку и проверку ZIP, runtime E2E и host-state preservation.
 - VPS и реальная установка не использовались; приёмка на настоящем systemd/LucX остаётся отдельной эксплуатационной проверкой.
+
+
+### TX-05 — фиксация совместимого legacy state v1 (частичный этап)
+
+**Статус:** контракт v1 зафиксирован тестами; TX-05 остаётся открытым до проверки предыдущим бинарником.
+
+- Сверены определения `InstalledState`, `ServiceState` и `UpdateState` с кодом базового аудиторского commit `872b80369371854c086db3e791f40fa4fe92dc91`. Состав и типы полей совпадают.
+- Существующие `installed-state.json` и `update-state.json` сохранены без новых полей и без version envelope: предыдущие читатели используют `deny_unknown_fields`, поэтому изменение JSON shape несовместимо с rollback.
+- В `transaction.rs` добавлены замороженные структуры прежней схемы v1 и тест `tx05_state_v1_is_bidirectionally_compatible_with_frozen_previous_schema`. Он проверяет оба направления: JSON от текущих writers принимается frozen v1 reader; JSON от frozen v1 writer читается текущими readers.
+- **CI:** Telegram bot development workflow #3497, run ID `51912748397`, commit `b49e8fdee437ca092f7fdb90040452160d946959` — **success**. В Rust Core suite тест TX-05 прошёл; итог: **465 passed, 0 failed, 1 ignored**. Management broker: 14 passed; Telegram bot: 17 passed. Полная сборка ZIP, runtime E2E и host-state preservation также завершились успешно.
+- **Граница доказательства:** frozen v1 reader повторяет схему из commit `872b803`, но не является запуском фактического предыдущего поддерживаемого бинарника. Предыдущий release/binary ещё не идентифицирован и не прогнан на файлах, записанных новой версией. Поэтому критерий TX-05 «new writer → actual previous binary reader» не закрыт.
+- **Дальше:** установить точный previous supported artifact и добавить CI-интеграцию, которая запускает именно его для чтения state, созданного новой версией. До этого TX-05 остаётся открытым.
+- **VPS:** не запускался и не изменялся.
