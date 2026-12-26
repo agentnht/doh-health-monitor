@@ -10,7 +10,7 @@
     },
     {
       "id": "1.1",
-      "description": "Same runtime settings as generation 1 with explicit config_generation metadata.",
+      "description": "Generation 1 runtime settings with explicit config_generation metadata and an initialized state inferred during migration when absent.",
       "config_generation_field": "required",
       "compatibility": "current"
     }
@@ -20,9 +20,14 @@
       "from": "1",
       "to": "1.1",
       "id": "generation-1-to-1.1",
-      "kind": "metadata_only",
-      "operation": "write_config_generation",
+      "kind": "compatibility",
+      "operation": "write_config_generation_and_infer_initialized",
       "value": "1.1",
+      "initialized_inference": {
+        "when_missing": "true_if_both_dns_listeners_are_configured",
+        "otherwise": false,
+        "explicit_value": "preserved_and_validated"
+      },
       "reversible": false
     }
   ]
