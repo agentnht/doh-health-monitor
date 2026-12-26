@@ -150,6 +150,22 @@ fn main() {
         Some("--version") | Some("-V") => {
             println!("doh-health-monitor {}", env!("CARGO_PKG_VERSION"));
         }
+        Some("--recover-rollback") => {
+            if args.next().is_some() {
+                eprintln!("--recover-rollback does not accept additional arguments");
+                std::process::exit(2);
+            }
+            let result = plugin_data_dir()
+                .and_then(|data_dir| transaction::recover_pending_rollback(&data_dir));
+            match result {
+                Ok(true) => println!("[OK] Pending plugin transaction rolled back by host recovery executable."),
+                Ok(false) => println!("[INFO] No external rollback required; normal Plugin Manager startup may proceed."),
+                Err(error) => {
+                    crate::logging::emit("ERROR", format_args!("external rollback recovery: {error}"));
+                    std::process::exit(1);
+                }
+            }
+        }
         Some("--run") | None => {
             if let Err(error) = run_daemon() {
                 crate::logging::emit("ERROR", format_args!("runtime error: {error}"));
@@ -199,7 +215,7 @@ fn main() {
         }
         Some("--help") | Some("-h") => {
             println!(
-                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor web          Start a temporary Web UI process\n  doh-health-monitor check [--timeout 15s] [--plugin-service NAME] [--plugin-status-url URL] [--plugin-port PORT]\n  doh-health-monitor features status [--json] | smart-hosts enable|disable\n  doh-health-monitor dns explain <name>\n  doh-health-monitor healthcheck\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
+                "DoH Health Monitor {}\n\nUsage:\n  doh-health-monitor              Start the DNS/ActiveDoH daemon\n  doh-health-monitor --run        Start the DNS/ActiveDoH daemon\n  doh-health-monitor --recover-rollback  Recover a pending update from host libexec\n  doh-health-monitor web          Start a temporary Web UI process\n  doh-health-monitor check [--timeout 15s] [--plugin-service NAME] [--plugin-status-url URL] [--plugin-port PORT]\n  doh-health-monitor features status [--json] | smart-hosts enable|disable\n  doh-health-monitor dns explain <name>\n  doh-health-monitor healthcheck\n  doh-health-monitor --version    Print version\n  doh-health-monitor --self-check Verify embedded Web UI assets",
                 env!("CARGO_PKG_VERSION"),
             );
         }
@@ -213,7 +229,7 @@ fn main() {
         }
         Some(other) => {
             eprintln!(
-                "unknown argument: {other}; supported: web, check, healthcheck, features, dns, --version, --self-check, --run"
+                "unknown argument: {other}; supported: web, check, healthcheck, features, dns, --version, --self-check, --recover-rollback, --run"
             );
             std::process::exit(2);
         }
