@@ -17,7 +17,7 @@ sudo -n true
 cleanup_fixture() {
     local status=$?
     trap - EXIT INT TERM
-    if [[ "$IP_ADD_ATTEMPTED" == "1" ]] \\
+    if [[ "$IP_ADD_ATTEMPTED" == "1" ]] \
         && sudo -n ip -o -4 addr show dev lo | grep -F " $PREEXISTING_LABEL" >/dev/null; then
         if ! sudo -n ip addr del 1.1.1.1/32 dev lo label "$PREEXISTING_LABEL"; then
             echo "failed to remove pre-existing-address fixture" >&2
@@ -51,14 +51,14 @@ if sudo -n ip -o -4 addr show dev lo | grep -Eq ' inet 1[.]1[.]1[.]1/32([[:space
 fi
 
 run_host_state_cleanup() {
-    sudo -n env \\
-        RUST_CORE_RUNTIME_HOST_STATE_ONLY=1 \\
-        RUST_CORE_RUNTIME_AUDIT=1 \\
-        GITHUB_ACTIONS=true \\
-        RUNNER_ENVIRONMENT="${RUNNER_ENVIRONMENT:-}" \\
-        GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \\
-        GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-$ROOT}" \\
-        RUNNER_TEMP="${RUNNER_TEMP:-$TMP}" \\
+    sudo -n env \
+        RUST_CORE_RUNTIME_HOST_STATE_ONLY=1 \
+        RUST_CORE_RUNTIME_AUDIT=1 \
+        GITHUB_ACTIONS=true \
+        RUNNER_ENVIRONMENT="${RUNNER_ENVIRONMENT:-}" \
+        GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" \
+        GITHUB_WORKSPACE="${GITHUB_WORKSPACE:-$ROOT}" \
+        RUNNER_TEMP="${RUNNER_TEMP:-$TMP}" \
         bash "$ROOT/scripts/test-rust-core-runtime.sh" "$BIN"
 }
 
@@ -80,10 +80,10 @@ fi
 
 # Pre-existing-state case: the same production cleanup must preserve the CA
 # byte-for-byte and leave the pre-existing 1.1.1.1/32 address untouched.
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 \\
-    -keyout "$TMP/preexisting-ca.key" -out "$TMP/preexisting-ca.crt" \\
-    -subj "/CN=Pre-existing Rust Core Audit Fixture" \\
-    -addext "basicConstraints=critical,CA:TRUE" \\
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+    -keyout "$TMP/preexisting-ca.key" -out "$TMP/preexisting-ca.crt" \
+    -subj "/CN=Pre-existing Rust Core Audit Fixture" \
+    -addext "basicConstraints=critical,CA:TRUE" \
     -addext "keyUsage=critical,keyCertSign,cRLSign"
 CERT_CLEANUP_NEEDED=1
 sudo -n install -m 0644 "$TMP/preexisting-ca.crt" "$CERT_PATH"
