@@ -549,7 +549,7 @@ systemd_require_available() {
 prepare_transactional_update_baseline() {
   local last_good_root="/var/lib/doh-health-monitor/last-good"
   local next_snapshot="$last_good_root.next.$BASHPID"
-  local previous_build_id previous_release_id previous_generation config_file state_tmp
+  local previous_build_id previous_release_id previous_generation config_file state_tmp recovery_tmp
   [[ -d "$PLUGIN_ROOT_DIR" && ! -L "$PLUGIN_ROOT_DIR" ]] || {
     fail "Plugin root должен быть существующим реальным каталогом."
     return 1
@@ -639,6 +639,29 @@ prepare_transactional_update_baseline() {
       }
     chmod 0644 "$next_snapshot/plugin/build-manifest.json"
   fi
+  # Bootstrap the independent recovery executable before the first
+  # transactional update. The installed Rust Core must explicitly support this
+  # mode; otherwise we refuse to create a baseline that cannot recover without
+  # the replaceable plugin tree.
+  if ! LUCX_PLUGIN_DATA="$PLUGIN_DATA_DIR" "$PLUGIN_BIN" --recover-rollback >/dev/null; then
+    rm -rf -- "$next_snapshot"
+    fail "Installed Rust Core binary does not support host-level rollback recovery."
+    return 1
+  fi
+  install -d -o root -g root -m 0755 "$TELEGRAM_LIBEXEC_DIR" || {
+    rm -rf -- "$next_snapshot"
+    return 1
+  }
+  recovery_tmp="$TELEGRAM_LIBEXEC_DIR/.doh-health-monitor-recovery.$BASHPID"
+  if ! install -o root -g root -m 0755 "$PLUGIN_BIN" "$recovery_tmp" ||
+     ! mv -fT -- "$recovery_tmp" "$TELEGRAM_LIBEXEC_DIR/doh-health-monitor-recovery"; then
+    rm -f -- "$recovery_tmp"
+    rm -rf -- "$next_snapshot"
+    fail "Не удалось атомарно опубликовать host-level recovery executable."
+    return 1
+  fi
+  sync
+
   if [[ -d "$TELEGRAM_LIBEXEC_DIR" ]]; then
     cp -a "$TELEGRAM_LIBEXEC_DIR" "$next_snapshot/host/libexec" || {
       rm -rf -- "$next_snapshot"
