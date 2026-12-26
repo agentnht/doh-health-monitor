@@ -64,4 +64,43 @@ if bash "$HELPER" "$PLUGIN" >/dev/null 2>&1; then
 fi
 tar -xOzf "$ARCHIVE" ./VERSION | grep -Fx 'release marker two' >/dev/null
 
+# A symlinked manifest must be rejected without following it or replacing the archive.
+printf '{"config_generation":"1.1"}\n' > "$ROOT/external-manifest.json"
+ln -s "$ROOT/external-manifest.json" "$PLUGIN/build-manifest.json"
+if bash "$HELPER" "$PLUGIN" >/dev/null 2>&1; then
+  echo "symlink manifest unexpectedly succeeded" >&2
+  exit 1
+fi
+tar -xOzf "$ARCHIVE" ./VERSION | grep -Fx 'release marker two' >/dev/null
+rm -f "$PLUGIN/build-manifest.json"
+
+# A symlinked backup directory must be rejected without writing outside plugin root.
+rm -rf "$PLUGIN/backup"
+mkdir "$ROOT/external-backup"
+ln -s "$ROOT/external-backup" "$PLUGIN/backup"
+printf '{"config_generation":"1.1"}\n' > "$PLUGIN/build-manifest.json"
+if bash "$HELPER" "$PLUGIN" >/dev/null 2>&1; then
+  echo "symlink backup directory unexpectedly succeeded" >&2
+  exit 1
+fi
+[[ -z "$(find "$ROOT/external-backup" -mindepth 1 -maxdepth 1 -print -quit)" ]] || {
+  echo "backup helper wrote through a symlinked backup directory" >&2
+  exit 1
+}
+rm "$PLUGIN/backup"
+mkdir "$PLUGIN/backup"
+chmod 0700 "$PLUGIN/backup"
+
+# jq absence must be diagnosed before any archive or temporary file is created.
+EMPTY_PATH="$ROOT/empty-path"
+mkdir "$EMPTY_PATH"
+if PATH="$EMPTY_PATH" /bin/bash "$HELPER" "$PLUGIN" >/dev/null 2>&1; then
+  echo "missing jq unexpectedly succeeded" >&2
+  exit 1
+fi
+[[ -z "$(find "$PLUGIN/backup" -mindepth 1 -maxdepth 1 -print -quit)" ]] || {
+  echo "backup helper created files without jq" >&2
+  exit 1
+}
+
 printf 'Plugin backup behavioral tests passed.\n'
