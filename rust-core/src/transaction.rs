@@ -1973,7 +1973,9 @@ struct RollbackRecoveryPaths<'a> {
     snapshot_root: &'a Path,
     host_libexec: &'a Path,
     unit_dir: &'a Path,
-    manage_services: bool,
+    capture_services: fn() -> ServiceState,
+    stop_services: fn(&ServiceState) -> Result<(), String>,
+    start_services: fn(&ServiceState) -> Result<(), String>,
     reload_systemd: bool,
     systemd_reload: fn() -> Result<(), String>,
 }
@@ -1993,7 +1995,9 @@ fn recover_rollback(
             snapshot_root: &last_good_path(),
             host_libexec: Path::new(HOST_LIBEXEC),
             unit_dir: Path::new(UNIT_DIR),
-            manage_services: true,
+            capture_services,
+            stop_services: stop_update_services,
+            start_services,
             reload_systemd: true,
             systemd_reload: run_systemd_daemon_reload,
         },
@@ -2025,9 +2029,7 @@ fn recover_rollback_with_paths(
     // plugin/host state. A corrupt backup must not turn rollback into downtime.
     let snapshot = restore_previous_snapshot_slot(paths.snapshot_root)?;
     validate_last_good_snapshot(&snapshot, true)?;
-    if paths.manage_services {
-        stop_update_services(&capture_services())?;
-    }
+    (paths.stop_services)(&(paths.capture_services)())?;
     let plugin_snapshot = snapshot.join("plugin");
     validate_snapshot_tree(&plugin_snapshot, true)?;
     let host_libexec_snapshot = snapshot.join("host/libexec");
@@ -2088,9 +2090,7 @@ fn recover_rollback_with_paths(
     let mut rollback_services = state.services.clone();
     rollback_services.bot_n_restarts = service_restart_count(MANAGED_SERVICES[0]);
     rollback_services.broker_n_restarts = service_restart_count(MANAGED_SERVICES[1]);
-    if paths.manage_services {
-        start_services(&rollback_services)?;
-    }
+    (paths.start_services)(&rollback_services)?;
     state.status = "rolled_back".into();
     state.phase = "rollback_complete".into();
     write_update_state(data_dir, &state)?;
@@ -2161,7 +2161,9 @@ pub fn recover_pending_rollback(data_dir: &Path) -> Result<bool, String> {
             snapshot_root: &last_good_path(),
             host_libexec: Path::new(HOST_LIBEXEC),
             unit_dir: Path::new(UNIT_DIR),
-            manage_services: true,
+            capture_services,
+            stop_services: stop_update_services,
+            start_services,
             reload_systemd: true,
             systemd_reload: run_systemd_daemon_reload,
         },
@@ -2651,6 +2653,45 @@ mod tests {
 
     static TX03_DAEMON_RELOAD_ATTEMPTS: std::sync::atomic::AtomicUsize =
         std::sync::atomic::AtomicUsize::new(0);
+
+    static TX03_STOP_SERVICE_CALLS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    static TX03_STOP_SERVICE_MASK: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    static TX03_START_SERVICE_CALLS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+    static TX03_START_SERVICE_MASK: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    fn tx03_service_mask(services: &ServiceState) -> usize {
+        usize::from(services.bot)
+            | (usize::from(services.broker) << 1)
+            | (usize::from(services.cleanup_timer) << 2)
+            | (usize::from(services.backup_timer) << 3)
+    }
+
+    fn tx03_capture_current_services() -> ServiceState {
+        ServiceState {
+            bot: true,
+            broker: true,
+            cleanup_timer: false,
+            backup_timer: false,
+            bot_n_restarts: Some(8),
+            broker_n_restarts: Some(3),
+        }
+    }
+
+    fn tx03_record_stopped_services(services: &ServiceState) -> Result<(), String> {
+        TX03_STOP_SERVICE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        TX03_STOP_SERVICE_MASK.store(tx03_service_mask(services), std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn tx03_record_started_services(services: &ServiceState) -> Result<(), String> {
+        TX03_START_SERVICE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        TX03_START_SERVICE_MASK.store(tx03_service_mask(services), std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
 
     fn tx03_fail_first_daemon_reload() -> Result<(), String> {
         if TX03_DAEMON_RELOAD_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
@@ -3770,12 +3811,12 @@ mod tests {
             target_release_id: "2.0".into(),
             target_config_generation: "1.1".into(),
             services: ServiceState {
-                bot: false,
+                bot: true,
                 broker: false,
-                cleanup_timer: false,
+                cleanup_timer: true,
                 backup_timer: false,
-                bot_n_restarts: None,
-                broker_n_restarts: None,
+                bot_n_restarts: Some(4),
+                broker_n_restarts: Some(2),
             },
             config_backup: Some("config.json.gen-1.bak".into()),
             rollback_attempted: false,
@@ -3794,11 +3835,17 @@ mod tests {
         write_snapshot_integrity_manifest(&snapshot).unwrap();
 
         TX03_DAEMON_RELOAD_ATTEMPTS.store(0, std::sync::atomic::Ordering::SeqCst);
+        TX03_STOP_SERVICE_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+        TX03_STOP_SERVICE_MASK.store(0, std::sync::atomic::Ordering::SeqCst);
+        TX03_START_SERVICE_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+        TX03_START_SERVICE_MASK.store(0, std::sync::atomic::Ordering::SeqCst);
         let recovery_paths = || RollbackRecoveryPaths {
             snapshot_root: &snapshot,
             host_libexec: &host_libexec,
             unit_dir: &unit_dir,
-            manage_services: false,
+            capture_services: tx03_capture_current_services,
+            stop_services: tx03_record_stopped_services,
+            start_services: tx03_record_started_services,
             reload_systemd: true,
             systemd_reload: tx03_fail_first_daemon_reload,
         };
@@ -3842,6 +3889,21 @@ mod tests {
             format!("{previous_config}\n").as_bytes(),
             "a daemon-reload failure leaves the config checkpoint for the next recovery"
         );
+        assert_eq!(
+            TX03_STOP_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "services are stopped before restoring host state"
+        );
+        assert_eq!(
+            TX03_STOP_SERVICE_MASK.load(std::sync::atomic::Ordering::SeqCst),
+            0b0011,
+            "the recovery stop operation observes the currently active Bot and Broker"
+        );
+        assert_eq!(
+            TX03_START_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "services must not be restarted while daemon-reload is still failing"
+        );
 
         assert!(
             recover_pending_rollback_with_paths(
@@ -3856,6 +3918,24 @@ mod tests {
         assert_eq!(
             TX03_DAEMON_RELOAD_ATTEMPTS.load(std::sync::atomic::Ordering::SeqCst),
             2
+        );
+        assert_eq!(
+            TX03_STOP_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the resumed recovery stops the in-flight service set before replaying"
+        );
+        assert_eq!(
+            TX03_STOP_SERVICE_MASK.load(std::sync::atomic::Ordering::SeqCst),
+            0b0011
+        );
+        assert_eq!(
+            TX03_START_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            TX03_START_SERVICE_MASK.load(std::sync::atomic::Ordering::SeqCst),
+            0b0101,
+            "rollback restores the pre-update Bot and cleanup timer, leaving Broker and backup timer stopped"
         );
 
         let recovered = read_update_state(&data_dir).unwrap().unwrap();
