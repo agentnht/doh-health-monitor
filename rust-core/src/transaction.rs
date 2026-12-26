@@ -303,6 +303,7 @@ fn valid_relative_path(raw: &str) -> bool {
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
 }
+
 fn packaged_file(root: &Path, relative: &str) -> Result<PathBuf, String> {
     if !valid_relative_path(relative) {
         return Err(format!("unsafe packaged source path {relative:?}"));
@@ -601,7 +602,8 @@ fn wait_for_oneshot_idle(unit: &str, timeout: Duration) -> Result<(), String> {
             ));
         }
         std::thread::sleep(Duration::from_millis(250));
-    }    Ok(())
+    }
+    Ok(())
 }
 
 fn stop_update_services(services: &ServiceState) -> Result<(), String> {
@@ -900,7 +902,8 @@ fn snapshot_host(snapshot: &Path) -> Result<(), String> {
         let source = Path::new(UNIT_DIR).join(unit);
         if source.is_file() {
             copy_regular_file(&source, &units_dir.join(unit), 0o644)?;
-        }    }
+        }
+    }
     Ok(())
 }
 
@@ -1199,7 +1202,8 @@ fn restore_staged_plugin_entry(
     }
     let parent = target.parent().ok_or("plugin target entry has no parent")?;
     fs::rename(staged, target)
-        .map_err(|error| format!("publish staged plugin entry {}: {error}", target.display()))?;    fs::File::open(parent)
+        .map_err(|error| format!("publish staged plugin entry {}: {error}", target.display()))?;
+    fs::File::open(parent)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| format!("sync plugin directory {}: {error}", parent.display()))?;
     sync_parent_directory(staged)?;
@@ -1498,7 +1502,8 @@ fn recover_directory_swap(
         }
         (false, true, true) => {
             fs::rename(staging, target).map_err(|error| {
-                format!(                    "finish staged directory restore {}: {error}",
+                format!(
+                    "finish staged directory restore {}: {error}",
                     target.display()
                 )
             })?;
@@ -1797,7 +1802,8 @@ fn write_update_state(data_dir: &Path, state: &UpdateState) -> Result<(), String
     write_json(&data_dir.join("update-state.json"), state, STATE_LIMIT)
 }
 
-fn update_is_pending(state: &UpdateState) -> bool {    matches!(
+fn update_is_pending(state: &UpdateState) -> bool {
+    matches!(
         state.status.as_str(),
         "update_pending"
             | "satellites_stopped"
@@ -2096,7 +2102,8 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     write_update_state(data_dir, &state)?;
 
     state.config_backup = prepare_config_migration(data_dir, &manifest.config_generation)?;
-    state.phase = "config_backup_created".into();    write_update_state(data_dir, &state)?;
+    state.phase = "config_backup_created".into();
+    write_update_state(data_dir, &state)?;
     apply_config_migration(data_dir, &manifest.config_generation)?;
     state.status = "migration_applied".into();
     state.phase = "migration_applied".into();
@@ -2395,7 +2402,8 @@ mod tests {
         let interrupted = restore_systemd_units_snapshot_with_paths(
             &snapshot,
             &units_dir,
-            &directory,            false,
+            &directory,
+            false,
             |index| {
                 if index == 0 {
                     Err("simulated interruption after first unit".into())
@@ -2694,7 +2702,8 @@ mod tests {
         fs::create_dir_all(staging.join("bin")).unwrap();
         fs::create_dir_all(&previous).unwrap();
         fs::create_dir_all(previous.join("etc")).unwrap();
-        fs::write(previous.join("etc/old-config"), b"old").unwrap();        fs::write(staging.join("etc-config-placeholder"), b"not-in-snapshot").unwrap();
+        fs::write(previous.join("etc/old-config"), b"old").unwrap();
+        fs::write(staging.join("etc-config-placeholder"), b"not-in-snapshot").unwrap();
         fs::remove_file(staging.join("etc-config-placeholder")).unwrap();
         fs::write(root.join("bin/daemon"), b"restored-daemon").unwrap();
 
@@ -3050,7 +3059,10 @@ mod tests {
         let old_installed: LegacyInstalledStateV1 =
             serde_json::from_slice(&written_installed).unwrap();
         assert_eq!(old_installed.installed_build_id, "build-new");
-        assert_eq!(old_installed.satellites_build_id.as_deref(), Some("satellites-new"));
+        assert_eq!(
+            old_installed.satellites_build_id.as_deref(),
+            Some("satellites-new")
+        );
 
         let update = UpdateState {
             status: "starting".into(),
@@ -3075,11 +3087,13 @@ mod tests {
         };
         write_update_state(&directory, &update).unwrap();
         let written_update = fs::read(directory.join("update-state.json")).unwrap();
-        let old_update: LegacyUpdateStateV1 =
-            serde_json::from_slice(&written_update).unwrap();
+        let old_update: LegacyUpdateStateV1 = serde_json::from_slice(&written_update).unwrap();
         assert_eq!(old_update.target_build_id, "build-new");
         assert_eq!(old_update.services.bot_n_restarts, Some(3));
-        assert_eq!(old_update.config_backup.as_deref(), Some("config.json.gen-1.bak"));
+        assert_eq!(
+            old_update.config_backup.as_deref(),
+            Some("config.json.gen-1.bak")
+        );
 
         // Frozen previous-version writer -> current reader.
         let legacy_installed = LegacyInstalledStateV1 {
@@ -3094,7 +3108,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            read_installed_state(&directory).unwrap().unwrap().installed_build_id,
+            read_installed_state(&directory)
+                .unwrap()
+                .unwrap()
+                .installed_build_id,
             "build-legacy"
         );
 
