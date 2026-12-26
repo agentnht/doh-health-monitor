@@ -2529,8 +2529,8 @@ pub fn verify_update_readiness(
     data_dir: &Path,
     http_address: std::net::SocketAddr,
 ) -> Result<(), String> {
-    let result = verify_main_readiness(http_address)
-        .and_then(|_| verify_satellite_readiness(data_dir));
+    let result =
+        verify_main_readiness(http_address).and_then(|_| verify_satellite_readiness(data_dir));
     if let Err(error) = &result {
         persist_readiness_failure(data_dir, error)?;
     }
