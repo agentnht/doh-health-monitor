@@ -61,13 +61,12 @@ jobs:
           source = main.read_text()
           needle = '        Some("--version") | Some("-V") => {'
           arm = r'''        Some("tx05-read-state") => {
-                      let directory = match args.next() {
-                          Some(path) if args.next().is_none() => std::path::PathBuf::from(path),
-                          _ => {
-                              eprintln!("usage: doh-health-monitor tx05-read-state <data-dir>");
-                              std::process::exit(2);
-                          }
-                      };
+                      let directory = args.next().map(std::path::PathBuf::from);
+                      if directory.is_none() || args.next().is_some() {
+                          eprintln!("usage: doh-health-monitor tx05-read-state <data-dir>");
+                          std::process::exit(2);
+                      }
+                      let directory = directory.expect("validated data directory argument");
                       match transaction::tx05_read_state_probe(&directory) {
                           Ok(value) => println!("{value}"),
                           Err(error) => {
@@ -91,4 +90,4 @@ jobs:
       - name: Run current writers against historical production readers
         env:
           TX05_HISTORICAL_BINARY: ${{ runner.temp }}/tx05-bin/doh-health-monitor-historical
-        run: cargo test --manifest-path rust-core/Cargo.toml tx05_actual_historical_binary_reads_current_writer_state -- --exact --nocapture
+        run: cargo test --manifest-path rust-core/Cargo.toml transaction::tests::tx05_actual_historical_binary_reads_current_writer_state -- --exact --nocapture
