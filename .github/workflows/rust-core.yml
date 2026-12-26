@@ -142,6 +142,7 @@ jobs:
         # This benchmark requires live access to Quad9. A transient resolver/network
         # outage must not suppress deterministic runtime tests or the verified ZIP.
         continue-on-error: true
+        timeout-minutes: 3
         run: cargo test --manifest-path rust-core/Cargo.toml --bin doh-health-monitor -- --ignored quad9_live_burst_benchmark --nocapture
       - name: Report unavailable live Quad9 benchmark
         if: steps.quad9_live_benchmark.outcome == 'failure'
