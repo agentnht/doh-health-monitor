@@ -3702,7 +3702,7 @@ mod tests {
     #[ignore = "requires the CI-built repository-pinned baseline reader"]
     fn tx05_baseline_reader_reads_current_writer_state() {
         let binary = std::env::var("TX05_BASELINE_BINARY").expect(
-            "TX05_HISTORICAL_BINARY must point to the repository-pinned baseline reader",
+            "TX05_BASELINE_BINARY must point to the repository-pinned baseline reader",
         );
         let directory = std::env::temp_dir().join(format!(
             "dhm-tx05-binary-{}-{}",
@@ -3754,7 +3754,9 @@ mod tests {
             .arg("tx05-read-state")
             .arg(&directory)
             .output()
-            .unwrap_or_else(|error| panic!("run repository-pinned baseline reader {binary}: {error}"));
+            .unwrap_or_else(|error| {
+                panic!("run repository-pinned baseline reader {binary}: {error}")
+            });
         assert!(
             output.status.success(),
             "baseline reader failed (status {:?}): {}",
