@@ -19,7 +19,7 @@ struct InstalledState {
     satellites_build_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ServiceState {
     bot: bool,
