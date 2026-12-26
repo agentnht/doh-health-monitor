@@ -493,6 +493,26 @@ fn apply_config_migration(data_dir: &Path, target_generation: &str) -> Result<()
     let object = value
         .as_object_mut()
         .ok_or("config.json root must be an object")?;
+    // Generation 1 predates the explicit initialized flag. Preserve the
+    // effective state of existing installations: both configured DNS
+    // listeners mean the plugin had already been initialized. A fresh legacy
+    // config with no listeners remains uninitialized. Never override an
+    // explicitly stored value; inconsistent explicit configs must fail
+    // validation rather than being silently repaired.
+    if !object.contains_key("initialized") {
+        let has_dns_listener = |key: &str| {
+            object
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|address| !address.trim().is_empty())
+        };
+        let initialized = has_dns_listener("dns_listen_udp")
+            && has_dns_listener("dns_listen_tcp");
+        object.insert(
+            "initialized".into(),
+            serde_json::Value::Bool(initialized),
+        );
+    }
     object.insert(
         "config_generation".into(),
         serde_json::Value::String("1.1".into()),
@@ -2763,9 +2783,23 @@ mod tests {
         ));
         fs::create_dir(&directory).unwrap();
         let config_path = directory.join("config.json");
-        let mut legacy = crate::config::Config::default_config();
-        legacy.config_generation = "1".into();
-        let original = legacy.to_json_pretty();
+        // Model the previous release's on-disk config: DNS listeners were
+        // persisted, but the initialized field did not exist yet.
+        let mut legacy: serde_json::Value =
+            serde_json::from_str(&crate::config::Config::default_config().to_json_pretty())
+                .unwrap();
+        let object = legacy.as_object_mut().unwrap();
+        object.remove("config_generation");
+        object.remove("initialized");
+        object.insert(
+            "dns_listen_udp".into(),
+            serde_json::Value::String("127.0.0.1:5533".into()),
+        );
+        object.insert(
+            "dns_listen_tcp".into(),
+            serde_json::Value::String("127.0.0.1:5533".into()),
+        );
+        let original = serde_json::to_string_pretty(&legacy).unwrap() + "\n";
         fs::write(&config_path, &original).unwrap();
 
         let backup = prepare_config_migration(&directory, "1.1").unwrap();
@@ -2778,16 +2812,52 @@ mod tests {
         apply_config_migration(&directory, "1.1").unwrap();
         let migrated = fs::read_to_string(&config_path).unwrap();
         assert_eq!(config_generation(&migrated).unwrap(), "1.1");
+        let migrated_config = crate::config::Config::from_json(&migrated).unwrap();
+        assert_eq!(migrated_config.config_generation, "1.1");
+        assert!(migrated_config.initialized);
         assert_eq!(
-            crate::config::Config::from_json(&migrated)
-                .unwrap()
-                .config_generation,
-            "1.1"
+            migrated_config.dns_listen_udp,
+            Some("127.0.0.1:5533".parse().unwrap())
+        );
+        assert_eq!(
+            migrated_config.dns_listen_tcp,
+            Some("127.0.0.1:5533".parse().unwrap())
         );
         assert_eq!(
             fs::read(directory.join("config.json.gen-1.bak")).unwrap(),
             original.as_bytes()
         );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn generation_one_config_without_dns_listeners_migrates_as_uninitialized() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-config-uninitialized-migration-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let config_path = directory.join("config.json");
+        let mut legacy: serde_json::Value =
+            serde_json::from_str(&crate::config::Config::default_config().to_json_pretty())
+                .unwrap();
+        let object = legacy.as_object_mut().unwrap();
+        object.remove("config_generation");
+        object.remove("initialized");
+        let original = serde_json::to_string_pretty(&legacy).unwrap() + "\n";
+        fs::write(&config_path, original).unwrap();
+
+        apply_config_migration(&directory, "1.1").unwrap();
+        let migrated = fs::read_to_string(&config_path).unwrap();
+        let config = crate::config::Config::from_json(&migrated).unwrap();
+        assert_eq!(config.config_generation, "1.1");
+        assert!(!config.initialized);
+        assert_eq!(config.dns_listen_udp, None);
+        assert_eq!(config.dns_listen_tcp, None);
         fs::remove_dir_all(directory).unwrap();
     }
 
