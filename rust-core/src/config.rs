@@ -450,6 +450,9 @@ impl Config {
         }
         let mut root = obj(JsonParser::new(data).parse()?)?;
         let config_generation = string(take(&mut root, "config_generation"), "1")?;
+        // Temporary TX-05 probe: accept and discard the marker carried only by the
+        // compatibility-test package. It is intentionally not persisted.
+        let _tx05_compat_probe = string(take(&mut root, "tx05_compat_probe"), "")?;
         let local_hosts = match take(&mut root, "local_hosts") {
             None | Some(Json::Null) => BTreeMap::new(),
             Some(v) => {
@@ -1298,6 +1301,14 @@ mod tests {
                 .contains("duplicate JSON key")
         );
     }
+    #[test]
+    fn tx05_compat_probe_is_accepted_but_not_persisted() {
+        let parsed = Config::from_json(&config(r#""tx05_compat_probe":"new-writer-v1""#)).unwrap();
+        let persisted = parsed.to_json_pretty();
+        assert!(!persisted.contains("tx05_compat_probe"));
+        assert_eq!(Config::from_json(&persisted).unwrap(), parsed);
+    }
+
     #[test]
     fn legacy_smartdns_true_is_accepted_but_false_requires_explicit_migration() {
         for smart_hosts_enabled in ["true", "false"] {
