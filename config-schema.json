@@ -4,13 +4,13 @@
   "generations": [
     {
       "id": "1",
-      "description": "Legacy configuration format used before explicit generation metadata.",
+      "description": "Synthetic legacy compatibility baseline; virtual generation 1, not a released or deployed Rust version.",
       "config_generation_field": "optional",
       "compatibility": "legacy"
     },
     {
       "id": "1.1",
-      "description": "Generation 1 runtime settings with explicit config_generation metadata and an initialized state inferred during migration when absent.",
+      "description": "First actually implemented Rust configuration generation; 1.1 is the first real Rust generation in this project.",
       "config_generation_field": "required",
       "compatibility": "current"
     }
@@ -19,9 +19,9 @@
     {
       "from": "1",
       "to": "1.1",
-      "id": "generation-1-to-1.1",
+      "id": "synthetic-generation-1-to-first-rust-generation-1.1",
       "kind": "compatibility",
-      "operation": "write_config_generation_and_infer_initialized",
+      "operation": "migrate_synthetic_legacy_baseline_to_first_rust_generation",
       "value": "1.1",
       "initialized_inference": {
         "when_missing": "true_if_both_dns_listeners_are_configured",
