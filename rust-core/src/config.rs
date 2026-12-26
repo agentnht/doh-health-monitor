@@ -504,7 +504,9 @@ impl Config {
             smart_hosts_source_poll_interval_minutes = 60;
         }
         let ipv6_enabled = boolean(take(&mut root, "ipv6_enabled"), false)?;
-        let initialized = boolean(take(&mut root, "initialized"), false)?;
+        let initialized_explicit = take(&mut root, "initialized")
+            .map(|value| boolean(Some(value), false))
+            .transpose()?;
         let listen = |v: Option<Json>, field: &str| -> Result<Option<SocketAddr>, String> {
             match v {
                 None | Some(Json::Null) => Ok(None),
@@ -523,6 +525,9 @@ impl Config {
         };
         let dns_listen_udp = listen(take(&mut root, "dns_listen_udp"), "dns_listen_udp")?;
         let dns_listen_tcp = listen(take(&mut root, "dns_listen_tcp"), "dns_listen_tcp")?;
+        let initialized = initialized_explicit.unwrap_or_else(|| {
+            config_generation == "1" && dns_listen_udp.is_some() && dns_listen_tcp.is_some()
+        });
         let http_listen = listen(take(&mut root, "http_listen"), "http_listen")?
             .ok_or("http_listen is required")?;
         match (initialized, dns_listen_udp, dns_listen_tcp) {
@@ -1542,6 +1547,35 @@ mod config_generation_tests {
     fn legacy_config_without_generation_is_generation_one() {
         let config = Config::from_json(LEGACY).unwrap();
         assert_eq!(config.config_generation, "1");
+    }
+
+    #[test]
+    fn synthetic_generation_one_infers_initialized_from_both_dns_listeners() {
+        let raw = LEGACY.replace("\\\"initialized\\\":true,", "");
+        let config = Config::from_json(&raw).unwrap();
+        assert_eq!(config.config_generation, "1");
+        assert!(config.initialized);
+    }
+
+    #[test]
+    fn synthetic_generation_one_without_both_dns_listeners_remains_uninitialized() {
+        let raw = LEGACY
+            .replace("\\\"initialized\\\":true,", "")
+            .replace(
+                "\\\"dns_listen_udp\\\":\\\"127.0.0.1:5533\\\",\\\"dns_listen_tcp\\\":\\\"127.0.0.1:5533\\\",",
+                "",
+            );
+        let config = Config::from_json(&raw).unwrap();
+        assert!(!config.initialized);
+    }
+
+    #[test]
+    fn explicit_initialized_value_is_not_overridden_by_legacy_inference() {
+        let raw = LEGACY.replace(
+            "\\\"initialized\\\":true",
+            "\\\"initialized\\\":false",
+        );
+        assert!(Config::from_json(&raw).is_err());
     }
 
     #[test]
