@@ -1668,6 +1668,8 @@ fn remove_unit_file_if_present(path: &Path) -> Result<(), String> {
 }
 
 const RETRYABLE_ROLLBACK_PREFIX: &str = "retryable rollback: ";
+const RETRYABLE_READINESS_PREFIX: &str = "retryable readiness: ";
+const TERMINAL_READINESS_PREFIX: &str = "terminal readiness: ";
 
 fn restore_systemd_units_snapshot_with_paths<F>(
     snapshot_units: &Path,
@@ -1891,6 +1893,37 @@ fn claim_readiness_retry(data_dir: &Path, state: &UpdateState) -> Result<bool, S
     retry.phase = "readiness_retry".into();
     write_update_state(data_dir, &retry)?;
     Ok(true)
+}
+
+fn persist_readiness_failure(data_dir: &Path, error: &str) -> Result<(), String> {
+    let Some(mut state) = read_update_state(data_dir)? else {
+        return Ok(());
+    };
+    if state.status != "starting" {
+        return Ok(());
+    }
+
+    let retryable = error.starts_with(RETRYABLE_READINESS_PREFIX);
+    if retryable && state.phase == "readiness_pending" {
+        // Keep the first transient failure pending. startup_gate durably claims
+        // the one allowed process-restart retry before readiness is attempted.
+    } else {
+        // A terminal readiness failure, or a second transient failure after
+        // the retry was claimed, must roll back on the next process start.
+        state.status = "rollback_pending".into();
+        state.phase = "readiness_failed".into();
+    }
+    write_update_state(data_dir, &state)?;
+    let classification = if retryable && state.status == "starting" {
+        "retryable"
+    } else {
+        "terminal"
+    };
+    log_update_event(
+        "UPDATE_READINESS_FAILED",
+        &format!("classification={classification}"),
+    );
+    Ok(())
 }
 
 fn persist_rollback_failure(
@@ -2456,31 +2489,52 @@ pub fn verify_satellite_readiness(data_dir: &Path) -> Result<(), String> {
     }
     for unit in state.services.active_units() {
         if !service_is_active(unit) {
-            return Err(format!("required satellite {} is not active", unit));
+            return Err(format!(
+                "{RETRYABLE_READINESS_PREFIX}required satellite {} is not active",
+                unit
+            ));
         }
     }
     if state.services.bot {
-        ensure_no_restart_growth(MANAGED_SERVICES[0], state.services.bot_n_restarts)?;
+        ensure_no_restart_growth(MANAGED_SERVICES[0], state.services.bot_n_restarts)
+            .map_err(|error| format!("{TERMINAL_READINESS_PREFIX}{error}"))?;
     }
     if state.services.broker {
-        ensure_no_restart_growth(MANAGED_SERVICES[1], state.services.broker_n_restarts)?;
+        ensure_no_restart_growth(MANAGED_SERVICES[1], state.services.broker_n_restarts)
+            .map_err(|error| format!("{TERMINAL_READINESS_PREFIX}{error}"))?;
     }
     if unit_file_exists("doh-health-monitor-telegram-bot-cleanup.service") {
         wait_for_oneshot_idle(
             "doh-health-monitor-telegram-bot-cleanup.service",
             Duration::from_secs(60),
-        )?;
+        )
+        .map_err(|error| format!("{TERMINAL_READINESS_PREFIX}{error}"))?;
     }
     if unit_file_exists("doh-health-monitor-backup.service") {
         wait_for_oneshot_idle(
             "doh-health-monitor-backup.service",
             Duration::from_secs(300),
-        )?;
+        )
+        .map_err(|error| format!("{TERMINAL_READINESS_PREFIX}{error}"))?;
     }
     if state.services.broker && !Path::new("/run/doh-health-monitor/management.sock").exists() {
-        return Err("management broker socket is not ready".into());
+        return Err(format!(
+            "{RETRYABLE_READINESS_PREFIX}management broker socket is not ready"
+        ));
     }
     Ok(())
+}
+
+pub fn verify_update_readiness(
+    data_dir: &Path,
+    http_address: std::net::SocketAddr,
+) -> Result<(), String> {
+    let result = verify_main_readiness(http_address)
+        .and_then(|_| verify_satellite_readiness(data_dir));
+    if let Err(error) = &result {
+        persist_readiness_failure(data_dir, error)?;
+    }
+    result
 }
 
 pub fn verify_main_readiness(address: std::net::SocketAddr) -> Result<(), String> {
@@ -2511,7 +2565,9 @@ pub fn verify_main_readiness(address: std::net::SocketAddr) -> Result<(), String
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(format!("main plugin HTTP readiness failed: {last_error}"))
+    Err(format!(
+        "{RETRYABLE_READINESS_PREFIX}main plugin HTTP readiness failed: {last_error}"
+    ))
 }
 
 pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
