@@ -2342,18 +2342,22 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     state.config_backup = prepare_config_migration(data_dir, &manifest.config_generation)?;
     state.phase = "config_backup_created".into();
     write_update_state(data_dir, &state)?;
-    log_update_event(
-        "UPDATE_CONFIG_BACKUP_CREATED",
-        &format!("backup_created={}", state.config_backup.is_some()),
-    );
+    if let Some(backup) = state.config_backup.as_deref() {
+        log_update_event(
+            "UPDATE_CONFIG_BACKUP_CREATED",
+            &format!("file={backup}"),
+        );
+    }
     apply_config_migration(data_dir, &manifest.config_generation)?;
     state.status = "migration_applied".into();
     state.phase = "migration_applied".into();
     write_update_state(data_dir, &state)?;
-    log_update_event(
-        "UPDATE_CONFIG_MIGRATED",
-        &format!("config_generation={}", state.target_config_generation),
-    );
+    if state.previous_config_generation != state.target_config_generation {
+        log_update_event(
+            "UPDATE_CONFIG_MIGRATED",
+            &format!("from={} to={}", state.previous_config_generation, state.target_config_generation),
+        );
+    }
 
     start_services(&state.services)?;
     state.status = "starting".into();
@@ -2440,7 +2444,7 @@ pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
         return Ok(());
     }
     verify_satellite_readiness(data_dir)?;
-    log_update_event("UPDATE_READINESS_OK", "checks=satellites");
+    log_update_event("UPDATE_READINESS_OK", "checks=main_http,satellites");
     let root = plugin_root()?;
     let manifest = validate_manifest(&root)?;
     // Publish a standalone recovery image only after readiness has passed.
