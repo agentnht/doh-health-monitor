@@ -543,9 +543,8 @@ const SYSTEMCTL_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn systemctl_path() -> Option<&'static str> {
     SYSTEMCTL_PATHS.iter().copied().find(|path| {
-        fs::metadata(path).is_ok_and(|metadata| {
-            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-        })
+        fs::metadata(path)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
     })
 }
 
@@ -598,23 +597,15 @@ fn run_systemctl_with_path(
 }
 
 fn run_systemctl(args: &[&str]) -> Result<String, String> {
-    let executable = systemctl_path()
-        .ok_or_else(|| "systemctl is unavailable at /usr/bin/systemctl or /bin/systemctl".to_owned())?;
-    run_systemctl_with_path(
-        Path::new(executable),
-        args,
-        SYSTEMCTL_COMMAND_TIMEOUT,
-    )
+    let executable = systemctl_path().ok_or_else(|| {
+        "systemctl is unavailable at /usr/bin/systemctl or /bin/systemctl".to_owned()
+    })?;
+    run_systemctl_with_path(Path::new(executable), args, SYSTEMCTL_COMMAND_TIMEOUT)
 }
 
 fn systemctl_available() -> bool {
     systemctl_path().is_some_and(|path| {
-        run_systemctl_with_path(
-            Path::new(path),
-            &["--version"],
-            SYSTEMCTL_PROBE_TIMEOUT,
-        )
-        .is_ok()
+        run_systemctl_with_path(Path::new(path), &["--version"], SYSTEMCTL_PROBE_TIMEOUT).is_ok()
     })
 }
 
@@ -2608,7 +2599,11 @@ mod tests {
             "ok"
         );
 
-        fs::write(&executable, "#!/bin/sh\necho 'dbus unavailable' >&2\nexit 1\n").unwrap();
+        fs::write(
+            &executable,
+            "#!/bin/sh\necho 'dbus unavailable' >&2\nexit 1\n",
+        )
+        .unwrap();
         assert!(
             run_systemctl_with_path(&executable, &["daemon-reload"], Duration::from_secs(1))
                 .unwrap_err()
