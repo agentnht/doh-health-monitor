@@ -1559,22 +1559,17 @@ mod config_generation_tests {
 
     #[test]
     fn synthetic_generation_one_without_both_dns_listeners_remains_uninitialized() {
-        let raw = LEGACY
-            .replace("\"initialized\":true,", "")
-            .replace(
-                "\"dns_listen_udp\":\"127.0.0.1:5533\",\"dns_listen_tcp\":\"127.0.0.1:5533\",",
-                "",
-            );
+        let raw = LEGACY.replace("\"initialized\":true,", "").replace(
+            "\"dns_listen_udp\":\"127.0.0.1:5533\",\"dns_listen_tcp\":\"127.0.0.1:5533\",",
+            "",
+        );
         let config = Config::from_json(&raw).unwrap();
         assert!(!config.initialized);
     }
 
     #[test]
     fn explicit_initialized_value_is_not_overridden_by_legacy_inference() {
-        let raw = LEGACY.replace(
-            "\"initialized\":true",
-            "\"initialized\":false",
-        );
+        let raw = LEGACY.replace("\"initialized\":true", "\"initialized\":false");
         assert!(Config::from_json(&raw).is_err());
     }
 
