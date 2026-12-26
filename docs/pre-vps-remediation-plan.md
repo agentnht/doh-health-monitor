@@ -45,7 +45,7 @@ P2 не означает, что авария обязательно произ�
 | TX-03 | Deep audit M2 | Жёсткая политика rollback: временная ошибка readiness может привести к откату на следующем старте даже после исчезновения причины; отказ `systemctl daemon-reload` может блокировать восстановление. | P1 | Подтверждены отдельные сценарии; требуется согласовать политику повторной попытки и восстановления |
 | TX-04 | Deep audit M3; последующий аудит F-07 | Проверка last-good ограничивается build ID и не подтверждает целостность всего дерева snapshot. | P1 | Реализована проверка полного дерева по SHA-256/метаданным; Rust Core CI #3473 успешно прошёл. Хеш-манифест не является подписью против злоумышленника с root-доступом. |
 | TX-05 | Deep audit M4 | Форматы `UpdateState` и `InstalledState` не имеют устойчивой стратегии совместимости при добавлении новых полей; `deny_unknown_fields` может помешать старому бинарнику прочитать состояние после отката. | P2 | Архитектурный риск по коду |
-| SYS-01 | Deep audit M1; последующий аудит update pipeline | Вызовы `systemctl` выполняются через PATH и без жёсткого таймаута; зависание systemd/D-Bus может задержать или остановить запуск. | P1 | Воспроизведено зависание команды; нужна защита от бесконечного ожидания |
+| SYS-01 | Deep audit M1; последующий аудит update pipeline | Вызовы `systemctl` выполняются через PATH и без жёсткого таймаута; зависание systemd/D-Bus может задержать или остановить запуск. | P1 | Кодовая защита реализована: фиксированные `/usr/bin/systemctl`/`/bin/systemctl`, таймауты и раздельная диагностика; unit tests + полный CI #3581 success. Проверка на настоящем systemd остаётся в SYS-02 |
 | E2E-01 | Предыдущий аудит F-05 | В проверенном CI run отсутствует полный E2E transactional rollback с readiness failure и проверкой всего восстановленного состояния. | P2 | Недостаток CI-доказательств; отдельные части проверены в chroot |
 | LOG-01 | Последующий аудит update pipeline | В update pipeline недостаточно событий журналирования; по `plugin.log` нельзя восстановить этапы остановки служб, замены файлов, запуска и rollback. | P2 | Подтверждено: `logging::emit()` пишет в stderr, события транзакции не покрывают процесс целиком |
 | SYS-02 | Последующий аудит update pipeline | Реальное поведение timers, oneshot-служб, Bot/Broker и NRestarts не проверено с настоящим systemd. | P2 | Недостаток интеграционных доказательств |
@@ -570,3 +570,16 @@ VPS acceptance допускается только после прохожден
 - **CI #3578:** run ID 52009427746, commit 5bde1888640191f123fbb229badf8df96adec1ba — **success**. Rust Core: cargo fmt --check и Clippy прошли; тесты — **474 passed, 0 failed, 2 ignored**. Тест staged_plugin_restore_preserves_runtime_state_and_resumes_interrupted_swaps завершился успешно. Полный workflow, runtime E2E и host-state preservation также прошли.
 - **Граница доказательства:** fault-injection тесты моделируют прерывание процесса между файловыми операциями; они не являются испытанием внезапного отключения питания или повреждения файловой системы. Настоящий systemd acceptance и VPS-проверка не выполнены.
 - **Результат:** доказательная база частичного исправления TX-01 расширена; TX-01 остаётся открытым до выполнения оставшихся power-loss/filesystem и эксплуатационных acceptance-критериев. VPS не запускался и не изменялся.
+
+
+### SYS-01 — ограничение времени и безопасный запуск systemctl (2026-12-27)
+
+**Статус:** реализация и unit/regression tests прошли полный CI; эксплуатационное подтверждение на настоящем systemd не выполнено.
+
+- Вызовы больше не ищут `systemctl` через изменяемый `PATH`. Используются фиксированные исполняемые пути `/usr/bin/systemctl` и `/bin/systemctl` с проверкой regular executable.
+- Все команды запускаются через общий runner с `stdin= null`, отдельными stdout/stderr и жёстким deadline: 30 секунд для обычных команд, 5 секунд для probe `--version`. Timeout и ненулевой exit status возвращают разные диагностические ошибки; при timeout дочерний процесс завершается и ожидается.
+- `service_is_active` и `service_restart_count` переведены на общий runner; прямых `Command::new("systemctl")` вызовов не осталось.
+- Тест `sys01_systemctl_runner_distinguishes_success_failure_and_timeout` проверяет успешный ответ, ошибку с диагностикой D-Bus, timeout и отсутствующий executable.
+- **CI:** основной workflow #3581, run ID `52011686212`, commit `c9aac42a54ceedb613f5ffab6fbeb173ca93b0d1` — **success**. Отдельный job `Rust Core formatting` и основной `telegram-bot` job завершились успешно; в основном job прошли TX-05 format/Clippy/build/read test, полный package build, runtime E2E, host-state preservation и artifact upload.
+- **Граница доказательства:** unit test моделирует недоступный D-Bus сообщением fake executable; он не проверяет реальный D-Bus, поведение настоящего systemd или таймаут зависшего systemd manager. Эти критерии относятся к SYS-02 и disposable VM.
+- **Результат:** SYS-01 закрыт на уровне реализации и CI. Общий допуск `SYS-01/SYS-02` к VPS остаётся открытым до проверки настоящего systemd. VPS не использовался и не изменялся.
