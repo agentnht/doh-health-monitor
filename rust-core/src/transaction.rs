@@ -506,12 +506,8 @@ fn apply_config_migration(data_dir: &Path, target_generation: &str) -> Result<()
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|address| !address.trim().is_empty())
         };
-        let initialized = has_dns_listener("dns_listen_udp")
-            && has_dns_listener("dns_listen_tcp");
-        object.insert(
-            "initialized".into(),
-            serde_json::Value::Bool(initialized),
-        );
+        let initialized = has_dns_listener("dns_listen_udp") && has_dns_listener("dns_listen_tcp");
+        object.insert("initialized".into(), serde_json::Value::Bool(initialized));
     }
     object.insert(
         "config_generation".into(),
@@ -2783,23 +2779,10 @@ mod tests {
         ));
         fs::create_dir(&directory).unwrap();
         let config_path = directory.join("config.json");
-        // Model the previous release's on-disk config: DNS listeners were
-        // persisted, but the initialized field did not exist yet.
-        let mut legacy: serde_json::Value =
-            serde_json::from_str(&crate::config::Config::default_config().to_json_pretty())
-                .unwrap();
-        let object = legacy.as_object_mut().unwrap();
-        object.remove("config_generation");
-        object.remove("initialized");
-        object.insert(
-            "dns_listen_udp".into(),
-            serde_json::Value::String("127.0.0.1:5533".into()),
-        );
-        object.insert(
-            "dns_listen_tcp".into(),
-            serde_json::Value::String("127.0.0.1:5533".into()),
-        );
-        let original = serde_json::to_string_pretty(&legacy).unwrap() + "\n";
+        // Exact defaults/config.json from historical release c2b5a134.
+        // That release stored DNS listeners but had no initialized field.
+        let original =
+            include_str!("../tests/fixtures/config-generation-1-c2b5a134.json").to_owned();
         fs::write(&config_path, &original).unwrap();
 
         let backup = prepare_config_migration(&directory, "1.1").unwrap();
@@ -2817,11 +2800,11 @@ mod tests {
         assert!(migrated_config.initialized);
         assert_eq!(
             migrated_config.dns_listen_udp,
-            Some("127.0.0.1:5533".parse().unwrap())
+            Some("127.0.0.1:5355".parse().unwrap())
         );
         assert_eq!(
             migrated_config.dns_listen_tcp,
-            Some("127.0.0.1:5533".parse().unwrap())
+            Some("127.0.0.1:5355".parse().unwrap())
         );
         assert_eq!(
             fs::read(directory.join("config.json.gen-1.bak")).unwrap(),
@@ -2858,6 +2841,31 @@ mod tests {
         assert!(!config.initialized);
         assert_eq!(config.dns_listen_udp, None);
         assert_eq!(config.dns_listen_tcp, None);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn migration_does_not_override_explicit_uninitialized_state() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-config-explicit-uninitialized-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let config_path = directory.join("config.json");
+        let mut legacy: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/config-generation-1-c2b5a134.json"
+        ))
+        .unwrap();
+        legacy["initialized"] = serde_json::Value::Bool(false);
+        let original = serde_json::to_string_pretty(&legacy).unwrap() + "\n";
+        fs::write(&config_path, &original).unwrap();
+
+        assert!(apply_config_migration(&directory, "1.1").is_err());
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), original);
         fs::remove_dir_all(directory).unwrap();
     }
 
