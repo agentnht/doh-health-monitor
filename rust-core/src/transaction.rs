@@ -509,12 +509,11 @@ fn apply_config_migration(data_dir: &Path, target_generation: &str) -> Result<()
     let object = value
         .as_object_mut()
         .ok_or("config.json root must be an object")?;
-    // Generation 1 predates the explicit initialized flag. Preserve the
-    // effective state of existing installations: both configured DNS
-    // listeners mean the plugin had already been initialized. A fresh legacy
-    // config with no listeners remains uninitialized. Never override an
-    // explicitly stored value; inconsistent explicit configs must fail
-    // validation rather than being silently repaired.
+    // The synthetic generation-1 compatibility contract predates the explicit
+    // initialized flag. Preserve the effective state represented by its fixture:
+    // both configured DNS listeners mean initialized; no listeners mean fresh.
+    // This is a forward-looking compatibility model, not evidence of a deployed
+    // Rust generation-1 release. Never override an explicitly stored value.
     if !object.contains_key("initialized") {
         let has_dns_listener = |key: &str| {
             object
