@@ -2084,13 +2084,9 @@ fn recover_pending_rollback_with_paths(
         }
     };
     let executable = ensure_external_recovery_target(root, helper)?;
-    if let Err(error) = recover_rollback_with_paths(
-        data_dir,
-        root,
-        &executable,
-        state.clone(),
-        paths,
-    ) {
+    if let Err(error) =
+        recover_rollback_with_paths(data_dir, root, &executable, state.clone(), paths)
+    {
         persist_rollback_failure(data_dir, &state, &error)?;
         return Err(format!("external update rollback failed: {error}"));
     }
