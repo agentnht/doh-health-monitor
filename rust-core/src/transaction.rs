@@ -2226,8 +2226,7 @@ mod tests {
 
     #[test]
     fn tx02_rollback_reexecutes_restored_binary_after_live_executable_is_replaced() {
-        const TEST_NAME: &str =
-            "transaction::tests::tx02_rollback_reexecutes_restored_binary_after_live_executable_is_replaced";
+        const TEST_NAME: &str = "transaction::tests::tx02_rollback_reexecutes_restored_binary_after_live_executable_is_replaced";
 
         // The production re-exec guard deliberately accepts only root:root
         // executables. Re-run this one test under sudo when the test harness
@@ -2292,10 +2291,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let directory = std::env::temp_dir().join(format!(
-            "dhm-tx02-reexec-{}-{nonce}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("dhm-tx02-reexec-{}-{nonce}", std::process::id()));
         let root = directory.join("plugin");
         let source = directory.join("snapshot/plugin");
         let root_bin = root.join("bin");
