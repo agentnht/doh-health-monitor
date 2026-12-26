@@ -3019,7 +3019,13 @@ mod tests {
         // Simulate interruption immediately after the complete staging tree
         // and empty previous directory have been durably prepared, before any
         // live plugin entry is rotated.
-        copy_tree(&source, &staging, true).unwrap();
+        fs::create_dir_all(staging.join("bin")).unwrap();
+        fs::create_dir_all(staging.join("etc")).unwrap();
+        fs::write(staging.join("bin/daemon"), b"restored-daemon").unwrap();
+        fs::write(staging.join("bin/helper"), b"restored-helper").unwrap();
+        fs::write(staging.join("bin/new-helper"), b"new-helper").unwrap();
+        fs::write(staging.join("etc/config"), b"snapshot-config").unwrap();
+        fs::write(staging.join("new-plugin-file"), b"new-plugin-file").unwrap();
         fs::create_dir(&previous).unwrap();
         restore_plugin_tree(&source, &root, std::ffi::OsStr::new("daemon"), false).unwrap();
         assert_eq!(
