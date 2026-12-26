@@ -32,6 +32,7 @@ on:
       - "scripts/rust-core-runtime-ci-guard.sh"
       - "scripts/test-rust-core-runtime-guard.sh"
       - "webui/**"
+      - "tests/fixtures/tx05/**"
       - "rust-core/src/active_doh_service.rs"
       - "rust-core/src/main.rs"
       - "rust-core/src/bin/management-broker.rs"
@@ -42,6 +43,7 @@ on:
       - "scripts/test-telegram-package.py"
       - "scripts/test-telegram-bot-venv.sh"
       - ".github/workflows/rust-core.yml"
+      - ".github/workflows/tx05-baseline-reader.yml"
   workflow_dispatch:
 
 permissions:
@@ -67,6 +69,21 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup component add rustfmt clippy
+      - name: Check TX-05 baseline reader formatting
+        run: cargo fmt --manifest-path tests/fixtures/tx05/baseline-reader/Cargo.toml -- --check
+      - name: Lint TX-05 baseline reader
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/rust-core/target
+        run: cargo clippy --manifest-path tests/fixtures/tx05/baseline-reader/Cargo.toml --all-targets -- -D warnings
+      - name: Build TX-05 baseline reader
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/rust-core/target
+        run: cargo build --manifest-path tests/fixtures/tx05/baseline-reader/Cargo.toml
+      - name: Test current writers against TX-05 baseline reader
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/rust-core/target
+          TX05_BASELINE_BINARY: ${{ github.workspace }}/rust-core/target/debug/tx05-baseline-reader
+        run: cargo test --manifest-path rust-core/Cargo.toml transaction::tests::tx05_baseline_reader_reads_current_writer_state -- --exact --ignored --nocapture
       - name: Validate SSH management scripts
         run: bash -n scripts/plugin-management.sh scripts/check-dns-integration.sh scripts/test-check-dns-integration.sh scripts/telegram-bot-cleanup.sh scripts/build-rust-core-release.sh scripts/install-musl-tools.sh scripts/test-telegram-bot-venv.sh scripts/rust-core-runtime-ci-guard.sh scripts/test-rust-core-runtime-guard.sh scripts/test-rust-core-runtime.sh scripts/test-rust-core-runtime-preservation.sh scripts/test-webui-readiness-contract.sh scripts/plugin-backup.sh scripts/test-plugin-backup.sh
       - name: Run ShellCheck on C8 shell scripts
