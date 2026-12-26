@@ -1,5 +1,6 @@
 {
   "config_generation": "1.1",
+  "tx05_compat_probe": "new-writer-v1",
   "initialized": false,
   "smart_hosts_enabled": false,
   "smart_hosts_source_mode": "multi-source",
