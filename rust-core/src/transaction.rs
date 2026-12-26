@@ -3073,10 +3073,7 @@ mod tests {
             "build-written-by-current"
         );
         assert_eq!(decoded["update"]["services"]["bot_n_restarts"], 4);
-        assert_eq!(
-            decoded["update"]["config_backup"],
-            "config.json.gen-1.bak"
-        );
+        assert_eq!(decoded["update"]["config_backup"], "config.json.gen-1.bak");
         assert_eq!(decoded["update"]["rollback_attempted"], true);
 
         fs::remove_dir_all(directory).unwrap();
