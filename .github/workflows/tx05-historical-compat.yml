@@ -90,4 +90,4 @@ jobs:
       - name: Run current writers against historical production readers
         env:
           TX05_HISTORICAL_BINARY: ${{ runner.temp }}/tx05-bin/doh-health-monitor-historical
-        run: cargo test --manifest-path rust-core/Cargo.toml transaction::tests::tx05_actual_historical_binary_reads_current_writer_state -- --exact --nocapture
+        run: cargo test --manifest-path rust-core/Cargo.toml transaction::tests::tx05_actual_historical_binary_reads_current_writer_state -- --exact --ignored --nocapture
