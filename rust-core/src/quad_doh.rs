@@ -1517,9 +1517,7 @@ mod tests {
                 barrier.wait();
                 let started = Instant::now();
                 let permit = bulkhead.acquire_until(Instant::now() + Duration::from_secs(2), None);
-                let Some(permit) = permit else {
-                    return None;
-                };
+                let permit = permit?;
                 max_active.fetch_max(bulkhead.status().active, Ordering::Relaxed);
                 std::thread::sleep(service_time);
                 let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
