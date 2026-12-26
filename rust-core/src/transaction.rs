@@ -830,6 +830,15 @@ fn install_satellites(root: &Path, manifest: &BuildManifest) -> Result<bool, Str
 }
 
 fn copy_tree(source: &Path, destination: &Path, skip_runtime_data: bool) -> Result<(), String> {
+    copy_tree_with_owner(source, destination, skip_runtime_data, true)
+}
+
+fn copy_tree_with_owner(
+    source: &Path,
+    destination: &Path,
+    skip_runtime_data: bool,
+    require_root_owner: bool,
+) -> Result<(), String> {
     let metadata = fs::symlink_metadata(source)
         .map_err(|error| format!("inspect {}: {error}", source.display()))?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
@@ -857,10 +866,10 @@ fn copy_tree(source: &Path, destination: &Path, skip_runtime_data: bool) -> Resu
             return Err(format!("refusing to snapshot symlink {}", from.display()));
         }
         if item_meta.is_dir() {
-            copy_tree(&from, &to, false)?;
+            copy_tree_with_owner(&from, &to, false, require_root_owner)?;
         } else if item_meta.is_file() {
             let mode = item_meta.permissions().mode() & 0o777;
-            copy_regular_file(&from, &to, mode)?;
+            copy_regular_file_with_owner(&from, &to, mode, require_root_owner)?;
         } else {
             return Err(format!("unsupported filesystem object {}", from.display()));
         }
@@ -1279,7 +1288,7 @@ fn restore_plugin_tree(
             fs::remove_dir_all(&staging)
                 .map_err(|error| format!("remove incomplete plugin staging tree: {error}"))?;
         }
-        copy_tree(source, &staging, require_root_owner)?;
+        copy_tree_with_owner(source, &staging, false, require_root_owner)?;
         validate_snapshot_tree(&staging, require_root_owner)?;
         sync_directory_tree(&staging)?;
         fs::create_dir(&previous)
