@@ -26,11 +26,11 @@ rustup target add x86_64-unknown-linux-musl
 cargo fmt --manifest-path rust-core/Cargo.toml -- --check
 cargo test --manifest-path rust-core/Cargo.toml --locked
 cargo clippy --manifest-path rust-core/Cargo.toml --locked -- -D warnings
-cargo fmt --manifest-path telegram-bot/Cargo.toml -- --check
-cargo test --manifest-path telegram-bot/Cargo.toml --locked
-cargo clippy --manifest-path telegram-bot/Cargo.toml --locked -- -D warnings
-cargo test --manifest-path telegram-bot/Cargo.toml --locked --features integration-test
-cargo build --manifest-path telegram-bot/Cargo.toml --locked --features integration-test --release
+ : "${DOH_TELEGRAM_BOT_TEST_BINARY:?workflow must provide the already-built integration-test bot binary}"
+[[ -x "$DOH_TELEGRAM_BOT_TEST_BINARY" ]] || {
+    echo "Telegram bot integration-test binary is missing or not executable: $DOH_TELEGRAM_BOT_TEST_BINARY" >&2
+    exit 1
+}
 
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64"
 export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-musl-gcc}"
@@ -142,8 +142,7 @@ for required in \
         exit 1
     }
 done
-DOH_TELEGRAM_BOT_TEST_BINARY="$ROOT/telegram-bot/target/release/doh-health-monitor-telegram-bot" \
-    bash scripts/test-telegram-bot-venv.sh "$PACKAGE"
+bash scripts/test-telegram-bot-venv.sh "$PACKAGE"
 unzip -p "$PACKAGE" manifest.json \
     | jq -e --arg id "$ID" --arg version "$VERSION" \
         '.id == $id and .version == $version and .entrypoint == ("bin/" + $id) and .architectures == ["amd64"]' >/dev/null
