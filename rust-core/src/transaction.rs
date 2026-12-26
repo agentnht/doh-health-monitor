@@ -3494,6 +3494,74 @@ mod tests {
     }
 
     #[test]
+    fn tx03_readiness_failure_classification_controls_retry_and_rollback() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-tx03-readiness-classification-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let state = UpdateState {
+            status: "starting".into(),
+            phase: "readiness_pending".into(),
+            previous_build_id: "old".into(),
+            previous_release_id: "1.0".into(),
+            previous_config_generation: "1".into(),
+            previous_satellites_build_id: None,
+            target_build_id: "new".into(),
+            target_release_id: "1.1".into(),
+            target_config_generation: "1.1".into(),
+            services: ServiceState {
+                bot: false,
+                broker: false,
+                cleanup_timer: false,
+                backup_timer: false,
+                bot_n_restarts: None,
+                broker_n_restarts: None,
+            },
+            config_backup: None,
+            rollback_attempted: false,
+        };
+
+        write_update_state(&directory, &state).unwrap();
+        persist_readiness_failure(
+            &directory,
+            &format!("{RETRYABLE_READINESS_PREFIX}management socket is not ready"),
+        )
+        .unwrap();
+        let first_failure = read_update_state(&directory).unwrap().unwrap();
+        assert_eq!(first_failure.status, "starting");
+        assert_eq!(first_failure.phase, "readiness_pending");
+        assert!(claim_readiness_retry(&directory, &first_failure).unwrap());
+
+        let retry_claimed = read_update_state(&directory).unwrap().unwrap();
+        assert_eq!(retry_claimed.phase, "readiness_retry");
+        persist_readiness_failure(
+            &directory,
+            &format!("{RETRYABLE_READINESS_PREFIX}management socket is still not ready"),
+        )
+        .unwrap();
+        let second_failure = read_update_state(&directory).unwrap().unwrap();
+        assert_eq!(second_failure.status, "rollback_pending");
+        assert_eq!(second_failure.phase, "readiness_failed");
+
+        write_update_state(&directory, &state).unwrap();
+        persist_readiness_failure(
+            &directory,
+            &format!("{TERMINAL_READINESS_PREFIX}satellite restart count increased"),
+        )
+        .unwrap();
+        let terminal_failure = read_update_state(&directory).unwrap().unwrap();
+        assert_eq!(terminal_failure.status, "rollback_pending");
+        assert_eq!(terminal_failure.phase, "readiness_failed");
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn tx03_readiness_failure_allows_one_durable_restart_retry() {
         let directory = std::env::temp_dir().join(format!(
             "dhm-tx03-readiness-retry-{}-{}",
