@@ -36,8 +36,8 @@ cargo clippy --manifest-path rust-core/Cargo.toml --locked --all-targets -- -D w
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64"
 export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-musl-gcc}"
 export CFLAGS_x86_64_unknown_linux_musl="${CFLAGS_x86_64_unknown_linux_musl:--march=x86-64 -mtune=generic}"
-cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl --bin doh-health-monitor
-cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl --bin doh-health-monitor-management-broker
+# Build both Rust Core executables in one Cargo invocation; packaging reuses these exact files.
+cargo build --manifest-path rust-core/Cargo.toml --locked --release --target x86_64-unknown-linux-musl --bins
 cargo build --manifest-path telegram-bot/Cargo.toml --locked --release --target x86_64-unknown-linux-musl
 
 BIN="$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor"
