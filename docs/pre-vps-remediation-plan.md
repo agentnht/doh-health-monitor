@@ -532,3 +532,11 @@ VPS acceptance допускается только после прохожден
 - **Что засчитано:** реализация событий на уровне update pipeline и прохождение CI для соответствующего commit.
 - **Что не засчитано:** LOG-01 в целом ещё не закрыт. Требуется отдельное доказательство, что события действительно попадают в ожидаемый `plugin.log`/journald маршрут и по фактическому журналу можно восстановить последовательность update/rollback. Unit-тест формирования сообщений сам по себе этого не доказывает.
 - **Граница доказательства:** CI #3549 не проверяет последующие изменения TX-05 (repository-pinned baseline reader/workflow) и последующий rustfmt commit `4033b431911cf77a76be5a5b6e84fe17f4cee695`.
+
+## Результаты повторной проверки CI после TX-05 baseline reader (2026-12-26)
+
+- **Основной CI #3566:** [run 52001346981](https://github.com/agentnht/doh-health-monitor/actions/runs/52001346981), commit `4033b431911cf77a76be5a5b6e84fe17f4cee695` — **success**. Job `telegram-bot` завершился успешно; Rust Core suite: **471 passed, 0 failed, 2 ignored**; management broker: **14 passed**; Telegram bot: **17 passed**. Сборка полного plugin ZIP, runtime E2E и host-state preservation также завершились успешно. Предыдущий fmt failure #3565 исправлен и на #3566 не воспроизвёлся.
+- **TX-05 baseline reader #4:** [run 52001346977](https://github.com/agentnht/doh-health-monitor/actions/runs/52001346977), тот же commit — **success**. Baseline crate прошёл `cargo fmt --check`, Clippy с `-D warnings` и build; интеграционный тест `tx05_baseline_reader_reads_current_writer_state` прошёл (**1 passed**). Он проверяет текущие state writers против repository-pinned frozen reader.
+- **Статус TX-05:** остаётся открытым по исходному критерию совместимости с предыдущим поддерживаемым Rust production release. Такого предыдущего Rust release пока нет; успешный baseline-reader тест подтверждает только закреплённый экспериментальный контракт, не совместимость между двумя выпущенными Rust-релизами.
+- **Статус LOG-01:** реализация событий прошла CI; проверка фактического маршрута событий в `plugin.log`/journald и восстановление последовательности по реальному журналу всё ещё не выполнены. LOG-01 целиком не закрыт.
+- Оба запуска относятся к commit `4033b431...`. Последующие изменения только документации, включая эту запись, не меняют исходный код и отдельного Rust CI не требуют.
