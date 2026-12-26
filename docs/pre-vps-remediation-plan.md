@@ -39,7 +39,7 @@ P2 не означает, что авария обязательно произ�
 | ID | Источник | Проблема | Приоритет | Текущий статус |
 |---|---|---|---|---|
 | TX-01 | Deep audit H1; последующий аудит F-07 | Восстановление snapshot удаляет рабочие файлы до полной проверки и завершения копирования. Прерывание может оставить plugin root без исполняемого файла. | P0 | Частично исправлено: staged/replayable plugin root, host libexec и systemd managed units; остаются power-loss и реальный re-exec/systemd acceptance tests. |
-| TX-02 | Deep audit H2 | После успешного rollback повторный `exec` использует `current_exe()`, который в Linux может указывать на удалённый файл с суффиксом `(deleted)`. | P0 | Воспроизведено в глубоком аудите; требуется исправление и регрессионный тест |
+| TX-02 | Deep audit H2 | После успешного rollback повторный `exec` использует `current_exe()`, который в Linux может указывать на удалённый файл с суффиксом `(deleted)`. | P0 | Закрыто в части восстановления plugin executable и реального re-exec: путь сохраняется до restore; интеграционный тест подтверждает `(deleted)` для старого image и запуск восстановленного binary. Rust Core CI #3479 — success. Полный E2E всей транзакции остаётся в E2E-01. |
 | CFG-01 | Deep audit H3 | Миграция старой конфигурации поколения 1 в 1.1 не согласована с появлением `initialized`: реальный старый конфиг с DNS-портами не проходит валидацию после миграции. | P0 | Воспроизведено на конфиге предыдущей сборки |
 | BK-01 | Deep audit H4; повторная проверка текущего файла | `scripts/plugin-backup.sh` неверно присваивает аргумент `PLUGIN_ROOT`: shell получает буквальное escaped-выражение вместо значения аргумента. | P1 | Подтверждено повторной проверкой файла на базовой ветке; backup helper не запускает резервное копирование |
 | TX-03 | Deep audit M2 | Жёсткая политика rollback: временная ошибка readiness может привести к откату на следующем старте даже после исчезновения причины; отказ `systemctl daemon-reload` может блокировать восстановление. | P1 | Подтверждены отдельные сценарии; требуется согласовать политику повторной попытки и восстановления |
@@ -440,3 +440,17 @@ VPS acceptance допускается только после прохожден
 - Запись о тесте `systemd_unit_restore_replays_after_interruption_between_publications` и Rust Core CI #3477 добавлена в этот журнал отдельным commit.
 - **Docs CI:** Documentation checks workflow #106, run ID `51897051989`, commit `3730c1a32ef4c65f1f442ff4ebfb92fc341404c0` — **success**.
 - **Результат:** изменение документации прошло Docs CI. Это подтверждает корректность документационного изменения, но не расширяет технические гарантии теста: настоящий systemd, power-loss и VPS acceptance по-прежнему не проверялись.
+
+### TX-02 — интеграционная проверка re-exec восстановленного бинарника
+
+**Статус:** закрыт в части дефекта повторного запуска после замены plugin executable; полный transactional E2E остаётся отдельной задачей E2E-01.
+
+- Добавлен тест `tx02_rollback_reexecutes_restored_binary_after_live_executable_is_replaced`.
+- Тест запускает отдельный процесс из `plugin/bin/daemon`, затем выполняет production `restore_plugin_tree()` с включёнными проверками root:root. Восстановленный executable публикуется поверх файла, из которого продолжает выполняться дочерний процесс.
+- До повторного запуска тест проверяет, что `/proc/self/exe` старого процесса действительно указывает на удалённый image с суффиксом `(deleted)`.
+- Затем дочерний процесс вызывает production `reexec_after_rollback()` с заранее сохранённым путём. После настоящего системного `exec` восстановленный тестовый бинарник создаёт completion marker; родитель проверяет marker и успешный exit status.
+- Тест исполняется с root privileges, поскольку production guard требует root:root executable. В CI это обеспечивается `sudo -n`; восстановление дерева выполняется с `require_root_owner=true`.
+- **Коммиты:** `dfc444c981e25e497133d25e852066f2d87ecd42` — интеграционный тест; `ded02ac41663d8115ce9c2f101185ec84eb08fa4` — rustfmt.
+- **CI:** полный Rust Core workflow #3479, run ID `51898012735`, commit `ded02ac41663d8115ce9c2f101185ec84eb08fa4` — **success**, 34 из 34 шагов. В логе подтверждён конкретный тест `tx02_rollback_reexecutes_restored_binary_after_live_executable_is_replaced ... ok`; Rust Core suite: **462 passed, 0 failed, 1 ignored**. Runtime E2E и host-state preservation также завершились успешно.
+- **Граница доказательства:** тест выполняет реальную замену plugin tree и OS-level exec восстановленного файла, но не запускает весь `recover_rollback()` вместе с systemd, config migration и управлением satellites. Сквозная транзакционная проверка остаётся в E2E-01; настоящий systemd, power-loss и VPS acceptance этим тестом не подтверждаются.
+- **VPS:** не запускался и не изменялся.
