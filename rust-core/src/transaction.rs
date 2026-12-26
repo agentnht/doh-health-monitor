@@ -2699,6 +2699,15 @@ mod tests {
         Ok(())
     }
 
+    fn tx03_fail_start_services(services: &ServiceState) -> Result<(), String> {
+        TX03_START_SERVICE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        TX03_START_SERVICE_MASK.store(
+            tx03_service_mask(services),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        Err("injected service activation failure".into())
+    }
+
     fn tx03_fail_first_daemon_reload() -> Result<(), String> {
         if TX03_DAEMON_RELOAD_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
             Err(format!(
@@ -3977,6 +3986,78 @@ mod tests {
             crate::config_sources::read_regular_text(&data_dir.join("config.json"), CONFIG_LIMIT)
                 .unwrap(),
             include_str!("../../defaults/config.json")
+        );
+
+        // A service activation failure happens after the filesystem/config
+        // snapshot has been restored. It must never be reported as a completed
+        // rollback; persist the manual-recovery state instead.
+        fs::write(root.join("plugin.marker"), b"new-plugin").unwrap();
+        fs::write(host_libexec.join("recovery.marker"), b"new-host").unwrap();
+        fs::write(unit_dir.join(UNITS[0]), b"new-bot-unit").unwrap();
+        fs::write(unit_dir.join(UNITS[1]), b"new-broker-unit").unwrap();
+        for unit in UNITS.iter().skip(2) {
+            fs::write(unit_dir.join(unit), b"new-unit-not-in-snapshot").unwrap();
+        }
+        fs::write(
+            data_dir.join("config.json"),
+            format!("{previous_config}\\n"),
+        )
+        .unwrap();
+        write_installed_state(
+            &data_dir,
+            &InstalledState {
+                installed_build_id: "new-build".into(),
+                release_id: "2.0".into(),
+                config_generation: "1.1".into(),
+                satellites_build_id: None,
+            },
+        )
+        .unwrap();
+        write_update_state(&data_dir, &state).unwrap();
+        TX03_DAEMON_RELOAD_ATTEMPTS.store(1, std::sync::atomic::Ordering::SeqCst);
+        TX03_START_SERVICE_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+        let start_failure_paths = || RollbackRecoveryPaths {
+            snapshot_root: &snapshot,
+            host_libexec: &host_libexec,
+            unit_dir: &unit_dir,
+            capture_services: tx03_capture_current_services,
+            stop_services: tx03_record_stopped_services,
+            start_services: tx03_fail_start_services,
+            reload_systemd: true,
+            systemd_reload: tx03_fail_first_daemon_reload,
+        };
+        let start_failure = recover_pending_rollback_with_paths(
+            &data_dir,
+            Some(&root),
+            Some(&helper_fixture),
+            start_failure_paths(),
+        )
+        .unwrap_err();
+        assert!(
+            start_failure.contains("injected service activation failure"),
+            "{start_failure}"
+        );
+        let failed = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(failed.status, "rollback_failed");
+        assert_eq!(failed.phase, "manual_recovery_required");
+        assert!(failed.rollback_attempted);
+        assert_eq!(
+            TX03_START_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(fs::read(root.join("plugin.marker")).unwrap(), b"old-plugin");
+        assert_eq!(
+            fs::read(host_libexec.join("recovery.marker")).unwrap(),
+            b"old-host"
+        );
+        assert_eq!(fs::read(unit_dir.join(UNITS[0])).unwrap(), b"old-bot-unit");
+        assert_eq!(
+            fs::read(unit_dir.join(UNITS[1])).unwrap(),
+            b"old-broker-unit"
+        );
+        assert_eq!(
+            fs::read(data_dir.join("config.json")).unwrap(),
+            previous_config.as_bytes()
         );
         fs::remove_dir_all(&directory).unwrap();
     }
