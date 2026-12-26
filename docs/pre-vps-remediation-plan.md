@@ -560,3 +560,13 @@ VPS acceptance допускается только после прохожден
 - **Основной CI #3569:** [run 52003694752](https://github.com/agentnht/doh-health-monitor/actions/runs/52003694752), commit `3caab4912dcf7a810c5d58b97c763649fb3a9b88` — **success**. Rust Core: **474 passed, 0 failed, 2 ignored**; management broker: **14 passed**; Telegram bot: **17 passed**, integration feature: **18 passed**. В логах явно подтверждены все три новых теста. Полная сборка ZIP, Clippy, runtime E2E и host-state preservation завершились успешно.
 - **TX-05 workflow #9:** [run 52003694747](https://github.com/agentnht/doh-health-monitor/actions/runs/52003694747) — **success**; это независимый baseline-reader workflow и не является доказательством CFG-01.
 - **Статус CFG-01:** синтетическая миграция virtual generation `1` в первое фактическое Rust generation `1.1` закрыта на уровне кода и CI. Это не миграция с ранее выпущенного Rust production-релиза: такого релиза не было. VPS не использовался.
+
+
+### TX-01 — дополнительные сценарии восстановления plugin root и подтверждение CI (2026-12-27)
+
+- Исправлено копирование snapshot при восстановлении: проверка root:root теперь корректно передаётся через рекурсивное копирование, а тестовый режим без требования root-владельца не теряет это свойство на вложенных файлах. Обычные production-вызовы по-прежнему требуют root ownership.
+- Расширен тест staged_plugin_restore_preserves_runtime_state_and_resumes_interrupted_swaps: проверяются возобновление после подготовки полного staging-набора до ротации live tree, повторное построение staging после частичной очистки и завершение очистки после публикации восстановленного executable.
+- **CI #3575:** run ID 52007337927, commit e5b17068742d3e45ebdd26af18713b726c30165a — **success**; исправление копирования snapshot прошло основной Rust Core workflow.
+- **CI #3578:** run ID 52009427746, commit 5bde1888640191f123fbb229badf8df96adec1ba — **success**. Rust Core: cargo fmt --check и Clippy прошли; тесты — **474 passed, 0 failed, 2 ignored**. Тест staged_plugin_restore_preserves_runtime_state_and_resumes_interrupted_swaps завершился успешно. Полный workflow, runtime E2E и host-state preservation также прошли.
+- **Граница доказательства:** fault-injection тесты моделируют прерывание процесса между файловыми операциями; они не являются испытанием внезапного отключения питания или повреждения файловой системы. Настоящий systemd acceptance и VPS-проверка не выполнены.
+- **Результат:** доказательная база частичного исправления TX-01 расширена; TX-01 остаётся открытым до выполнения оставшихся power-loss/filesystem и эксплуатационных acceptance-критериев. VPS не запускался и не изменялся.
