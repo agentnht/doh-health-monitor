@@ -2359,7 +2359,10 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     if state.previous_config_generation != state.target_config_generation {
         log_update_event(
             "UPDATE_CONFIG_MIGRATED",
-            &format!("from={} to={}", state.previous_config_generation, state.target_config_generation),
+            &format!(
+                "from={} to={}",
+                state.previous_config_generation, state.target_config_generation
+            ),
         );
     }
 
@@ -2521,10 +2524,7 @@ mod tests {
 
     #[test]
     fn update_lifecycle_event_messages_have_stable_structured_fields() {
-        let message = update_event_message(
-            "UPDATE_ROLLBACK_FAILED",
-            "classification=retryable",
-        );
+        let message = update_event_message("UPDATE_ROLLBACK_FAILED", "classification=retryable");
         assert_eq!(
             message,
             "event=UPDATE_ROLLBACK_FAILED classification=retryable"
