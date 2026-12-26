@@ -3699,10 +3699,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the CI-built historical Rust executable"]
+    #[ignore = "requires the CI-built repository-pinned baseline reader"]
     fn tx05_actual_historical_binary_reads_current_writer_state() {
-        let binary = std::env::var("TX05_HISTORICAL_BINARY").expect(
-            "TX05_HISTORICAL_BINARY must point to the instrumented historical Rust executable",
+        let binary = std::env::var("TX05_BASELINE_BINARY").expect(
+            "TX05_HISTORICAL_BINARY must point to the repository-pinned baseline reader",
         );
         let directory = std::env::temp_dir().join(format!(
             "dhm-tx05-binary-{}-{}",
@@ -3754,10 +3754,10 @@ mod tests {
             .arg("tx05-read-state")
             .arg(&directory)
             .output()
-            .unwrap_or_else(|error| panic!("run historical Rust binary {binary}: {error}"));
+            .unwrap_or_else(|error| panic!("run repository-pinned baseline reader {binary}: {error}"));
         assert!(
             output.status.success(),
-            "historical binary failed (status {:?}): {}",
+            "baseline reader failed (status {:?}): {}",
             output.status.code(),
             String::from_utf8_lossy(&output.stderr)
         );
