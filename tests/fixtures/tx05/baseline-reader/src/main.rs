@@ -30,7 +30,7 @@ struct ServiceState {
     broker_n_restarts: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateState {
     status: String,
