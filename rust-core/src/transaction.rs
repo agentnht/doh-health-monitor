@@ -1730,9 +1730,7 @@ where
 }
 
 fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
-    restore_host_snapshot_with_paths(
-        snapshot, Path::new(HOST_LIBEXEC), Path::new(UNIT_DIR), true,
-    )
+    restore_host_snapshot_with_paths(snapshot, Path::new(HOST_LIBEXEC), Path::new(UNIT_DIR), true)
 }
 
 fn restore_host_snapshot_with_paths(
@@ -1784,13 +1782,17 @@ fn restore_host_snapshot_with_paths(
 
     let units = host.join("systemd");
     if has_host && optional_real_directory(&units, true)? {
-        let staging_parent = unit_dir.parent().ok_or("systemd unit directory has no parent")?;
-        restore_systemd_units_snapshot_with_paths(
-            &units, unit_dir, staging_parent, true, |_| Ok(()),
-        )?;
+        let staging_parent = unit_dir
+            .parent()
+            .ok_or("systemd unit directory has no parent")?;
+        restore_systemd_units_snapshot_with_paths(&units, unit_dir, staging_parent, true, |_| {
+            Ok(())
+        })?;
         if reload_systemd {
             if !systemctl_available() {
-                return Err(format!("{RETRYABLE_ROLLBACK_PREFIX}systemctl is unavailable after restoring managed unit files"));
+                return Err(format!(
+                    "{RETRYABLE_ROLLBACK_PREFIX}systemctl is unavailable after restoring managed unit files"
+                ));
             }
             run_systemctl(&["daemon-reload"]).map_err(|error| {
                 format!("{RETRYABLE_ROLLBACK_PREFIX}systemd daemon-reload failed: {error}")
@@ -1879,8 +1881,14 @@ fn recover_rollback(
     state: UpdateState,
 ) -> Result<(), String> {
     recover_rollback_with_paths(
-        data_dir, root, executable, state, &last_good_path(),
-        Path::new(HOST_LIBEXEC), Path::new(UNIT_DIR), true,
+        data_dir,
+        root,
+        executable,
+        state,
+        &last_good_path(),
+        Path::new(HOST_LIBEXEC),
+        Path::new(UNIT_DIR),
+        true,
     )
 }
 
@@ -2027,8 +2035,13 @@ fn ensure_external_recovery_target(root: &Path, helper: &Path) -> Result<PathBuf
 
 pub fn recover_pending_rollback(data_dir: &Path) -> Result<bool, String> {
     recover_pending_rollback_with_paths(
-        data_dir, None, None, &last_good_path(), Path::new(HOST_LIBEXEC),
-        Path::new(UNIT_DIR), true,
+        data_dir,
+        None,
+        None,
+        &last_good_path(),
+        Path::new(HOST_LIBEXEC),
+        Path::new(UNIT_DIR),
+        true,
     )
 }
 
@@ -2067,7 +2080,9 @@ fn recover_pending_rollback_with_paths(
     }
     let root = match root_override {
         Some(root) => root,
-        None => data_dir.parent().ok_or("plugin data directory has no plugin root parent")?,
+        None => data_dir
+            .parent()
+            .ok_or("plugin data directory has no plugin root parent")?,
     };
     require_root_directory(root)?;
     let current_exe;
@@ -2081,8 +2096,14 @@ fn recover_pending_rollback_with_paths(
     };
     let executable = ensure_external_recovery_target(root, helper)?;
     if let Err(error) = recover_rollback_with_paths(
-        data_dir, root, &executable, state.clone(), snapshot_root,
-        host_libexec, unit_dir, manage_services,
+        data_dir,
+        root,
+        &executable,
+        state.clone(),
+        snapshot_root,
+        host_libexec,
+        unit_dir,
+        manage_services,
     ) {
         persist_rollback_failure(data_dir, &state, &error)?;
         return Err(format!("external update rollback failed: {error}"));
@@ -3282,8 +3303,7 @@ mod tests {
 
     #[test]
     fn tx03_external_recovery_restores_plugin_host_config_and_installed_state() {
-        const TEST_NAME: &str =
-            "transaction::tests::tx03_external_recovery_restores_plugin_host_config_and_installed_state";
+        const TEST_NAME: &str = "transaction::tests::tx03_external_recovery_restores_plugin_host_config_and_installed_state";
         if std::env::var_os("TX03_EXTERNAL_ROOT_MODE").is_none() {
             let executable = std::env::current_exe().unwrap();
             let output = std::process::Command::new("sudo")
@@ -3304,7 +3324,10 @@ mod tests {
         let directory = std::env::temp_dir().join(format!(
             "dhm-tx03-full-recovery-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         let root = directory.join("plugin");
         let data_dir = root.join("data");
@@ -3323,15 +3346,30 @@ mod tests {
 
         let helper_fixture = directory.join("host-recovery-helper");
         fs::copy(std::env::current_exe().unwrap(), &helper_fixture).unwrap();
-        assert!(std::process::Command::new("chown").args(["root:root"]).arg(&helper_fixture).status().unwrap().success());
+        assert!(
+            std::process::Command::new("chown")
+                .args(["root:root"])
+                .arg(&helper_fixture)
+                .status()
+                .unwrap()
+                .success()
+        );
         fs::set_permissions(&helper_fixture, fs::Permissions::from_mode(0o755)).unwrap();
         fs::copy(&helper_fixture, root.join("bin/doh-health-monitor")).unwrap();
-        fs::copy(&helper_fixture, snapshot.join("plugin/bin/doh-health-monitor")).unwrap();
+        fs::copy(
+            &helper_fixture,
+            snapshot.join("plugin/bin/doh-health-monitor"),
+        )
+        .unwrap();
         fs::write(root.join("plugin.marker"), b"new-plugin").unwrap();
         fs::write(snapshot.join("plugin/plugin.marker"), b"old-plugin").unwrap();
         fs::write(host_libexec.join("recovery.marker"), b"new-host").unwrap();
         fs::write(snapshot.join("host/libexec/recovery.marker"), b"old-host").unwrap();
-        fs::write(data_dir.join("config.json"), include_str!("../../defaults/config.json")).unwrap();
+        fs::write(
+            data_dir.join("config.json"),
+            include_str!("../../defaults/config.json"),
+        )
+        .unwrap();
         fs::write(snapshot.join("host/systemd/placeholder"), b"").unwrap();
         fs::remove_file(snapshot.join("host/systemd/placeholder")).unwrap();
 
@@ -3346,38 +3384,58 @@ mod tests {
             target_release_id: "2.0".into(),
             target_config_generation: "1.1".into(),
             services: ServiceState {
-                bot: false, broker: false, cleanup_timer: false, backup_timer: false,
-                bot_n_restarts: None, broker_n_restarts: None,
+                bot: false,
+                broker: false,
+                cleanup_timer: false,
+                backup_timer: false,
+                bot_n_restarts: None,
+                broker_n_restarts: None,
             },
             config_backup: None,
             rollback_attempted: false,
         };
         write_update_state(&data_dir, &state).unwrap();
-        write_installed_state(&data_dir, &InstalledState {
-            installed_build_id: "new-build".into(),
-            release_id: "2.0".into(),
-            config_generation: "1.1".into(),
-            satellites_build_id: None,
-        }).unwrap();
+        write_installed_state(
+            &data_dir,
+            &InstalledState {
+                installed_build_id: "new-build".into(),
+                release_id: "2.0".into(),
+                config_generation: "1.1".into(),
+                satellites_build_id: None,
+            },
+        )
+        .unwrap();
         write_snapshot_integrity_manifest(&snapshot).unwrap();
 
-        assert!(recover_pending_rollback_with_paths(
-            &data_dir, Some(&root), Some(&helper_fixture), &snapshot,
-            &host_libexec, &unit_dir, false,
-        ).unwrap());
+        assert!(
+            recover_pending_rollback_with_paths(
+                &data_dir,
+                Some(&root),
+                Some(&helper_fixture),
+                &snapshot,
+                &host_libexec,
+                &unit_dir,
+                false,
+            )
+            .unwrap()
+        );
 
         let recovered = read_update_state(&data_dir).unwrap().unwrap();
         assert_eq!(recovered.status, "rolled_back");
         assert_eq!(recovered.phase, "rollback_complete");
         assert!(recovered.rollback_attempted);
         assert_eq!(fs::read(root.join("plugin.marker")).unwrap(), b"old-plugin");
-        assert_eq!(fs::read(host_libexec.join("recovery.marker")).unwrap(), b"old-host");
+        assert_eq!(
+            fs::read(host_libexec.join("recovery.marker")).unwrap(),
+            b"old-host"
+        );
         let installed = read_installed_state(&data_dir).unwrap().unwrap();
         assert_eq!(installed.installed_build_id, "old-build");
         assert_eq!(installed.release_id, "1.0");
         assert_eq!(installed.config_generation, "1.1");
         assert_eq!(
-            crate::config_sources::read_regular_text(&data_dir.join("config.json"), CONFIG_LIMIT).unwrap(),
+            crate::config_sources::read_regular_text(&data_dir.join("config.json"), CONFIG_LIMIT)
+                .unwrap(),
             include_str!("../../defaults/config.json")
         );
         fs::remove_dir_all(&directory).unwrap();
