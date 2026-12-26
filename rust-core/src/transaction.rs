@@ -1963,7 +1963,7 @@ fn recover_rollback_with_paths(
     let mut rollback_services = state.services.clone();
     rollback_services.bot_n_restarts = service_restart_count(MANAGED_SERVICES[0]);
     rollback_services.broker_n_restarts = service_restart_count(MANAGED_SERVICES[1]);
-    if manage_services {
+    if paths.manage_services {
         start_services(&rollback_services)?;
     }
     state.status = "rolled_back".into();
