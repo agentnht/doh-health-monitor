@@ -1202,7 +1202,8 @@ with socket.create_connection(("::1", port), timeout=6) as tcp:
     response = bytearray()
     while len(response) < length:
         chunk = tcp.recv(length - len(response))
-        assert chunk, "IPv6 DNS/TCP response ended mid-frame"        response.extend(chunk)
+        assert chunk, "IPv6 DNS/TCP response ended mid-frame"
+        response.extend(chunk)
 check_response(bytes(response), 0xD067)
 PY
 
