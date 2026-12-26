@@ -2727,6 +2727,81 @@ mod tests {
         }
     }
 
+    fn tx03_process_daemon_reload() -> Result<(), String> {
+        match std::env::var("TX03_DAEMON_RELOAD_MODE").as_deref() {
+            Ok("fail") => Err(format!(
+                "{RETRYABLE_ROLLBACK_PREFIX}systemd daemon-reload failed: injected process-boundary outage"
+            )),
+            Ok("success") => Ok(()),
+            _ => Err("missing or invalid TX03_DAEMON_RELOAD_MODE".into()),
+        }
+    }
+
+    fn tx03_process_record_service_event(
+        event: &str,
+        services: &ServiceState,
+    ) -> Result<(), String> {
+        use std::io::Write as _;
+
+        let path = std::env::var_os("TX03_RECOVERY_EVENTS")
+            .ok_or("missing TX03_RECOVERY_EVENTS")?;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|error| format!("open recovery event log: {error}"))?;
+        writeln!(file, "{event}:{}", tx03_service_mask(services))
+            .map_err(|error| format!("write recovery event log: {error}"))
+    }
+
+    fn tx03_process_stop_services(services: &ServiceState) -> Result<(), String> {
+        tx03_process_record_service_event("stop", services)
+    }
+
+    fn tx03_process_start_services(services: &ServiceState) -> Result<(), String> {
+        tx03_process_record_service_event("start", services)
+    }
+
+    fn tx03_run_recovery_child() {
+        let required_path = |key: &str| {
+            std::path::PathBuf::from(
+                std::env::var_os(key).unwrap_or_else(|| panic!("missing {key}")),
+            )
+        };
+        let data_dir = required_path("TX03_DATA_DIR");
+        let root = required_path("TX03_PLUGIN_ROOT");
+        let helper = required_path("TX03_HELPER");
+        let snapshot = required_path("TX03_SNAPSHOT");
+        let host_libexec = required_path("TX03_HOST_LIBEXEC");
+        let unit_dir = required_path("TX03_UNIT_DIR");
+        let result = recover_pending_rollback_with_paths(
+            &data_dir,
+            Some(&root),
+            Some(&helper),
+            RollbackRecoveryPaths {
+                snapshot_root: &snapshot,
+                host_libexec: &host_libexec,
+                unit_dir: &unit_dir,
+                capture_services: tx03_capture_current_services,
+                stop_services: tx03_process_stop_services,
+                start_services: tx03_process_start_services,
+                reload_systemd: true,
+                systemd_reload: tx03_process_daemon_reload,
+            },
+        );
+        match std::env::var("TX03_DAEMON_RELOAD_MODE").as_deref() {
+            Ok("fail") => assert!(
+                result.is_err(),
+                "first recovery process must persist its daemon-reload failure"
+            ),
+            Ok("success") => assert!(
+                result.unwrap(),
+                "fresh recovery process must complete the persisted rollback"
+            ),
+            _ => panic!("missing or invalid TX03_DAEMON_RELOAD_MODE"),
+        }
+    }
+
     #[test]
     fn sys01_systemctl_runner_distinguishes_success_failure_and_timeout() {
         let directory = std::env::temp_dir().join(format!(
@@ -3744,6 +3819,10 @@ mod tests {
     #[test]
     fn tx03_external_recovery_restores_plugin_host_config_and_installed_state() {
         const TEST_NAME: &str = "transaction::tests::tx03_external_recovery_restores_plugin_host_config_and_installed_state";
+        if std::env::var_os("TX03_RECOVERY_CHILD").is_some() {
+            tx03_run_recovery_child();
+            return;
+        }
         if std::env::var_os("TX03_EXTERNAL_ROOT_MODE").is_none() {
             let executable = std::env::current_exe().unwrap();
             let output = std::process::Command::new("sudo")
@@ -3863,26 +3942,29 @@ mod tests {
         TX03_STOP_SERVICE_MASK.store(0, std::sync::atomic::Ordering::SeqCst);
         TX03_START_SERVICE_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
         TX03_START_SERVICE_MASK.store(0, std::sync::atomic::Ordering::SeqCst);
-        let recovery_paths = || RollbackRecoveryPaths {
-            snapshot_root: &snapshot,
-            host_libexec: &host_libexec,
-            unit_dir: &unit_dir,
-            capture_services: tx03_capture_current_services,
-            stop_services: tx03_record_stopped_services,
-            start_services: tx03_record_started_services,
-            reload_systemd: true,
-            systemd_reload: tx03_fail_first_daemon_reload,
+        let recovery_events = directory.join("recovery-events.log");
+        let run_recovery_process = |mode: &str| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .env("TX03_RECOVERY_CHILD", "1")
+                .env("TX03_DAEMON_RELOAD_MODE", mode)
+                .env("TX03_RECOVERY_EVENTS", &recovery_events)
+                .env("TX03_DATA_DIR", &data_dir)
+                .env("TX03_PLUGIN_ROOT", &root)
+                .env("TX03_HELPER", &helper_fixture)
+                .env("TX03_SNAPSHOT", &snapshot)
+                .env("TX03_HOST_LIBEXEC", &host_libexec)
+                .env("TX03_UNIT_DIR", &unit_dir)
+                .output()
+                .expect("spawn independent rollback recovery process");
+            assert!(
+                output.status.success(),
+                "recovery child ({mode}) failed\\nstdout:\\n{}\\nstderr:\\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
         };
-        let first_attempt = recover_pending_rollback_with_paths(
-            &data_dir,
-            Some(&root),
-            Some(&helper_fixture),
-            recovery_paths(),
-        );
-        assert!(
-            first_attempt.is_err(),
-            "injected daemon-reload outage must interrupt first recovery"
-        );
+        run_recovery_process("fail");
         let pending = read_update_state(&data_dir).unwrap().unwrap();
         assert_eq!(pending.status, "rollback_pending");
         assert_eq!(pending.phase, "rollback_retry_pending");
@@ -3914,52 +3996,16 @@ mod tests {
             "a daemon-reload failure leaves the config checkpoint for the next recovery"
         );
         assert_eq!(
-            TX03_STOP_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "services are stopped before restoring host state"
-        );
-        assert_eq!(
-            TX03_STOP_SERVICE_MASK.load(std::sync::atomic::Ordering::SeqCst),
-            0b0011,
-            "the recovery stop operation observes the currently active Bot and Broker"
-        );
-        assert_eq!(
-            TX03_START_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
-            0,
-            "services must not be restarted while daemon-reload is still failing"
+            fs::read_to_string(&recovery_events).unwrap(),
+            "stop:3\\n",
+            "the first independent process stops the active Bot and Broker and exits"
         );
 
-        assert!(
-            recover_pending_rollback_with_paths(
-                &data_dir,
-                Some(&root),
-                Some(&helper_fixture),
-                recovery_paths(),
-            )
-            .unwrap(),
-            "next recovery process must replay and finish pending rollback"
-        );
+        run_recovery_process("success");
         assert_eq!(
-            TX03_DAEMON_RELOAD_ATTEMPTS.load(std::sync::atomic::Ordering::SeqCst),
-            2
-        );
-        assert_eq!(
-            TX03_STOP_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
-            2,
-            "the resumed recovery stops the in-flight service set before replaying"
-        );
-        assert_eq!(
-            TX03_STOP_SERVICE_MASK.load(std::sync::atomic::Ordering::SeqCst),
-            0b0011
-        );
-        assert_eq!(
-            TX03_START_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
-            1
-        );
-        assert_eq!(
-            TX03_START_SERVICE_MASK.load(std::sync::atomic::Ordering::SeqCst),
-            0b0101,
-            "rollback restores the pre-update Bot and cleanup timer, leaving Broker and backup timer stopped"
+            fs::read_to_string(&recovery_events).unwrap(),
+            "stop:3\\nstop:3\\nstart:5\\n",
+            "the fresh process replays rollback, stops the in-flight services, and restores the saved Bot/cleanup-timer state"
         );
 
         let recovered = read_update_state(&data_dir).unwrap().unwrap();
