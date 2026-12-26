@@ -3740,13 +3740,19 @@ mod tests {
         fs::write(snapshot.join("plugin/plugin.marker"), b"old-plugin").unwrap();
         fs::write(host_libexec.join("recovery.marker"), b"new-host").unwrap();
         fs::write(snapshot.join("host/libexec/recovery.marker"), b"old-host").unwrap();
+        let previous_config = include_str!("../../defaults/config.json");
+        fs::write(data_dir.join("config.json.gen-1.bak"), previous_config).unwrap();
         fs::write(
             data_dir.join("config.json"),
-            include_str!("../../defaults/config.json"),
+            format!("{previous_config}\n"),
         )
         .unwrap();
-        fs::write(snapshot.join("host/systemd/placeholder"), b"").unwrap();
-        fs::remove_file(snapshot.join("host/systemd/placeholder")).unwrap();
+        fs::write(
+            snapshot.join("host/systemd").join(UNITS[0]),
+            b"old-bot-unit",
+        )
+        .unwrap();
+        fs::write(unit_dir.join(UNITS[0]), b"new-bot-unit").unwrap();
 
         let state = UpdateState {
             status: "update_pending".into(),
@@ -3766,7 +3772,7 @@ mod tests {
                 bot_n_restarts: None,
                 broker_n_restarts: None,
             },
-            config_backup: None,
+            config_backup: Some("config.json.gen-1.bak".into()),
             rollback_attempted: false,
         };
         write_update_state(&data_dir, &state).unwrap();
@@ -3811,6 +3817,16 @@ mod tests {
             fs::read(host_libexec.join("recovery.marker")).unwrap(),
             b"old-host"
         );
+        assert_eq!(
+            fs::read(unit_dir.join(UNITS[0])).unwrap(),
+            b"old-bot-unit",
+            "unit files are restored before daemon-reload is attempted"
+        );
+        assert_eq!(
+            fs::read(data_dir.join("config.json")).unwrap(),
+            format!("{previous_config}\n").as_bytes(),
+            "a daemon-reload failure leaves the config checkpoint for the next recovery"
+        );
 
         assert!(
             recover_pending_rollback_with_paths(
@@ -3835,6 +3851,15 @@ mod tests {
         assert_eq!(
             fs::read(host_libexec.join("recovery.marker")).unwrap(),
             b"old-host"
+        );
+        assert_eq!(
+            fs::read(unit_dir.join(UNITS[0])).unwrap(),
+            b"old-bot-unit"
+        );
+        assert_eq!(
+            fs::read(data_dir.join("config.json")).unwrap(),
+            previous_config.as_bytes(),
+            "the retry must finish config restoration after daemon-reload recovers"
         );
         let installed = read_installed_state(&data_dir).unwrap().unwrap();
         assert_eq!(installed.installed_build_id, "old-build");
