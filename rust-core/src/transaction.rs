@@ -3194,7 +3194,7 @@ mod tests {
         let outside_bin = directory.join("outside-bin");
         fs::create_dir_all(&unsafe_bin_root).unwrap();
         fs::create_dir_all(&outside_bin).unwrap();
-        symlink(&outside_bin, unsafe_bin_root.join("bin")).unwrap();
+        std::os::unix::fs::symlink(&outside_bin, unsafe_bin_root.join("bin")).unwrap();
         assert!(
             ensure_external_recovery_target(&unsafe_bin_root, &helper).is_err(),
             "external recovery must reject a symlinked plugin bin directory"
@@ -3203,7 +3203,7 @@ mod tests {
         let unsafe_executable_root = directory.join("unsafe-executable-root");
         let unsafe_bin = unsafe_executable_root.join("bin");
         fs::create_dir_all(&unsafe_bin).unwrap();
-        symlink(&helper, unsafe_bin.join("doh-health-monitor")).unwrap();
+        std::os::unix::fs::symlink(&helper, unsafe_bin.join("doh-health-monitor")).unwrap();
         assert!(
             ensure_external_recovery_target(&unsafe_executable_root, &helper).is_err(),
             "external recovery must reject a symlinked executable slot"
