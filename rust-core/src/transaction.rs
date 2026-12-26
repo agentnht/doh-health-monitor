@@ -1603,23 +1603,6 @@ fn remove_unit_file_if_present(path: &Path) -> Result<(), String> {
 
 const RETRYABLE_ROLLBACK_PREFIX: &str = "retryable rollback: ";
 
-fn restore_systemd_units_snapshot(snapshot_units: &Path) -> Result<(), String> {
-    let units_dir = Path::new(UNIT_DIR);
-    let parent = units_dir
-        .parent()
-        .ok_or("systemd unit directory has no parent")?;
-    restore_systemd_units_snapshot_with_paths(snapshot_units, units_dir, parent, true, |_| Ok(()))?;
-    if !systemctl_available() {
-        return Err(format!(
-            "{RETRYABLE_ROLLBACK_PREFIX}systemctl is unavailable after restoring managed unit files"
-        ));
-    }
-    run_systemctl(&["daemon-reload"]).map_err(|error| {
-        format!("{RETRYABLE_ROLLBACK_PREFIX}systemd daemon-reload failed: {error}")
-    })?;
-    Ok(())
-}
-
 fn restore_systemd_units_snapshot_with_paths<F>(
     snapshot_units: &Path,
     units_dir: &Path,
@@ -1727,10 +1710,6 @@ where
         .and_then(|directory| directory.sync_all())
         .map_err(|error| format!("sync systemd staging parent: {error}"))?;
     Ok(())
-}
-
-fn restore_host_snapshot(snapshot: &Path) -> Result<(), String> {
-    restore_host_snapshot_with_paths(snapshot, Path::new(HOST_LIBEXEC), Path::new(UNIT_DIR), true)
 }
 
 fn restore_host_snapshot_with_paths(
@@ -1874,6 +1853,13 @@ fn persist_rollback_failure(
     write_update_state(data_dir, &failed)
 }
 
+struct RollbackRecoveryPaths<'a> {
+    snapshot_root: &'a Path,
+    host_libexec: &'a Path,
+    unit_dir: &'a Path,
+    manage_services: bool,
+}
+
 fn recover_rollback(
     data_dir: &Path,
     root: &Path,
@@ -1885,10 +1871,12 @@ fn recover_rollback(
         root,
         executable,
         state,
-        &last_good_path(),
-        Path::new(HOST_LIBEXEC),
-        Path::new(UNIT_DIR),
-        true,
+        RollbackRecoveryPaths {
+            snapshot_root: &last_good_path(),
+            host_libexec: Path::new(HOST_LIBEXEC),
+            unit_dir: Path::new(UNIT_DIR),
+            manage_services: true,
+        },
     )
 }
 
@@ -1897,10 +1885,7 @@ fn recover_rollback_with_paths(
     root: &Path,
     executable: &Path,
     mut state: UpdateState,
-    snapshot_root: &Path,
-    host_libexec: &Path,
-    unit_dir: &Path,
-    manage_services: bool,
+    paths: RollbackRecoveryPaths<'_>,
 ) -> Result<(), String> {
     if state.status == "rollback_failed" {
         return Err(
@@ -1914,9 +1899,9 @@ fn recover_rollback_with_paths(
 
     // Verify the complete snapshot before stopping any service or mutating
     // plugin/host state. A corrupt backup must not turn rollback into downtime.
-    let snapshot = restore_previous_snapshot_slot(snapshot_root)?;
+    let snapshot = restore_previous_snapshot_slot(paths.snapshot_root)?;
     validate_last_good_snapshot(&snapshot, true)?;
-    if manage_services {
+    if paths.manage_services {
         stop_update_services(&capture_services())?;
     }
     let plugin_snapshot = snapshot.join("plugin");
@@ -1930,7 +1915,12 @@ fn recover_rollback_with_paths(
         validate_snapshot_tree(&host_units_snapshot, true)?;
     }
     restore_plugin_snapshot(&snapshot, root, executable)?;
-    restore_host_snapshot_with_paths(&snapshot, host_libexec, unit_dir, manage_services)?;
+    restore_host_snapshot_with_paths(
+        &snapshot,
+        paths.host_libexec,
+        paths.unit_dir,
+        paths.manage_services,
+    )?;
 
     if let Some(backup) = &state.config_backup {
         if backup != "config.json.gen-1.bak" {
@@ -2038,10 +2028,12 @@ pub fn recover_pending_rollback(data_dir: &Path) -> Result<bool, String> {
         data_dir,
         None,
         None,
-        &last_good_path(),
-        Path::new(HOST_LIBEXEC),
-        Path::new(UNIT_DIR),
-        true,
+        RollbackRecoveryPaths {
+            snapshot_root: &last_good_path(),
+            host_libexec: Path::new(HOST_LIBEXEC),
+            unit_dir: Path::new(UNIT_DIR),
+            manage_services: true,
+        },
     )
 }
 
@@ -2049,10 +2041,7 @@ fn recover_pending_rollback_with_paths(
     data_dir: &Path,
     root_override: Option<&Path>,
     helper_override: Option<&Path>,
-    snapshot_root: &Path,
-    host_libexec: &Path,
-    unit_dir: &Path,
-    manage_services: bool,
+    paths: RollbackRecoveryPaths<'_>,
 ) -> Result<bool, String> {
     require_root_directory(data_dir)?;
     let Some(state) = read_update_state(data_dir)? else {
@@ -2100,10 +2089,7 @@ fn recover_pending_rollback_with_paths(
         root,
         &executable,
         state.clone(),
-        snapshot_root,
-        host_libexec,
-        unit_dir,
-        manage_services,
+        paths,
     ) {
         persist_rollback_failure(data_dir, &state, &error)?;
         return Err(format!("external update rollback failed: {error}"));
@@ -3412,10 +3398,12 @@ mod tests {
                 &data_dir,
                 Some(&root),
                 Some(&helper_fixture),
-                &snapshot,
-                &host_libexec,
-                &unit_dir,
-                false,
+                RollbackRecoveryPaths {
+                    snapshot_root: &snapshot,
+                    host_libexec: &host_libexec,
+                    unit_dir: &unit_dir,
+                    manage_services: false,
+                },
             )
             .unwrap()
         );
