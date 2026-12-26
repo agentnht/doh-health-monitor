@@ -1279,7 +1279,7 @@ fn restore_plugin_tree(
             fs::remove_dir_all(&staging)
                 .map_err(|error| format!("remove incomplete plugin staging tree: {error}"))?;
         }
-        copy_tree(source, &staging, true)?;
+        copy_tree(source, &staging, require_root_owner)?;
         validate_snapshot_tree(&staging, require_root_owner)?;
         sync_directory_tree(&staging)?;
         fs::create_dir(&previous)
