@@ -2225,6 +2225,143 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tx02_rollback_reexecutes_restored_binary_after_live_executable_is_replaced() {
+        const TEST_NAME: &str =
+            "transaction::tests::tx02_rollback_reexecutes_restored_binary_after_live_executable_is_replaced";
+
+        // The production re-exec guard deliberately accepts only root:root
+        // executables. Re-run this one test under sudo when the test harness
+        // itself is unprivileged, matching the daemon's installation model.
+        if std::env::var_os("TX02_REEXEC_MARKER").is_some() {
+            let marker = std::env::var_os("TX02_REEXEC_MARKER").unwrap();
+            fs::write(marker, b"restored binary executed").unwrap();
+            return;
+        }
+
+        if std::env::var_os("TX02_CHILD").is_some() {
+            let ready = PathBuf::from(std::env::var_os("TX02_READY").unwrap());
+            let go = PathBuf::from(std::env::var_os("TX02_GO").unwrap());
+            let target = PathBuf::from(std::env::var_os("TX02_TARGET").unwrap());
+            let marker = std::env::var_os("TX02_MARKER").unwrap();
+            fs::write(&ready, b"ready").unwrap();
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !go.exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for the parent to finish plugin restore"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+
+            let running_image = fs::read_link("/proc/self/exe").unwrap();
+            assert!(
+                running_image.to_string_lossy().ends_with(" (deleted)"),
+                "the old executable should have been replaced before re-exec: {}",
+                running_image.display()
+            );
+
+            // Keep the marker but remove child mode so the freshly exec'd test
+            // binary takes the success branch above instead of restoring again.
+            unsafe {
+                std::env::remove_var("TX02_CHILD");
+                std::env::set_var("TX02_REEXEC_MARKER", marker);
+            }
+            reexec_after_rollback(&target).unwrap();
+            panic!("exec of the restored plugin binary unexpectedly returned");
+        }
+
+        if std::env::var_os("TX02_ROOT_MODE").is_none() {
+            let executable = std::env::current_exe().unwrap();
+            let output = std::process::Command::new("sudo")
+                .args(["-n", "env", "TX02_ROOT_MODE=1"])
+                .arg(executable)
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .output()
+                .expect("run the TX-02 integration test as root (sudo -n)");
+            assert!(
+                output.status.success(),
+                "root-mode TX-02 test failed\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-tx02-reexec-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = directory.join("plugin");
+        let source = directory.join("snapshot/plugin");
+        let root_bin = root.join("bin");
+        let source_bin = source.join("bin");
+        fs::create_dir_all(&root_bin).unwrap();
+        fs::create_dir_all(&source_bin).unwrap();
+
+        let test_binary = std::env::current_exe().unwrap();
+        let live_executable = root_bin.join("daemon");
+        let snapshot_executable = source_bin.join("daemon");
+        fs::copy(&test_binary, &live_executable).unwrap();
+        fs::copy(&test_binary, &snapshot_executable).unwrap();
+
+        let ready = directory.join("child.ready");
+        let go = directory.join("parent.finished-restore");
+        let marker = directory.join("restored.executed");
+        let child = std::process::Command::new(&live_executable)
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .env("TX02_CHILD", "1")
+            .env("TX02_READY", &ready)
+            .env("TX02_GO", &go)
+            .env("TX02_TARGET", &live_executable)
+            .env("TX02_MARKER", &marker)
+            .spawn()
+            .expect("start the old plugin executable as a separate process");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !ready.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for the old plugin process to start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        // This is the same staged plugin-tree restore routine used by
+        // restore_plugin_snapshot(), with ownership checks enabled.
+        restore_plugin_tree(&source, &root, std::ffi::OsStr::new("daemon"), true)
+            .expect("publish the last-good plugin executable over the live image");
+        fs::write(&go, b"continue").unwrap();
+
+        let mut child = child;
+        let status = loop {
+            if marker.exists() {
+                break child.wait().expect("wait for restored executable");
+            }
+            if let Some(status) = child.try_wait().expect("poll restored executable") {
+                break status;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for the restored executable to run"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+
+        assert!(status.success(), "restored executable exited with {status}");
+        assert_eq!(
+            fs::read(&marker).unwrap(),
+            b"restored binary executed",
+            "the restored binary must create the completion marker after exec"
+        );
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
     fn systemd_unit_restore_replays_after_interruption_between_publications() {
         let directory = std::env::temp_dir().join(format!(
             "dhm-systemd-restore-{}-{}",
