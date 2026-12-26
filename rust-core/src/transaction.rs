@@ -3340,7 +3340,7 @@ mod tests {
         fs::create_dir_all(&data_dir).unwrap();
         fs::create_dir_all(&host_libexec).unwrap();
         fs::create_dir_all(&unit_dir).unwrap();
-        fs::create_dir_all(snapshot.join("plugin")).unwrap();
+        fs::create_dir_all(snapshot.join("plugin/bin")).unwrap();
         fs::create_dir_all(snapshot.join("host/libexec")).unwrap();
         fs::create_dir_all(snapshot.join("host/systemd")).unwrap();
 
