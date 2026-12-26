@@ -1929,9 +1929,11 @@ fn run_systemd_daemon_reload() -> Result<(), String> {
             "{RETRYABLE_ROLLBACK_PREFIX}systemctl is unavailable after restoring managed unit files"
         ));
     }
-    run_systemctl(&["daemon-reload"]).map_err(|error| {
-        format!("{RETRYABLE_ROLLBACK_PREFIX}systemd daemon-reload failed: {error}")
-    })
+    run_systemctl(&["daemon-reload"])
+        .map(|_| ())
+        .map_err(|error| {
+            format!("{RETRYABLE_ROLLBACK_PREFIX}systemd daemon-reload failed: {error}")
+        })
 }
 
 struct RollbackRecoveryPaths<'a> {
