@@ -14,8 +14,12 @@ const STATE_LIMIT: usize = 64 * 1024;
 const CONFIG_LIMIT: usize = 2 * 1024 * 1024;
 const SNAPSHOT_MANIFEST_LIMIT: usize = 16 * 1024 * 1024;
 
+fn update_event_message(event: &str, details: &str) -> String {
+    format!("event={event} {details}")
+}
+
 fn log_update_event(event: &str, details: &str) {
-    crate::logging::emit("INFO", format_args!("event={event} {details}"));
+    crate::logging::emit("INFO", format_args!("{}", update_event_message(event, details)));
 }
 const LAST_GOOD_ROOT: &str = "/var/lib/doh-health-monitor/last-good";
 const HOST_LIBEXEC: &str = "/usr/local/libexec/doh-health-monitor";
@@ -2514,6 +2518,19 @@ pub fn reexec_after_rollback(executable: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_lifecycle_event_messages_have_stable_structured_fields() {
+        let message = update_event_message(
+            "UPDATE_ROLLBACK_FAILED",
+            "classification=retryable",
+        );
+        assert_eq!(
+            message,
+            "event=UPDATE_ROLLBACK_FAILED classification=retryable"
+        );
+        assert!(!message.contains('\n'));
+    }
 
     #[test]
     fn tx02_rollback_reexecutes_restored_binary_after_live_executable_is_replaced() {
