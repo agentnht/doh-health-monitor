@@ -1935,34 +1935,7 @@ fn recover_rollback(
 /// Recover a pending transaction from the host-level copy of this executable.
 /// This entry point deliberately does not derive the plugin root from current_exe():
 /// the recovery executable lives outside the replaceable plugin tree.
-pub fn recover_pending_rollback(data_dir: &Path) -> Result<bool, String> {
-    require_root_directory(data_dir)?;
-    let Some(state) = read_update_state(data_dir)? else {
-        return Ok(false);
-    };
-    if state.status == "rollback_failed" {
-        return Err(
-            "previous rollback attempt was marked failed; manual recovery is required".into(),
-        );
-    }
-    if state.status == "committed" || state.status == "rolled_back" {
-        return Ok(false);
-    }
-    // Preserve the single readiness restart retry. The normal Plugin Manager
-    // start will claim it in startup_gate(); an external helper must not claim
-    // it and then cause the daemon's next gate to roll back immediately.
-    if state.status == "starting" && state.phase == "readiness_pending" {
-        return Ok(false);
-    }
-    if !update_is_pending(&state) {
-        return Err(format!(
-            "unknown update transaction status {:?}; refusing external recovery",
-            state.status
-        ));
-    }
-    let root = data_dir
-        .parent()
-        .ok_or("plugin data directory has no plugin root parent")?;
+fn ensure_external_recovery_target(root: &Path, helper: &Path) -> Result<PathBuf, String> {
     require_root_directory(root)?;
     // The host-level helper is not inside plugin-root/bin. Ensure the expected
     // plugin executable slot exists so the staged restore can atomically
@@ -2003,12 +1976,45 @@ pub fn recover_pending_rollback(data_dir: &Path) -> Result<bool, String> {
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let helper = std::env::current_exe()
-                .map_err(|error| format!("resolve host recovery executable: {error}"))?;
-            copy_regular_file(&helper, &executable, 0o755)?;
+            copy_regular_file(helper, &executable, 0o755)?;
         }
         Err(error) => return Err(format!("inspect live plugin executable slot: {error}")),
     }
+    Ok(executable)
+}
+
+pub fn recover_pending_rollback(data_dir: &Path) -> Result<bool, String> {
+    require_root_directory(data_dir)?;
+    let Some(state) = read_update_state(data_dir)? else {
+        return Ok(false);
+    };
+    if state.status == "rollback_failed" {
+        return Err(
+            "previous rollback attempt was marked failed; manual recovery is required".into(),
+        );
+    }
+    if state.status == "committed" || state.status == "rolled_back" {
+        return Ok(false);
+    }
+    // Preserve the single readiness restart retry. The normal Plugin Manager
+    // start will claim it in startup_gate(); an external helper must not claim
+    // it and then cause the daemon's next gate to roll back immediately.
+    if state.status == "starting" && state.phase == "readiness_pending" {
+        return Ok(false);
+    }
+    if !update_is_pending(&state) {
+        return Err(format!(
+            "unknown update transaction status {:?}; refusing external recovery",
+            state.status
+        ));
+    }
+    let root = data_dir
+        .parent()
+        .ok_or("plugin data directory has no plugin root parent")?;
+    require_root_directory(root)?;
+    let helper = std::env::current_exe()
+        .map_err(|error| format!("resolve host recovery executable: {error}"))?;
+    let executable = ensure_external_recovery_target(root, &helper)?;
     if let Err(error) = recover_rollback(data_dir, root, &executable, state.clone()) {
         persist_rollback_failure(data_dir, &state, &error)?;
         return Err(format!("external update rollback failed: {error}"));
