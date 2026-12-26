@@ -1611,11 +1611,14 @@ fn restore_systemd_units_snapshot(snapshot_units: &Path) -> Result<(), String> {
         .parent()
         .ok_or("systemd unit directory has no parent")?;
     restore_systemd_units_snapshot_with_paths(snapshot_units, units_dir, parent, true, |_| Ok(()))?;
-    if systemctl_available() {
-        run_systemctl(&["daemon-reload"]).map_err(|error| {
-            format!("{RETRYABLE_ROLLBACK_PREFIX}systemd daemon-reload failed: {error}")
-        })?;
+    if !systemctl_available() {
+        return Err(format!(
+            "{RETRYABLE_ROLLBACK_PREFIX}systemctl is unavailable after restoring managed unit files"
+        ));
     }
+    run_systemctl(&["daemon-reload"]).map_err(|error| {
+        format!("{RETRYABLE_ROLLBACK_PREFIX}systemd daemon-reload failed: {error}")
+    })?;
     Ok(())
 }
 
