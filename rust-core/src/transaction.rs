@@ -3141,6 +3141,78 @@ mod tests {
     }
 
     #[test]
+    fn tx03_external_recovery_stages_missing_executable_safely() {
+        const TEST_NAME: &str =
+            "transaction::tests::tx03_external_recovery_stages_missing_executable_safely";
+        if std::env::var_os("TX03_EXTERNAL_ROOT_MODE").is_none() {
+            let executable = std::env::current_exe().unwrap();
+            let output = std::process::Command::new("sudo")
+                .args(["-n", "env", "TX03_EXTERNAL_ROOT_MODE=1"])
+                .arg(executable)
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .output()
+                .expect("run TX-03 executable staging test as root (sudo -n)");
+            assert!(
+                output.status.success(),
+                "root-mode executable staging test failed\\nstdout:\\n{}\\nstderr:\\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-tx03-executable-stage-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root = directory.join("plugin");
+        let host = directory.join("host");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&host).unwrap();
+        let helper = host.join("doh-health-monitor-recovery");
+        fs::copy(std::env::current_exe().unwrap(), &helper).unwrap();
+        let chown = std::process::Command::new("chown")
+            .args(["root:root"])
+            .arg(&helper)
+            .status()
+            .expect("chown staged helper fixture");
+        assert!(chown.success(), "could not set root:root on helper fixture");
+
+        let executable = ensure_external_recovery_target(&root, &helper).unwrap();
+        let metadata = fs::symlink_metadata(&executable).unwrap();
+        assert!(metadata.is_file());
+        assert_eq!(metadata.uid(), 0);
+        assert_eq!(metadata.gid(), 0);
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::read(&executable).unwrap(), fs::read(&helper).unwrap());
+
+        let unsafe_bin_root = directory.join("unsafe-bin-root");
+        let outside_bin = directory.join("outside-bin");
+        fs::create_dir_all(&unsafe_bin_root).unwrap();
+        fs::create_dir_all(&outside_bin).unwrap();
+        symlink(&outside_bin, unsafe_bin_root.join("bin")).unwrap();
+        assert!(
+            ensure_external_recovery_target(&unsafe_bin_root, &helper).is_err(),
+            "external recovery must reject a symlinked plugin bin directory"
+        );
+
+        let unsafe_executable_root = directory.join("unsafe-executable-root");
+        let unsafe_bin = unsafe_executable_root.join("bin");
+        fs::create_dir_all(&unsafe_bin).unwrap();
+        symlink(&helper, unsafe_bin.join("doh-health-monitor")).unwrap();
+        assert!(
+            ensure_external_recovery_target(&unsafe_executable_root, &helper).is_err(),
+            "external recovery must reject a symlinked executable slot"
+        );
+
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
     fn tx03_external_recovery_preserves_readiness_retry_checkpoint() {
         const TEST_NAME: &str =
             "transaction::tests::tx03_external_recovery_preserves_readiness_retry_checkpoint";
