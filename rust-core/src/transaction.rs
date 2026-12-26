@@ -3135,6 +3135,87 @@ mod tests {
     }
 
     #[test]
+    fn tx03_external_recovery_preserves_readiness_retry_checkpoint() {
+        const TEST_NAME: &str =
+            "transaction::tests::tx03_external_recovery_preserves_readiness_retry_checkpoint";
+        if std::env::var_os("TX03_EXTERNAL_ROOT_MODE").is_none() {
+            let executable = std::env::current_exe().unwrap();
+            let output = std::process::Command::new("sudo")
+                .args(["-n", "env", "TX03_EXTERNAL_ROOT_MODE=1"])
+                .arg(executable)
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .output()
+                .expect("run TX-03 external recovery test as root (sudo -n)");
+            assert!(
+                output.status.success(),
+                "root-mode external recovery test failed\\nstdout:\\n{}\\nstderr:\\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-tx03-external-recovery-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let root = directory.join("plugin");
+        let data_dir = root.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let readiness = UpdateState {
+            status: "starting".into(),
+            phase: "readiness_pending".into(),
+            previous_build_id: "old".into(),
+            previous_release_id: "1.0".into(),
+            previous_config_generation: "1".into(),
+            previous_satellites_build_id: None,
+            target_build_id: "new".into(),
+            target_release_id: "1.1".into(),
+            target_config_generation: "1.1".into(),
+            services: ServiceState {
+                bot: false,
+                broker: false,
+                cleanup_timer: false,
+                backup_timer: false,
+                bot_n_restarts: None,
+                broker_n_restarts: None,
+            },
+            config_backup: None,
+            rollback_attempted: false,
+        };
+        write_update_state(&data_dir, &readiness).unwrap();
+
+        assert!(
+            !recover_pending_rollback(&data_dir).unwrap(),
+            "host recovery must leave readiness_pending for the one permitted daemon restart"
+        );
+        let unchanged = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(unchanged.status, "starting");
+        assert_eq!(unchanged.phase, "readiness_pending");
+        assert!(!unchanged.rollback_attempted);
+
+        let committed = UpdateState {
+            status: "committed".into(),
+            phase: "commit_complete".into(),
+            ..readiness
+        };
+        write_update_state(&data_dir, &committed).unwrap();
+        assert!(
+            !recover_pending_rollback(&data_dir).unwrap(),
+            "host recovery must not roll back an already committed update"
+        );
+        let unchanged = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(unchanged.status, "committed");
+        assert_eq!(unchanged.phase, "commit_complete");
+
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
     fn tx03_daemon_reload_failure_keeps_rollback_pending_for_retry() {
         let directory = std::env::temp_dir().join(format!(
             "dhm-tx03-retry-state-{}-{}",
