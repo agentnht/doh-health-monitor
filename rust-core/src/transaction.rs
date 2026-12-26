@@ -3700,7 +3700,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires the CI-built repository-pinned baseline reader"]
-    fn tx05_actual_historical_binary_reads_current_writer_state() {
+    fn tx05_baseline_reader_reads_current_writer_state() {
         let binary = std::env::var("TX05_BASELINE_BINARY").expect(
             "TX05_HISTORICAL_BINARY must point to the repository-pinned baseline reader",
         );
@@ -3762,7 +3762,7 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         let decoded: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .unwrap_or_else(|error| panic!("historical binary returned invalid JSON: {error}"));
+            .unwrap_or_else(|error| panic!("baseline reader returned invalid JSON: {error}"));
         assert_eq!(
             decoded["installed"]["installed_build_id"],
             "build-written-by-current"
