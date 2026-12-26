@@ -1928,6 +1928,40 @@ fn recover_rollback(data_dir: &Path, root: &Path, mut state: UpdateState) -> Res
     Ok(())
 }
 
+/// Recover a pending transaction from the host-level copy of this executable.
+/// This entry point deliberately does not derive the plugin root from current_exe():
+/// the recovery executable lives outside the replaceable plugin tree.
+pub fn recover_pending_rollback(data_dir: &Path) -> Result<bool, String> {
+    require_root_directory(data_dir)?;
+    let Some(state) = read_update_state(data_dir)? else {
+        return Ok(false);
+    };
+    if state.status == "rollback_failed" {
+        return Err("previous rollback attempt was marked failed; manual recovery is required".into());
+    }
+    if state.status == "committed" || state.status == "rolled_back" {
+        return Ok(false);
+    }
+    // Preserve the single readiness restart retry. The normal Plugin Manager
+    // start will claim it in startup_gate(); an external helper must not claim
+    // it and then cause the daemon's next gate to roll back immediately.
+    if state.status == "starting" && state.phase == "readiness_pending" {
+        return Ok(false);
+    }
+    if !update_is_pending(&state) {
+        return Err(format!("unknown update transaction status {:?}; refusing external recovery", state.status));
+    }
+    let root = data_dir
+        .parent()
+        .ok_or("plugin data directory has no plugin root parent")?;
+    require_root_directory(root)?;
+    if let Err(error) = recover_rollback(data_dir, root, state.clone()) {
+        persist_rollback_failure(data_dir, &state, &error)?;
+        return Err(format!("external update rollback failed: {error}"));
+    }
+    Ok(true)
+}
+
 fn snapshot_matches_build(snapshot: &Path, build_id: &str) -> bool {
     if validate_last_good_snapshot(snapshot, true).is_err() {
         return false;
@@ -2236,6 +2270,13 @@ pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
     verify_satellite_readiness(data_dir)?;
     let root = plugin_root()?;
     let manifest = validate_manifest(&root)?;
+    // Publish a standalone recovery image only after readiness has passed.
+    // copy_regular_file uses O_NOFOLLOW, a same-directory temporary file,
+    // fsync and atomic rename; the host snapshot below then captures it.
+    let recovery_executable = Path::new(HOST_LIBEXEC).join("doh-health-monitor-recovery");
+    let running_executable = std::env::current_exe()
+        .map_err(|error| format!("resolve running executable for recovery publication: {error}"))?;
+    copy_regular_file(&running_executable, &recovery_executable, 0o755)?;
     if manifest.build_id != state.target_build_id
         || manifest.config_generation != state.target_config_generation
     {
