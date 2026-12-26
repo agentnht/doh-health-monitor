@@ -25,7 +25,7 @@ done
 rustup target add x86_64-unknown-linux-musl
 cargo fmt --manifest-path rust-core/Cargo.toml -- --check
 cargo test --manifest-path rust-core/Cargo.toml --locked
-cargo clippy --manifest-path rust-core/Cargo.toml --locked -- -D warnings
+cargo clippy --manifest-path rust-core/Cargo.toml --locked --all-targets -- -D warnings
 # Telegram bot checks and its host integration-test build run once in rust-core.yml.
 : "${DOH_TELEGRAM_BOT_TEST_BINARY:?workflow must provide the already-built integration-test bot binary}"
 [[ -x "$DOH_TELEGRAM_BOT_TEST_BINARY" ]] || {
