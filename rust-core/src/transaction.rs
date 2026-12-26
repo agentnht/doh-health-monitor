@@ -3998,11 +3998,7 @@ mod tests {
         for unit in UNITS.iter().skip(2) {
             fs::write(unit_dir.join(unit), b"new-unit-not-in-snapshot").unwrap();
         }
-        fs::write(
-            data_dir.join("config.json"),
-            format!("{previous_config}\n"),
-        )
-        .unwrap();
+        fs::write(data_dir.join("config.json"), format!("{previous_config}\n")).unwrap();
         write_installed_state(
             &data_dir,
             &InstalledState {
