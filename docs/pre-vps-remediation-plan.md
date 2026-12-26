@@ -40,7 +40,7 @@ P2 не означает, что авария обязательно произ�
 |---|---|---|---|---|
 | TX-01 | Deep audit H1; последующий аудит F-07 | Восстановление snapshot удаляет рабочие файлы до полной проверки и завершения копирования. Прерывание может оставить plugin root без исполняемого файла. | P0 | Частично исправлено: staged/replayable plugin root, host libexec и systemd managed units; остаются power-loss и реальный re-exec/systemd acceptance tests. |
 | TX-02 | Deep audit H2 | После успешного rollback повторный `exec` использует `current_exe()`, который в Linux может указывать на удалённый файл с суффиксом `(deleted)`. | P0 | Закрыто в части восстановления plugin executable и реального re-exec: путь сохраняется до restore; интеграционный тест подтверждает `(deleted)` для старого image и запуск восстановленного binary. Rust Core CI #3479 — success. Полный E2E всей транзакции остаётся в E2E-01. |
-| CFG-01 | Deep audit H3 | Миграция условного базового формата конфигурации (виртуальное поколение 1) в первое фактическое поколение Rust 1.1 не согласована с появлением `initialized`. | P0 | Сценарий совместимости смоделирован на fixture; предыдущего рабочего Rust-релиза не существовало |
+| CFG-01 | Deep audit H3 | Миграция условного базового формата конфигурации (виртуальное поколение 1) в первое фактическое поколение Rust 1.1 не согласована с появлением `initialized`. | P0 | Миграция, backup, inference `initialized` и regression tests подтверждены CI; синтетический контракт закрыт. Реального предыдущего Rust-релиза не существовало |
 | BK-01 | Deep audit H4; повторная проверка текущего файла | `scripts/plugin-backup.sh` неверно присваивал аргумент `PLUGIN_ROOT`: shell получал буквальное escaped-выражение вместо значения аргумента. | P1 | Исправление присутствует; поведенческие тесты helper проходят в полном CI. Осталась эксплуатационная проверка на целевой системе до VPS acceptance |
 | TX-03 | Deep audit M2 | Жёсткая политика rollback: временная ошибка readiness может привести к откату на следующем старте даже после исчезновения причины; отказ `systemctl daemon-reload` может блокировать восстановление. | P1 | Подтверждены отдельные сценарии; требуется согласовать политику повторной попытки и восстановления |
 | TX-04 | Deep audit M3; последующий аудит F-07 | Проверка last-good ограничивается build ID и не подтверждает целостность всего дерева snapshot. | P1 | Реализована проверка полного дерева по SHA-256/метаданным; Rust Core CI #3473 успешно прошёл. Хеш-манифест не является подписью против злоумышленника с root-доступом. |
@@ -56,7 +56,7 @@ P2 не означает, что авария обязательно произ�
 
 | ID | Источник | Проблема | Приоритет | Текущий статус |
 |---|---|---|---|---|
-| WEB-01 | Предыдущий аудит F-01 | Неверное имя process lock в Web UI diagnostic: producer/consumer используют несовпадающий контракт. | P2 | Подтверждена |
+| WEB-01 | Предыдущий аудит F-01 | Неверное имя process lock в Web UI diagnostic: producer/consumer используют несовпадающий контракт. | P2 | Закрыто: diagnostic использует фактический PID marker `doh-health-monitor.pid`; regression test прошёл CI #3447 |
 | SUP-HTTP | Предыдущий аудит F-02 | Нет восстановления HTTP workers после panic; worker может выбыть из пула, уменьшая его ёмкость. | P2 | Подтверждён архитектурный пробел |
 | SUP-UDP | Предыдущий аудит F-03 | Нет восстановления UDP workers после panic. | P2 | Подтверждён архитектурный пробел |
 | SUP-PROBE | Предыдущий аудит F-04 | Panic ActiveDoH probe worker может распространиться через scope и остановить scheduler/daemon. | P2 | Подтверждён архитектурный риск |
@@ -550,3 +550,13 @@ VPS acceptance допускается только после прохожден
 - **Полный CI #3567:** [run 52002472817](https://github.com/agentnht/doh-health-monitor/actions/runs/52002472817), commit `d0ab8e0fc998cb6242f9ac296b2aa92826b545de` — **success**. В job подтверждена строка `Plugin backup behavioral tests passed.`; полный Rust Core/package workflow, runtime E2E и host-state preservation завершились успешно.
 - **TX-05 workflow #8:** [run 52002472820](https://github.com/agentnht/doh-health-monitor/actions/runs/52002472820), тот же commit — **success**; это независимый baseline-reader workflow, не дополнительное доказательство BK-01.
 - **Статус BK-01:** исправление и поведенческий CI-контракт подтверждены. Этап 1 по BK-01/TEST-01 закрыт на уровне кода и CI; проверка фактического backup на целевой LucX-системе остаётся эксплуатационным критерием и не выполнялась. VPS не использовался и не изменялся.
+
+
+### CFG-01 — inference `initialized` при чтении синтетического поколения 1 (2026-12-26)
+
+- При прямом чтении legacy JSON без поля `initialized` `Config::from_json()` теперь выводит состояние только для условного поколения `1`: оба DNS listener адреса заданы — `initialized=true`; иначе `false`.
+- Явно записанное значение `initialized` всегда сохраняется и проходит обычную валидацию; несовместимое сочетание (например, `false` при заданных DNS listeners) отклоняется. Для поколения `1.1` inference не применяется.
+- Добавлены три parser regression tests: inference по обоим listeners, отсутствие обоих listeners и приоритет явного значения. Существующая транзакционная миграция `1 → 1.1` продолжает отдельно создавать backup, добавлять `initialized` только при отсутствии поля, устанавливать generation `1.1` и валидировать результат до atomic write.
+- **Основной CI #3569:** [run 52003694752](https://github.com/agentnht/doh-health-monitor/actions/runs/52003694752), commit `3caab4912dcf7a810c5d58b97c763649fb3a9b88` — **success**. Rust Core: **474 passed, 0 failed, 2 ignored**; management broker: **14 passed**; Telegram bot: **17 passed**, integration feature: **18 passed**. В логах явно подтверждены все три новых теста. Полная сборка ZIP, Clippy, runtime E2E и host-state preservation завершились успешно.
+- **TX-05 workflow #9:** [run 52003694747](https://github.com/agentnht/doh-health-monitor/actions/runs/52003694747) — **success**; это независимый baseline-reader workflow и не является доказательством CFG-01.
+- **Статус CFG-01:** синтетическая миграция virtual generation `1` в первое фактическое Rust generation `1.1` закрыта на уровне кода и CI. Это не миграция с ранее выпущенного Rust production-релиза: такого релиза не было. VPS не использовался.
