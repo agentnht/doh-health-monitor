@@ -1222,18 +1222,20 @@ fn require_plugin_directory(path: &Path, require_root_owner: bool) -> Result<(),
     Ok(())
 }
 
-fn restore_plugin_snapshot(snapshot: &Path, root: &Path) -> Result<(), String> {
+fn restore_plugin_snapshot(
+    snapshot: &Path,
+    root: &Path,
+    executable: &Path,
+) -> Result<(), String> {
     validate_last_good_snapshot(snapshot, true)?;
     let source = snapshot.join("plugin");
     validate_snapshot_tree(&source, true)?;
-    let executable = std::env::current_exe()
-        .map_err(|error| format!("resolve running plugin executable: {error}"))?;
     if executable.parent() != Some(root.join("bin").as_path()) {
-        return Err("running plugin executable is not directly inside plugin-root/bin".into());
+        return Err("recovery executable target is not directly inside plugin-root/bin".into());
     }
     let executable_name = executable
         .file_name()
-        .ok_or("running plugin executable has no file name")?;
+        .ok_or("plugin executable target has no file name")?;
     restore_plugin_tree(&source, root, executable_name, true)
 }
 
@@ -1851,7 +1853,12 @@ fn persist_rollback_failure(
     write_update_state(data_dir, &failed)
 }
 
-fn recover_rollback(data_dir: &Path, root: &Path, mut state: UpdateState) -> Result<(), String> {
+fn recover_rollback(
+    data_dir: &Path,
+    root: &Path,
+    executable: &Path,
+    mut state: UpdateState,
+) -> Result<(), String> {
     if state.status == "rollback_failed" {
         return Err(
             "previous rollback attempt was marked failed; manual recovery is required".into(),
@@ -1877,7 +1884,7 @@ fn recover_rollback(data_dir: &Path, root: &Path, mut state: UpdateState) -> Res
     if host_units_snapshot.exists() {
         validate_snapshot_tree(&host_units_snapshot, true)?;
     }
-    restore_plugin_snapshot(&snapshot, root)?;
+    restore_plugin_snapshot(&snapshot, root, executable)?;
     restore_host_snapshot(&snapshot)?;
 
     if let Some(backup) = &state.config_backup {
@@ -1955,7 +1962,48 @@ pub fn recover_pending_rollback(data_dir: &Path) -> Result<bool, String> {
         .parent()
         .ok_or("plugin data directory has no plugin root parent")?;
     require_root_directory(root)?;
-    if let Err(error) = recover_rollback(data_dir, root, state.clone()) {
+    // The host-level helper is not inside plugin-root/bin. Ensure the expected
+    // plugin executable slot exists so the staged restore can atomically
+    // replace it, using this verified root-owned helper as a temporary image
+    // only when the live plugin executable is missing.
+    let bin = root.join("bin");
+    match fs::symlink_metadata(&bin) {
+        Ok(metadata)
+            if metadata.file_type().is_symlink()
+                || !metadata.is_dir()
+                || metadata.uid() != 0
+                || metadata.gid() != 0 =>
+        {
+            return Err("plugin bin directory is unsafe for external recovery".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&bin)
+                .map_err(|error| format!("create plugin bin directory for recovery: {error}"))?;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755))
+                .map_err(|error| format!("secure plugin bin directory for recovery: {error}"))?;
+        }
+        Err(error) => return Err(format!("inspect plugin bin directory for recovery: {error}")),
+    }
+    let executable = bin.join("doh-health-monitor");
+    match fs::symlink_metadata(&executable) {
+        Ok(metadata)
+            if metadata.file_type().is_symlink()
+                || !metadata.is_file()
+                || metadata.uid() != 0
+                || metadata.gid() != 0 =>
+        {
+            return Err("live plugin executable slot is unsafe for external recovery".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let helper = std::env::current_exe()
+                .map_err(|error| format!("resolve host recovery executable: {error}"))?;
+            copy_regular_file(&helper, &executable, 0o755)?;
+        }
+        Err(error) => return Err(format!("inspect live plugin executable slot: {error}")),
+    }
+    if let Err(error) = recover_rollback(data_dir, root, &executable, state.clone()) {
         persist_rollback_failure(data_dir, &state, &error)?;
         return Err(format!("external update rollback failed: {error}"));
     }
@@ -2051,7 +2099,7 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
         if update_is_pending(&state) {
             let executable = std::env::current_exe()
                 .map_err(|error| format!("resolve plugin executable before rollback: {error}"))?;
-            if let Err(error) = recover_rollback(data_dir, &root, state.clone()) {
+            if let Err(error) = recover_rollback(data_dir, &root, &executable, state.clone()) {
                 persist_rollback_failure(data_dir, &state, &error)?;
                 return Err(format!("update rollback failed: {error}"));
             }
