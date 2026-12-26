@@ -13,6 +13,10 @@ const MANIFEST_LIMIT: usize = 256 * 1024;
 const STATE_LIMIT: usize = 64 * 1024;
 const CONFIG_LIMIT: usize = 2 * 1024 * 1024;
 const SNAPSHOT_MANIFEST_LIMIT: usize = 16 * 1024 * 1024;
+
+fn log_update_event(event: &str, details: &str) {
+    crate::logging::emit("INFO", format_args!("event={event} {details}"));
+}
 const LAST_GOOD_ROOT: &str = "/var/lib/doh-health-monitor/last-good";
 const HOST_LIBEXEC: &str = "/usr/local/libexec/doh-health-monitor";
 const REGISTRATION_FILE: &str = "/var/lib/doh-health-monitor/telegram-bot-registration.json";
@@ -603,6 +607,7 @@ fn wait_for_oneshot_idle(unit: &str, timeout: Duration) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
+    log_update_event("UPDATE_ONESHOT_IDLE", &format!("unit={unit}"));
     Ok(())
 }
 
@@ -1850,7 +1855,17 @@ fn persist_rollback_failure(
         failed.status = "rollback_failed".into();
         failed.phase = "manual_recovery_required".into();
     }
-    write_update_state(data_dir, &failed)
+    write_update_state(data_dir, &failed)?;
+    let classification = if failed.status == "rollback_pending" {
+        "retryable"
+    } else {
+        "manual_recovery_required"
+    };
+    log_update_event(
+        "UPDATE_ROLLBACK_FAILED",
+        &format!("classification={classification}"),
+    );
+    Ok(())
 }
 
 struct RollbackRecoveryPaths<'a> {
@@ -1896,6 +1911,10 @@ fn recover_rollback_with_paths(
     state.status = "rollback_pending".into();
     state.phase = "rollback_started".into();
     write_update_state(data_dir, &state)?;
+    log_update_event(
+        "UPDATE_ROLLBACK_BEGIN",
+        &format!("previous_build_id={}", state.previous_build_id),
+    );
 
     // Verify the complete snapshot before stopping any service or mutating
     // plugin/host state. A corrupt backup must not turn rollback into downtime.
@@ -1969,6 +1988,10 @@ fn recover_rollback_with_paths(
     state.status = "rolled_back".into();
     state.phase = "rollback_complete".into();
     write_update_state(data_dir, &state)?;
+    log_update_event(
+        "UPDATE_ROLLBACK_RESTORED",
+        &format!("restored_build_id={}", state.previous_build_id),
+    );
     Ok(())
 }
 
@@ -2298,27 +2321,45 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
         rollback_attempted: false,
     };
     write_update_state(data_dir, &state)?;
+    log_update_event(
+        "UPDATE_BEGIN",
+        &format!("previous_build_id={} target_build_id={}", state.previous_build_id, state.target_build_id),
+    );
 
     stop_update_services(&state.services)?;
+    log_update_event("UPDATE_SERVICE_STOPPED", "scope=previously_active");
     state.phase = "satellites_stopped".into();
     write_update_state(data_dir, &state)?;
 
     let satellites_installed = install_satellites(&root, &manifest)?;
     state.phase = "satellites_installed".into();
     write_update_state(data_dir, &state)?;
+    log_update_event(
+        "UPDATE_SATELLITE_INSTALLED",
+        &format!("installed_any={satellites_installed}"),
+    );
 
     state.config_backup = prepare_config_migration(data_dir, &manifest.config_generation)?;
     state.phase = "config_backup_created".into();
     write_update_state(data_dir, &state)?;
+    log_update_event(
+        "UPDATE_CONFIG_BACKUP_CREATED",
+        &format!("backup_created={}", state.config_backup.is_some()),
+    );
     apply_config_migration(data_dir, &manifest.config_generation)?;
     state.status = "migration_applied".into();
     state.phase = "migration_applied".into();
     write_update_state(data_dir, &state)?;
+    log_update_event(
+        "UPDATE_CONFIG_MIGRATED",
+        &format!("config_generation={}", state.target_config_generation),
+    );
 
     start_services(&state.services)?;
     state.status = "starting".into();
     state.phase = "readiness_pending".into();
     write_update_state(data_dir, &state)?;
+    log_update_event("UPDATE_SERVICE_STARTED", "scope=previously_active");
     let _ = satellites_installed;
     Ok(StartupGate::Continue {
         update_pending: true,
@@ -2399,6 +2440,7 @@ pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
         return Ok(());
     }
     verify_satellite_readiness(data_dir)?;
+    log_update_event("UPDATE_READINESS_OK", "checks=satellites");
     let root = plugin_root()?;
     let manifest = validate_manifest(&root)?;
     // Publish a standalone recovery image only after readiness has passed.
@@ -2435,6 +2477,10 @@ pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
     // this point keeps the old rollback snapshot; a crash after it is repaired
     // on the next startup by comparing the snapshot build_id.
     snapshot_current(&root, &last_good_path())?;
+    log_update_event(
+        "UPDATE_COMMITTED",
+        &format!("build_id={}", manifest.build_id),
+    );
     Ok(())
 }
 
