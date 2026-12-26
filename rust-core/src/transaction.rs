@@ -2743,8 +2743,8 @@ mod tests {
     ) -> Result<(), String> {
         use std::io::Write as _;
 
-        let path = std::env::var_os("TX03_RECOVERY_EVENTS")
-            .ok_or("missing TX03_RECOVERY_EVENTS")?;
+        let path =
+            std::env::var_os("TX03_RECOVERY_EVENTS").ok_or("missing TX03_RECOVERY_EVENTS")?;
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)
