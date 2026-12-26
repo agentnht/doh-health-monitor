@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const MANIFEST_LIMIT: usize = 256 * 1024;
@@ -537,23 +537,85 @@ fn apply_config_migration(data_dir: &Path, target_generation: &str) -> Result<()
         .map_err(|error| format!("validate migrated config: {error}"))?;
     atomic_write(&config_path, &migrated, 0o600, CONFIG_LIMIT)
 }
-fn run_systemctl(args: &[&str]) -> Result<String, String> {
-    let output = Command::new("systemctl")
+const SYSTEMCTL_PATHS: [&str; 2] = ["/usr/bin/systemctl", "/bin/systemctl"];
+const SYSTEMCTL_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+const SYSTEMCTL_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn systemctl_path() -> Option<&'static str> {
+    SYSTEMCTL_PATHS.iter().copied().find(|path| {
+        fs::metadata(path).is_ok_and(|metadata| {
+            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+        })
+    })
+}
+
+fn run_systemctl_with_path(
+    executable: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, String> {
+    let command = args.join(" ");
+    let mut child = Command::new(executable)
         .args(args)
-        .output()
-        .map_err(|error| format!("execute systemctl {}: {error}", args.join(" ")))?;
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("execute systemctl {command}: {error}"))?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "systemctl {command} timed out after {} seconds",
+                    timeout.as_secs_f64()
+                ));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("wait for systemctl {command}: {error}"));
+            }
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("collect systemctl {command} output: {error}"))?;
     if !output.status.success() {
         return Err(format!(
-            "systemctl {} failed: {}",
-            args.join(" "),
+            "systemctl {command} failed ({}): {}",
+            output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+fn run_systemctl(args: &[&str]) -> Result<String, String> {
+    let executable = systemctl_path()
+        .ok_or_else(|| "systemctl is unavailable at /usr/bin/systemctl or /bin/systemctl".to_owned())?;
+    run_systemctl_with_path(
+        Path::new(executable),
+        args,
+        SYSTEMCTL_COMMAND_TIMEOUT,
+    )
+}
+
 fn systemctl_available() -> bool {
-    Command::new("systemctl").arg("--version").output().is_ok()
+    systemctl_path().is_some_and(|path| {
+        run_systemctl_with_path(
+            Path::new(path),
+            &["--version"],
+            SYSTEMCTL_PROBE_TIMEOUT,
+        )
+        .is_ok()
+    })
 }
 
 fn unit_file_exists(unit: &str) -> bool {
@@ -561,21 +623,14 @@ fn unit_file_exists(unit: &str) -> bool {
 }
 
 fn service_is_active(unit: &str) -> bool {
-    Command::new("systemctl")
-        .args(["is-active", "--quiet", unit])
-        .status()
-        .is_ok_and(|status| status.success())
+    run_systemctl(&["is-active", "--quiet", unit]).is_ok()
 }
 
 fn service_restart_count(unit: &str) -> Option<u64> {
-    let output = Command::new("systemctl")
-        .args(["show", "--property=NRestarts", "--value", unit])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+    run_systemctl(&["show", "--property=NRestarts", "--value", unit])
+        .ok()?
+        .parse()
+        .ok()
 }
 
 fn ensure_no_restart_growth(unit: &str, before: Option<u64>) -> Result<(), String> {
@@ -2532,6 +2587,54 @@ pub fn reexec_after_rollback(executable: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sys01_systemctl_runner_distinguishes_success_failure_and_timeout() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-systemctl-runner-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let executable = directory.join("systemctl");
+
+        fs::write(&executable, "#!/bin/sh\nprintf 'ok\\n'\n").unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            run_systemctl_with_path(&executable, &["status"], Duration::from_secs(1)).unwrap(),
+            "ok"
+        );
+
+        fs::write(&executable, "#!/bin/sh\necho 'dbus unavailable' >&2\nexit 1\n").unwrap();
+        assert!(
+            run_systemctl_with_path(&executable, &["daemon-reload"], Duration::from_secs(1))
+                .unwrap_err()
+                .contains("dbus unavailable")
+        );
+
+        fs::write(&executable, "#!/bin/sh\nsleep 5\n").unwrap();
+        let error = run_systemctl_with_path(
+            &executable,
+            &["stop", "example.service"],
+            Duration::from_millis(100),
+        )
+        .unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+
+        assert!(
+            run_systemctl_with_path(
+                &directory.join("missing-systemctl"),
+                &["--version"],
+                Duration::from_secs(1)
+            )
+            .unwrap_err()
+            .contains("No such file")
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn update_lifecycle_event_messages_have_stable_structured_fields() {
