@@ -1,4 +1,4 @@
-name: TX-05 baseline Rust state-reader compatibility
+name: TX-05 repository-pinned baseline state-reader compatibility
 
 on:
   push:
@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 jobs:
-  historical-state-readback:
+  baseline-state-readback:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout current branch
@@ -21,6 +21,12 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Check repository-pinned baseline reader formatting
+        run: cargo fmt --manifest-path tests/fixtures/tx05/baseline-reader/Cargo.toml -- --check
+
+      - name: Lint repository-pinned baseline reader
+        run: cargo clippy --manifest-path tests/fixtures/tx05/baseline-reader/Cargo.toml --all-targets -- -D warnings
 
       - name: Build repository-pinned baseline reader
         run: cargo build --manifest-path tests/fixtures/tx05/baseline-reader/Cargo.toml
@@ -31,4 +37,4 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/tx05-bin"
           install -m 0755 tests/fixtures/tx05/baseline-reader/target/debug/tx05-baseline-reader "$TX05_BASELINE_BINARY"
-          cargo test --manifest-path rust-core/Cargo.toml transaction::tests::tx05_actual_historical_binary_reads_current_writer_state -- --exact --ignored --nocapture
+          cargo test --manifest-path rust-core/Cargo.toml transaction::tests::tx05_baseline_reader_reads_current_writer_state -- --exact --ignored --nocapture
