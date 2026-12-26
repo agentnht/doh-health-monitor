@@ -1783,6 +1783,7 @@ fn restore_host_snapshot_with_paths(
     host_libexec: &Path,
     unit_dir: &Path,
     reload_systemd: bool,
+    systemd_reload: fn() -> Result<(), String>,
 ) -> Result<(), String> {
     require_root_directory(unit_dir)?;
     let host = snapshot.join("host");
@@ -1834,14 +1835,7 @@ fn restore_host_snapshot_with_paths(
             Ok(())
         })?;
         if reload_systemd {
-            if !systemctl_available() {
-                return Err(format!(
-                    "{RETRYABLE_ROLLBACK_PREFIX}systemctl is unavailable after restoring managed unit files"
-                ));
-            }
-            run_systemctl(&["daemon-reload"]).map_err(|error| {
-                format!("{RETRYABLE_ROLLBACK_PREFIX}systemd daemon-reload failed: {error}")
-            })?;
+            systemd_reload()?;
         }
     }
     Ok(())
@@ -1929,11 +1923,24 @@ fn persist_rollback_failure(
     Ok(())
 }
 
+fn run_systemd_daemon_reload() -> Result<(), String> {
+    if !systemctl_available() {
+        return Err(format!(
+            "{RETRYABLE_ROLLBACK_PREFIX}systemctl is unavailable after restoring managed unit files"
+        ));
+    }
+    run_systemctl(&["daemon-reload"]).map_err(|error| {
+        format!("{RETRYABLE_ROLLBACK_PREFIX}systemd daemon-reload failed: {error}")
+    })
+}
+
 struct RollbackRecoveryPaths<'a> {
     snapshot_root: &'a Path,
     host_libexec: &'a Path,
     unit_dir: &'a Path,
     manage_services: bool,
+    reload_systemd: bool,
+    systemd_reload: fn() -> Result<(), String>,
 }
 
 fn recover_rollback(
@@ -1952,6 +1959,8 @@ fn recover_rollback(
             host_libexec: Path::new(HOST_LIBEXEC),
             unit_dir: Path::new(UNIT_DIR),
             manage_services: true,
+            reload_systemd: true,
+            systemd_reload: run_systemd_daemon_reload,
         },
     )
 }
@@ -1999,7 +2008,8 @@ fn recover_rollback_with_paths(
         &snapshot,
         paths.host_libexec,
         paths.unit_dir,
-        paths.manage_services,
+        paths.reload_systemd,
+        paths.systemd_reload,
     )?;
 
     if let Some(backup) = &state.config_backup {
@@ -2117,6 +2127,8 @@ pub fn recover_pending_rollback(data_dir: &Path) -> Result<bool, String> {
             host_libexec: Path::new(HOST_LIBEXEC),
             unit_dir: Path::new(UNIT_DIR),
             manage_services: true,
+            reload_systemd: true,
+            systemd_reload: run_systemd_daemon_reload,
         },
     )
 }
@@ -2578,6 +2590,19 @@ pub fn reexec_after_rollback(executable: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static TX03_DAEMON_RELOAD_ATTEMPTS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    fn tx03_fail_first_daemon_reload() -> Result<(), String> {
+        if TX03_DAEMON_RELOAD_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            Err(format!(
+                "{RETRYABLE_ROLLBACK_PREFIX}systemd daemon-reload failed: injected D-Bus outage"
+            ))
+        } else {
+            Ok(())
+        }
+    }
 
     #[test]
     fn sys01_systemctl_runner_distinguishes_success_failure_and_timeout() {
@@ -3631,20 +3656,37 @@ mod tests {
         .unwrap();
         write_snapshot_integrity_manifest(&snapshot).unwrap();
 
-        assert!(
-            recover_pending_rollback_with_paths(
-                &data_dir,
-                Some(&root),
-                Some(&helper_fixture),
-                RollbackRecoveryPaths {
-                    snapshot_root: &snapshot,
-                    host_libexec: &host_libexec,
-                    unit_dir: &unit_dir,
-                    manage_services: false,
-                },
-            )
-            .unwrap()
+        TX03_DAEMON_RELOAD_ATTEMPTS.store(0, std::sync::atomic::Ordering::SeqCst);
+        let recovery_paths = || RollbackRecoveryPaths {
+            snapshot_root: &snapshot,
+            host_libexec: &host_libexec,
+            unit_dir: &unit_dir,
+            manage_services: false,
+            reload_systemd: true,
+            systemd_reload: tx03_fail_first_daemon_reload,
+        };
+        let first_attempt = recover_pending_rollback_with_paths(
+            &data_dir,
+            Some(&root),
+            Some(&helper_fixture),
+            recovery_paths(),
         );
+        assert!(first_attempt.is_err(), "injected daemon-reload outage must interrupt first recovery");
+        let pending = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(pending.status, "rollback_pending");
+        assert_eq!(pending.phase, "rollback_retry_pending");
+        assert!(pending.rollback_attempted);
+        assert!(update_is_pending(&pending));
+        assert_eq!(fs::read(root.join("plugin.marker")).unwrap(), b"old-plugin");
+        assert_eq!(fs::read(host_libexec.join("recovery.marker")).unwrap(), b"old-host");
+
+        assert!(recover_pending_rollback_with_paths(
+            &data_dir,
+            Some(&root),
+            Some(&helper_fixture),
+            recovery_paths(),
+        ).unwrap(), "next recovery process must replay and finish pending rollback");
+        assert_eq!(TX03_DAEMON_RELOAD_ATTEMPTS.load(std::sync::atomic::Ordering::SeqCst), 2);
 
         let recovered = read_update_state(&data_dir).unwrap().unwrap();
         assert_eq!(recovered.status, "rolled_back");
