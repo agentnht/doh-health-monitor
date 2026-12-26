@@ -2995,6 +2995,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the CI-built historical Rust executable"]
     fn tx05_actual_historical_binary_reads_current_writer_state() {
         let binary = std::env::var("TX05_HISTORICAL_BINARY").expect(
             "TX05_HISTORICAL_BINARY must point to the instrumented historical Rust executable",
