@@ -3016,6 +3016,29 @@ mod tests {
         assert!(!staging.exists());
         assert!(!previous.exists());
 
+        // Simulate interruption immediately after the complete staging tree
+        // and empty previous directory have been durably prepared, before any
+        // live plugin entry is rotated.
+        copy_tree(&source, &staging, true).unwrap();
+        fs::create_dir(&previous).unwrap();
+        restore_plugin_tree(&source, &root, std::ffi::OsStr::new("daemon"), false).unwrap();
+        assert_eq!(fs::read(root.join("bin/daemon")).unwrap(), b"restored-daemon");
+        assert_eq!(fs::read(root.join("etc/config")).unwrap(), b"snapshot-config");
+        assert!(!staging.exists());
+        assert!(!previous.exists());
+
+        // Simulate interruption after previous-tree cleanup but before the
+        // staging directory cleanup/sync. Recovery must rebuild from the
+        // immutable snapshot rather than trust the leftover partial stage.
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("partial"), b"incomplete").unwrap();
+        restore_plugin_tree(&source, &root, std::ffi::OsStr::new("daemon"), false).unwrap();
+        assert_eq!(fs::read(root.join("bin/daemon")).unwrap(), b"restored-daemon");
+        assert_eq!(fs::read(root.join("bin/new-helper")).unwrap(), b"new-helper");
+        assert_eq!(fs::read(root.join("etc/config")).unwrap(), b"snapshot-config");
+        assert!(!staging.exists());
+        assert!(!previous.exists());
+
         fs::remove_dir_all(directory).unwrap();
     }
 
