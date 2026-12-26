@@ -4064,6 +4064,23 @@ mod tests {
             fs::read(data_dir.join("config.json")).unwrap(),
             previous_config.as_bytes()
         );
+        let repeated_start_failure = recover_pending_rollback_with_paths(
+            &data_dir,
+            Some(&root),
+            Some(&helper_fixture),
+            start_failure_paths(),
+        )
+        .unwrap_err();
+        assert!(
+            repeated_start_failure.contains("previous rollback attempt was marked failed"),
+            "{repeated_start_failure}"
+        );
+        assert_eq!(
+            TX03_START_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "manual-recovery state must prevent another service activation attempt"
+        );
+        assert_eq!(fs::read(root.join("plugin.marker")).unwrap(), b"old-plugin");
 
         // If services cannot be stopped, no plugin/host/config mutation may
         // begin. The external recovery wrapper must persist manual recovery.
@@ -4151,6 +4168,31 @@ mod tests {
         assert_eq!(installed.installed_build_id, "new-build");
         assert_eq!(installed.release_id, "2.0");
         assert_eq!(installed.config_generation, "1.1");
+        let repeated_stop_failure = recover_pending_rollback_with_paths(
+            &data_dir,
+            Some(&root),
+            Some(&helper_fixture),
+            stop_failure_paths(),
+        )
+        .unwrap_err();
+        assert!(
+            repeated_stop_failure.contains("previous rollback attempt was marked failed"),
+            "{repeated_stop_failure}"
+        );
+        assert_eq!(
+            TX03_STOP_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "manual-recovery state must prevent another service stop attempt"
+        );
+        assert_eq!(
+            TX03_START_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert_eq!(fs::read(root.join("plugin.marker")).unwrap(), b"new-plugin");
+        assert_eq!(
+            fs::read(data_dir.join("config.json")).unwrap(),
+            format!("{previous_config}\\n").as_bytes()
+        );
         fs::remove_dir_all(&directory).unwrap();
     }
 
