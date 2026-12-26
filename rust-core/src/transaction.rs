@@ -73,6 +73,11 @@ struct SnapshotIntegrityEntry {
     sha256: Option<String>,
 }
 
+// These JSON payloads are the frozen v1 on-disk contract. Previous supported
+// binaries deserialize them with deny_unknown_fields, so adding fields here
+// would make rollback unable to read state written by a newer binary. Evolve
+// state through a separate, explicitly versioned file while keeping these
+// legacy payloads byte-shape compatible.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InstalledState {
@@ -298,7 +303,6 @@ fn valid_relative_path(raw: &str) -> bool {
             .components()
             .all(|part| matches!(part, Component::Normal(_)))
 }
-
 fn packaged_file(root: &Path, relative: &str) -> Result<PathBuf, String> {
     if !valid_relative_path(relative) {
         return Err(format!("unsafe packaged source path {relative:?}"));
@@ -597,8 +601,7 @@ fn wait_for_oneshot_idle(unit: &str, timeout: Duration) -> Result<(), String> {
             ));
         }
         std::thread::sleep(Duration::from_millis(250));
-    }
-    Ok(())
+    }    Ok(())
 }
 
 fn stop_update_services(services: &ServiceState) -> Result<(), String> {
@@ -897,8 +900,7 @@ fn snapshot_host(snapshot: &Path) -> Result<(), String> {
         let source = Path::new(UNIT_DIR).join(unit);
         if source.is_file() {
             copy_regular_file(&source, &units_dir.join(unit), 0o644)?;
-        }
-    }
+        }    }
     Ok(())
 }
 
@@ -1197,8 +1199,7 @@ fn restore_staged_plugin_entry(
     }
     let parent = target.parent().ok_or("plugin target entry has no parent")?;
     fs::rename(staged, target)
-        .map_err(|error| format!("publish staged plugin entry {}: {error}", target.display()))?;
-    fs::File::open(parent)
+        .map_err(|error| format!("publish staged plugin entry {}: {error}", target.display()))?;    fs::File::open(parent)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| format!("sync plugin directory {}: {error}", parent.display()))?;
     sync_parent_directory(staged)?;
@@ -1497,8 +1498,7 @@ fn recover_directory_swap(
         }
         (false, true, true) => {
             fs::rename(staging, target).map_err(|error| {
-                format!(
-                    "finish staged directory restore {}: {error}",
+                format!(                    "finish staged directory restore {}: {error}",
                     target.display()
                 )
             })?;
@@ -1797,8 +1797,7 @@ fn write_update_state(data_dir: &Path, state: &UpdateState) -> Result<(), String
     write_json(&data_dir.join("update-state.json"), state, STATE_LIMIT)
 }
 
-fn update_is_pending(state: &UpdateState) -> bool {
-    matches!(
+fn update_is_pending(state: &UpdateState) -> bool {    matches!(
         state.status.as_str(),
         "update_pending"
             | "satellites_stopped"
@@ -2097,8 +2096,7 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     write_update_state(data_dir, &state)?;
 
     state.config_backup = prepare_config_migration(data_dir, &manifest.config_generation)?;
-    state.phase = "config_backup_created".into();
-    write_update_state(data_dir, &state)?;
+    state.phase = "config_backup_created".into();    write_update_state(data_dir, &state)?;
     apply_config_migration(data_dir, &manifest.config_generation)?;
     state.status = "migration_applied".into();
     state.phase = "migration_applied".into();
@@ -2397,8 +2395,7 @@ mod tests {
         let interrupted = restore_systemd_units_snapshot_with_paths(
             &snapshot,
             &units_dir,
-            &directory,
-            false,
+            &directory,            false,
             |index| {
                 if index == 0 {
                     Err("simulated interruption after first unit".into())
@@ -2697,8 +2694,7 @@ mod tests {
         fs::create_dir_all(staging.join("bin")).unwrap();
         fs::create_dir_all(&previous).unwrap();
         fs::create_dir_all(previous.join("etc")).unwrap();
-        fs::write(previous.join("etc/old-config"), b"old").unwrap();
-        fs::write(staging.join("etc-config-placeholder"), b"not-in-snapshot").unwrap();
+        fs::write(previous.join("etc/old-config"), b"old").unwrap();        fs::write(staging.join("etc-config-placeholder"), b"not-in-snapshot").unwrap();
         fs::remove_file(staging.join("etc-config-placeholder")).unwrap();
         fs::write(root.join("bin/daemon"), b"restored-daemon").unwrap();
 
@@ -2988,4 +2984,151 @@ mod tests {
         };
         assert!(update_is_pending(&interrupted_rollback));
     }
+
+    // Frozen v1 schema copied from the pre-TX-05 implementation at
+    // 872b80369371854c086db3e791f40fa4fe92dc91. Keep deny_unknown_fields:
+    // this is the compatibility constraint imposed by the previous reader.
+    #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+    #[serde(deny_unknown_fields)]
+    struct LegacyInstalledStateV1 {
+        installed_build_id: String,
+        release_id: String,
+        config_generation: String,
+        satellites_build_id: Option<String>,
+    }
+
+    #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+    #[serde(deny_unknown_fields)]
+    struct LegacyServiceStateV1 {
+        bot: bool,
+        broker: bool,
+        cleanup_timer: bool,
+        backup_timer: bool,
+        bot_n_restarts: Option<u64>,
+        broker_n_restarts: Option<u64>,
+    }
+
+    #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+    #[serde(deny_unknown_fields)]
+    struct LegacyUpdateStateV1 {
+        status: String,
+        phase: String,
+        previous_build_id: String,
+        previous_release_id: String,
+        previous_config_generation: String,
+        previous_satellites_build_id: Option<String>,
+        target_build_id: String,
+        target_release_id: String,
+        target_config_generation: String,
+        services: LegacyServiceStateV1,
+        config_backup: Option<String>,
+        rollback_attempted: bool,
+    }
+
+    #[test]
+    fn tx05_state_v1_is_bidirectionally_compatible_with_frozen_previous_schema() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-tx05-state-v1-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+
+        // New writer -> frozen previous-version reader. deny_unknown_fields
+        // makes this fail as soon as a new field leaks into either JSON file.
+        let installed = InstalledState {
+            installed_build_id: "build-new".into(),
+            release_id: "release-new".into(),
+            config_generation: "1.1".into(),
+            satellites_build_id: Some("satellites-new".into()),
+        };
+        write_installed_state(&directory, &installed).unwrap();
+        let written_installed = fs::read(directory.join("installed-state.json")).unwrap();
+        let old_installed: LegacyInstalledStateV1 =
+            serde_json::from_slice(&written_installed).unwrap();
+        assert_eq!(old_installed.installed_build_id, "build-new");
+        assert_eq!(old_installed.satellites_build_id.as_deref(), Some("satellites-new"));
+
+        let update = UpdateState {
+            status: "starting".into(),
+            phase: "readiness_pending".into(),
+            previous_build_id: "build-old".into(),
+            previous_release_id: "release-old".into(),
+            previous_config_generation: "1".into(),
+            previous_satellites_build_id: Some("satellites-old".into()),
+            target_build_id: "build-new".into(),
+            target_release_id: "release-new".into(),
+            target_config_generation: "1.1".into(),
+            services: ServiceState {
+                bot: true,
+                broker: true,
+                cleanup_timer: false,
+                backup_timer: true,
+                bot_n_restarts: Some(3),
+                broker_n_restarts: Some(1),
+            },
+            config_backup: Some("config.json.gen-1.bak".into()),
+            rollback_attempted: false,
+        };
+        write_update_state(&directory, &update).unwrap();
+        let written_update = fs::read(directory.join("update-state.json")).unwrap();
+        let old_update: LegacyUpdateStateV1 =
+            serde_json::from_slice(&written_update).unwrap();
+        assert_eq!(old_update.target_build_id, "build-new");
+        assert_eq!(old_update.services.bot_n_restarts, Some(3));
+        assert_eq!(old_update.config_backup.as_deref(), Some("config.json.gen-1.bak"));
+
+        // Frozen previous-version writer -> current reader.
+        let legacy_installed = LegacyInstalledStateV1 {
+            installed_build_id: "build-legacy".into(),
+            release_id: "release-legacy".into(),
+            config_generation: "1".into(),
+            satellites_build_id: None,
+        };
+        fs::write(
+            directory.join("installed-state.json"),
+            serde_json::to_vec(&legacy_installed).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            read_installed_state(&directory).unwrap().unwrap().installed_build_id,
+            "build-legacy"
+        );
+
+        let legacy_update = LegacyUpdateStateV1 {
+            status: "rollback_pending".into(),
+            phase: "rollback_started".into(),
+            previous_build_id: "build-legacy".into(),
+            previous_release_id: "release-legacy".into(),
+            previous_config_generation: "1".into(),
+            previous_satellites_build_id: None,
+            target_build_id: "build-new".into(),
+            target_release_id: "release-new".into(),
+            target_config_generation: "1.1".into(),
+            services: LegacyServiceStateV1 {
+                bot: false,
+                broker: true,
+                cleanup_timer: true,
+                backup_timer: false,
+                bot_n_restarts: None,
+                broker_n_restarts: Some(2),
+            },
+            config_backup: None,
+            rollback_attempted: true,
+        };
+        fs::write(
+            directory.join("update-state.json"),
+            serde_json::to_vec(&legacy_update).unwrap(),
+        )
+        .unwrap();
+        let current_update = read_update_state(&directory).unwrap().unwrap();
+        assert_eq!(current_update.status, "rollback_pending");
+        assert_eq!(current_update.services.broker_n_restarts, Some(2));
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
 }
