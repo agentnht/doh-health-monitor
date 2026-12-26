@@ -2994,6 +2994,81 @@ mod tests {
         assert!(update_is_pending(&interrupted_rollback));
     }
 
+    #[test]
+    fn tx05_actual_historical_binary_reads_current_writer_state() {
+        let binary = std::env::var("TX05_HISTORICAL_BINARY")
+            .expect("TX05_HISTORICAL_BINARY must point to the instrumented historical Rust executable");
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-tx05-binary-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+
+        write_installed_state(
+            &directory,
+            &InstalledState {
+                installed_build_id: "build-written-by-current".into(),
+                release_id: "release-current".into(),
+                config_generation: "1.1".into(),
+                satellites_build_id: Some("satellites-current".into()),
+            },
+        )
+        .unwrap();
+        write_update_state(
+            &directory,
+            &UpdateState {
+                status: "rollback_pending".into(),
+                phase: "rollback_started".into(),
+                previous_build_id: "build-previous".into(),
+                previous_release_id: "release-previous".into(),
+                previous_config_generation: "1".into(),
+                previous_satellites_build_id: Some("satellites-previous".into()),
+                target_build_id: "build-written-by-current".into(),
+                target_release_id: "release-current".into(),
+                target_config_generation: "1.1".into(),
+                services: ServiceState {
+                    bot: true,
+                    broker: false,
+                    cleanup_timer: true,
+                    backup_timer: false,
+                    bot_n_restarts: Some(4),
+                    broker_n_restarts: Some(2),
+                },
+                config_backup: Some("config.json.gen-1.bak".into()),
+                rollback_attempted: true,
+            },
+        )
+        .unwrap();
+
+        let output = std::process::Command::new(&binary)
+            .arg("tx05-read-state")
+            .arg(&directory)
+            .output()
+            .unwrap_or_else(|error| panic!("run historical Rust binary {binary}: {error}"));
+        assert!(
+            output.status.success(),
+            "historical binary failed (status {:?}): {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let decoded: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("historical binary returned invalid JSON: {error}"));
+        assert_eq!(decoded["installed"]["installed_build_id"], "build-written-by-current");
+        assert_eq!(decoded["installed"]["config_generation"], "1.1");
+        assert_eq!(decoded["installed"]["satellites_build_id"], "satellites-current");
+        assert_eq!(decoded["update"]["status"], "rollback_pending");
+        assert_eq!(decoded["update"]["target_build_id"], "build-written-by-current");
+        assert_eq!(decoded["update"]["services"]["bot_n_restarts"], 4);
+        assert_eq!(decoded["update"]["config_backup"], "config.json.gen-1.bak");
+        assert_eq!(decoded["update"]["rollback_attempted"], true);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     // Frozen v1 schema copied from the pre-TX-05 implementation at
     // 872b80369371854c086db3e791f40fa4fe92dc91. Keep deny_unknown_fields:
     // this is the compatibility constraint imposed by the previous reader.
