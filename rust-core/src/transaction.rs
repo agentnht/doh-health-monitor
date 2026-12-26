@@ -1821,6 +1821,16 @@ fn update_is_pending(state: &UpdateState) -> bool {
     )
 }
 
+fn claim_readiness_retry(data_dir: &Path, state: &UpdateState) -> Result<bool, String> {
+    if state.status != "starting" || state.phase != "readiness_pending" {
+        return Ok(false);
+    }
+    let mut retry = state.clone();
+    retry.phase = "readiness_retry".into();
+    write_update_state(data_dir, &retry)?;
+    Ok(true)
+}
+
 fn persist_rollback_failure(
     data_dir: &Path,
     state: &UpdateState,
@@ -1996,6 +2006,14 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     require_root_directory(data_dir)?;
     let root = plugin_root()?;
     if let Some(state) = read_update_state(data_dir)? {
+        // The first failed readiness attempt leaves phase=readiness_pending.
+        // Permit exactly one process-restart retry before rolling back. The
+        // retry claim is durable, so a second failed start proceeds to rollback.
+        if claim_readiness_retry(data_dir, &state)? {
+            return Ok(StartupGate::Continue {
+                update_pending: true,
+            });
+        }
         if update_is_pending(&state) {
             let executable = std::env::current_exe()
                 .map_err(|error| format!("resolve plugin executable before rollback: {error}"))?;
@@ -2968,6 +2986,49 @@ mod tests {
             fs::read_to_string(directory.join("config.json.gen-1.bak")).unwrap(),
             original
         );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn tx03_readiness_failure_allows_one_durable_restart_retry() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-tx03-readiness-retry-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let state = UpdateState {
+            status: "starting".into(),
+            phase: "readiness_pending".into(),
+            previous_build_id: "old".into(),
+            previous_release_id: "1.0".into(),
+            previous_config_generation: "1".into(),
+            previous_satellites_build_id: None,
+            target_build_id: "new".into(),
+            target_release_id: "1.1".into(),
+            target_config_generation: "1.1".into(),
+            services: ServiceState {
+                bot: false,
+                broker: false,
+                cleanup_timer: false,
+                backup_timer: false,
+                bot_n_restarts: None,
+                broker_n_restarts: None,
+            },
+            config_backup: None,
+            rollback_attempted: false,
+        };
+
+        assert!(claim_readiness_retry(&directory, &state).unwrap());
+        let claimed = read_update_state(&directory).unwrap().unwrap();
+        assert_eq!(claimed.status, "starting");
+        assert_eq!(claimed.phase, "readiness_retry");
+        assert!(!claim_readiness_retry(&directory, &claimed).unwrap());
+        assert!(update_is_pending(&claimed));
+
         fs::remove_dir_all(directory).unwrap();
     }
 
