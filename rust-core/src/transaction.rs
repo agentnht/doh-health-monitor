@@ -3671,22 +3671,35 @@ mod tests {
             Some(&helper_fixture),
             recovery_paths(),
         );
-        assert!(first_attempt.is_err(), "injected daemon-reload outage must interrupt first recovery");
+        assert!(
+            first_attempt.is_err(),
+            "injected daemon-reload outage must interrupt first recovery"
+        );
         let pending = read_update_state(&data_dir).unwrap().unwrap();
         assert_eq!(pending.status, "rollback_pending");
         assert_eq!(pending.phase, "rollback_retry_pending");
         assert!(pending.rollback_attempted);
         assert!(update_is_pending(&pending));
         assert_eq!(fs::read(root.join("plugin.marker")).unwrap(), b"old-plugin");
-        assert_eq!(fs::read(host_libexec.join("recovery.marker")).unwrap(), b"old-host");
+        assert_eq!(
+            fs::read(host_libexec.join("recovery.marker")).unwrap(),
+            b"old-host"
+        );
 
-        assert!(recover_pending_rollback_with_paths(
-            &data_dir,
-            Some(&root),
-            Some(&helper_fixture),
-            recovery_paths(),
-        ).unwrap(), "next recovery process must replay and finish pending rollback");
-        assert_eq!(TX03_DAEMON_RELOAD_ATTEMPTS.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(
+            recover_pending_rollback_with_paths(
+                &data_dir,
+                Some(&root),
+                Some(&helper_fixture),
+                recovery_paths(),
+            )
+            .unwrap(),
+            "next recovery process must replay and finish pending rollback"
+        );
+        assert_eq!(
+            TX03_DAEMON_RELOAD_ATTEMPTS.load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
 
         let recovered = read_update_state(&data_dir).unwrap().unwrap();
         assert_eq!(recovered.status, "rolled_back");
