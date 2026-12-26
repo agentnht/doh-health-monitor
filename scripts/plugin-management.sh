@@ -556,7 +556,7 @@ systemd_require_available() {
 prepare_transactional_update_baseline() {
   local last_good_root="/var/lib/doh-health-monitor/last-good"
   local next_snapshot="$last_good_root.next.$BASHPID"
-  local previous_build_id previous_release_id previous_generation config_file state_tmp recovery_tmp
+  local previous_build_id previous_release_id previous_generation config_file state_tmp recovery_tmp management_script_tmp panel_unit_tmp panel_unit_path
   [[ -d "$PLUGIN_ROOT_DIR" && ! -L "$PLUGIN_ROOT_DIR" ]] || {
     fail "Plugin root должен быть существующим реальным каталогом."
     return 1
@@ -668,6 +668,54 @@ prepare_transactional_update_baseline() {
     return 1
   fi
   sync
+
+  [[ -f "$PLUGIN_ROOT_DIR/scripts/plugin-management.sh" &&
+     ! -L "$PLUGIN_ROOT_DIR/scripts/plugin-management.sh" ]] || {
+    rm -rf -- "$next_snapshot"
+    fail "Не найден безопасный plugin-management.sh для host-level autostart."
+    return 1
+  }
+  management_script_tmp="$TELEGRAM_LIBEXEC_DIR/.plugin-management.sh.$BASHPID"
+  if ! install -o root -g root -m 0755 "$PLUGIN_ROOT_DIR/scripts/plugin-management.sh" "$management_script_tmp" ||
+     ! mv -fT -- "$management_script_tmp" "$TELEGRAM_LIBEXEC_DIR/plugin-management.sh"; then
+    rm -f -- "$management_script_tmp"
+    rm -rf -- "$next_snapshot"
+    fail "Не удалось опубликовать host-level plugin-management.sh."
+    return 1
+  fi
+  sync
+
+  panel_unit_path="$SYSTEMD_UNIT_DIR/doh-health-monitor-panel-autostart.service"
+  if [[ -e "$panel_unit_path" || -L "$panel_unit_path" ]]; then
+    [[ -f "$panel_unit_path" && ! -L "$panel_unit_path" ]] || {
+      rm -rf -- "$next_snapshot"
+      fail "Panel API autostart unit должен быть обычным файлом."
+      return 1
+    }
+    command -v systemctl >/dev/null 2>&1 || {
+      rm -rf -- "$next_snapshot"
+      fail "systemctl недоступен для обновления host-level autostart unit."
+      return 1
+    }
+    panel_unit_tmp="$(mktemp "$SYSTEMD_UNIT_DIR/.doh-health-monitor-panel-autostart.XXXXXX")" || {
+      rm -rf -- "$next_snapshot"
+      return 1
+    }
+    render_panel_api_autostart "$TELEGRAM_LIBEXEC_DIR/plugin-management.sh" "$PLUGIN_DATA_DIR" x-ui.service >"$panel_unit_tmp"
+    chown root:root "$panel_unit_tmp" && chmod 0644 "$panel_unit_tmp" &&
+      mv -fT -- "$panel_unit_tmp" "$panel_unit_path" || {
+        rm -f -- "$panel_unit_tmp"
+        rm -rf -- "$next_snapshot"
+        fail "Не удалось переключить Panel API autostart на host-level script."
+        return 1
+      }
+    systemctl daemon-reload || {
+      rm -rf -- "$next_snapshot"
+      fail "systemctl daemon-reload не принял обновлённый host-level autostart unit."
+      return 1
+    }
+    sync
+  fi
 
   if [[ -d "$TELEGRAM_LIBEXEC_DIR" ]]; then
     cp -a "$TELEGRAM_LIBEXEC_DIR" "$next_snapshot/host/libexec" || {
