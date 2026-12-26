@@ -454,3 +454,18 @@ VPS acceptance допускается только после прохожден
 - **CI:** полный Rust Core workflow #3479, run ID `51898012735`, commit `ded02ac41663d8115ce9c2f101185ec84eb08fa4` — **success**, 34 из 34 шагов. В логе подтверждён конкретный тест `tx02_rollback_reexecutes_restored_binary_after_live_executable_is_replaced ... ok`; Rust Core suite: **462 passed, 0 failed, 1 ignored**. Runtime E2E и host-state preservation также завершились успешно.
 - **Граница доказательства:** тест выполняет реальную замену plugin tree и OS-level exec восстановленного файла, но не запускает весь `recover_rollback()` вместе с systemd, config migration и управлением satellites. Сквозная транзакционная проверка остаётся в E2E-01; настоящий systemd, power-loss и VPS acceptance этим тестом не подтверждаются.
 - **VPS:** не запускался и не изменялся.
+
+## Реализованные этапы (добавлено 2026-12-26)
+
+### CFG-01 — совместимость миграции конфигурации поколения 1 в 1.1
+
+**Статус: закрыто по критериям кода и CI.**
+
+- Миграция поколения 1 теперь выводит отсутствующее поле `initialized` из сохранённых DNS listener: если заданы оба адреса UDP/TCP, устанавливается `true`; если оба отсутствуют/пусты — `false`.
+- Явно присутствующее значение `initialized` не переопределяется. Несогласованная конфигурация отклоняется штатной валидацией, а исходный `config.json` остаётся нетронутым.
+- Добавлен fixture реального `defaults/config.json` из исторического commit `c2b5a134`, в котором DNS-порты присутствуют, а поля `initialized` и `config_generation` ещё нет.
+- Тесты покрывают миграцию этого fixture с сохранением DNS-портов и backup исходника, миграцию конфига без DNS listeners в неинициализированное состояние, а также отказ при явно заданном `initialized=false` с портами без замены исходного файла.
+- `config-schema.json` описывает операцию миграции и правило вывода `initialized`; сообщение `scripts/plugin-management.sh` объясняет, что legacy-конфигурация мигрируется при обновлении, а не ручной инициализацией.
+- Атомарная запись мигрированного файла и резервное копирование `config.json.gen-1.bak` сохранены.
+- Проверка: GitHub Actions run [#3493](https://github.com/agentnht/doh-health-monitor/actions/runs/51902530354) — **success**; включая Rust Core tests, сборку и проверку ZIP, runtime E2E и host-state preservation.
+- VPS и реальная установка не использовались; приёмка на настоящем systemd/LucX остаётся отдельной эксплуатационной проверкой.
