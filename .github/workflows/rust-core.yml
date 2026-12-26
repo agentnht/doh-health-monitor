@@ -5,7 +5,6 @@ on:
     branches: [experiment/rust-isolated, experiment/rust-quad-doh-integration]
     paths-ignore:
       - "**/*.md"
-      - ".github/workflows/rust-core.yml"
       - ".github/workflows/docs-only.yml"
   pull_request:
     branches: [main]
