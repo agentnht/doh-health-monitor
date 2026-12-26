@@ -75,7 +75,7 @@ detect_panel_cwd() {
 }
 
 resolve_plugin_paths() {
-  local panel_cwd data_dir
+  local panel_cwd data_dir allow_missing_binary="${1:-}"
   if [[ -n "${LUCX_PLUGIN_DATA:-}" ]]; then
     data_dir="$LUCX_PLUGIN_DATA"
     [[ "$data_dir" == /* ]] || data_dir="$PWD/$data_dir"
@@ -85,10 +85,17 @@ resolve_plugin_paths() {
   fi
 
   PLUGIN_DATA_DIR="$data_dir"
-  PLUGIN_BIN="$(dirname "$data_dir")/bin/$PLUGIN_BIN_NAME"
-  PLUGIN_ROOT_DIR="$(cd -- "$(dirname -- "$PLUGIN_BIN")/.." && pwd -P)"
+  PLUGIN_ROOT_DIR="$(cd -- "$(dirname -- "$data_dir")" 2>/dev/null && pwd -P)" || {
+    fail "Не найден реальный каталог plugin root для данных: $data_dir"
+    return 1
+  }
+  PLUGIN_BIN="$PLUGIN_ROOT_DIR/bin/$PLUGIN_BIN_NAME"
 
-  if [[ ! -x "$PLUGIN_BIN" || ! -f "$PLUGIN_BIN" ]]; then
+  # Host-level Panel API autostart must remain runnable even if the plugin
+  # executable was deleted by an interrupted package replacement. The
+  # independent recovery executable repairs it before the API Start request.
+  if [[ "$allow_missing_binary" != "--panel-api-start-on-boot" ]] &&
+     [[ ! -x "$PLUGIN_BIN" || ! -f "$PLUGIN_BIN" ]]; then
     fail "Не найден исполняемый файл плагина: $PLUGIN_BIN"
     printf 'Проверьте установку плагина или задайте LUCX_PLUGIN_DATA.\n' >&2
     return 1
@@ -1194,8 +1201,30 @@ install_panel_api_autostart() {
     fi
   fi
 
-  script_path="$MANAGEMENT_SCRIPT_PATH"
-  [[ -n "$script_path" && -f "$script_path" ]] || script_path="$PLUGIN_ROOT_DIR/scripts/plugin-management.sh"
+  local script_source script_tmp
+  script_source="$MANAGEMENT_SCRIPT_PATH"
+  [[ -n "$script_source" && -f "$script_source" ]] || script_source="$PLUGIN_ROOT_DIR/scripts/plugin-management.sh"
+  [[ -f "$script_source" && ! -L "$script_source" ]] || {
+    fail "Не найден безопасный исходник plugin-management.sh для host-level autostart."
+    panel_api_finish
+    return 1
+  }
+  install -d -o root -g root -m 0755 "$TELEGRAM_LIBEXEC_DIR" || {
+    panel_api_finish
+    return 1
+  }
+  script_path="$TELEGRAM_LIBEXEC_DIR/plugin-management.sh"
+  if [[ "$(readlink -f -- "$script_source" 2>/dev/null || true)" != "$(readlink -f -- "$script_path" 2>/dev/null || true)" ]]; then
+    script_tmp="$TELEGRAM_LIBEXEC_DIR/.plugin-management.sh.$BASHPID"
+    if ! install -o root -g root -m 0755 "$script_source" "$script_tmp" ||
+       ! mv -fT -- "$script_tmp" "$script_path"; then
+      rm -f -- "$script_tmp"
+      fail "Не удалось атомарно опубликовать host-level plugin-management.sh."
+      panel_api_finish
+      return 1
+    fi
+    sync
+  fi
   install -d -m 0755 "$SYSTEMD_UNIT_DIR"
   unit_tmp="$(mktemp)" || { panel_api_finish; return 1; }
   render_panel_api_autostart "$script_path" "$PLUGIN_DATA_DIR" x-ui.service >"$unit_tmp"
@@ -2131,7 +2160,7 @@ panel_api_cli() {
 
 main() {
   require_root
-  resolve_plugin_paths || exit 1
+  resolve_plugin_paths "${1:-}" || exit 1
   case "${1:-}" in
     --prepare-transactional-update)
       [[ "$#" -eq 1 ]] || { fail "Команда не принимает аргументы."; exit 2; }
