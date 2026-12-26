@@ -2996,8 +2996,9 @@ mod tests {
 
     #[test]
     fn tx05_actual_historical_binary_reads_current_writer_state() {
-        let binary = std::env::var("TX05_HISTORICAL_BINARY")
-            .expect("TX05_HISTORICAL_BINARY must point to the instrumented historical Rust executable");
+        let binary = std::env::var("TX05_HISTORICAL_BINARY").expect(
+            "TX05_HISTORICAL_BINARY must point to the instrumented historical Rust executable",
+        );
         let directory = std::env::temp_dir().join(format!(
             "dhm-tx05-binary-{}-{}",
             std::process::id(),
@@ -3057,13 +3058,25 @@ mod tests {
         );
         let decoded: serde_json::Value = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|error| panic!("historical binary returned invalid JSON: {error}"));
-        assert_eq!(decoded["installed"]["installed_build_id"], "build-written-by-current");
+        assert_eq!(
+            decoded["installed"]["installed_build_id"],
+            "build-written-by-current"
+        );
         assert_eq!(decoded["installed"]["config_generation"], "1.1");
-        assert_eq!(decoded["installed"]["satellites_build_id"], "satellites-current");
+        assert_eq!(
+            decoded["installed"]["satellites_build_id"],
+            "satellites-current"
+        );
         assert_eq!(decoded["update"]["status"], "rollback_pending");
-        assert_eq!(decoded["update"]["target_build_id"], "build-written-by-current");
+        assert_eq!(
+            decoded["update"]["target_build_id"],
+            "build-written-by-current"
+        );
         assert_eq!(decoded["update"]["services"]["bot_n_restarts"], 4);
-        assert_eq!(decoded["update"]["config_backup"], "config.json.gen-1.bak");
+        assert_eq!(
+            decoded["update"]["config_backup"],
+            "config.json.gen-1.bak"
+        );
         assert_eq!(decoded["update"]["rollback_attempted"], true);
 
         fs::remove_dir_all(directory).unwrap();
