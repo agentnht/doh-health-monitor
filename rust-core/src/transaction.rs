@@ -3069,6 +3069,28 @@ mod tests {
         assert!(!staging.exists());
         assert!(!previous.exists());
 
+        // Simulate interruption after the restored executable has been
+        // published, while the staging and previous trees still await cleanup.
+        // The retry must verify the published executable and finish cleanup.
+        fs::create_dir_all(staging.join("bin")).unwrap();
+        fs::create_dir(&previous).unwrap();
+        fs::write(previous.join("obsolete-entry"), b"old-plugin-entry").unwrap();
+        assert_eq!(
+            fs::read(root.join("bin/daemon")).unwrap(),
+            b"restored-daemon"
+        );
+        restore_plugin_tree(&source, &root, std::ffi::OsStr::new("daemon"), false).unwrap();
+        assert_eq!(
+            fs::read(root.join("bin/daemon")).unwrap(),
+            b"restored-daemon"
+        );
+        assert_eq!(
+            fs::read(root.join("bin/new-helper")).unwrap(),
+            b"new-helper"
+        );
+        assert!(!staging.exists());
+        assert!(!previous.exists());
+
         fs::remove_dir_all(directory).unwrap();
     }
 
