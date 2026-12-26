@@ -121,6 +121,12 @@ jobs:
         env:
           DOH_TELEGRAM_BOT_TEST_BINARY: ${{ github.workspace }}/telegram-bot/target/release/doh-health-monitor-telegram-bot
         run: bash scripts/test-telegram-bot-venv.sh
+      - name: Check management broker formatting
+        run: rustfmt --edition 2024 --check rust-core/src/bin/management-broker.rs
+      - name: Test management broker
+        run: cargo test --manifest-path rust-core/Cargo.toml --bin doh-health-monitor-management-broker
+      - name: Run management broker Clippy
+        run: cargo clippy --manifest-path rust-core/Cargo.toml --bin doh-health-monitor-management-broker -- -D warnings
       - name: Install plugin package test dependencies
         run: |
           sudo apt-get update
