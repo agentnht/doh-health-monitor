@@ -297,8 +297,7 @@ cleanup() {
             if ! sudo -n rm -f "$CERT_PATH"; then
                 echo "failed to remove audit-created CA file" >&2
                 [[ "$status" != "0" ]] || status=1
-            elif sudo -n test -e "$CERT_PATH"; then
-                echo "audit-created CA file remains after cleanup" >&2
+            elif sudo -n test -e "$CERT_PATH"; then                echo "audit-created CA file remains after cleanup" >&2
                 [[ "$status" != "0" ]] || status=1
             fi
         fi
@@ -406,6 +405,13 @@ fi
 if ! sudo -n ip -o -4 addr show dev lo | grep -Eq ' inet 1[.]0[.]0[.]2/32([[:space:]]|$)'; then
     QUAD_ADDR_ADD_ATTEMPTED=1
     sudo -n ip addr add 1.0.0.2/32 dev lo label "$QUAD_LOOPBACK_LABEL"
+fi
+
+# The preservation harness exercises the exact production host-resource setup and
+# EXIT cleanup, but intentionally skips all daemon/DNS/Xray runtime scenarios.
+if [[ "${RUST_CORE_RUNTIME_HOST_STATE_ONLY:-0}" == "1" ]]; then
+    echo "Rust runtime host-state setup complete; exiting through production cleanup."
+    exit 0
 fi
 
 sudo -n env DOH_HTTPS_PID_FILE="$TMP/doh-https.pid" DOH_HTTPS_SITE_HOST="site.audit.com" python3 "$ROOT/scripts/rust-core-doh-https-emulator.py" \
@@ -597,8 +603,7 @@ for endpoint in / /app.js /api/v1/status /api/v1/config; do
         "http://127.0.0.1:$HTTP_PORT$endpoint" 2>/dev/null || true)"
     [[ "$CODE" == "404" ]] || {
         echo "daemon unexpectedly exposed Web UI route $endpoint (HTTP $CODE)" >&2
-        exit 1
-    }
+        exit 1    }
 done
 ! grep -q 'WEB_UI_READY' "$LOG" || {
     echo "daemon unexpectedly logged a Web UI readiness token" >&2
@@ -897,8 +902,7 @@ if kill -0 "$WEB_PID" 2>/dev/null; then
     exit 1
 fi
 if ! wait "$WEB_PID"; then
-    cat "$TMP/web.log" >&2
-    echo "temporary Web UI exited unsuccessfully after supervisor pipe EOF" >&2
+    cat "$TMP/web.log" >&2    echo "temporary Web UI exited unsuccessfully after supervisor pipe EOF" >&2
     exit 1
 fi
 WEB_PID=""
@@ -1197,8 +1201,7 @@ with socket.create_connection(("::1", port), timeout=6) as tcp:
     response = bytearray()
     while len(response) < length:
         chunk = tcp.recv(length - len(response))
-        assert chunk, "IPv6 DNS/TCP response ended mid-frame"
-        response.extend(chunk)
+        assert chunk, "IPv6 DNS/TCP response ended mid-frame"        response.extend(chunk)
 check_response(bytes(response), 0xD067)
 PY
 
@@ -1498,7 +1501,6 @@ done
     echo "Xray DNS test inbound did not become ready" >&2
     exit 1
 }
-
 python3 - "$XRAY_PORT" "$TMP/stage7-member-ip.txt" <<'PY'
 import socket
 import struct
