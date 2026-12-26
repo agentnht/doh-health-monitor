@@ -1603,6 +1603,8 @@ fn remove_unit_file_if_present(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const RETRYABLE_ROLLBACK_PREFIX: &str = "retryable rollback: ";
+
 fn restore_systemd_units_snapshot(snapshot_units: &Path) -> Result<(), String> {
     let units_dir = Path::new(UNIT_DIR);
     let parent = units_dir
@@ -1610,7 +1612,9 @@ fn restore_systemd_units_snapshot(snapshot_units: &Path) -> Result<(), String> {
         .ok_or("systemd unit directory has no parent")?;
     restore_systemd_units_snapshot_with_paths(snapshot_units, units_dir, parent, true, |_| Ok(()))?;
     if systemctl_available() {
-        run_systemctl(&["daemon-reload"])?;
+        run_systemctl(&["daemon-reload"]).map_err(|error| {
+            format!("{RETRYABLE_ROLLBACK_PREFIX}systemd daemon-reload failed: {error}")
+        })?;
     }
     Ok(())
 }
@@ -1974,9 +1978,18 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
                 .map_err(|error| format!("resolve plugin executable before rollback: {error}"))?;
             if let Err(error) = recover_rollback(data_dir, &root, state.clone()) {
                 let mut failed = state;
-                failed.status = "rollback_failed".into();
-                failed.phase = "manual_recovery_required".into();
                 failed.rollback_attempted = true;
+                if error.starts_with(RETRYABLE_ROLLBACK_PREFIX) {
+                    // Keep the transaction pending so the next process start can
+                    // replay the idempotent restore and retry daemon-reload. A
+                    // transient systemd/D-Bus failure must not permanently
+                    // disable the only automatic recovery path.
+                    failed.status = "rollback_pending".into();
+                    failed.phase = "rollback_retry_pending".into();
+                } else {
+                    failed.status = "rollback_failed".into();
+                    failed.phase = "manual_recovery_required".into();
+                }
                 write_update_state(data_dir, &failed)?;
                 return Err(format!("update rollback failed: {error}"));
             }
