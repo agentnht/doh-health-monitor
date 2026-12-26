@@ -2321,7 +2321,14 @@ pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
     // Publish a standalone recovery image only after readiness has passed.
     // copy_regular_file uses O_NOFOLLOW, a same-directory temporary file,
     // fsync and atomic rename; the host snapshot below then captures it.
-    let recovery_executable = Path::new(HOST_LIBEXEC).join("doh-health-monitor-recovery");
+    let host_libexec = Path::new(HOST_LIBEXEC);
+    let management_script = packaged_file(&root, "scripts/plugin-management.sh")?;
+    copy_regular_file(
+        &management_script,
+        &host_libexec.join("plugin-management.sh"),
+        0o755,
+    )?;
+    let recovery_executable = host_libexec.join("doh-health-monitor-recovery");
     let running_executable = std::env::current_exe()
         .map_err(|error| format!("resolve running executable for recovery publication: {error}"))?;
     copy_regular_file(&running_executable, &recovery_executable, 0o755)?;
