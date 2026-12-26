@@ -2,15 +2,15 @@
 //! Source: agentnht/doh-health-monitor@872b80369371854c086db3e791f40fa4fe92dc91
 //! Keep this independent of the historical Git commit and GitHub Actions artifacts.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Read as _};
+use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 const STATE_LIMIT: usize = 64 * 1024;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct InstalledState {
     installed_build_id: String,
