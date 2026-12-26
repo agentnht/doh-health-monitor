@@ -3749,6 +3749,12 @@ mod tests {
         )
         .unwrap();
         fs::write(unit_dir.join(UNITS[0]), b"new-bot-unit").unwrap();
+        fs::write(
+            snapshot.join("host/systemd").join(UNITS[1]),
+            b"old-broker-unit",
+        )
+        .unwrap();
+        fs::write(unit_dir.join(UNITS[1]), b"new-broker-unit").unwrap();
 
         let state = UpdateState {
             status: "update_pending".into(),
@@ -3819,6 +3825,10 @@ mod tests {
             "unit files are restored before daemon-reload is attempted"
         );
         assert_eq!(
+            fs::read(unit_dir.join(UNITS[1])).unwrap(),
+            b"old-broker-unit"
+        );
+        assert_eq!(
             fs::read(data_dir.join("config.json")).unwrap(),
             format!("{previous_config}\n").as_bytes(),
             "a daemon-reload failure leaves the config checkpoint for the next recovery"
@@ -3849,6 +3859,10 @@ mod tests {
             b"old-host"
         );
         assert_eq!(fs::read(unit_dir.join(UNITS[0])).unwrap(), b"old-bot-unit");
+        assert_eq!(
+            fs::read(unit_dir.join(UNITS[1])).unwrap(),
+            b"old-broker-unit"
+        );
         assert_eq!(
             fs::read(data_dir.join("config.json")).unwrap(),
             previous_config.as_bytes(),
