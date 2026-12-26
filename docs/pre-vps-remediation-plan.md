@@ -433,3 +433,10 @@ VPS acceptance допускается только после прохожден
 - **CI:** Rust Core workflow #3477, run ID `51852209352`, commit `c7cf247cbe723e7ff2707450544d4fe28cfa7bba` — **success**, 34 из 34 шагов; Rust Core suite: **461 passed, 0 failed, 1 ignored**.
 - Это подтверждает replay-поведение в тестовой модели, но не заменяет проверку настоящего systemd, power-loss и реального восстановления после сбоя файловой системы.
 - **Результат:** покрытие TX-01 дополнено fault-injection regression test; TX-01 в целом остаётся открытым. VPS не запускался.
+
+
+### TX-01 — подтверждение документации после фиксации fault-injection результата
+
+- Запись о тесте `systemd_unit_restore_replays_after_interruption_between_publications` и Rust Core CI #3477 добавлена в этот журнал отдельным commit.
+- **Docs CI:** Documentation checks workflow #106, run ID `51897051989`, commit `3730c1a32ef4c65f1f442ff4ebfb92fc341404c0` — **success**.
+- **Результат:** изменение документации прошло Docs CI. Это подтверждает корректность документационного изменения, но не расширяет технические гарантии теста: настоящий systemd, power-loss и VPS acceptance по-прежнему не проверялись.
