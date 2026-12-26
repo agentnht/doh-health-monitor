@@ -19,7 +19,10 @@ fn update_event_message(event: &str, details: &str) -> String {
 }
 
 fn log_update_event(event: &str, details: &str) {
-    crate::logging::emit("INFO", format_args!("{}", update_event_message(event, details)));
+    crate::logging::emit(
+        "INFO",
+        format_args!("{}", update_event_message(event, details)),
+    );
 }
 const LAST_GOOD_ROOT: &str = "/var/lib/doh-health-monitor/last-good";
 const HOST_LIBEXEC: &str = "/usr/local/libexec/doh-health-monitor";
@@ -2327,7 +2330,10 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     write_update_state(data_dir, &state)?;
     log_update_event(
         "UPDATE_BEGIN",
-        &format!("previous_build_id={} target_build_id={}", state.previous_build_id, state.target_build_id),
+        &format!(
+            "previous_build_id={} target_build_id={}",
+            state.previous_build_id, state.target_build_id
+        ),
     );
 
     stop_update_services(&state.services)?;
@@ -2347,10 +2353,7 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     state.phase = "config_backup_created".into();
     write_update_state(data_dir, &state)?;
     if let Some(backup) = state.config_backup.as_deref() {
-        log_update_event(
-            "UPDATE_CONFIG_BACKUP_CREATED",
-            &format!("file={backup}"),
-        );
+        log_update_event("UPDATE_CONFIG_BACKUP_CREATED", &format!("file={backup}"));
     }
     apply_config_migration(data_dir, &manifest.config_generation)?;
     state.status = "migration_applied".into();
