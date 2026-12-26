@@ -1302,6 +1302,16 @@ mod tests {
         );
     }
     #[test]
+    fn tx05_probe_in_actual_package_defaults_is_accepted_and_dropped() {
+        let raw = include_str!("../../defaults/config.json");
+        assert!(raw.contains(r#""tx05_compat_probe": "new-writer-v1""#));
+        let parsed = Config::from_json(raw).unwrap();
+        let persisted = parsed.to_json_pretty();
+        assert!(!persisted.contains("tx05_compat_probe"));
+        assert_eq!(Config::from_json(&persisted).unwrap(), parsed);
+    }
+
+    #[test]
     fn tx05_compat_probe_is_accepted_but_not_persisted() {
         let parsed = Config::from_json(&config(r#""tx05_compat_probe":"new-writer-v1""#)).unwrap();
         let persisted = parsed.to_json_pretty();
