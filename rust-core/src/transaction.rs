@@ -2683,13 +2683,19 @@ mod tests {
 
     fn tx03_record_stopped_services(services: &ServiceState) -> Result<(), String> {
         TX03_STOP_SERVICE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        TX03_STOP_SERVICE_MASK.store(tx03_service_mask(services), std::sync::atomic::Ordering::SeqCst);
+        TX03_STOP_SERVICE_MASK.store(
+            tx03_service_mask(services),
+            std::sync::atomic::Ordering::SeqCst,
+        );
         Ok(())
     }
 
     fn tx03_record_started_services(services: &ServiceState) -> Result<(), String> {
         TX03_START_SERVICE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        TX03_START_SERVICE_MASK.store(tx03_service_mask(services), std::sync::atomic::Ordering::SeqCst);
+        TX03_START_SERVICE_MASK.store(
+            tx03_service_mask(services),
+            std::sync::atomic::Ordering::SeqCst,
+        );
         Ok(())
     }
 
