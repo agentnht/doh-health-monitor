@@ -4000,7 +4000,7 @@ mod tests {
         }
         fs::write(
             data_dir.join("config.json"),
-            format!("{previous_config}\\n"),
+            format!("{previous_config}\n"),
         )
         .unwrap();
         write_installed_state(
