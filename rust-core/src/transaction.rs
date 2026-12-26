@@ -1813,6 +1813,7 @@ fn update_is_pending(state: &UpdateState) -> bool {
         "update_pending"
             | "satellites_stopped"
             | "satellites_installed"
+            | "config_backup_created"
             | "migration_applied"
             | "starting"
             | "rollback_pending"
@@ -3232,6 +3233,28 @@ mod tests {
             ..state.clone()
         };
         assert!(update_is_pending(&interrupted_rollback));
+
+        // External Panel API recovery can be invoked at every durable
+        // pre-readiness checkpoint, including the state after config backup
+        // publication but before migration is applied.
+        for status in [
+            "update_pending",
+            "satellites_stopped",
+            "satellites_installed",
+            "config_backup_created",
+            "migration_applied",
+            "starting",
+            "rollback_pending",
+        ] {
+            let pending = UpdateState {
+                status: status.into(),
+                ..state.clone()
+            };
+            assert!(
+                update_is_pending(&pending),
+                "external recovery must accept durable pending status {status}"
+            );
+        }
     }
 
     #[test]
