@@ -158,10 +158,17 @@ fn main() {
             let result = plugin_data_dir()
                 .and_then(|data_dir| transaction::recover_pending_rollback(&data_dir));
             match result {
-                Ok(true) => println!("[OK] Pending plugin transaction rolled back by host recovery executable."),
-                Ok(false) => println!("[INFO] No external rollback required; normal Plugin Manager startup may proceed."),
+                Ok(true) => println!(
+                    "[OK] Pending plugin transaction rolled back by host recovery executable."
+                ),
+                Ok(false) => println!(
+                    "[INFO] No external rollback required; normal Plugin Manager startup may proceed."
+                ),
                 Err(error) => {
-                    crate::logging::emit("ERROR", format_args!("external rollback recovery: {error}"));
+                    crate::logging::emit(
+                        "ERROR",
+                        format_args!("external rollback recovery: {error}"),
+                    );
                     std::process::exit(1);
                 }
             }
