@@ -7,7 +7,9 @@ rust_core_runtime_require_github_hosted_runner "$ROOT"
 BIN="${1:-$ROOT/rust-core/target/x86_64-unknown-linux-musl/release/doh-health-monitor}"
 [[ -x "$BIN" ]] || { echo "Rust daemon binary is not executable: $BIN" >&2; exit 1; }
 command -v python3 >/dev/null
-python3 "$ROOT/scripts/test-rust-core-emulators.py"
+if [[ "${RUST_CORE_RUNTIME_HOST_STATE_ONLY:-0}" != "1" ]]; then
+    python3 "$ROOT/scripts/test-rust-core-emulators.py"
+fi
 command -v curl >/dev/null
 command -v sudo >/dev/null
 command -v openssl >/dev/null
