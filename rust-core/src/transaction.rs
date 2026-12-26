@@ -4191,7 +4191,7 @@ mod tests {
         assert_eq!(fs::read(root.join("plugin.marker")).unwrap(), b"new-plugin");
         assert_eq!(
             fs::read(data_dir.join("config.json")).unwrap(),
-            format!("{previous_config}\\n").as_bytes()
+            format!("{previous_config}\n").as_bytes()
         );
         fs::remove_dir_all(&directory).unwrap();
     }
