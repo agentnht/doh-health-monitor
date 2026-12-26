@@ -1,0 +1,94 @@
+name: TX-05 historical Rust state compatibility
+
+on:
+  push:
+    branches:
+      - experiment/rust-quad-doh-integration
+  pull_request:
+    branches:
+      - experiment/rust-quad-doh-integration
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  historical-state-readback:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout current branch with historical commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build instrumented historical Rust executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          historical_sha=872b80369371854c086db3e791f40fa4fe92dc91
+          historical_dir="$RUNNER_TEMP/dhm-historical-rust"
+          git worktree add --detach "$historical_dir" "$historical_sha"
+
+          python3 - "$historical_dir" <<'PY'
+          from pathlib import Path
+          import sys
+
+          root = Path(sys.argv[1])
+          transaction = root / "rust-core/src/transaction.rs"
+          source = transaction.read_text()
+          probe = r"""
+
+          // CI-only probe added to the historical source tree. It delegates to
+          // the historical production readers; it does not reimplement schemas.
+          pub fn tx05_read_state_probe(data_dir: &Path) -> Result<serde_json::Value, String> {
+              let installed = read_installed_state(data_dir)?
+                  .ok_or("historical reader found no installed-state.json")?;
+              let update = read_update_state(data_dir)?
+                  .ok_or("historical reader found no update-state.json")?;
+              Ok(serde_json::json!({
+                  "installed": installed,
+                  "update": update
+              }))
+          }
+          """
+          if "pub fn tx05_read_state_probe" not in source:
+              transaction.write_text(source.rstrip() + "\n" + probe)
+
+          main = root / "rust-core/src/main.rs"
+          source = main.read_text()
+          needle = '        Some("--version") | Some("-V") => {'
+          arm = r'''        Some("tx05-read-state") => {
+                      let directory = match args.next() {
+                          Some(path) if args.next().is_none() => std::path::PathBuf::from(path),
+                          _ => {
+                              eprintln!("usage: doh-health-monitor tx05-read-state <data-dir>");
+                              std::process::exit(2);
+                          }
+                      };
+                      match transaction::tx05_read_state_probe(&directory) {
+                          Ok(value) => println!("{value}"),
+                          Err(error) => {
+                              eprintln!("historical state read failed: {error}");
+                              std::process::exit(1);
+                          }
+                      }
+                  }
+          '''
+          if 'Some("tx05-read-state")' not in source:
+              if needle not in source:
+                  raise SystemExit("could not locate historical main() insertion point")
+              source = source.replace(needle, arm + needle, 1)
+              main.write_text(source)
+          PY
+
+          cargo build --manifest-path "$historical_dir/rust-core/Cargo.toml" --bin doh-health-monitor
+          mkdir -p "$RUNNER_TEMP/tx05-bin"
+          install -m 0755 "$historical_dir/rust-core/target/debug/doh-health-monitor" "$RUNNER_TEMP/tx05-bin/doh-health-monitor-historical"
+
+      - name: Run current writers against historical production readers
+        env:
+          TX05_HISTORICAL_BINARY: ${{ runner.temp }}/tx05-bin/doh-health-monitor-historical
+        run: cargo test --manifest-path rust-core/Cargo.toml tx05_actual_historical_binary_reads_current_writer_state -- --exact --nocapture
