@@ -1222,11 +1222,7 @@ fn require_plugin_directory(path: &Path, require_root_owner: bool) -> Result<(),
     Ok(())
 }
 
-fn restore_plugin_snapshot(
-    snapshot: &Path,
-    root: &Path,
-    executable: &Path,
-) -> Result<(), String> {
+fn restore_plugin_snapshot(snapshot: &Path, root: &Path, executable: &Path) -> Result<(), String> {
     validate_last_good_snapshot(snapshot, true)?;
     let source = snapshot.join("plugin");
     validate_snapshot_tree(&source, true)?;
@@ -1944,7 +1940,9 @@ pub fn recover_pending_rollback(data_dir: &Path) -> Result<bool, String> {
         return Ok(false);
     };
     if state.status == "rollback_failed" {
-        return Err("previous rollback attempt was marked failed; manual recovery is required".into());
+        return Err(
+            "previous rollback attempt was marked failed; manual recovery is required".into(),
+        );
     }
     if state.status == "committed" || state.status == "rolled_back" {
         return Ok(false);
@@ -1956,7 +1954,10 @@ pub fn recover_pending_rollback(data_dir: &Path) -> Result<bool, String> {
         return Ok(false);
     }
     if !update_is_pending(&state) {
-        return Err(format!("unknown update transaction status {:?}; refusing external recovery", state.status));
+        return Err(format!(
+            "unknown update transaction status {:?}; refusing external recovery",
+            state.status
+        ));
     }
     let root = data_dir
         .parent()
@@ -1983,7 +1984,11 @@ pub fn recover_pending_rollback(data_dir: &Path) -> Result<bool, String> {
             fs::set_permissions(&bin, fs::Permissions::from_mode(0o755))
                 .map_err(|error| format!("secure plugin bin directory for recovery: {error}"))?;
         }
-        Err(error) => return Err(format!("inspect plugin bin directory for recovery: {error}")),
+        Err(error) => {
+            return Err(format!(
+                "inspect plugin bin directory for recovery: {error}"
+            ));
+        }
     }
     let executable = bin.join("doh-health-monitor");
     match fs::symlink_metadata(&executable) {
