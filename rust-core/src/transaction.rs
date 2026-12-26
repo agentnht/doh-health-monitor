@@ -3755,6 +3755,9 @@ mod tests {
         )
         .unwrap();
         fs::write(unit_dir.join(UNITS[1]), b"new-broker-unit").unwrap();
+        for unit in UNITS.iter().skip(2) {
+            fs::write(unit_dir.join(unit), b"new-unit-not-in-snapshot").unwrap();
+        }
 
         let state = UpdateState {
             status: "update_pending".into(),
@@ -3828,6 +3831,12 @@ mod tests {
             fs::read(unit_dir.join(UNITS[1])).unwrap(),
             b"old-broker-unit"
         );
+        for unit in UNITS.iter().skip(2) {
+            assert!(
+                !unit_dir.join(unit).exists(),
+                "unit absent from last-good snapshot must be removed: {unit}"
+            );
+        }
         assert_eq!(
             fs::read(data_dir.join("config.json")).unwrap(),
             format!("{previous_config}\n").as_bytes(),
@@ -3863,6 +3872,12 @@ mod tests {
             fs::read(unit_dir.join(UNITS[1])).unwrap(),
             b"old-broker-unit"
         );
+        for unit in UNITS.iter().skip(2) {
+            assert!(
+                !unit_dir.join(unit).exists(),
+                "retry must keep units absent from last-good snapshot removed: {unit}"
+            );
+        }
         assert_eq!(
             fs::read(data_dir.join("config.json")).unwrap(),
             previous_config.as_bytes(),
