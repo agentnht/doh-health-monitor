@@ -3742,11 +3742,7 @@ mod tests {
         fs::write(snapshot.join("host/libexec/recovery.marker"), b"old-host").unwrap();
         let previous_config = include_str!("../../defaults/config.json");
         fs::write(data_dir.join("config.json.gen-1.bak"), previous_config).unwrap();
-        fs::write(
-            data_dir.join("config.json"),
-            format!("{previous_config}\n"),
-        )
-        .unwrap();
+        fs::write(data_dir.join("config.json"), format!("{previous_config}\n")).unwrap();
         fs::write(
             snapshot.join("host/systemd").join(UNITS[0]),
             b"old-bot-unit",
@@ -3852,10 +3848,7 @@ mod tests {
             fs::read(host_libexec.join("recovery.marker")).unwrap(),
             b"old-host"
         );
-        assert_eq!(
-            fs::read(unit_dir.join(UNITS[0])).unwrap(),
-            b"old-bot-unit"
-        );
+        assert_eq!(fs::read(unit_dir.join(UNITS[0])).unwrap(), b"old-bot-unit");
         assert_eq!(
             fs::read(data_dir.join("config.json")).unwrap(),
             previous_config.as_bytes(),
