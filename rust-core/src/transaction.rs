@@ -3154,7 +3154,7 @@ mod tests {
                 .expect("run TX-03 executable staging test as root (sudo -n)");
             assert!(
                 output.status.success(),
-                "root-mode executable staging test failed\\nstdout:\\n{}\\nstderr:\\n{}",
+                "root-mode executable staging test failed\nstdout:\n{}\nstderr:\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -3226,7 +3226,7 @@ mod tests {
                 .expect("run TX-03 external recovery test as root (sudo -n)");
             assert!(
                 output.status.success(),
-                "root-mode external recovery test failed\\nstdout:\\n{}\\nstderr:\\n{}",
+                "root-mode external recovery test failed\nstdout:\n{}\nstderr:\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
