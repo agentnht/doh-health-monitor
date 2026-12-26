@@ -603,7 +603,8 @@ for endpoint in / /app.js /api/v1/status /api/v1/config; do
         "http://127.0.0.1:$HTTP_PORT$endpoint" 2>/dev/null || true)"
     [[ "$CODE" == "404" ]] || {
         echo "daemon unexpectedly exposed Web UI route $endpoint (HTTP $CODE)" >&2
-        exit 1    }
+        exit 1
+    }
 done
 ! grep -q 'WEB_UI_READY' "$LOG" || {
     echo "daemon unexpectedly logged a Web UI readiness token" >&2
