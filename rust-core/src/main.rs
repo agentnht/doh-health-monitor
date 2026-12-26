@@ -600,8 +600,7 @@ fn run_daemon() -> Result<(), String> {
             )
         });
         if update_pending {
-            transaction::verify_main_readiness(config.http_listen)?;
-            transaction::verify_satellite_readiness(data_path)?;
+            transaction::verify_update_readiness(data_path, config.http_listen)?;
             transaction::commit_after_ready(data_path)?;
         }
         while !SHUTDOWN_REQUESTED.load(Ordering::Acquire) && !http_thread.is_finished() {
@@ -693,8 +692,7 @@ fn run_daemon() -> Result<(), String> {
     });
 
     if update_pending {
-        transaction::verify_main_readiness(config.http_listen)?;
-        transaction::verify_satellite_readiness(data_path)?;
+        transaction::verify_update_readiness(data_path, config.http_listen)?;
         transaction::commit_after_ready(data_path)?;
     }
 
