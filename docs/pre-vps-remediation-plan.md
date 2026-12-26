@@ -425,3 +425,11 @@ VPS acceptance допускается только после прохожден
 - **CI:** Rust Core workflow #3475, run ID `51850130447`, commit `bbbb22fe63bb6c17ced47be27565659df32df00f` — **success**, 34 шага. Rust Core suite: **460 passed, 0 failed, 1 ignored**. Telegram bot (17), management broker (18), runtime host-state preservation (14) прошли.
 - **Ограничения:** не проверены настоящий systemd, power loss, файловая система после внезапного отключения питания и успешный re-exec восстановленного бинарника в отдельном end-to-end тесте. Ветка не испытывалась на VPS.
 - **Результат:** ещё один участок TX-01 стал replayable; TX-01 не закрывать до оставшихся fault-injection и acceptance критериев.
+
+
+### TX-01 — fault-injection test публикации systemd unit (дополнение к частичному подэтапу)
+
+- Добавлен тест `systemd_unit_restore_replays_after_interruption_between_publications`: он моделирует прерывание между публикациями systemd unit-файлов и проверяет, что повторный запуск восстановления завершает публикацию набора.
+- **CI:** Rust Core workflow #3477, run ID `51852209352`, commit `c7cf247cbe723e7ff2707450544d4fe28cfa7bba` — **success**, 34 из 34 шагов; Rust Core suite: **461 passed, 0 failed, 1 ignored**.
+- Это подтверждает replay-поведение в тестовой модели, но не заменяет проверку настоящего systemd, power-loss и реального восстановления после сбоя файловой системы.
+- **Результат:** покрытие TX-01 дополнено fault-injection regression test; TX-01 в целом остаётся открытым. VPS не запускался.
