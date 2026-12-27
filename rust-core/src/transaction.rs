@@ -2581,7 +2581,12 @@ fn http_response_is_200(response: &[u8]) -> bool {
     let Some(header_end) = response.windows(4).position(|window| window == b"\r\n\r\n") else {
         return false;
     };
-    let header_lines: Vec<&[u8]> = response[..header_end].split(|byte| *byte == b'\n').collect();
+    let mut header_lines: Vec<&[u8]> = response[..header_end + 2]
+        .split(|byte| *byte == b'\n')
+        .collect();
+    if header_lines.last().is_some_and(|line| line.is_empty()) {
+        header_lines.pop();
+    }
     if header_lines.iter().any(|line| line.last() != Some(&b'\r')) {
         return false;
     }
@@ -2598,7 +2603,9 @@ fn http_response_is_200(response: &[u8]) -> bool {
         || status.len() != 3
         || !status.iter().all(u8::is_ascii_digit)
         || status != b"200"
-        || !reason.iter().all(|byte| *byte == b'\t' || (0x20..=0x7e).contains(byte) || *byte >= 0x80)
+        || !reason.iter().all(|byte| {
+            *byte == b'\t' || (0x20..=0x7e).contains(byte) || *byte >= 0x80
+        })
     {
         return false;
     }
@@ -2616,14 +2623,14 @@ fn http_response_is_200(response: &[u8]) -> bool {
         !name.is_empty()
             && name.iter().all(|byte| {
                 byte.is_ascii_alphanumeric()
-                    || b"!#$%&'*+-.^_`|~".contains(byte)
+                    || b"!#$%&'*+-.^_|~".contains(byte)
+                    || *byte == 0x60
             })
             && value.iter().all(|byte| {
                 *byte == b'\t' || (0x20..=0x7e).contains(byte) || *byte >= 0x80
             })
     })
 }
-
 fn verify_main_readiness_with_timeout(
     address: std::net::SocketAddr,
     timeout: Duration,
