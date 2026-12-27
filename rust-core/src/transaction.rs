@@ -2577,6 +2577,26 @@ pub fn verify_main_readiness(address: std::net::SocketAddr) -> Result<(), String
     verify_main_readiness_with_timeout(address, Duration::from_secs(5))
 }
 
+fn http_response_is_200(response: &[u8]) -> bool {
+    let Some(header_end) = response
+        .windows(4)
+        .position(|window| window == b"\\r\\n\\r\\n")
+    else {
+        return false;
+    };
+    let headers = &response[..header_end];
+    let Some(status_line_end) = headers
+        .windows(2)
+        .position(|window| window == b"\\r\\n")
+    else {
+        return false;
+    };
+    let mut fields = headers[..status_line_end].split(|byte| *byte == b' ');
+    let version = fields.next().unwrap_or_default();
+    let status = fields.next().unwrap_or_default();
+    (version == b"HTTP/1.0" || version == b"HTTP/1.1") && status == b"200"
+}
+
 fn verify_main_readiness_with_timeout(
     address: std::net::SocketAddr,
     timeout: Duration,
@@ -2605,8 +2625,7 @@ fn verify_main_readiness_with_timeout(
                     last_error = error.to_string();
                 } else {
                     let mut response = Vec::new();
-                    if stream.read_to_end(&mut response).is_ok()
-                        && response.starts_with(b"HTTP/1.1 200 ")
+                    if stream.read_to_end(&mut response).is_ok() && http_response_is_200(&response)
                     {
                         return Ok(());
                     }
@@ -4912,6 +4931,31 @@ mod tests {
             elapsed < Duration::from_millis(500),
             "readiness probe exceeded its 200 ms deadline: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn tx03_main_readiness_rejects_truncated_http_200_response() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 256];
+            let length = stream.read(&mut request).unwrap();
+            assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\\r\\n"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n")
+                .unwrap();
+        });
+
+        let error = verify_main_readiness_with_timeout(address, Duration::from_millis(250))
+            .unwrap_err();
+        server.join().unwrap();
+
+        assert!(error.starts_with(RETRYABLE_READINESS_PREFIX));
+        assert!(error.contains("health endpoint did not return HTTP 200"));
     }
 
     #[test]
