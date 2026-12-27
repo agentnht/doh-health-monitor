@@ -2574,9 +2574,16 @@ pub fn verify_update_readiness(
 }
 
 pub fn verify_main_readiness(address: std::net::SocketAddr) -> Result<(), String> {
+    verify_main_readiness_with_timeout(address, Duration::from_secs(5))
+}
+
+fn verify_main_readiness_with_timeout(
+    address: std::net::SocketAddr,
+    timeout: Duration,
+) -> Result<(), String> {
     use std::io::{Read, Write};
     use std::net::TcpStream;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + timeout;
     let mut last_error = String::new();
     while Instant::now() < deadline {
         match TcpStream::connect_timeout(&address, Duration::from_millis(250)) {
@@ -4827,6 +4834,44 @@ mod tests {
 
         verify_main_readiness(address).unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn tx03_main_readiness_rejects_non_200_health_response() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut request = [0_u8; 256];
+                        let length = stream.read(&mut request).unwrap();
+                        assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\\r\\n"));
+                        stream
+                            .write_all(
+                                b"HTTP/1.1 503 Service Unavailable\\r\\nContent-Length: 3\\r\\nConnection: close\\r\\n\\r\\nbad",
+                            )
+                            .unwrap();
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("HTTP readiness test server failed: {error}"),
+                }
+            }
+        });
+
+        let error = verify_main_readiness_with_timeout(address, Duration::from_millis(250))
+            .unwrap_err();
+        server.join().unwrap();
+
+        assert!(error.starts_with(RETRYABLE_READINESS_PREFIX));
+        assert!(error.contains("health endpoint did not return HTTP 200"));
     }
 
     #[test]
