@@ -4728,7 +4728,9 @@ mod tests {
             _executable: &Path,
             _state: UpdateState,
         ) -> Result<(), String> {
-            Err(format!("{RETRYABLE_ROLLBACK_PREFIX}injected daemon-reload outage"))
+            Err(format!(
+                "{RETRYABLE_ROLLBACK_PREFIX}injected daemon-reload outage"
+            ))
         }
 
         fn test_recover_ok(
@@ -4812,11 +4814,7 @@ mod tests {
         let executable = std::env::current_exe().unwrap();
         for (mode, expected_status, expected_phase) in [
             ("first", "starting", "readiness_retry"),
-            (
-                "second-fail",
-                "rollback_pending",
-                "rollback_retry_pending",
-            ),
+            ("second-fail", "rollback_pending", "rollback_retry_pending"),
             ("third-success", "rolled_back", "rollback_complete"),
         ] {
             let output = std::process::Command::new(&executable)
