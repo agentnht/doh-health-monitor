@@ -815,3 +815,8 @@ VPS acceptance допускается только после прохожден
 - Следующий parser positive case добавлен в commit `085b9cf59f0013b3d92c0901c1c85fdaa53907a2`: проверяется корректный HTTP/1.1 200 с пустой reason phrase и разрешёнными HTAB/obs-text в header value. Это дополняет отрицательные проверки управляющих байтов и подтверждает, что parser не запрещает допустимые по грамматике байты.
 - **CI #3659:** [run 52118521812](https://github.com/agentnht/doh-health-monitor/actions/runs/52118521812) запущен; на момент записи ожидается независимый Rust Core formatting gate. Rust Core tests и основной workflow пока не подтверждены.
 - Граница доказательства: эти cases покрывают конкретные HTTP/1.x status/header правила, а не исчерпывающую RFC conformance suite. TCP fixtures не заменяют реальную systemd/D-Bus и VPS acceptance; VPS не затрагивался. TX-03/E2E-01 остаются открытыми.
+
+
+- **Аудит CI #3659–#3660:** CI #3659 [run 52118521812](https://github.com/agentnht/doh-health-monitor/actions/runs/52118521812), commit `085b9cf59f0013b3d92c0901c1c85fdaa53907a2`, завершился formatting failure: rustfmt требовал перенести длинный assert на несколько строк; основной job был skipped. Это исторический неуспешный прогон.
+- В commit `4fa10fc8b6078ae34152c89e0de89fbaa18d8445` выполнена только rustfmt layout correction указанного assert, без изменения тестируемого поведения.
+- **CI #3660:** [run 52118582030](https://github.com/agentnht/doh-health-monitor/actions/runs/52118582030) — независимый **Rust Core formatting завершился success**. Основной `telegram-bot` job поставлен в очередь; положительный parser edge case (empty reason phrase, HTAB и obs-text в header value) пока не подтверждён Rust Core suite. Проверить основной job после его завершения.
