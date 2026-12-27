@@ -2657,6 +2657,11 @@ fn read_http_response_headers(
             Ok(0) => return Err("HTTP connection closed before response headers completed".into()),
             Ok(length) => {
                 response.extend_from_slice(&chunk[..length]);
+                if Instant::now() >= deadline {
+                    return Err(
+                        "main plugin HTTP readiness deadline expired while reading headers".into(),
+                    );
+                }
                 if response.windows(4).any(|window| window == b"\r\n\r\n") {
                     return Ok(response);
                 }
@@ -5097,29 +5102,39 @@ mod tests {
     }
 
     #[test]
+    #[test]
     fn tx03_main_readiness_does_not_wait_for_http_body_or_connection_close() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
+        use std::sync::mpsc;
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
+        let (release_server, wait_for_release) = mpsc::channel();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0_u8; 256];
-            let length = stream.read(&mut request).unwrap();
-            assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\r\n"));
+            let mut request = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            assert!(request.starts_with(b"GET /healthz HTTP/1.1\r\n"));
+
+            // Send headers and a partial body together, then keep the connection
+            // open. Readiness is defined by the complete header block only.
             stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial-body",
+                )
                 .unwrap();
-            std::thread::sleep(Duration::from_millis(400));
+            wait_for_release
+                .recv_timeout(Duration::from_secs(2))
+                .expect("readiness probe waited for the response body or connection close");
         });
 
-        let started = Instant::now();
         verify_main_readiness_with_timeout(address, Duration::from_secs(1)).unwrap();
-        assert!(
-            started.elapsed() < Duration::from_millis(250),
-            "readiness waited for the response body or connection close"
-        );
+        release_server.send(()).unwrap();
         server.join().unwrap();
     }
 
