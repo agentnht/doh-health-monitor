@@ -4866,8 +4866,8 @@ mod tests {
             }
         });
 
-        let error = verify_main_readiness_with_timeout(address, Duration::from_millis(250))
-            .unwrap_err();
+        let error =
+            verify_main_readiness_with_timeout(address, Duration::from_millis(250)).unwrap_err();
         server.join().unwrap();
 
         assert!(error.starts_with(RETRYABLE_READINESS_PREFIX));
