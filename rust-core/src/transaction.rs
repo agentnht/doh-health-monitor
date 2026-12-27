@@ -4718,14 +4718,8 @@ mod tests {
             let state = read_update_state(&data_dir).unwrap().unwrap();
             let action = startup_gate_pending_action(&data_dir, &state).unwrap();
             match mode.to_str().unwrap() {
-                "first" => assert_eq!(
-                    action,
-                    Some(StartupGatePendingAction::RetryReadiness)
-                ),
-                "second" => assert_eq!(
-                    action,
-                    Some(StartupGatePendingAction::Rollback)
-                ),
+                "first" => assert_eq!(action, Some(StartupGatePendingAction::RetryReadiness)),
+                "second" => assert_eq!(action, Some(StartupGatePendingAction::Rollback)),
                 other => panic!("unknown startup-gate child mode: {other}"),
             }
             return;
@@ -4788,5 +4782,4 @@ mod tests {
         }
         fs::remove_dir_all(directory).unwrap();
     }
-
 }
