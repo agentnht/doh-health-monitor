@@ -2659,7 +2659,7 @@ fn read_http_response_headers(
                 response.extend_from_slice(&chunk[..length]);
                 if response
                     .windows(4)
-                    .any(|window| window == b"\\r\\n\\r\\n")
+                    .any(|window| window == b"\r\n\r\n")
                 {
                     return Ok(response);
                 }
