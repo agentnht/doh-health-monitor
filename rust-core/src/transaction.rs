@@ -4772,13 +4772,8 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
             let persisted = read_update_state(&directory).unwrap().unwrap();
-            if mode == "first" {
-                assert_eq!(persisted.status, "starting");
-                assert_eq!(persisted.phase, "readiness_retry");
-            } else {
-                assert_eq!(persisted.status, "starting");
-                assert_eq!(persisted.phase, "readiness_retry");
-            }
+            assert_eq!(persisted.status, "starting");
+            assert_eq!(persisted.phase, "readiness_retry");
         }
         fs::remove_dir_all(directory).unwrap();
     }
