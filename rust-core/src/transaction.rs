@@ -5065,6 +5065,43 @@ mod tests {
     }
 
     #[test]
+    fn tx03_main_readiness_handles_fragmented_header_terminator_without_waiting_for_body() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 256];
+            let length = stream.read(&mut request).unwrap();
+            assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\r\n"));
+
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nX-Fragmented: yes\r")
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            stream.write_all(b"\n").unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            stream.write_all(b"\r").unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            stream.write_all(b"\n").unwrap();
+
+            // Keep the connection open without sending a body. Readiness is
+            // established by the complete header block, not EOF or body data.
+            std::thread::sleep(Duration::from_millis(300));
+        });
+
+        let started = Instant::now();
+        verify_main_readiness_with_timeout(address, Duration::from_secs(1)).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "readiness did not stop after the fragmented header terminator"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
     fn tx03_http_response_header_reader_rejects_eof_before_header_terminator() {
         use std::io::Write;
         use std::net::{TcpListener, TcpStream};
