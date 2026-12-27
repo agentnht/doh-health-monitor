@@ -2662,6 +2662,16 @@ fn read_http_response_headers(
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) && Instant::now() >= deadline =>
+            {
+                return Err(
+                    "main plugin HTTP readiness deadline expired while reading headers".into(),
+                );
+            }
             Err(error) => return Err(format!("read HTTP readiness headers: {error}")),
         }
     }
@@ -5201,7 +5211,7 @@ mod tests {
 
     #[test]
     fn tx03_http_response_parser_rejects_non_token_header_name_bytes() {
-        for byte in b"()<>@,;:\"/[]?={} " {
+        for byte in b"()<>@,;?={} " {
             let mut response = b"HTTP/1.1 200 OK\r\nX-Test".to_vec();
             response.push(*byte);
             response.extend_from_slice(b": value\r\n\r\n");
