@@ -5031,6 +5031,90 @@ mod tests {
     }
 
     #[test]
+    fn tx03_main_readiness_does_not_wait_for_http_body_or_connection_close() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 256];
+            let length = stream.read(&mut request).unwrap();
+            assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\r\n"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+        });
+
+        let started = Instant::now();
+        verify_main_readiness_with_timeout(address, Duration::from_secs(1)).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "readiness waited for the response body or connection close"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn tx03_http_response_header_reader_rejects_oversized_headers() {
+        use std::io::Write;
+        use std::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(&vec![b'X'; MAX_HTTP_RESPONSE_HEADER_BYTES]).unwrap();
+        });
+        let mut stream = TcpStream::connect(address).unwrap();
+
+        let error = read_http_response_headers(
+            &mut stream,
+            Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap_err();
+        server.join().unwrap();
+
+        assert!(error.contains("headers exceeded 16384 bytes"));
+    }
+
+    #[test]
+    fn tx03_http_response_header_reader_enforces_absolute_deadline() {
+        use std::io::Write;
+        use std::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            for byte in b"HTTP/1.1 200 OK\r\nX-Slow: abcdefghijklmnopqrstuvwxyz\r\n\r\n" {
+                if stream.write_all(&[*byte]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        });
+        let mut stream = TcpStream::connect(address).unwrap();
+
+        let started = Instant::now();
+        let error = read_http_response_headers(
+            &mut stream,
+            started + Duration::from_millis(150),
+        )
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        server.join().unwrap();
+
+        assert!(error.contains("read HTTP readiness headers"));
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "HTTP header reader exceeded its absolute deadline: {elapsed:?}"
+        );
+    }
+
+    #[test]
     fn tx03_http_response_parser_requires_complete_valid_200_status() {
         assert!(http_response_is_200(b"HTTP/1.1 200 OK\r\n\r\n"));
         assert!(http_response_is_200(b"HTTP/1.0 200 OK\r\n\r\n"));
