@@ -4808,6 +4808,27 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
     #[test]
+    fn tx03_main_readiness_accepts_only_http_200_health_response() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 256];
+            let length = stream.read(&mut request).unwrap();
+            assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\\r\\n"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nOK")
+                .unwrap();
+        });
+
+        verify_main_readiness(address).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
     fn tx03_startup_gate_retry_checkpoint_survives_process_restart() {
         fn test_recover_retry(
             _data_dir: &Path,
