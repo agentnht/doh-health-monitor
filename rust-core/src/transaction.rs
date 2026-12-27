@@ -5210,6 +5210,18 @@ mod tests {
     }
 
     #[test]
+    fn tx03_http_response_parser_accepts_only_status_code_200() {
+        for status in 0_u16..=999 {
+            let response = format!("HTTP/1.1 {status:03} Status\r\n\r\n");
+            assert_eq!(
+                http_response_is_200(response.as_bytes()),
+                status == 200,
+                "unexpected HTTP readiness decision for status code {status:03}"
+            );
+        }
+    }
+
+    #[test]
     fn tx03_http_response_parser_rejects_non_token_header_name_bytes() {
         for byte in b"()<>@,;?={} " {
             let mut response = b"HTTP/1.1 200 OK\r\nX-Test".to_vec();
