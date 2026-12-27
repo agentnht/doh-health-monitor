@@ -2657,10 +2657,7 @@ fn read_http_response_headers(
             Ok(0) => return Err("HTTP connection closed before response headers completed".into()),
             Ok(length) => {
                 response.extend_from_slice(&chunk[..length]);
-                if response
-                    .windows(4)
-                    .any(|window| window == b"\r\n\r\n")
-                {
+                if response.windows(4).any(|window| window == b"\r\n\r\n") {
                     return Ok(response);
                 }
             }
@@ -5066,15 +5063,15 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.write_all(&vec![b'X'; MAX_HTTP_RESPONSE_HEADER_BYTES]).unwrap();
+            stream
+                .write_all(&vec![b'X'; MAX_HTTP_RESPONSE_HEADER_BYTES])
+                .unwrap();
         });
         let mut stream = TcpStream::connect(address).unwrap();
 
-        let error = read_http_response_headers(
-            &mut stream,
-            Instant::now() + Duration::from_secs(1),
-        )
-        .unwrap_err();
+        let error =
+            read_http_response_headers(&mut stream, Instant::now() + Duration::from_secs(1))
+                .unwrap_err();
         server.join().unwrap();
 
         assert!(error.contains("headers exceeded 16384 bytes"));
@@ -5099,11 +5096,8 @@ mod tests {
         let mut stream = TcpStream::connect(address).unwrap();
 
         let started = Instant::now();
-        let error = read_http_response_headers(
-            &mut stream,
-            started + Duration::from_millis(150),
-        )
-        .unwrap_err();
+        let error = read_http_response_headers(&mut stream, started + Duration::from_millis(150))
+            .unwrap_err();
         let elapsed = started.elapsed();
         server.join().unwrap();
 
