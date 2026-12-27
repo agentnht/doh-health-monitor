@@ -2854,6 +2854,19 @@ mod tests {
             assert_eq!(failed_readiness.phase, "readiness_pending");
             assert!(!failed_readiness.rollback_attempted);
         }
+        if mode == "fail" {
+            let error =
+                verify_update_readiness(&data_dir, std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+                    .unwrap_err();
+            assert!(
+                error.contains(RETRYABLE_READINESS_PREFIX),
+                "second unavailable HTTP readiness check must be classified as retryable: {error}"
+            );
+            let failed_readiness = read_update_state(&data_dir).unwrap().unwrap();
+            assert_eq!(failed_readiness.status, "rollback_pending");
+            assert_eq!(failed_readiness.phase, "readiness_failed");
+            assert!(!failed_readiness.rollback_attempted);
+        }
         let result = startup_gate_with_paths(
             &data_dir,
             &root,
