@@ -5082,11 +5082,11 @@ mod tests {
         use std::io::Write;
         use std::net::{TcpListener, TcpStream};
 
-        let prefix = b"HTTP/1.1 200 OK\\r\\nX-Pad: ";
-        let suffix = b"\\r\\n\\r\\n";
+        let prefix = b"HTTP/1.1 200 OK\r\nX-Pad: ";
+        let suffix = b"\r\n\r\n";
         let padding_length = MAX_HTTP_RESPONSE_HEADER_BYTES - prefix.len() - suffix.len();
         let mut response = prefix.to_vec();
-        response.extend(std::iter::repeat_n(b'a', padding_length));
+        response.extend(vec![b'a'; padding_length]);
         response.extend_from_slice(suffix);
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
