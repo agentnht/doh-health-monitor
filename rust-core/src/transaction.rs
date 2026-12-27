@@ -2846,6 +2846,15 @@ mod tests {
             tx03_process_startup_gate_recover,
         );
         match std::env::var("TX03_DAEMON_RELOAD_MODE").as_deref() {
+            Ok("first") => assert!(
+                matches!(
+                    result.unwrap(),
+                    StartupGate::Continue {
+                        update_pending: true
+                    }
+                ),
+                "first startup-gate process must claim the single readiness retry"
+            ),
             Ok("fail") => {
                 let error = result.unwrap_err();
                 assert!(
@@ -3986,7 +3995,10 @@ mod tests {
             config_backup: Some("config.json.gen-1.bak".into()),
             rollback_attempted: false,
         };
-        write_update_state(&data_dir, &state).unwrap();
+        let mut startup_state = state.clone();
+        startup_state.status = "starting".into();
+        startup_state.phase = "readiness_pending".into();
+        write_update_state(&data_dir, &startup_state).unwrap();
         write_installed_state(
             &data_dir,
             &InstalledState {
@@ -4026,6 +4038,25 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         };
+        run_recovery_process("first");
+        let readiness_retry = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(readiness_retry.status, "starting");
+        assert_eq!(readiness_retry.phase, "readiness_retry");
+        assert!(!readiness_retry.rollback_attempted);
+        assert_eq!(
+            fs::read(root.join("plugin.marker")).unwrap(),
+            b"new-plugin",
+            "claiming readiness retry must not start rollback"
+        );
+        assert_eq!(
+            fs::read(host_libexec.join("recovery.marker")).unwrap(),
+            b"new-host"
+        );
+        assert!(
+            !recovery_events.exists(),
+            "readiness retry must not stop services or enter rollback recovery"
+        );
+
         run_recovery_process("fail");
         let pending = read_update_state(&data_dir).unwrap().unwrap();
         assert_eq!(pending.status, "rollback_pending");
