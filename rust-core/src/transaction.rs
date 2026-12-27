@@ -5222,6 +5222,25 @@ mod tests {
     }
 
     #[test]
+    fn tx03_http_response_parser_validates_every_header_name_byte() {
+        for byte in 0_u8..=u8::MAX {
+            if matches!(byte, b'\\r' | b'\\n' | b':') {
+                continue;
+            }
+            let is_token = byte.is_ascii_alphanumeric()
+                || b"!#$%&'*+-.^_`|~".contains(&byte);
+            let mut response = b"HTTP/1.1 200 OK\\r\\nX".to_vec();
+            response.push(byte);
+            response.extend_from_slice(b"Y: value\\r\\n\\r\\n");
+            assert_eq!(
+                http_response_is_200(&response),
+                is_token,
+                "unexpected HTTP field-name byte classification: {byte:#04x}"
+            );
+        }
+    }
+
+    #[test]
     fn tx03_http_response_parser_rejects_non_token_header_name_bytes() {
         for byte in b"()<>@,;?={} " {
             let mut response = b"HTTP/1.1 200 OK\r\nX-Test".to_vec();
