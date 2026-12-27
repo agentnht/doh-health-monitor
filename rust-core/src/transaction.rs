@@ -2580,14 +2580,14 @@ pub fn verify_main_readiness(address: std::net::SocketAddr) -> Result<(), String
 fn http_response_is_200(response: &[u8]) -> bool {
     let Some(header_end) = response
         .windows(4)
-        .position(|window| window == b"\\r\\n\\r\\n")
+        .position(|window| window == b"\r\n\r\n")
     else {
         return false;
     };
     let headers = &response[..header_end];
     let Some(status_line_end) = headers
         .windows(2)
-        .position(|window| window == b"\\r\\n")
+        .position(|window| window == b"\r\n")
     else {
         return false;
     };
@@ -4944,9 +4944,9 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0_u8; 256];
             let length = stream.read(&mut request).unwrap();
-            assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\\r\\n"));
+            assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\r\n"));
             stream
-                .write_all(b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n")
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n")
                 .unwrap();
         });
 
