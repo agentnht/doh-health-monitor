@@ -5223,6 +5223,21 @@ mod tests {
     }
 
     #[test]
+    fn tx03_http_response_parser_accepts_obs_text_in_reason_and_header_values() {
+        for byte in 0x80_u8..=0xff {
+            let mut response = b"HTTP/1.1 200 ".to_vec();
+            response.push(byte);
+            response.extend_from_slice(b"\r\nX-Test: value");
+            response.push(byte);
+            response.extend_from_slice(b"\r\n\r\n");
+            assert!(
+                http_response_is_200(&response),
+                "valid obs-text byte was rejected in HTTP fields: {byte:#04x}"
+            );
+        }
+    }
+
+    #[test]
     fn tx03_http_response_parser_rejects_control_bytes_in_reason_and_header_values() {
         for byte in (0x00_u8..=0x1f)
             .chain(std::iter::once(0x7f))
