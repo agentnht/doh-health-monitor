@@ -5009,16 +5009,16 @@ mod tests {
     #[test]
     fn tx03_http_response_parser_rejects_malformed_status_lines_and_headers() {
         for response in [
-            &b"HTTP/1.1 200\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 OK reason\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 20 OK\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 2000 OK\\r\\n\\r\\n"[..],
-            &b"HTTP/2 200 OK\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 200 OK\\n\\n"[..],
-            &b"HTTP/1.1 200 OK\\r\\nMissingColon\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 200 OK\\r\\nBad Header: value\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 200 OK\\r\\n folded: value\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 200 OK\\r\\nX-Test: bad\\x01value\\r\\n\\r\\n"[..],
+            &b"HTTP/1.1 200\r\n\r\n"[..],
+            &b"HTTP/1.1 OK reason\r\n\r\n"[..],
+            &b"HTTP/1.1 20 OK\r\n\r\n"[..],
+            &b"HTTP/1.1 2000 OK\r\n\r\n"[..],
+            &b"HTTP/2 200 OK\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\n\n"[..],
+            &b"HTTP/1.1 200 OK\r\nMissingColon\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nBad Header: value\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\n folded: value\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-Test: bad\x01value\r\n\r\n"[..],
         ] {
             assert!(
                 !http_response_is_200(response),
