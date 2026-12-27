@@ -5200,6 +5200,19 @@ mod tests {
     }
 
     #[test]
+    fn tx03_http_response_parser_rejects_non_token_header_name_bytes() {
+        for byte in b"()<>@,;:\"/[]?={} " {
+            let mut response = b"HTTP/1.1 200 OK\r\nX-Test".to_vec();
+            response.push(*byte);
+            response.extend_from_slice(b": value\r\n\r\n");
+            assert!(
+                !http_response_is_200(&response),
+                "invalid HTTP header-name byte was accepted: {byte:#04x}"
+            );
+        }
+    }
+
+    #[test]
     fn tx03_http_response_parser_rejects_malformed_status_lines_and_headers() {
         for response in [
             &b"HTTP/1.1 200\r\n\r\n"[..],
