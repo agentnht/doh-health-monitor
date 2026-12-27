@@ -876,4 +876,4 @@ VPS acceptance допускается только после прохожден
 
 
 - Следующий parser test добавлен commit `e7c03b171e5ae64c4b78c3bbac9c0a96c305d6b1`: `tx03_http_response_parser_preserves_reason_and_header_value_byte_classification`. Он повторяет полную матрицу `0x00–0xFF`, но проверяет каждый байт внутри непустого префикса и суффикса, отдельно в reason phrase и header value. Это проверяет классификацию не только в односимвольном значении, но и при наличии окружающего текста; CR/LF пропущены как framing delimiters.
-- **CI #3676:** [run 52141757281](https://github.com/agentnht/doh-health-monitor/actions/runs/52141757281), commit `e7c03b171e5ae64c4b78c3bbac9c0a96c305d6b1` — запуск создан; статус при обновлении плана: `queued`. Результат Rust Core formatting, тестов и полного workflow ещё не подтверждён.
+- **CI #3676:** [run 52141757281](https://github.com/agentnht/doh-health-monitor/actions/runs/52141757281), commit `e7c03b171e5ae64c4b78c3bbac9c0a96c305d6b1` — независимый Rust Core formatting job `161232116356` завершился **SUCCESS**. Основной `telegram-bot` job `161232233484` создан и ожидает запуска (`queued`); Rust Core suite и полный workflow пока не подтверждены.
