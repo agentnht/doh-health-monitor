@@ -2332,8 +2332,9 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
                 });
             }
             Some(StartupGatePendingAction::Rollback) => {
-                let executable = std::env::current_exe()
-                    .map_err(|error| format!("resolve plugin executable before rollback: {error}"))?;
+                let executable = std::env::current_exe().map_err(|error| {
+                    format!("resolve plugin executable before rollback: {error}")
+                })?;
                 if let Err(error) = recover_rollback(data_dir, &root, &executable, state.clone()) {
                     persist_rollback_failure(data_dir, &state, &error)?;
                     return Err(format!("update rollback failed: {error}"));
@@ -4712,9 +4713,8 @@ mod tests {
         const TEST_NAME: &str =
             "transaction::tests::tx03_startup_gate_retry_checkpoint_survives_process_restart";
         if let Some(mode) = std::env::var_os("TX03_STARTUP_GATE_CHILD") {
-            let data_dir = std::path::PathBuf::from(
-                std::env::var_os("TX03_STARTUP_GATE_DATA").unwrap(),
-            );
+            let data_dir =
+                std::path::PathBuf::from(std::env::var_os("TX03_STARTUP_GATE_DATA").unwrap());
             let state = read_update_state(&data_dir).unwrap().unwrap();
             let action = startup_gate_pending_action(&data_dir, &state).unwrap();
             match mode.to_str().unwrap() {
