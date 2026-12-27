@@ -2584,14 +2584,13 @@ fn http_response_is_200(response: &[u8]) -> bool {
     else {
         return false;
     };
-    let headers = &response[..header_end];
-    let Some(status_line_end) = headers
+    let Some(status_line_end) = response[..header_end + 2]
         .windows(2)
         .position(|window| window == b"\r\n")
     else {
         return false;
     };
-    let mut fields = headers[..status_line_end].split(|byte| *byte == b' ');
+    let mut fields = response[..status_line_end].split(|byte| *byte == b' ');
     let version = fields.next().unwrap_or_default();
     let status = fields.next().unwrap_or_default();
     (version == b"HTTP/1.0" || version == b"HTTP/1.1") && status == b"200"
