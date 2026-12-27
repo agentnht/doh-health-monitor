@@ -2586,10 +2586,19 @@ fn verify_main_readiness_with_timeout(
     let deadline = Instant::now() + timeout;
     let mut last_error = String::new();
     while Instant::now() < deadline {
-        match TcpStream::connect_timeout(&address, Duration::from_millis(250)) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let connect_timeout = remaining.min(Duration::from_millis(250));
+        match TcpStream::connect_timeout(&address, connect_timeout) {
             Ok(mut stream) => {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+                let io_timeout = deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_secs(1));
+                if io_timeout.is_zero() {
+                    last_error = "main plugin HTTP readiness deadline expired".into();
+                    break;
+                }
+                let _ = stream.set_read_timeout(Some(io_timeout));
+                let _ = stream.set_write_timeout(Some(io_timeout));
                 if let Err(error) = stream.write_all(
                     b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
                 ) {
@@ -4872,6 +4881,38 @@ mod tests {
 
         assert!(error.starts_with(RETRYABLE_READINESS_PREFIX));
         assert!(error.contains("health endpoint did not return HTTP 200"));
+    }
+
+    #[test]
+    fn tx03_main_readiness_respects_overall_http_deadline() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 256];
+            let length = stream.read(&mut request).unwrap();
+            assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\\r\\n"));
+            std::thread::sleep(Duration::from_millis(700));
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nOK",
+            );
+        });
+
+        let started = Instant::now();
+        let error = verify_main_readiness_with_timeout(address, Duration::from_millis(200))
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        server.join().unwrap();
+
+        assert!(error.starts_with(RETRYABLE_READINESS_PREFIX));
+        assert!(error.contains("main plugin HTTP readiness failed"));
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "readiness probe exceeded its 200 ms deadline: {elapsed:?}"
+        );
     }
 
     #[test]
