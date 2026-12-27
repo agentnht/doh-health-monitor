@@ -2839,14 +2839,31 @@ mod tests {
         let data_dir = required_path("TX03_DATA_DIR");
         let root = required_path("TX03_PLUGIN_ROOT");
         let executable = required_path("TX03_HELPER");
+        let mode = std::env::var("TX03_DAEMON_RELOAD_MODE")
+            .expect("missing TX03_DAEMON_RELOAD_MODE");
+        if mode == "first" {
+            let error = verify_update_readiness(
+                &data_dir,
+                std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            )
+            .unwrap_err();
+            assert!(
+                error.contains(RETRYABLE_READINESS_PREFIX),
+                "unavailable HTTP readiness endpoint must be retryable: {error}"
+            );
+            let failed_readiness = read_update_state(&data_dir).unwrap().unwrap();
+            assert_eq!(failed_readiness.status, "starting");
+            assert_eq!(failed_readiness.phase, "readiness_pending");
+            assert!(!failed_readiness.rollback_attempted);
+        }
         let result = startup_gate_with_paths(
             &data_dir,
             &root,
             &executable,
             tx03_process_startup_gate_recover,
         );
-        match std::env::var("TX03_DAEMON_RELOAD_MODE").as_deref() {
-            Ok("first") => assert!(
+        match mode.as_str() {
+            "first" => assert!(
                 matches!(
                     result.unwrap(),
                     StartupGate::Continue {
