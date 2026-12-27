@@ -4722,16 +4722,35 @@ mod tests {
     }
     #[test]
     fn tx03_startup_gate_retry_checkpoint_survives_process_restart() {
+        fn test_recover_ok(
+            _data_dir: &Path,
+            _root: &Path,
+            _executable: &Path,
+            _state: UpdateState,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
         const TEST_NAME: &str =
             "transaction::tests::tx03_startup_gate_retry_checkpoint_survives_process_restart";
         if let Some(mode) = std::env::var_os("TX03_STARTUP_GATE_CHILD") {
             let data_dir =
                 std::path::PathBuf::from(std::env::var_os("TX03_STARTUP_GATE_DATA").unwrap());
-            let state = read_update_state(&data_dir).unwrap().unwrap();
-            let action = startup_gate_pending_action(&data_dir, &state).unwrap();
+            let executable = std::env::current_exe().unwrap();
+            let result =
+                startup_gate_with_paths(&data_dir, &data_dir, &executable, test_recover_ok)
+                    .unwrap();
             match mode.to_str().unwrap() {
-                "first" => assert_eq!(action, Some(StartupGatePendingAction::RetryReadiness)),
-                "second" => assert_eq!(action, Some(StartupGatePendingAction::Rollback)),
+                "first" => assert!(matches!(
+                    result,
+                    StartupGate::Continue {
+                        update_pending: true
+                    }
+                )),
+                "second" => assert!(matches!(
+                    result,
+                    StartupGate::RolledBack { executable: path } if path == executable
+                )),
                 other => panic!("unknown startup-gate child mode: {other}"),
             }
             return;
