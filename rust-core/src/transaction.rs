@@ -4734,12 +4734,14 @@ mod tests {
         }
 
         fn test_recover_ok(
-            _data_dir: &Path,
+            data_dir: &Path,
             _root: &Path,
             _executable: &Path,
-            _state: UpdateState,
+            mut state: UpdateState,
         ) -> Result<(), String> {
-            Ok(())
+            state.status = "rolled_back".into();
+            state.phase = "rollback_complete".into();
+            write_update_state(data_dir, &state)
         }
 
         const TEST_NAME: &str =
