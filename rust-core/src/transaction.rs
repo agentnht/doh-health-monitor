@@ -5101,7 +5101,7 @@ mod tests {
         let elapsed = started.elapsed();
         server.join().unwrap();
 
-        assert!(error.contains("read HTTP readiness headers"));
+        assert!(error.contains("deadline expired while reading headers"));
         assert!(
             elapsed < Duration::from_millis(400),
             "HTTP header reader exceeded its absolute deadline: {elapsed:?}"
