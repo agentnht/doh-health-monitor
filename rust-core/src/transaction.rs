@@ -5064,7 +5064,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream
-                .write_all(b"HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\n")
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n")
                 .unwrap();
         });
         let mut stream = TcpStream::connect(address).unwrap();
