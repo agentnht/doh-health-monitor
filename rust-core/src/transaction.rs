@@ -5223,6 +5223,30 @@ mod tests {
     }
 
     #[test]
+    fn tx03_http_response_parser_rejects_control_bytes_in_reason_and_header_values() {
+        for byte in (0x00_u8..=0x1f)
+            .chain(std::iter::once(0x7f))
+            .filter(|byte| !matches!(*byte, b'\\t' | b'\\r' | b'\\n'))
+        {
+            let mut reason_response = b"HTTP/1.1 200 ".to_vec();
+            reason_response.push(byte);
+            reason_response.extend_from_slice(b"reason\\r\\n\\r\\n");
+            assert!(
+                !http_response_is_200(&reason_response),
+                "control byte in HTTP reason phrase was accepted: {byte:#04x}"
+            );
+
+            let mut value_response = b"HTTP/1.1 200 OK\\r\\nX-Test: value".to_vec();
+            value_response.push(byte);
+            value_response.extend_from_slice(b"tail\\r\\n\\r\\n");
+            assert!(
+                !http_response_is_200(&value_response),
+                "control byte in HTTP header value was accepted: {byte:#04x}"
+            );
+        }
+    }
+
+    #[test]
     fn tx03_http_response_parser_rejects_malformed_status_lines_and_headers() {
         for response in [
             &b"HTTP/1.1 200\r\n\r\n"[..],
