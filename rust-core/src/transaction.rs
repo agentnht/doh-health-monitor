@@ -160,17 +160,14 @@ enum StartupGatePendingAction {
 fn startup_gate_pending_action(
     data_dir: &Path,
     state: &UpdateState,
-) -> Result<StartupGatePendingAction, String> {
+) -> Result<Option<StartupGatePendingAction>, String> {
     if claim_readiness_retry(data_dir, state)? {
-        return Ok(StartupGatePendingAction::RetryReadiness);
+        return Ok(Some(StartupGatePendingAction::RetryReadiness));
     }
     if update_is_pending(state) {
-        return Ok(StartupGatePendingAction::Rollback);
+        return Ok(Some(StartupGatePendingAction::Rollback));
     }
-    Err(format!(
-        "update transaction status {:?} is not pending",
-        state.status
-    ))
+    Ok(None)
 }
 
 pub fn validate_data_directory(path: &Path) -> Result<(), String> {
@@ -2329,12 +2326,12 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
         // The durable action is shared with the cross-process startup-gate test:
         // one readiness retry is claimed once, then the next startup rolls back.
         match startup_gate_pending_action(data_dir, &state)? {
-            StartupGatePendingAction::RetryReadiness => {
+            Some(StartupGatePendingAction::RetryReadiness) => {
                 return Ok(StartupGate::Continue {
                     update_pending: true,
                 });
             }
-            StartupGatePendingAction::Rollback => {
+            Some(StartupGatePendingAction::Rollback) => {
                 let executable = std::env::current_exe()
                     .map_err(|error| format!("resolve plugin executable before rollback: {error}"))?;
                 if let Err(error) = recover_rollback(data_dir, &root, &executable, state.clone()) {
@@ -2343,6 +2340,7 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
                 }
                 return Ok(StartupGate::RolledBack { executable });
             }
+            None => {}
         }
         match state.status.as_str() {
             "rollback_failed" => {
@@ -4720,8 +4718,14 @@ mod tests {
             let state = read_update_state(&data_dir).unwrap().unwrap();
             let action = startup_gate_pending_action(&data_dir, &state).unwrap();
             match mode.to_str().unwrap() {
-                "first" => assert_eq!(action, StartupGatePendingAction::RetryReadiness),
-                "second" => assert_eq!(action, StartupGatePendingAction::Rollback),
+                "first" => assert_eq!(
+                    action,
+                    Some(StartupGatePendingAction::RetryReadiness)
+                ),
+                "second" => assert_eq!(
+                    action,
+                    Some(StartupGatePendingAction::Rollback)
+                ),
                 other => panic!("unknown startup-gate child mode: {other}"),
             }
             return;
