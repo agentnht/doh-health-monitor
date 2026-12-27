@@ -3997,14 +3997,14 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(&recovery_events).unwrap(),
-            "stop:3\\n",
+            "stop:3\n",
             "the first independent process stops the active Bot and Broker and exits"
         );
 
         run_recovery_process("success");
         assert_eq!(
             fs::read_to_string(&recovery_events).unwrap(),
-            "stop:3\\nstop:3\\nstart:5\\n",
+            "stop:3\nstop:3\nstart:5\n",
             "the fresh process replays rollback, stops the in-flight services, and restores the saved Bot/cleanup-timer state"
         );
 
