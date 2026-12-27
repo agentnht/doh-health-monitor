@@ -2666,11 +2666,14 @@ fn read_http_response_headers(
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) && Instant::now() >= deadline =>
+                ) =>
             {
-                return Err(
-                    "main plugin HTTP readiness deadline expired while reading headers".into(),
-                );
+                if Instant::now() >= deadline {
+                    return Err(
+                        "main plugin HTTP readiness deadline expired while reading headers"
+                            .into(),
+                    );
+                }
             }
             Err(error) => return Err(format!("read HTTP readiness headers: {error}")),
         }
@@ -2697,9 +2700,9 @@ fn verify_main_readiness_with_timeout(
                     last_error = "main plugin HTTP readiness deadline expired".into();
                     break;
                 }
-                let _ = stream.set_read_timeout(Some(io_timeout));
-                let _ = stream.set_write_timeout(Some(io_timeout));
-                if let Err(error) = stream.write_all(
+                if let Err(error) = stream.set_write_timeout(Some(io_timeout)) {
+                    last_error = format!("set HTTP readiness write timeout: {error}");
+                } else if let Err(error) = stream.write_all(
                     b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
                 ) {
                     last_error = error.to_string();
@@ -2713,7 +2716,11 @@ fn verify_main_readiness_with_timeout(
             }
             Err(error) => last_error = error.to_string(),
         }
-        std::thread::sleep(Duration::from_millis(100));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(100)));
     }
     Err(format!(
         "{RETRYABLE_READINESS_PREFIX}main plugin HTTP readiness failed: {last_error}"
@@ -5010,6 +5017,23 @@ mod tests {
             elapsed < Duration::from_millis(500),
             "readiness probe exceeded its 200 ms deadline: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn tx03_main_readiness_retry_backoff_does_not_exceed_deadline() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+
+        let started = Instant::now();
+        let error =
+            verify_main_readiness_with_timeout(address, Duration::from_millis(50)).unwrap_err();
+        let elapsed = started.elapsed();
+
+        assert!(error.starts_with(RETRYABLE_READINESS_PREFIX));
+        assert!(elapsed < Duration::from_millis(90), "retry backoff exceeded remaining deadline: {elapsed:?}");
     }
 
     #[test]
