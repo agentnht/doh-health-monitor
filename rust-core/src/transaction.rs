@@ -4807,6 +4807,7 @@ mod tests {
 
         fs::remove_dir_all(directory).unwrap();
     }
+
     #[test]
     fn tx03_main_readiness_accepts_only_http_200_health_response() {
         use std::io::{Read, Write};
@@ -4820,7 +4821,9 @@ mod tests {
             let length = stream.read(&mut request).unwrap();
             assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\\r\\n"));
             stream
-                .write_all(b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nOK")
+                .write_all(
+                    b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nOK",
+                )
                 .unwrap();
         });
 
