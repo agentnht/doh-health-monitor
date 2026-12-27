@@ -2578,10 +2578,7 @@ pub fn verify_main_readiness(address: std::net::SocketAddr) -> Result<(), String
 }
 
 fn http_response_is_200(response: &[u8]) -> bool {
-    let Some(header_end) = response
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-    else {
+    let Some(header_end) = response.windows(4).position(|window| window == b"\r\n\r\n") else {
         return false;
     };
     let Some(status_line_end) = response[..header_end + 2]
@@ -4949,8 +4946,8 @@ mod tests {
                 .unwrap();
         });
 
-        let error = verify_main_readiness_with_timeout(address, Duration::from_millis(250))
-            .unwrap_err();
+        let error =
+            verify_main_readiness_with_timeout(address, Duration::from_millis(250)).unwrap_err();
         server.join().unwrap();
 
         assert!(error.starts_with(RETRYABLE_READINESS_PREFIX));
