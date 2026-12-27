@@ -5225,13 +5225,13 @@ mod tests {
     #[test]
     fn tx03_http_response_parser_handles_empty_values_and_optional_whitespace() {
         for response in [
-            &b"HTTP/1.1 200 \\r\\nX-Empty:\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 200 OK\\r\\nX-Empty: \\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 200 OK\\r\\nX-Empty:\\t\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 200 OK\\r\\nX-OWS: \\t \\t\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 200 OK\\r\\nX-OWS:\\tvalue \\t\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 200 OK\\r\\nX-OWS:  value  \\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 200 OK\\r\\nX-First: one\\r\\nX-Second:\\t\\r\\n\\r\\n"[..],
+            &b"HTTP/1.1 200 \r\nX-Empty:\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-Empty: \r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-Empty:\t\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-OWS: \t \t\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-OWS:\tvalue \t\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-OWS:  value  \r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-First: one\r\nX-Second:\t\r\n\r\n"[..],
         ] {
             assert!(
                 http_response_is_200(response),
@@ -5240,11 +5240,11 @@ mod tests {
         }
 
         for response in [
-            &b"HTTP/1.1\\t200 OK\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1  200 OK\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 200 OK\\r\\nX-Test : value\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 200 OK\\r\\nX-Test\\t: value\\r\\n\\r\\n"[..],
-            &b"HTTP/1.1 200 OK\\r\\nX-Test: value\\n\\r\\n"[..],
+            &b"HTTP/1.1\t200 OK\r\n\r\n"[..],
+            &b"HTTP/1.1  200 OK\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-Test : value\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-Test\t: value\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-Test: value\n\r\n"[..],
         ] {
             assert!(
                 !http_response_is_200(response),
