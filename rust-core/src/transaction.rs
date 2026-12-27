@@ -5013,6 +5013,39 @@ mod tests {
     }
 
     #[test]
+    fn tx03_main_readiness_enforces_absolute_deadline_during_fragmented_response() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            assert!(request.starts_with(b"GET /healthz HTTP/1.1\r\n"));
+
+            for byte in b"HTTP/1.1 200 OK\r\nX-Slow: abcdefghijklmnopqrstuvwxyz\r\n\r\n" {
+                if stream.write_all(&[*byte]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+
+        let error =
+            verify_main_readiness_with_timeout(address, Duration::from_millis(180)).unwrap_err();
+        server.join().unwrap();
+
+        assert!(error.starts_with(RETRYABLE_READINESS_PREFIX));
+        assert!(error.contains("deadline expired while reading headers"));
+    }
+
+    #[test]
     fn tx03_main_readiness_rejects_truncated_http_200_response() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
