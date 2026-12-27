@@ -4894,10 +4894,10 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0_u8; 256];
             let length = stream.read(&mut request).unwrap();
-            assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\\r\\n"));
+            assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\r\n"));
             std::thread::sleep(Duration::from_millis(700));
             let _ = stream.write_all(
-                b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nOK",
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
             );
         });
 
