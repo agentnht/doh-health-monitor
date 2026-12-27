@@ -5055,6 +5055,29 @@ mod tests {
     }
 
     #[test]
+    fn tx03_http_response_header_reader_rejects_eof_before_header_terminator() {
+        use std::io::Write;
+        use std::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\n")
+                .unwrap();
+        });
+        let mut stream = TcpStream::connect(address).unwrap();
+
+        let error =
+            read_http_response_headers(&mut stream, Instant::now() + Duration::from_secs(1))
+                .unwrap_err();
+        server.join().unwrap();
+
+        assert!(error.contains("connection closed before response headers completed"));
+    }
+
+    #[test]
     fn tx03_http_response_header_reader_rejects_oversized_headers() {
         use std::io::Write;
         use std::net::{TcpListener, TcpStream};
