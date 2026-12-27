@@ -5078,6 +5078,51 @@ mod tests {
     }
 
     #[test]
+    fn tx03_http_response_header_reader_enforces_exact_size_boundary() {
+        use std::io::Write;
+        use std::net::{TcpListener, TcpStream};
+
+        let prefix = b"HTTP/1.1 200 OK\\r\\nX-Pad: ";
+        let suffix = b"\\r\\n\\r\\n";
+        let padding_length = MAX_HTTP_RESPONSE_HEADER_BYTES - prefix.len() - suffix.len();
+        let mut response = prefix.to_vec();
+        response.extend(std::iter::repeat_n(b'a', padding_length));
+        response.extend_from_slice(suffix);
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_response = response.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(&server_response).unwrap();
+        });
+        let mut stream = TcpStream::connect(address).unwrap();
+        let headers =
+            read_http_response_headers(&mut stream, Instant::now() + Duration::from_secs(1))
+                .unwrap();
+        server.join().unwrap();
+
+        assert_eq!(headers.len(), MAX_HTTP_RESPONSE_HEADER_BYTES);
+        assert!(http_response_is_200(&headers));
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut oversized_response = response;
+        oversized_response.insert(oversized_response.len() - suffix.len(), b'a');
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(&oversized_response).unwrap();
+        });
+        let mut stream = TcpStream::connect(address).unwrap();
+        let error =
+            read_http_response_headers(&mut stream, Instant::now() + Duration::from_secs(1))
+                .unwrap_err();
+        server.join().unwrap();
+
+        assert!(error.contains("headers exceeded 16384 bytes"));
+    }
+
+    #[test]
     fn tx03_http_response_header_reader_enforces_absolute_deadline() {
         use std::io::Write;
         use std::net::{TcpListener, TcpStream};
