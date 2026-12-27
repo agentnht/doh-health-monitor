@@ -3444,6 +3444,43 @@ fn read_pending(connection: &mut PendingConnection) -> PendingState {
     }
 }
 
+fn run_http_worker<F>(
+    receiver: Arc<Mutex<mpsc::Receiver<(TcpStream, Vec<u8>)>>>,
+    worker_done: mpsc::Sender<()>,
+    worker_index: usize,
+    mut handle_request: F,
+) where
+    F: FnMut(TcpStream, Vec<u8>),
+{
+    loop {
+        let next = {
+            let guard = receiver
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.recv_timeout(Duration::from_millis(100))
+        };
+        match next {
+            Ok((stream, buffered)) => {
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle_request(stream, buffered);
+                }))
+                .is_err()
+                {
+                    crate::logging::emit(
+                        "ERROR",
+                        format_args!(
+                            "HTTP worker recovered from request panic worker={worker_index}"
+                        ),
+                    );
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let _ = worker_done.send(());
+}
+
 fn serve_inner(
     listener: TcpListener,
     status_token: String,
@@ -3477,29 +3514,16 @@ fn serve_inner(
             thread::Builder::new()
                 .name(format!("plugin-http-{index}"))
                 .spawn(move || {
-                    loop {
-                        let next = {
-                            let guard = receiver
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            guard.recv_timeout(Duration::from_millis(100))
-                        };
-                        match next {
-                            Ok((stream, buffered)) => {
-                                let _ = handle_connection(
-                                    stream,
-                                    buffered,
-                                    status_token.as_str(),
-                                    &session,
-                                    status.as_ref(),
-                                    worker_shutdown.as_ref(),
-                                );
-                            }
-                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        }
-                    }
-                    let _ = worker_done.send(());
+                    run_http_worker(receiver, worker_done, index, move |stream, buffered| {
+                        let _ = handle_connection(
+                            stream,
+                            buffered,
+                            status_token.as_str(),
+                            &session,
+                            status.as_ref(),
+                            worker_shutdown.as_ref(),
+                        );
+                    });
                 })?,
         );
     }
@@ -5397,6 +5421,49 @@ mod tests {
             response_for(&wrong_origin, "secret", &mut session, &|| "{}".into()).status,
             403
         );
+    }
+
+    #[test]
+    fn http_worker_survives_panicking_request_handler_and_processes_next_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+
+        let first_client = TcpStream::connect(address).unwrap();
+        let (first_stream, _) = listener.accept().unwrap();
+        let second_client = TcpStream::connect(address).unwrap();
+        let (second_stream, _) = listener.accept().unwrap();
+
+        let (queue_tx, queue_rx) = mpsc::sync_channel(2);
+        let receiver = Arc::new(Mutex::new(queue_rx));
+        let (worker_done_tx, worker_done_rx) = mpsc::channel();
+        let (processed_tx, processed_rx) = mpsc::channel();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker_calls = Arc::clone(&calls);
+
+        let worker = thread::spawn(move || {
+            run_http_worker(receiver, worker_done_tx, 7, move |stream, _buffered| {
+                drop(stream);
+                if worker_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("injected HTTP request handler panic");
+                }
+                processed_tx.send(()).unwrap();
+            });
+        });
+
+        queue_tx.send((first_stream, Vec::new())).unwrap();
+        queue_tx.send((second_stream, Vec::new())).unwrap();
+        drop(queue_tx);
+
+        processed_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("HTTP worker did not process the request after recovering from panic");
+        worker.join().unwrap();
+        worker_done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("HTTP worker did not report completion after queue shutdown");
+
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        drop((first_client, second_client));
     }
 
     #[test]
