@@ -13,6 +13,8 @@ const MAX_HTTP_BODY_BYTES: usize = 1 << 20;
 const MAX_CONFIG_FILE_BYTES: usize = 2 << 20;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const HTTP_REQUEST_DEADLINE: Duration = Duration::from_secs(5);
+type HttpWorkItem = (TcpStream, Vec<u8>);
+type HttpWorkReceiver = Arc<Mutex<mpsc::Receiver<HttpWorkItem>>>;
 #[cfg(test)]
 static NEVER_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 const WEB_UI_SESSION_COOKIE: &str = "doh_web_session";
@@ -3445,7 +3447,7 @@ fn read_pending(connection: &mut PendingConnection) -> PendingState {
 }
 
 fn run_http_worker<F>(
-    receiver: Arc<Mutex<mpsc::Receiver<(TcpStream, Vec<u8>)>>>,
+    receiver: HttpWorkReceiver,
     worker_done: mpsc::Sender<()>,
     worker_index: usize,
     mut handle_request: F,
@@ -3495,7 +3497,7 @@ fn serve_inner(
     listener.set_nonblocking(true)?;
     const HTTP_WORKERS: usize = 16;
     const HTTP_QUEUE_CAPACITY: usize = 64;
-    let (sender, receiver) = mpsc::sync_channel::<(TcpStream, Vec<u8>)>(HTTP_QUEUE_CAPACITY);
+    let (sender, receiver) = mpsc::sync_channel::<HttpWorkItem>(HTTP_QUEUE_CAPACITY);
     let receiver = Arc::new(Mutex::new(receiver));
     let mut web_ui_session = WebUiSession::with_data_dir(bootstrap_token, data_dir);
     web_ui_session.web_ui_enabled = options.web_ui_enabled;
