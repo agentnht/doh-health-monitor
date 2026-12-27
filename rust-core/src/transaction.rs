@@ -5206,6 +5206,9 @@ mod tests {
             &b"HTTP/1.1 200 OK\r\nBad Header: value\r\n\r\n"[..],
             &b"HTTP/1.1 200 OK\r\n folded: value\r\n\r\n"[..],
             &b"HTTP/1.1 200 OK\r\nX-Test: bad\x01value\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-Test: bad\x00value\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-Test: bad\x7fvalue\r\n\r\n"[..],
+            &b"HTTP/1.1 200 bad\x01reason\r\n\r\n"[..],
         ] {
             assert!(
                 !http_response_is_200(response),
