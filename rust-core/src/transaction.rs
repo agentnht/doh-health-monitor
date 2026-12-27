@@ -4956,14 +4956,14 @@ mod tests {
 
     #[test]
     fn tx03_http_response_parser_requires_complete_valid_200_status() {
-        assert!(http_response_is_200(b"HTTP/1.1 200 OK\\r\\n\\r\\n"));
-        assert!(http_response_is_200(b"HTTP/1.0 200 OK\\r\\n\\r\\n"));
+        assert!(http_response_is_200(b"HTTP/1.1 200 OK\r\n\r\n"));
+        assert!(http_response_is_200(b"HTTP/1.0 200 OK\r\n\r\n"));
         assert!(!http_response_is_200(
-            b"HTTP/1.1 503 Service Unavailable\\r\\n\\r\\n"
+            b"HTTP/1.1 503 Service Unavailable\r\n\r\n"
         ));
-        assert!(!http_response_is_200(b"HTTX/1.1 200 OK\\r\\n\\r\\n"));
-        assert!(!http_response_is_200(b"HTTP/1.1 2000 OK\\r\\n\\r\\n"));
-        assert!(!http_response_is_200(b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n"));
+        assert!(!http_response_is_200(b"HTTX/1.1 200 OK\r\n\r\n"));
+        assert!(!http_response_is_200(b"HTTP/1.1 2000 OK\r\n\r\n"));
+        assert!(!http_response_is_200(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"));
     }
 
     #[test]
