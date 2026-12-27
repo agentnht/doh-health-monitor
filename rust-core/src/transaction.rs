@@ -4951,7 +4951,7 @@ mod tests {
         server.join().unwrap();
 
         assert!(error.starts_with(RETRYABLE_READINESS_PREFIX));
-        assert!(error.contains("health endpoint did not return HTTP 200"));
+        assert!(error.contains("main plugin HTTP readiness failed"));
     }
 
     #[test]
