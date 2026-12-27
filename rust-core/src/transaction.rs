@@ -5068,14 +5068,20 @@ mod tests {
     fn tx03_main_readiness_handles_fragmented_header_terminator_without_waiting_for_body() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
+        use std::sync::mpsc;
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
+        let (release_server, wait_for_release) = mpsc::channel();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0_u8; 256];
-            let length = stream.read(&mut request).unwrap();
-            assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\r\n"));
+            let mut request = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            assert!(request.starts_with(b"GET /healthz HTTP/1.1\r\n"));
 
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nX-Fragmented: yes\r")
@@ -5087,17 +5093,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
             stream.write_all(b"\n").unwrap();
 
-            // Keep the connection open without sending a body. Readiness is
-            // established by the complete header block, not EOF or body data.
-            std::thread::sleep(Duration::from_millis(300));
+            // Hold the connection open without sending a body. The test
+            // releases this server only after readiness has returned.
+            wait_for_release
+                .recv_timeout(Duration::from_secs(2))
+                .expect("readiness probe did not return before the connection closed");
         });
 
-        let started = Instant::now();
         verify_main_readiness_with_timeout(address, Duration::from_secs(1)).unwrap();
-        assert!(
-            started.elapsed() < Duration::from_millis(250),
-            "readiness did not stop after the fragmented header terminator"
-        );
+        release_server.send(()).unwrap();
         server.join().unwrap();
     }
 
