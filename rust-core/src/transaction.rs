@@ -2629,11 +2629,52 @@ fn http_response_is_200(response: &[u8]) -> bool {
                 .all(|byte| *byte == b'\t' || (0x20..=0x7e).contains(byte) || *byte >= 0x80)
     })
 }
+
+const MAX_HTTP_RESPONSE_HEADER_BYTES: usize = 16 * 1024;
+
+fn read_http_response_headers(
+    stream: &mut std::net::TcpStream,
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    let mut response = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("main plugin HTTP readiness deadline expired while reading headers".into());
+        }
+        let capacity = MAX_HTTP_RESPONSE_HEADER_BYTES.saturating_sub(response.len());
+        if capacity == 0 {
+            return Err("main plugin HTTP response headers exceeded 16384 bytes".into());
+        }
+        stream
+            .set_read_timeout(Some(remaining))
+            .map_err(|error| format!("set HTTP readiness read timeout: {error}"))?;
+        let limit = capacity.min(chunk.len());
+        match stream.read(&mut chunk[..limit]) {
+            Ok(0) => return Err("HTTP connection closed before response headers completed".into()),
+            Ok(length) => {
+                response.extend_from_slice(&chunk[..length]);
+                if response
+                    .windows(4)
+                    .any(|window| window == b"\\r\\n\\r\\n")
+                {
+                    return Ok(response);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("read HTTP readiness headers: {error}")),
+        }
+    }
+}
+
 fn verify_main_readiness_with_timeout(
     address: std::net::SocketAddr,
     timeout: Duration,
 ) -> Result<(), String> {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpStream;
     let deadline = Instant::now() + timeout;
     let mut last_error = String::new();
@@ -2656,12 +2697,11 @@ fn verify_main_readiness_with_timeout(
                 ) {
                     last_error = error.to_string();
                 } else {
-                    let mut response = Vec::new();
-                    if stream.read_to_end(&mut response).is_ok() && http_response_is_200(&response)
-                    {
-                        return Ok(());
+                    match read_http_response_headers(&mut stream, deadline) {
+                        Ok(response) if http_response_is_200(&response) => return Ok(()),
+                        Ok(_) => last_error = "health endpoint did not return HTTP 200".into(),
+                        Err(error) => last_error = error,
                     }
-                    last_error = "health endpoint did not return HTTP 200".into();
                 }
             }
             Err(error) => last_error = error.to_string(),
