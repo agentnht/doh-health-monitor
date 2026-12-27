@@ -2319,9 +2319,22 @@ fn restore_previous_snapshot_slot(snapshot: &Path) -> Result<PathBuf, String> {
     Ok(snapshot.to_path_buf())
 }
 
+type RollbackRecoveryFn = fn(&Path, &Path, &Path, UpdateState) -> Result<(), String>;
+
 pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     require_root_directory(data_dir)?;
     let root = plugin_root()?;
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("resolve plugin executable before startup gate: {error}"))?;
+    startup_gate_with_paths(data_dir, &root, &executable, recover_rollback)
+}
+
+fn startup_gate_with_paths(
+    data_dir: &Path,
+    root: &Path,
+    executable: &Path,
+    recover: RollbackRecoveryFn,
+) -> Result<StartupGate, String> {
     if let Some(state) = read_update_state(data_dir)? {
         // The durable action is shared with the cross-process startup-gate test:
         // one readiness retry is claimed once, then the next startup rolls back.
@@ -2332,14 +2345,13 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
                 });
             }
             Some(StartupGatePendingAction::Rollback) => {
-                let executable = std::env::current_exe().map_err(|error| {
-                    format!("resolve plugin executable before rollback: {error}")
-                })?;
-                if let Err(error) = recover_rollback(data_dir, &root, &executable, state.clone()) {
+                if let Err(error) = recover(data_dir, root, executable, state.clone()) {
                     persist_rollback_failure(data_dir, &state, &error)?;
                     return Err(format!("update rollback failed: {error}"));
                 }
-                return Ok(StartupGate::RolledBack { executable });
+                return Ok(StartupGate::RolledBack {
+                    executable: executable.to_path_buf(),
+                });
             }
             None => {}
         }
