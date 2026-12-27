@@ -5102,7 +5102,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn tx03_main_readiness_does_not_wait_for_http_body_or_connection_close() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
