@@ -2581,16 +2581,47 @@ fn http_response_is_200(response: &[u8]) -> bool {
     let Some(header_end) = response.windows(4).position(|window| window == b"\r\n\r\n") else {
         return false;
     };
-    let Some(status_line_end) = response[..header_end + 2]
-        .windows(2)
-        .position(|window| window == b"\r\n")
-    else {
+    let header_lines: Vec<&[u8]> = response[..header_end].split(|byte| *byte == b'\n').collect();
+    if header_lines.iter().any(|line| line.last() != Some(&b'\r')) {
+        return false;
+    }
+    let Some(status_line) = header_lines.first().map(|line| &line[..line.len() - 1]) else {
         return false;
     };
-    let mut fields = response[..status_line_end].split(|byte| *byte == b' ');
+    let mut fields = status_line.splitn(3, |byte| *byte == b' ');
     let version = fields.next().unwrap_or_default();
     let status = fields.next().unwrap_or_default();
-    (version == b"HTTP/1.0" || version == b"HTTP/1.1") && status == b"200"
+    let Some(reason) = fields.next() else {
+        return false;
+    };
+    if (version != b"HTTP/1.0" && version != b"HTTP/1.1")
+        || status.len() != 3
+        || !status.iter().all(u8::is_ascii_digit)
+        || status != b"200"
+        || !reason.iter().all(|byte| *byte == b'\t' || (0x20..=0x7e).contains(byte) || *byte >= 0x80)
+    {
+        return false;
+    }
+
+    header_lines.iter().skip(1).all(|line| {
+        let line = &line[..line.len() - 1];
+        if line.is_empty() || matches!(line.first(), Some(b' ' | b'\t')) {
+            return false;
+        }
+        let Some(colon) = line.iter().position(|byte| *byte == b':') else {
+            return false;
+        };
+        let name = &line[..colon];
+        let value = &line[colon + 1..];
+        !name.is_empty()
+            && name.iter().all(|byte| {
+                byte.is_ascii_alphanumeric()
+                    || b"!#$%&'*+-.^_`|~".contains(byte)
+            })
+            && value.iter().all(|byte| {
+                *byte == b'\t' || (0x20..=0x7e).contains(byte) || *byte >= 0x80
+            })
+    })
 }
 
 fn verify_main_readiness_with_timeout(
@@ -4966,6 +4997,27 @@ mod tests {
         assert!(!http_response_is_200(
             b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
         ));
+    }
+
+    #[test]
+    fn tx03_http_response_parser_rejects_malformed_status_lines_and_headers() {
+        for response in [
+            &b"HTTP/1.1 200\\r\\n\\r\\n"[..],
+            &b"HTTP/1.1 OK reason\\r\\n\\r\\n"[..],
+            &b"HTTP/1.1 20 OK\\r\\n\\r\\n"[..],
+            &b"HTTP/1.1 2000 OK\\r\\n\\r\\n"[..],
+            &b"HTTP/2 200 OK\\r\\n\\r\\n"[..],
+            &b"HTTP/1.1 200 OK\\n\\n"[..],
+            &b"HTTP/1.1 200 OK\\r\\nMissingColon\\r\\n\\r\\n"[..],
+            &b"HTTP/1.1 200 OK\\r\\nBad Header: value\\r\\n\\r\\n"[..],
+            &b"HTTP/1.1 200 OK\\r\\n folded: value\\r\\n\\r\\n"[..],
+            &b"HTTP/1.1 200 OK\\r\\nX-Test: bad\\x01value\\r\\n\\r\\n"[..],
+        ] {
+            assert!(
+                !http_response_is_200(response),
+                "malformed HTTP response was accepted: {response:?}"
+            );
+        }
     }
 
     #[test]
