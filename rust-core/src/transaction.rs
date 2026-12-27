@@ -2839,14 +2839,12 @@ mod tests {
         let data_dir = required_path("TX03_DATA_DIR");
         let root = required_path("TX03_PLUGIN_ROOT");
         let executable = required_path("TX03_HELPER");
-        let mode = std::env::var("TX03_DAEMON_RELOAD_MODE")
-            .expect("missing TX03_DAEMON_RELOAD_MODE");
+        let mode =
+            std::env::var("TX03_DAEMON_RELOAD_MODE").expect("missing TX03_DAEMON_RELOAD_MODE");
         if mode == "first" {
-            let error = verify_update_readiness(
-                &data_dir,
-                std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
-            )
-            .unwrap_err();
+            let error =
+                verify_update_readiness(&data_dir, std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+                    .unwrap_err();
             assert!(
                 error.contains(RETRYABLE_READINESS_PREFIX),
                 "unavailable HTTP readiness endpoint must be retryable: {error}"
