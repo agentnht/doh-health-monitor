@@ -2670,8 +2670,7 @@ fn read_http_response_headers(
             {
                 if Instant::now() >= deadline {
                     return Err(
-                        "main plugin HTTP readiness deadline expired while reading headers"
-                            .into(),
+                        "main plugin HTTP readiness deadline expired while reading headers".into(),
                     );
                 }
             }
@@ -5033,7 +5032,10 @@ mod tests {
         let elapsed = started.elapsed();
 
         assert!(error.starts_with(RETRYABLE_READINESS_PREFIX));
-        assert!(elapsed < Duration::from_millis(90), "retry backoff exceeded remaining deadline: {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_millis(90),
+            "retry backoff exceeded remaining deadline: {elapsed:?}"
+        );
     }
 
     #[test]
