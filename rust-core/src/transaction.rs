@@ -2870,14 +2870,14 @@ mod tests {
                 ),
                 "first startup-gate process must claim the single readiness retry"
             ),
-            Ok("fail") => {
+            "fail" => {
                 let error = result.unwrap_err();
                 assert!(
                     error.contains("process-boundary outage"),
                     "startup gate did not surface the injected retryable recovery failure: {error}"
                 );
             }
-            Ok("success") => assert!(
+            "success" => assert!(
                 matches!(
                     result.unwrap(),
                     StartupGate::RolledBack { executable: path } if path == executable
