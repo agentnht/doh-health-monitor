@@ -5381,6 +5381,23 @@ mod tests {
     }
 
     #[test]
+    fn tx03_http_response_parser_rejects_bare_line_breaks_in_status_and_header_values() {
+        for response in [
+            &b"HTTP/1.1 200 bad\rreason\r\n\r\n"[..],
+            &b"HTTP/1.1 200 bad\nreason\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-Test: bad\rvalue\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-Test: bad\nvalue\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-Test: first\r\n second\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-Test: first\r\n\tsecond\r\n\r\n"[..],
+        ] {
+            assert!(
+                !http_response_is_200(response),
+                "bare line break or obsolete folded field was accepted: {response:?}"
+            );
+        }
+    }
+
+    #[test]
     fn tx03_http_response_parser_rejects_malformed_status_lines_and_headers() {
         for response in [
             &b"HTTP/1.1 200\r\n\r\n"[..],
