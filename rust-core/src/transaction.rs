@@ -2372,7 +2372,7 @@ fn startup_gate_with_paths(
     // A pending transaction must be recovered even when the new package
     // manifest or one of its artifacts is corrupt. Validate the current build
     // only after the rollback gate has had a chance to restore last-good.
-    let manifest = validate_manifest(&root)?;
+    let manifest = validate_manifest(root)?;
 
     let installed = read_installed_state(data_dir)?;
     let raw_config =
@@ -2403,7 +2403,7 @@ fn startup_gate_with_paths(
             if !snapshot_available || !snapshot_matches_build(&snapshot, &manifest.build_id) {
                 // Commit metadata is durable before last-good rotation. If the
                 // process stopped between those writes, finish the snapshot now.
-                snapshot_current(&root, &snapshot)?;
+                snapshot_current(root, &snapshot)?;
             }
             return Ok(StartupGate::Continue {
                 update_pending: false,
@@ -2439,7 +2439,7 @@ fn startup_gate_with_paths(
         // has already happened. Snapshot the current package plus the existing
         // host-level files so a failed metadata migration can still restore the
         // exact pre-transaction config and satellite executables.
-        snapshot_current(&root, &snapshot)?;
+        snapshot_current(root, &snapshot)?;
     } else {
         if !ensure_snapshot_slot(&snapshot)? {
             return Err("last-good snapshot is missing; refusing unsafe update".into());
@@ -2478,7 +2478,7 @@ fn startup_gate_with_paths(
     state.phase = "satellites_stopped".into();
     write_update_state(data_dir, &state)?;
 
-    let satellites_installed = install_satellites(&root, &manifest)?;
+    let satellites_installed = install_satellites(root, &manifest)?;
     state.phase = "satellites_installed".into();
     write_update_state(data_dir, &state)?;
     log_update_event(
@@ -2616,7 +2616,7 @@ pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
     verify_satellite_readiness(data_dir)?;
     log_update_event("UPDATE_READINESS_OK", "checks=main_http,satellites");
     let root = plugin_root()?;
-    let manifest = validate_manifest(&root)?;
+    let manifest = validate_manifest(root)?;
     // Publish a standalone recovery image only after readiness has passed.
     // copy_regular_file uses O_NOFOLLOW, a same-directory temporary file,
     // fsync and atomic rename; the host snapshot below then captures it.
