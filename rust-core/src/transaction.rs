@@ -2796,22 +2796,27 @@ mod tests {
         tx03_process_record_service_event("start", services)
     }
 
-    fn tx03_run_recovery_child() {
+    fn tx03_process_startup_gate_recover(
+        _data_dir: &Path,
+        root: &Path,
+        _executable: &Path,
+        state: UpdateState,
+    ) -> Result<(), String> {
         let required_path = |key: &str| {
             std::path::PathBuf::from(
                 std::env::var_os(key).unwrap_or_else(|| panic!("missing {key}")),
             )
         };
-        let data_dir = required_path("TX03_DATA_DIR");
-        let root = required_path("TX03_PLUGIN_ROOT");
         let helper = required_path("TX03_HELPER");
         let snapshot = required_path("TX03_SNAPSHOT");
         let host_libexec = required_path("TX03_HOST_LIBEXEC");
         let unit_dir = required_path("TX03_UNIT_DIR");
-        let result = recover_pending_rollback_with_paths(
-            &data_dir,
-            Some(&root),
-            Some(&helper),
+        let executable = ensure_external_recovery_target(root, &helper)?;
+        recover_rollback_with_paths(
+            _data_dir,
+            root,
+            &executable,
+            state,
             RollbackRecoveryPaths {
                 snapshot_root: &snapshot,
                 host_libexec: &host_libexec,
@@ -2822,15 +2827,38 @@ mod tests {
                 reload_systemd: true,
                 systemd_reload: tx03_process_daemon_reload,
             },
+        )
+    }
+
+    fn tx03_run_recovery_child() {
+        let required_path = |key: &str| {
+            std::path::PathBuf::from(
+                std::env::var_os(key).unwrap_or_else(|| panic!("missing {key}")),
+            )
+        };
+        let data_dir = required_path("TX03_DATA_DIR");
+        let root = required_path("TX03_PLUGIN_ROOT");
+        let executable = required_path("TX03_HELPER");
+        let result = startup_gate_with_paths(
+            &data_dir,
+            &root,
+            &executable,
+            tx03_process_startup_gate_recover,
         );
         match std::env::var("TX03_DAEMON_RELOAD_MODE").as_deref() {
-            Ok("fail") => assert!(
-                result.is_err(),
-                "first recovery process must persist its daemon-reload failure"
-            ),
+            Ok("fail") => {
+                let error = result.unwrap_err();
+                assert!(
+                    error.contains("process-boundary outage"),
+                    "startup gate did not surface the injected retryable recovery failure: {error}"
+                );
+            }
             Ok("success") => assert!(
-                result.unwrap(),
-                "fresh recovery process must complete the persisted rollback"
+                matches!(
+                    result.unwrap(),
+                    StartupGate::RolledBack { executable: path } if path == executable
+                ),
+                "fresh startup-gate process must complete the persisted rollback"
             ),
             _ => panic!("missing or invalid TX03_DAEMON_RELOAD_MODE"),
         }
