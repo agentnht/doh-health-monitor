@@ -4994,6 +4994,9 @@ mod tests {
     fn tx03_http_response_parser_requires_complete_valid_200_status() {
         assert!(http_response_is_200(b"HTTP/1.1 200 OK\r\n\r\n"));
         assert!(http_response_is_200(b"HTTP/1.0 200 OK\r\n\r\n"));
+        assert!(http_response_is_200(
+            b"HTTP/1.1 200 Healthy service response\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nConnection: close\r\nX-Trace_Id: abc-123\r\n\r\n"
+        ));
         assert!(!http_response_is_200(
             b"HTTP/1.1 503 Service Unavailable\r\n\r\n"
         ));
