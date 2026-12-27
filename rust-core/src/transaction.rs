@@ -5124,9 +5124,7 @@ mod tests {
             // Send headers and a partial body together, then keep the connection
             // open. Readiness is defined by the complete header block only.
             stream
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial-body",
-                )
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial-body")
                 .unwrap();
             wait_for_release
                 .recv_timeout(Duration::from_secs(2))
