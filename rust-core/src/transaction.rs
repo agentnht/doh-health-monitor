@@ -4722,6 +4722,15 @@ mod tests {
     }
     #[test]
     fn tx03_startup_gate_retry_checkpoint_survives_process_restart() {
+        fn test_recover_retry(
+            _data_dir: &Path,
+            _root: &Path,
+            _executable: &Path,
+            _state: UpdateState,
+        ) -> Result<(), String> {
+            Err(format!("{RETRYABLE_ROLLBACK_PREFIX}injected daemon-reload outage"))
+        }
+
         fn test_recover_ok(
             _data_dir: &Path,
             _root: &Path,
@@ -4737,18 +4746,30 @@ mod tests {
             let data_dir =
                 std::path::PathBuf::from(std::env::var_os("TX03_STARTUP_GATE_DATA").unwrap());
             let executable = std::env::current_exe().unwrap();
-            let result =
-                startup_gate_with_paths(&data_dir, &data_dir, &executable, test_recover_ok)
-                    .unwrap();
-            match mode.to_str().unwrap() {
+            let mode = mode.to_str().unwrap();
+            let result = startup_gate_with_paths(
+                &data_dir,
+                &data_dir,
+                &executable,
+                if mode == "second-fail" {
+                    test_recover_retry
+                } else {
+                    test_recover_ok
+                },
+            );
+            match mode {
                 "first" => assert!(matches!(
-                    result,
+                    result.unwrap(),
                     StartupGate::Continue {
                         update_pending: true
                     }
                 )),
-                "second" => assert!(matches!(
-                    result,
+                "second-fail" => {
+                    let error = result.unwrap_err();
+                    assert!(error.contains("injected daemon-reload outage"));
+                }
+                "third-success" => assert!(matches!(
+                    result.unwrap(),
                     StartupGate::RolledBack { executable: path } if path == executable
                 )),
                 other => panic!("unknown startup-gate child mode: {other}"),
@@ -4789,7 +4810,15 @@ mod tests {
         write_update_state(&directory, &state).unwrap();
 
         let executable = std::env::current_exe().unwrap();
-        for mode in ["first", "second"] {
+        for (mode, expected_status, expected_phase) in [
+            ("first", "starting", "readiness_retry"),
+            (
+                "second-fail",
+                "rollback_pending",
+                "rollback_retry_pending",
+            ),
+            ("third-success", "rolled_back", "rollback_complete"),
+        ] {
             let output = std::process::Command::new(&executable)
                 .args(["--exact", TEST_NAME, "--nocapture"])
                 .env("TX03_STARTUP_GATE_CHILD", mode)
@@ -4803,8 +4832,8 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
             let persisted = read_update_state(&directory).unwrap().unwrap();
-            assert_eq!(persisted.status, "starting");
-            assert_eq!(persisted.phase, "readiness_retry");
+            assert_eq!(persisted.status, expected_status);
+            assert_eq!(persisted.phase, expected_phase);
         }
         fs::remove_dir_all(directory).unwrap();
     }
