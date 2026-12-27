@@ -2621,12 +2621,14 @@ fn http_response_is_200(response: &[u8]) -> bool {
         let name = &line[..colon];
         let value = &line[colon + 1..];
         !name.is_empty()
-            && name
-                .iter()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_|~".contains(byte) || *byte == 0x60)
-            && value
-                .iter()
-                .all(|byte| *byte == b'\t' || (0x20..=0x7e).contains(byte) || *byte >= 0x80)
+            && name.iter().all(|byte| {
+                byte.is_ascii_alphanumeric()
+                    || b"!#$%&'*+-.^_|~".contains(byte)
+                    || *byte == 0x60
+            })
+            && value.iter().all(|byte| {
+                *byte == b'\t' || (0x20..=0x7e).contains(byte) || *byte >= 0x80
+            })
     })
 }
 fn verify_main_readiness_with_timeout(
