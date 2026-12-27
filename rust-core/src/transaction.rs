@@ -2616,7 +2616,7 @@ pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
     verify_satellite_readiness(data_dir)?;
     log_update_event("UPDATE_READINESS_OK", "checks=main_http,satellites");
     let root = plugin_root()?;
-    let manifest = validate_manifest(root)?;
+    let manifest = validate_manifest(&root)?;
     // Publish a standalone recovery image only after readiness has passed.
     // copy_regular_file uses O_NOFOLLOW, a same-directory temporary file,
     // fsync and atomic rename; the host snapshot below then captures it.
