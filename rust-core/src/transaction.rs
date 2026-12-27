@@ -5186,6 +5186,9 @@ mod tests {
         assert!(http_response_is_200(
             b"HTTP/1.1 200 \r\nX-Note:\tvalue\x80\r\n\r\n"
         ));
+        assert!(http_response_is_200(
+            b"HTTP/1.1 200 OK\r\nX-!#$%&'*+-.^_`|~: \r\nX-Repeat: first\r\nX-Repeat: second\r\n\r\n"
+        ));
         assert!(!http_response_is_200(
             b"HTTP/1.1 503 Service Unavailable\r\n\r\n"
         ));
