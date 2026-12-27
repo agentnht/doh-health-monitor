@@ -5328,6 +5328,35 @@ mod tests {
     }
 
     #[test]
+    fn tx03_http_response_parser_preserves_reason_and_header_value_byte_classification() {
+        for byte in 0_u8..=u8::MAX {
+            if matches!(byte, b'\r' | b'\n') {
+                continue;
+            }
+            let is_field_value_byte =
+                byte == b'\t' || (0x20..=0x7e).contains(&byte) || byte >= 0x80;
+
+            let mut reason_response = b"HTTP/1.1 200 reason-prefix-".to_vec();
+            reason_response.push(byte);
+            reason_response.extend_from_slice(b"-reason-suffix\r\n\r\n");
+            assert_eq!(
+                http_response_is_200(&reason_response),
+                is_field_value_byte,
+                "unexpected embedded HTTP reason-phrase byte classification: {byte:#04x}"
+            );
+
+            let mut value_response = b"HTTP/1.1 200 OK\r\nX-Test: value-prefix-".to_vec();
+            value_response.push(byte);
+            value_response.extend_from_slice(b"-value-suffix\r\n\r\n");
+            assert_eq!(
+                http_response_is_200(&value_response),
+                is_field_value_byte,
+                "unexpected embedded HTTP header-value byte classification: {byte:#04x}"
+            );
+        }
+    }
+
+    #[test]
     fn tx03_http_response_parser_rejects_control_bytes_in_reason_and_header_values() {
         for byte in (0x00_u8..=0x1f)
             .chain(std::iter::once(0x7f))
