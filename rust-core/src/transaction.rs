@@ -4851,10 +4851,10 @@ mod tests {
                     Ok((mut stream, _)) => {
                         let mut request = [0_u8; 256];
                         let length = stream.read(&mut request).unwrap();
-                        assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\\r\\n"));
+                        assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\r\n"));
                         stream
                             .write_all(
-                                b"HTTP/1.1 503 Service Unavailable\\r\\nContent-Length: 3\\r\\nConnection: close\\r\\n\\r\\nbad",
+                                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad",
                             )
                             .unwrap();
                     }
