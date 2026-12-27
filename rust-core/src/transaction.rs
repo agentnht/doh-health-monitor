@@ -4896,14 +4896,13 @@ mod tests {
             let length = stream.read(&mut request).unwrap();
             assert!(request[..length].starts_with(b"GET /healthz HTTP/1.1\r\n"));
             std::thread::sleep(Duration::from_millis(700));
-            let _ = stream.write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
-            );
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK");
         });
 
         let started = Instant::now();
-        let error = verify_main_readiness_with_timeout(address, Duration::from_millis(200))
-            .unwrap_err();
+        let error =
+            verify_main_readiness_with_timeout(address, Duration::from_millis(200)).unwrap_err();
         let elapsed = started.elapsed();
         server.join().unwrap();
 
