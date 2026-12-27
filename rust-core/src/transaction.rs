@@ -5227,8 +5227,7 @@ mod tests {
             if matches!(byte, b'\r' | b'\n' | b':') {
                 continue;
             }
-            let is_token = byte.is_ascii_alphanumeric()
-                || b"!#$%&'*+-.^_`|~".contains(&byte);
+            let is_token = byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte);
             let mut response = b"HTTP/1.1 200 OK\r\nX".to_vec();
             response.push(byte);
             response.extend_from_slice(b"Y: value\r\n\r\n");
