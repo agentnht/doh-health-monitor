@@ -151,6 +151,28 @@ pub enum StartupGate {
     RolledBack { executable: PathBuf },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartupGatePendingAction {
+    RetryReadiness,
+    Rollback,
+}
+
+fn startup_gate_pending_action(
+    data_dir: &Path,
+    state: &UpdateState,
+) -> Result<StartupGatePendingAction, String> {
+    if claim_readiness_retry(data_dir, state)? {
+        return Ok(StartupGatePendingAction::RetryReadiness);
+    }
+    if update_is_pending(state) {
+        return Ok(StartupGatePendingAction::Rollback);
+    }
+    Err(format!(
+        "update transaction status {:?} is not pending",
+        state.status
+    ))
+}
+
 pub fn validate_data_directory(path: &Path) -> Result<(), String> {
     require_root_directory(path).map(|_| ())
 }
@@ -2304,22 +2326,23 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     require_root_directory(data_dir)?;
     let root = plugin_root()?;
     if let Some(state) = read_update_state(data_dir)? {
-        // The first failed readiness attempt leaves phase=readiness_pending.
-        // Permit exactly one process-restart retry before rolling back. The
-        // retry claim is durable, so a second failed start proceeds to rollback.
-        if claim_readiness_retry(data_dir, &state)? {
-            return Ok(StartupGate::Continue {
-                update_pending: true,
-            });
-        }
-        if update_is_pending(&state) {
-            let executable = std::env::current_exe()
-                .map_err(|error| format!("resolve plugin executable before rollback: {error}"))?;
-            if let Err(error) = recover_rollback(data_dir, &root, &executable, state.clone()) {
-                persist_rollback_failure(data_dir, &state, &error)?;
-                return Err(format!("update rollback failed: {error}"));
+        // The durable action is shared with the cross-process startup-gate test:
+        // one readiness retry is claimed once, then the next startup rolls back.
+        match startup_gate_pending_action(data_dir, &state)? {
+            StartupGatePendingAction::RetryReadiness => {
+                return Ok(StartupGate::Continue {
+                    update_pending: true,
+                });
             }
-            return Ok(StartupGate::RolledBack { executable });
+            StartupGatePendingAction::Rollback => {
+                let executable = std::env::current_exe()
+                    .map_err(|error| format!("resolve plugin executable before rollback: {error}"))?;
+                if let Err(error) = recover_rollback(data_dir, &root, &executable, state.clone()) {
+                    persist_rollback_failure(data_dir, &state, &error)?;
+                    return Err(format!("update rollback failed: {error}"));
+                }
+                return Ok(StartupGate::RolledBack { executable });
+            }
         }
         match state.status.as_str() {
             "rollback_failed" => {
@@ -4686,4 +4709,80 @@ mod tests {
 
         fs::remove_dir_all(directory).unwrap();
     }
+    #[test]
+    fn tx03_startup_gate_retry_checkpoint_survives_process_restart() {
+        const TEST_NAME: &str =
+            "transaction::tests::tx03_startup_gate_retry_checkpoint_survives_process_restart";
+        if let Some(mode) = std::env::var_os("TX03_STARTUP_GATE_CHILD") {
+            let data_dir = std::path::PathBuf::from(
+                std::env::var_os("TX03_STARTUP_GATE_DATA").unwrap(),
+            );
+            let state = read_update_state(&data_dir).unwrap().unwrap();
+            let action = startup_gate_pending_action(&data_dir, &state).unwrap();
+            match mode.to_str().unwrap() {
+                "first" => assert_eq!(action, StartupGatePendingAction::RetryReadiness),
+                "second" => assert_eq!(action, StartupGatePendingAction::Rollback),
+                other => panic!("unknown startup-gate child mode: {other}"),
+            }
+            return;
+        }
+
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-tx03-startup-gate-process-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let state = UpdateState {
+            status: "starting".into(),
+            phase: "readiness_pending".into(),
+            previous_build_id: "old".into(),
+            previous_release_id: "1.0".into(),
+            previous_config_generation: "1".into(),
+            previous_satellites_build_id: None,
+            target_build_id: "new".into(),
+            target_release_id: "1.1".into(),
+            target_config_generation: "1.1".into(),
+            services: ServiceState {
+                bot: false,
+                broker: false,
+                cleanup_timer: false,
+                backup_timer: false,
+                bot_n_restarts: None,
+                broker_n_restarts: None,
+            },
+            config_backup: None,
+            rollback_attempted: false,
+        };
+        write_update_state(&directory, &state).unwrap();
+
+        let executable = std::env::current_exe().unwrap();
+        for mode in ["first", "second"] {
+            let output = std::process::Command::new(&executable)
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .env("TX03_STARTUP_GATE_CHILD", mode)
+                .env("TX03_STARTUP_GATE_DATA", &directory)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "startup-gate child {mode} failed\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let persisted = read_update_state(&directory).unwrap().unwrap();
+            if mode == "first" {
+                assert_eq!(persisted.status, "starting");
+                assert_eq!(persisted.phase, "readiness_retry");
+            } else {
+                assert_eq!(persisted.status, "starting");
+                assert_eq!(persisted.phase, "readiness_retry");
+            }
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
 }
