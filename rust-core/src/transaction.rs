@@ -6326,7 +6326,7 @@ mod tests {
         assert_eq!(ready_state.status, "starting");
         assert_eq!(ready_state.phase, "readiness_pending");
 
-        let running_executable = std::env::current_exe().unwrap();
+        let running_executable = bin_dir.join("doh-health-monitor");
         commit_after_ready_with_paths(
             &data_dir,
             &root,
