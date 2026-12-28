@@ -6014,4 +6014,211 @@ mod tests {
         }
         fs::remove_dir_all(directory).unwrap();
     }
+
+    #[test]
+    fn e2e01_startup_gate_executes_update_with_injected_host_paths() {
+        const TEST_NAME: &str =
+            "transaction::tests::e2e01_startup_gate_executes_update_with_injected_host_paths";
+
+        if std::env::var_os("TX03_RUNTIME_UPDATE_CHILD").is_none() {
+            let base = std::env::temp_dir().join(format!(
+                "dhm-e2e01-runtime-update-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let output = Command::new("sudo")
+                .args(["-n"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .env("TX03_RUNTIME_UPDATE_CHILD", "1")
+                .env("TX03_RUNTIME_UPDATE_ROOT", &base)
+                .output()
+                .expect("launch root-owned startup-gate integration test");
+            assert!(
+                output.status.success(),
+                "root startup-gate test failed\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        assert_eq!(unsafe { libc::geteuid() }, 0);
+        let root = PathBuf::from(std::env::var_os("TX03_RUNTIME_UPDATE_ROOT").unwrap());
+        fs::create_dir_all(&root).unwrap();
+        let data_dir = root.join("data");
+        let bin_dir = root.join("bin");
+        let host_libexec = root.join("host-libexec");
+        let unit_dir = root.join("units");
+        let snapshot_root = root.join("state/last-good");
+        let registration_file = root.join("registration.json");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&host_libexec).unwrap();
+        fs::create_dir_all(&unit_dir).unwrap();
+        fs::write(bin_dir.join("doh-health-monitor"), b"current-daemon").unwrap();
+
+        const LEGACY_CONFIG: &str = r#"{"initialized":true,"dns_listen_udp":"127.0.0.1:5533","dns_listen_tcp":"127.0.0.1:5533","http_listen":"127.0.0.1:18765","reload_interval_seconds":5,"dns_query_timeout_seconds":15,"doh_timeout_seconds":10,"dns_max_concurrent":256,"health":{"interval_seconds":1500,"timeout_seconds":5,"failure_threshold":1,"success_threshold":1},"cache":{"enabled":false,"min_ttl_seconds":0,"max_ttl_seconds":1,"negative_ttl_seconds":0,"stale_ttl_seconds":0,"max_entries":0,"max_bytes":0},"upstreams":[{"id":"one","name":"One"}],"groups":[{"id":"google","upstreams":["one"]}]}"#;
+        fs::write(data_dir.join("config.json"), LEGACY_CONFIG).unwrap();
+
+        let artifacts = [
+            (
+                "telegram-bot",
+                "telegram",
+                "bin/doh-health-monitor-telegram-bot",
+                "/usr/local/libexec/doh-health-monitor/doh-health-monitor-telegram-bot",
+            ),
+            (
+                "management-broker",
+                "telegram",
+                "bin/doh-health-monitor-management-broker",
+                "/usr/local/libexec/doh-health-monitor/doh-health-monitor-management-broker",
+            ),
+            (
+                "plugin-management",
+                "telegram",
+                "scripts/plugin-management.sh",
+                "/usr/local/libexec/doh-health-monitor/plugin-management.sh",
+            ),
+            (
+                "telegram-cleanup",
+                "telegram",
+                "scripts/telegram-bot-cleanup.sh",
+                "/usr/local/libexec/doh-health-monitor/telegram-bot-cleanup.sh",
+            ),
+            (
+                "plugin-backup",
+                "always",
+                "scripts/plugin-backup.sh",
+                "/usr/local/libexec/doh-health-monitor/plugin-backup.sh",
+            ),
+        ];
+        let mut satellites = Vec::new();
+        for (name, scope, source, target) in artifacts {
+            let source_path = root.join(source);
+            fs::create_dir_all(source_path.parent().unwrap()).unwrap();
+            fs::write(&source_path, format!("fixture-{name}")).unwrap();
+            fs::set_permissions(&source_path, fs::Permissions::from_mode(0o755)).unwrap();
+            satellites.push(SatelliteArtifact {
+                name: name.into(),
+                scope: scope.into(),
+                source: source.into(),
+                target: target.into(),
+                sha256: sha256_file(&source_path).unwrap(),
+                mode: 0o755,
+            });
+        }
+        let manifest = BuildManifest {
+            format_version: 1,
+            build_id: "e2e01-target-build".into(),
+            release_id: "e2e01-target-release".into(),
+            config_generation: "1.1".into(),
+            satellites,
+        };
+        fs::write(
+            root.join("build-manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("config-schema.json"),
+            br#"{"schema_version":1,"current_generation":"1.1"}"#,
+        )
+        .unwrap();
+
+        let events = root.join("service-events");
+        std::env::set_var("TX03_RUNTIME_UPDATE_EVENTS", &events);
+        fn record_service_event(event: &str) {
+            let path = PathBuf::from(std::env::var_os("TX03_RUNTIME_UPDATE_EVENTS").unwrap());
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .unwrap();
+            writeln!(file, "{event}").unwrap();
+        }
+        fn capture_test_services() -> ServiceState {
+            record_service_event("capture");
+            ServiceState {
+                bot: false,
+                broker: false,
+                cleanup_timer: false,
+                backup_timer: false,
+                bot_n_restarts: None,
+                broker_n_restarts: None,
+            }
+        }
+        fn stop_test_services(_: &ServiceState) -> Result<(), String> {
+            record_service_event("stop");
+            Ok(())
+        }
+        fn start_test_services(_: &ServiceState) -> Result<(), String> {
+            record_service_event("start");
+            Ok(())
+        }
+        fn unused_test_recovery(
+            _: &Path,
+            _: &Path,
+            _: &Path,
+            _: UpdateState,
+        ) -> Result<(), String> {
+            Err("unexpected rollback callback".into())
+        }
+
+        let executable = bin_dir.join("doh-health-monitor");
+        let result = startup_gate_with_runtime(
+            &data_dir,
+            &root,
+            &executable,
+            unused_test_recovery,
+            StartupGatePaths {
+                snapshot_root: &snapshot_root,
+                host_libexec: &host_libexec,
+                unit_dir: &unit_dir,
+                registration_file: &registration_file,
+                capture_services: capture_test_services,
+                stop_services: stop_test_services,
+                start_services: start_test_services,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            result,
+            StartupGate::Continue {
+                update_pending: true
+            }
+        );
+        let state = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(state.status, "starting");
+        assert_eq!(state.phase, "readiness_pending");
+        assert_eq!(state.target_build_id, "e2e01-target-build");
+        assert_eq!(state.previous_config_generation, "1");
+        assert_eq!(state.target_config_generation, "1.1");
+        let migrated = crate::config_sources::read_regular_text(
+            &data_dir.join("config.json"),
+            CONFIG_LIMIT,
+        )
+        .unwrap();
+        assert_eq!(config_generation(&migrated).unwrap(), "1.1");
+        assert!(migrated.contains("\"initialized\": true"));
+        assert_eq!(
+            fs::read_to_string(&events).unwrap(),
+            "capture\nstop\nstart\n"
+        );
+        assert!(snapshot_root.join("plugin/build-manifest.json").is_file());
+        assert_eq!(
+            fs::read(host_libexec.join("plugin-backup.sh")).unwrap(),
+            b"fixture-plugin-backup"
+        );
+        assert!(!host_libexec.join("doh-health-monitor-telegram-bot").exists());
+        assert!(data_dir.join("config.json.gen-1.bak").is_file());
+        assert!(validate_last_good_snapshot(&snapshot_root, true).is_ok());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
 }
