@@ -3095,10 +3095,21 @@ mod tests {
                 start_services: paths.start_services,
                 reload_systemd: paths.reload_systemd,
                 systemd_reload: paths.systemd_reload,
-                after_plugin_restored: no_op_after_plugin_restored,
+                after_plugin_restored: tx03_process_after_plugin_restored,
                 after_config_restored: no_op_after_config_restored,
             },
         )
+    }
+
+    fn tx03_process_after_plugin_restored() -> Result<(), String> {
+        if std::env::var("TX03_DAEMON_RELOAD_MODE").as_deref()
+            == Ok("crash-after-plugin")
+        {
+            // Simulate SIGKILL/power-loss semantics: bypass Rust destructors,
+            // panic hooks and rollback error persistence.
+            unsafe { libc::_exit(86) };
+        }
+        Ok(())
     }
 
     fn tx03_run_recovery_child() {
@@ -4409,12 +4420,22 @@ mod tests {
                 )
                 .output()
                 .expect("spawn independent rollback recovery process");
-            assert!(
-                output.status.success(),
-                "recovery child ({mode}) failed\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+            if mode == "crash-after-plugin" {
+                assert_eq!(
+                    output.status.code(),
+                    Some(86),
+                    "recovery child must terminate abruptly at the plugin/host boundary\nstdout:\n{}\nstderr:\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            } else {
+                assert!(
+                    output.status.success(),
+                    "recovery child ({mode}) failed\nstdout:\n{}\nstderr:\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
         };
         run_recovery_process("first");
         let readiness_retry = read_update_state(&data_dir).unwrap().unwrap();
@@ -4512,6 +4533,80 @@ mod tests {
             crate::config_sources::read_regular_text(&data_dir.join("config.json"), CONFIG_LIMIT)
                 .unwrap(),
             include_str!("../../defaults/config.json")
+        );
+
+        // Simulate an abrupt process death after the plugin root has been
+        // restored but before host-level files, config and installed-state.
+        // Unlike a returned error, _exit bypasses cleanup and rollback error
+        // persistence; a fresh startup-gate process must replay recovery.
+        fs::write(root.join("plugin.marker"), b"new-plugin").unwrap();
+        fs::write(host_libexec.join("recovery.marker"), b"new-host").unwrap();
+        fs::write(unit_dir.join(UNITS[0]), b"new-bot-unit").unwrap();
+        fs::write(unit_dir.join(UNITS[1]), b"new-broker-unit").unwrap();
+        for unit in UNITS.iter().skip(2) {
+            fs::write(unit_dir.join(unit), b"new-unit-not-in-snapshot").unwrap();
+        }
+        fs::write(data_dir.join("config.json"), format!("{previous_config}\n")).unwrap();
+        write_installed_state(
+            &data_dir,
+            &InstalledState {
+                installed_build_id: "new-build".into(),
+                release_id: "2.0".into(),
+                config_generation: "1.1".into(),
+                satellites_build_id: None,
+            },
+        )
+        .unwrap();
+        let mut crash_state = state.clone();
+        crash_state.status = "starting".into();
+        crash_state.phase = "readiness_retry".into();
+        crash_state.rollback_attempted = false;
+        write_update_state(&data_dir, &crash_state).unwrap();
+        fs::write(&recovery_events, b"").unwrap();
+
+        run_recovery_process("crash-after-plugin");
+        let crashed = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(crashed.status, "rollback_pending");
+        assert_eq!(crashed.phase, "rollback_started");
+        assert!(crashed.rollback_attempted);
+        assert_eq!(fs::read(root.join("plugin.marker")).unwrap(), b"old-plugin");
+        assert_eq!(
+            fs::read(host_libexec.join("recovery.marker")).unwrap(),
+            b"new-host",
+            "abrupt exit must leave host files at the target generation"
+        );
+        assert_eq!(fs::read(unit_dir.join(UNITS[0])).unwrap(), b"new-bot-unit");
+        assert_eq!(
+            fs::read(data_dir.join("config.json")).unwrap(),
+            format!("{previous_config}\n").as_bytes()
+        );
+        assert_eq!(
+            read_installed_state(&data_dir).unwrap().unwrap().installed_build_id,
+            "new-build"
+        );
+        assert_eq!(fs::read_to_string(&recovery_events).unwrap(), "stop:3\n");
+
+        run_recovery_process("success");
+        let crash_recovered = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(crash_recovered.status, "rolled_back");
+        assert_eq!(crash_recovered.phase, "rollback_complete");
+        assert_eq!(fs::read(root.join("plugin.marker")).unwrap(), b"old-plugin");
+        assert_eq!(
+            fs::read(host_libexec.join("recovery.marker")).unwrap(),
+            b"old-host"
+        );
+        assert_eq!(fs::read(unit_dir.join(UNITS[0])).unwrap(), b"old-bot-unit");
+        assert_eq!(
+            fs::read(data_dir.join("config.json")).unwrap(),
+            previous_config.as_bytes()
+        );
+        assert_eq!(
+            read_installed_state(&data_dir).unwrap().unwrap().installed_build_id,
+            "old-build"
+        );
+        assert_eq!(
+            fs::read_to_string(&recovery_events).unwrap(),
+            "stop:3\nstop:3\nstart:5\n"
         );
 
         // Fault-inject a retryable interruption after config.json and installed-state
