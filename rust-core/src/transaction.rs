@@ -6189,6 +6189,7 @@ mod tests {
             _: &Path,
             _: &Path,
             _: UpdateState,
+            _: &StartupGatePaths<'_>,
         ) -> Result<(), String> {
             Err("unexpected rollback callback".into())
         }
