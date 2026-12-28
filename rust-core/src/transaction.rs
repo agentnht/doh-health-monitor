@@ -2036,32 +2036,6 @@ struct RollbackRecoveryPaths<'a> {
     after_config_restored: fn() -> Result<(), String>,
 }
 
-fn recover_rollback(
-    data_dir: &Path,
-    root: &Path,
-    executable: &Path,
-    state: UpdateState,
-) -> Result<(), String> {
-    recover_rollback_with_paths(
-        data_dir,
-        root,
-        executable,
-        state,
-        RollbackRecoveryPaths {
-            snapshot_root: &last_good_path(),
-            host_libexec: Path::new(HOST_LIBEXEC),
-            unit_dir: Path::new(UNIT_DIR),
-            capture_services,
-            stop_services: stop_update_services,
-            start_services,
-            reload_systemd: true,
-            systemd_reload: run_systemd_daemon_reload,
-            after_plugin_restored: no_op_after_plugin_restored,
-            after_config_restored: no_op_after_config_restored,
-        },
-    )
-}
-
 fn recover_rollback_with_paths(
     data_dir: &Path,
     root: &Path,
@@ -2362,6 +2336,7 @@ fn restore_previous_snapshot_slot(snapshot: &Path) -> Result<PathBuf, String> {
     Ok(snapshot.to_path_buf())
 }
 
+#[cfg(test)]
 type RollbackRecoveryFn = fn(&Path, &Path, &Path, UpdateState) -> Result<(), String>;
 
 pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
