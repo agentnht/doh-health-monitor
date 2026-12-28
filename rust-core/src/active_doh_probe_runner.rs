@@ -9,7 +9,7 @@ use crate::active_doh_selector::{Candidate, ProbeResult};
 use crate::doh_client;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -242,7 +242,9 @@ fn run_probe_cycle_with_transport(
 
     std::thread::scope(|scope| {
         for worker_index in 0..worker_count {
-            scope.spawn(|| {
+            let next_candidate = &next_candidate;
+            let results = &results;
+            scope.spawn(move || {
                 let worker_result = catch_unwind(AssertUnwindSafe(|| {
                     loop {
                         if shutdown.load(Ordering::Acquire) {
@@ -1086,10 +1088,16 @@ mod tests {
         .unwrap();
 
         assert_eq!(results.len(), 2);
-        let failed = results.iter().find(|result| result.server_id == "one").unwrap();
+        let failed = results
+            .iter()
+            .find(|result| result.server_id == "one")
+            .unwrap();
         assert!(!failed.success);
         assert!(failed.error.contains("worker panicked"));
-        let recovered = results.iter().find(|result| result.server_id == "two").unwrap();
+        let recovered = results
+            .iter()
+            .find(|result| result.server_id == "two")
+            .unwrap();
         assert!(recovered.success && recovered.dns_ok && recovered.http_ok);
         assert!(transport.panicked.load(Ordering::SeqCst));
     }
