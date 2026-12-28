@@ -2887,8 +2887,7 @@ mod tests {
     }
 
     fn tx03_fail_first_after_config_restored() -> Result<(), String> {
-        if TX03_AFTER_CONFIG_RESTORE_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            == 0
+        if TX03_AFTER_CONFIG_RESTORE_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
         {
             Err(format!(
                 "{RETRYABLE_ROLLBACK_PREFIX}injected interruption after config and installed-state restoration"
