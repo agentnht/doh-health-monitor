@@ -903,15 +903,6 @@ fn install_satellites_with_paths(
     Ok(installed_any)
 }
 
-fn install_satellites(root: &Path, manifest: &BuildManifest) -> Result<bool, String> {
-    install_satellites_with_paths(
-        root,
-        manifest,
-        Path::new(REGISTRATION_FILE),
-        Path::new(HOST_LIBEXEC),
-    )
-}
-
 fn copy_tree(source: &Path, destination: &Path, skip_runtime_data: bool) -> Result<(), String> {
     copy_tree_with_owner(source, destination, skip_runtime_data, true)
 }
