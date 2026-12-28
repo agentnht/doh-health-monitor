@@ -3654,6 +3654,15 @@ mod tests {
         fs::create_dir_all(snapshot.join("host/systemd")).unwrap();
         fs::write(snapshot.join("plugin/build.marker"), b"previous-good").unwrap();
         write_snapshot_integrity_manifest(&snapshot).unwrap();
+        assert!(
+            std::process::Command::new("sudo")
+                .args(["-n", "chown", "-R", "root:root"])
+                .arg(&snapshot)
+                .status()
+                .unwrap()
+                .success(),
+            "make the simulated last-good slot root-owned like production"
+        );
         fs::rename(&snapshot, &previous).unwrap();
 
         // This is the durable filesystem shape left by a process crash after
@@ -3669,7 +3678,15 @@ mod tests {
             b"previous-good"
         );
         assert!(validate_last_good_snapshot(&snapshot, true).is_ok());
-        fs::remove_dir_all(&directory).unwrap();
+        assert!(
+            std::process::Command::new("sudo")
+                .args(["-n", "rm", "-rf"])
+                .arg(&directory)
+                .status()
+                .unwrap()
+                .success(),
+            "remove root-owned snapshot rotation fixture"
+        );
     }
 
     #[test]
