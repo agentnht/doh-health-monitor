@@ -1975,6 +1975,10 @@ fn persist_rollback_failure(
     Ok(())
 }
 
+fn no_op_after_plugin_restored() -> Result<(), String> {
+    Ok(())
+}
+
 fn no_op_after_config_restored() -> Result<(), String> {
     Ok(())
 }
@@ -2001,6 +2005,7 @@ struct RollbackRecoveryPaths<'a> {
     start_services: fn(&ServiceState) -> Result<(), String>,
     reload_systemd: bool,
     systemd_reload: fn() -> Result<(), String>,
+    after_plugin_restored: fn() -> Result<(), String>,
     after_config_restored: fn() -> Result<(), String>,
 }
 
@@ -2024,6 +2029,7 @@ fn recover_rollback(
             start_services,
             reload_systemd: true,
             systemd_reload: run_systemd_daemon_reload,
+            after_plugin_restored: no_op_after_plugin_restored,
             after_config_restored: no_op_after_config_restored,
         },
     )
@@ -2066,6 +2072,7 @@ fn recover_rollback_with_paths(
         validate_snapshot_tree(&host_units_snapshot, true)?;
     }
     restore_plugin_snapshot(&snapshot, root, executable)?;
+    (paths.after_plugin_restored)()?;
     restore_host_snapshot_with_paths(
         &snapshot,
         paths.host_libexec,
@@ -2829,6 +2836,8 @@ mod tests {
         std::sync::atomic::AtomicUsize::new(0);
     static TX03_START_SERVICE_MASK: std::sync::atomic::AtomicUsize =
         std::sync::atomic::AtomicUsize::new(0);
+    static TX03_AFTER_PLUGIN_RESTORE_ATTEMPTS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
     static TX03_AFTER_CONFIG_RESTORE_ATTEMPTS: std::sync::atomic::AtomicUsize =
         std::sync::atomic::AtomicUsize::new(0);
 
@@ -2888,6 +2897,17 @@ mod tests {
 
     fn tx03_noop_daemon_reload() -> Result<(), String> {
         Ok(())
+    }
+
+    fn tx03_fail_first_after_plugin_restored() -> Result<(), String> {
+        if TX03_AFTER_PLUGIN_RESTORE_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+        {
+            Err(format!(
+                "{RETRYABLE_ROLLBACK_PREFIX}injected interruption after plugin root restoration"
+            ))
+        } else {
+            Ok(())
+        }
     }
 
     fn tx03_fail_first_after_config_restored() -> Result<(), String> {
@@ -2976,6 +2996,7 @@ mod tests {
                 start_services: tx03_process_start_services,
                 reload_systemd: true,
                 systemd_reload: tx03_process_daemon_reload,
+                after_plugin_restored: no_op_after_plugin_restored,
                 after_config_restored: no_op_after_config_restored,
             },
         )
@@ -4409,6 +4430,7 @@ mod tests {
             start_services: tx03_record_started_services,
             reload_systemd: true,
             systemd_reload: tx03_noop_daemon_reload,
+            after_plugin_restored: no_op_after_plugin_restored,
             after_config_restored: tx03_fail_first_after_config_restored,
         };
         let interrupted = recover_pending_rollback_with_paths(
@@ -4460,6 +4482,97 @@ mod tests {
             TX03_START_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
             1,
             "the retry must activate the previously active services exactly once"
+        );
+
+        // Fault-inject the earlier boundary after the plugin root has been
+        // restored but before host-level satellites and units are restored.
+        fs::write(root.join("plugin.marker"), b"new-plugin").unwrap();
+        fs::write(host_libexec.join("recovery.marker"), b"new-host").unwrap();
+        fs::write(unit_dir.join(UNITS[0]), b"new-bot-unit").unwrap();
+        fs::write(unit_dir.join(UNITS[1]), b"new-broker-unit").unwrap();
+        for unit in UNITS.iter().skip(2) {
+            fs::write(unit_dir.join(unit), b"new-unit-not-in-snapshot").unwrap();
+        }
+        fs::write(data_dir.join("config.json"), format!("{previous_config}\n")).unwrap();
+        write_installed_state(
+            &data_dir,
+            &InstalledState {
+                installed_build_id: "new-build".into(),
+                release_id: "2.0".into(),
+                config_generation: "1.1".into(),
+                satellites_build_id: None,
+            },
+        )
+        .unwrap();
+        write_update_state(&data_dir, &state).unwrap();
+        TX03_AFTER_PLUGIN_RESTORE_ATTEMPTS.store(0, std::sync::atomic::Ordering::SeqCst);
+        TX03_START_SERVICE_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+        let post_plugin_paths = || RollbackRecoveryPaths {
+            snapshot_root: &snapshot,
+            host_libexec: &host_libexec,
+            unit_dir: &unit_dir,
+            capture_services: tx03_capture_current_services,
+            stop_services: tx03_record_stopped_services,
+            start_services: tx03_record_started_services,
+            reload_systemd: true,
+            systemd_reload: tx03_noop_daemon_reload,
+            after_plugin_restored: tx03_fail_first_after_plugin_restored,
+            after_config_restored: no_op_after_config_restored,
+        };
+        let interrupted_plugin = recover_pending_rollback_with_paths(
+            &data_dir,
+            Some(&root),
+            Some(&helper_fixture),
+            post_plugin_paths(),
+        )
+        .unwrap_err();
+        assert!(
+            interrupted_plugin.contains("injected interruption after plugin root"),
+            "{interrupted_plugin}"
+        );
+        let pending_plugin = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(pending_plugin.status, "rollback_pending");
+        assert_eq!(pending_plugin.phase, "rollback_retry_pending");
+        assert_eq!(fs::read(root.join("plugin.marker")).unwrap(), b"old-plugin");
+        assert_eq!(
+            fs::read(host_libexec.join("recovery.marker")).unwrap(),
+            b"new-host",
+            "host-level satellites must remain untouched at the plugin/host boundary"
+        );
+        assert_eq!(fs::read(unit_dir.join(UNITS[0])).unwrap(), b"new-bot-unit");
+        assert_eq!(
+            fs::read(data_dir.join("config.json")).unwrap(),
+            format!("{previous_config}\n").as_bytes()
+        );
+        let installed_before_host_restore = read_installed_state(&data_dir).unwrap().unwrap();
+        assert_eq!(installed_before_host_restore.installed_build_id, "new-build");
+        assert_eq!(
+            TX03_START_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+
+        assert!(
+            recover_pending_rollback_with_paths(
+                &data_dir,
+                Some(&root),
+                Some(&helper_fixture),
+                post_plugin_paths(),
+            )
+            .unwrap()
+        );
+        let plugin_boundary_recovered = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(plugin_boundary_recovered.status, "rolled_back");
+        assert_eq!(plugin_boundary_recovered.phase, "rollback_complete");
+        assert_eq!(
+            fs::read(host_libexec.join("recovery.marker")).unwrap(),
+            b"old-host"
+        );
+        assert_eq!(fs::read(unit_dir.join(UNITS[0])).unwrap(), b"old-bot-unit");
+        let plugin_boundary_installed = read_installed_state(&data_dir).unwrap().unwrap();
+        assert_eq!(plugin_boundary_installed.installed_build_id, "old-build");
+        assert_eq!(
+            TX03_START_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            1
         );
 
         // A service activation failure happens after the filesystem/config
