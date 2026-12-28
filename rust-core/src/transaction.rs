@@ -6047,14 +6047,15 @@ mod tests {
         }
 
         assert_eq!(unsafe { libc::geteuid() }, 0);
-        let root = PathBuf::from(std::env::var_os("TX03_RUNTIME_UPDATE_ROOT").unwrap());
+        let base = PathBuf::from(std::env::var_os("TX03_RUNTIME_UPDATE_ROOT").unwrap());
+        let root = base.join("plugin");
         fs::create_dir_all(&root).unwrap();
         let data_dir = root.join("data");
         let bin_dir = root.join("bin");
-        let host_libexec = root.join("host-libexec");
-        let unit_dir = root.join("units");
-        let snapshot_root = root.join("state/last-good");
-        let registration_file = root.join("registration.json");
+        let host_libexec = base.join("host-libexec");
+        let unit_dir = base.join("units");
+        let snapshot_root = base.join("state/last-good");
+        let registration_file = base.join("registration.json");
         fs::create_dir_all(&data_dir).unwrap();
         fs::create_dir_all(&bin_dir).unwrap();
         fs::create_dir_all(&host_libexec).unwrap();
@@ -6130,7 +6131,7 @@ mod tests {
         .unwrap();
 
         let events = root.join("service-events");
-        std::env::set_var("TX03_RUNTIME_UPDATE_EVENTS", &events);
+        unsafe { std::env::set_var("TX03_RUNTIME_UPDATE_EVENTS", &events) };
         fn record_service_event(event: &str) {
             let path = PathBuf::from(std::env::var_os("TX03_RUNTIME_UPDATE_EVENTS").unwrap());
             let mut file = fs::OpenOptions::new()
@@ -6218,7 +6219,7 @@ mod tests {
         assert!(data_dir.join("config.json.gen-1.bak").is_file());
         assert!(validate_last_good_snapshot(&snapshot_root, true).is_ok());
 
-        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&base).unwrap();
     }
 
 }
