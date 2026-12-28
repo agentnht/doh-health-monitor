@@ -245,7 +245,7 @@ fn run_probe_cycle_with_transport(
             let next_candidate = &next_candidate;
             let results = &results;
             scope.spawn(move || {
-                let worker_result = catch_unwind(AssertUnwindSafe(|| {
+                run_probe_worker_supervised(worker_index, shutdown, || {
                     loop {
                         if shutdown.load(Ordering::Acquire) {
                             break;
@@ -289,15 +289,7 @@ fn run_probe_cycle_with_transport(
                             .unwrap_or_else(|poisoned| poisoned.into_inner())
                             .extend(candidate_results);
                     }
-                }));
-                if worker_result.is_err() {
-                    crate::logging::emit(
-                        "ERROR",
-                        format_args!(
-                            "ACTIVE_DOH probe worker {worker_index} panicked outside candidate processing"
-                        ),
-                    );
-                }
+                });
             });
         }
     });
@@ -311,6 +303,39 @@ fn run_probe_cycle_with_transport(
             .then_with(|| a.domain.cmp(&b.domain))
     });
     Ok(output)
+}
+
+fn probe_worker_restart_backoff(failures: u32) -> Duration {
+    let exponent = failures.saturating_sub(1).min(5);
+    Duration::from_millis(50).saturating_mul(1u32 << exponent)
+}
+
+fn run_probe_worker_supervised<F>(worker_index: usize, shutdown: &AtomicBool, mut run_worker: F)
+where
+    F: FnMut(),
+{
+    let mut failures = 0u32;
+    while !shutdown.load(Ordering::Acquire) {
+        let result = catch_unwind(AssertUnwindSafe(|| run_worker()));
+        if result.is_ok() || shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        failures = failures.saturating_add(1);
+        crate::logging::emit(
+            "ERROR",
+            format_args!(
+                "ACTIVE_DOH probe worker supervisor restarting worker={worker_index} failures={failures}"
+            ),
+        );
+        let deadline = Instant::now() + probe_worker_restart_backoff(failures);
+        while !shutdown.load(Ordering::Acquire) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(25)));
+        }
+    }
 }
 
 fn failed_candidate_results(
@@ -1100,6 +1125,35 @@ mod tests {
             .unwrap();
         assert!(recovered.success && recovered.dns_ok && recovered.http_ok);
         assert!(transport.panicked.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn probe_worker_supervisor_restarts_after_unexpected_panic_with_backoff() {
+        let shutdown = AtomicBool::new(false);
+        let calls = AtomicUsize::new(0);
+        let processed = AtomicUsize::new(0);
+
+        run_probe_worker_supervised(13, &shutdown, || {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("injected panic outside ActiveDoH candidate processing");
+            }
+            processed.fetch_add(1, Ordering::SeqCst);
+        });
+
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(processed.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            probe_worker_restart_backoff(1),
+            Duration::from_millis(50)
+        );
+        assert_eq!(
+            probe_worker_restart_backoff(2),
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            probe_worker_restart_backoff(10),
+            Duration::from_millis(1600)
+        );
     }
 
     #[test]
