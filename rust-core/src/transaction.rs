@@ -3102,9 +3102,7 @@ mod tests {
     }
 
     fn tx03_process_after_plugin_restored() -> Result<(), String> {
-        if std::env::var("TX03_DAEMON_RELOAD_MODE").as_deref()
-            == Ok("crash-after-plugin")
-        {
+        if std::env::var("TX03_DAEMON_RELOAD_MODE").as_deref() == Ok("crash-after-plugin") {
             // Simulate SIGKILL/power-loss semantics: bypass Rust destructors,
             // panic hooks and rollback error persistence.
             unsafe { libc::_exit(86) };
@@ -4581,7 +4579,10 @@ mod tests {
             format!("{previous_config}\n").as_bytes()
         );
         assert_eq!(
-            read_installed_state(&data_dir).unwrap().unwrap().installed_build_id,
+            read_installed_state(&data_dir)
+                .unwrap()
+                .unwrap()
+                .installed_build_id,
             "new-build"
         );
         assert_eq!(fs::read_to_string(&recovery_events).unwrap(), "stop:3\n");
