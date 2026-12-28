@@ -160,8 +160,7 @@ pub fn serve_udp_with_peer(
                 if response.is_empty() {
                     return;
                 }
-                let response =
-                    truncate_udp_response(response, udp_response_limit(&job.packet));
+                let response = truncate_udp_response(response, udp_response_limit(&job.packet));
                 if socket.send_to(&response, job.peer).is_err() {
                     send_errors.fetch_add(1, Ordering::Relaxed);
                 }
