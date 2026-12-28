@@ -4376,7 +4376,10 @@ mod tests {
                 .env("TX03_SNAPSHOT", &snapshot)
                 .env("TX03_HOST_LIBEXEC", &host_libexec)
                 .env("TX03_UNIT_DIR", &unit_dir)
-                .env("TX03_REGISTRATION_FILE", directory.join("registration.json"))
+                .env(
+                    "TX03_REGISTRATION_FILE",
+                    directory.join("registration.json"),
+                )
                 .output()
                 .expect("spawn independent rollback recovery process");
             assert!(
