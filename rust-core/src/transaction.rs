@@ -1075,15 +1075,6 @@ fn snapshot_current_with_paths(
     Ok(())
 }
 
-fn snapshot_current(root: &Path, destination: &Path) -> Result<(), String> {
-    snapshot_current_with_paths(
-        root,
-        destination,
-        Path::new(HOST_LIBEXEC),
-        Path::new(UNIT_DIR),
-    )
-}
-
 fn validate_snapshot_tree(path: &Path, require_root_owner: bool) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("inspect snapshot {}: {error}", path.display()))?;
