@@ -3037,7 +3037,7 @@ mod tests {
             Ok("fail") => Err(format!(
                 "{RETRYABLE_ROLLBACK_PREFIX}systemd daemon-reload failed: injected process-boundary outage"
             )),
-            Ok("success") => Ok(()),
+            Ok("success" | "crash-after-plugin" | "crash-after-config") => Ok(()),
             _ => Err("missing or invalid TX03_DAEMON_RELOAD_MODE".into()),
         }
     }
