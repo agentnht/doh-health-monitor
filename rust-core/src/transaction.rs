@@ -3660,11 +3660,17 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
-    fn tx01_snapshot_rotation_crash_hook() {
-        match std::env::var("TX01_SNAPSHOT_ROTATION_CRASH_AT").as_deref() {
-            Ok("after-previous") => unsafe { libc::_exit(88) },
-            Ok("after-publish") => unsafe { libc::_exit(89) },
-            _ => {}
+    fn tx01_snapshot_crash_after_previous_preserved() {
+        if std::env::var("TX01_SNAPSHOT_ROTATION_CRASH_AT").as_deref()
+            == Ok("after-previous")
+        {
+            unsafe { libc::_exit(88) };
+        }
+    }
+
+    fn tx01_snapshot_crash_after_new_published() {
+        if std::env::var("TX01_SNAPSHOT_ROTATION_CRASH_AT").as_deref() == Ok("after-publish") {
+            unsafe { libc::_exit(89) };
         }
     }
 
@@ -3682,8 +3688,8 @@ mod tests {
                 &required_path("TX01_SNAPSHOT_DESTINATION"),
                 &required_path("TX01_SNAPSHOT_HOST"),
                 &required_path("TX01_SNAPSHOT_UNITS"),
-                tx01_snapshot_rotation_crash_hook,
-                tx01_snapshot_rotation_crash_hook,
+                tx01_snapshot_crash_after_previous_preserved,
+                tx01_snapshot_crash_after_new_published,
             )
             .unwrap();
             panic!("snapshot rotation crash hook did not terminate the child");
