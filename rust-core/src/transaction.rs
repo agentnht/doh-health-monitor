@@ -2840,6 +2840,27 @@ fn verify_main_readiness_with_timeout(
 }
 
 pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
+    let root = plugin_root()?;
+    let running_executable = std::env::current_exe()
+        .map_err(|error| format!("resolve running executable for recovery publication: {error}"))?;
+    commit_after_ready_with_paths(
+        data_dir,
+        &root,
+        Path::new(HOST_LIBEXEC),
+        Path::new(UNIT_DIR),
+        &last_good_path(),
+        &running_executable,
+    )
+}
+
+fn commit_after_ready_with_paths(
+    data_dir: &Path,
+    root: &Path,
+    host_libexec: &Path,
+    unit_dir: &Path,
+    snapshot_root: &Path,
+    running_executable: &Path,
+) -> Result<(), String> {
     let Some(mut state) = read_update_state(data_dir)? else {
         return Ok(());
     };
@@ -2848,28 +2869,24 @@ pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
     }
     verify_satellite_readiness(data_dir)?;
     log_update_event("UPDATE_READINESS_OK", "checks=main_http,satellites");
-    let root = plugin_root()?;
-    let manifest = validate_manifest(&root)?;
+    let manifest = validate_manifest(root)?;
     // Publish a standalone recovery image only after readiness has passed.
     // copy_regular_file uses O_NOFOLLOW, a same-directory temporary file,
     // fsync and atomic rename; the host snapshot below then captures it.
-    let host_libexec = Path::new(HOST_LIBEXEC);
-    let management_script = packaged_file(&root, "scripts/plugin-management.sh")?;
+    let management_script = packaged_file(root, "scripts/plugin-management.sh")?;
     copy_regular_file(
         &management_script,
         &host_libexec.join("plugin-management.sh"),
         0o755,
     )?;
     let recovery_executable = host_libexec.join("doh-health-monitor-recovery");
-    let running_executable = std::env::current_exe()
-        .map_err(|error| format!("resolve running executable for recovery publication: {error}"))?;
-    copy_regular_file(&running_executable, &recovery_executable, 0o755)?;
+    copy_regular_file(running_executable, &recovery_executable, 0o755)?;
     if manifest.build_id != state.target_build_id
         || manifest.config_generation != state.target_config_generation
     {
         return Err("build manifest changed during update transaction".into());
     }
-    let satellites_installed = Path::new(HOST_LIBEXEC).join("plugin-backup.sh").is_file();
+    let satellites_installed = host_libexec.join("plugin-backup.sh").is_file();
     let installed = InstalledState {
         installed_build_id: manifest.build_id.clone(),
         release_id: manifest.release_id.clone(),
@@ -2883,7 +2900,7 @@ pub fn commit_after_ready(data_dir: &Path) -> Result<(), String> {
     // Rotate last-good only after the commit record is durable. A crash before
     // this point keeps the old rollback snapshot; a crash after it is repaired
     // on the next startup by comparing the snapshot build_id.
-    snapshot_current(&root, &last_good_path())?;
+    snapshot_current_with_paths(root, snapshot_root, host_libexec, unit_dir)?;
     log_update_event(
         "UPDATE_COMMITTED",
         &format!("build_id={}", manifest.build_id),
