@@ -3097,10 +3097,7 @@ mod tests {
         ];
         for event in events {
             let message = update_event_message(event, "phase=unit_test");
-            assert!(
-                message.starts_with(&format!("event={event} ")),
-                "{message}"
-            );
+            assert!(message.starts_with(&format!("event={event} ")), "{message}");
             assert!(!message.contains('\n'));
             assert!(!message.contains('\r'));
         }
