@@ -3640,6 +3640,22 @@ mod tests {
 
     #[test]
     fn snapshot_rotation_recovers_previous_slot_after_interrupted_publish() {
+        const TEST_NAME: &str = "transaction::tests::snapshot_rotation_recovers_previous_slot_after_interrupted_publish";
+        if std::env::var_os("TX01_SNAPSHOT_ROTATION_ROOT").is_none() {
+            let output = std::process::Command::new("sudo")
+                .args(["-n", "env", "TX01_SNAPSHOT_ROTATION_ROOT=1"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .output()
+                .expect("run last-good rotation test as root (sudo -n)");
+            assert!(
+                output.status.success(),
+                "root-mode snapshot rotation test failed\\nstdout:\\n{}\\nstderr:\\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let directory = std::env::temp_dir().join(format!(
             "dhm-snapshot-rotation-recovery-{}-{}",
             std::process::id(),
@@ -3654,15 +3670,6 @@ mod tests {
         fs::create_dir_all(snapshot.join("host/systemd")).unwrap();
         fs::write(snapshot.join("plugin/build.marker"), b"previous-good").unwrap();
         write_snapshot_integrity_manifest(&snapshot).unwrap();
-        assert!(
-            std::process::Command::new("sudo")
-                .args(["-n", "chown", "-R", "root:root"])
-                .arg(&snapshot)
-                .status()
-                .unwrap()
-                .success(),
-            "make the simulated last-good slot root-owned like production"
-        );
         fs::rename(&snapshot, &previous).unwrap();
 
         // This is the durable filesystem shape left by a process crash after
@@ -3678,15 +3685,7 @@ mod tests {
             b"previous-good"
         );
         assert!(validate_last_good_snapshot(&snapshot, true).is_ok());
-        assert!(
-            std::process::Command::new("sudo")
-                .args(["-n", "rm", "-rf"])
-                .arg(&directory)
-                .status()
-                .unwrap()
-                .success(),
-            "remove root-owned snapshot rotation fixture"
-        );
+        fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
