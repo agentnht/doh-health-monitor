@@ -3209,7 +3209,7 @@ mod tests {
         fs::create_dir_all(&directory).unwrap();
         let executable = directory.join("systemctl");
 
-        fs::write(&executable, "#!/bin/sh\nprintf 'ok\\n'\n").unwrap();
+        fs::write(&executable, "#!/bin/sh\nprintf 'ok\n'\n").unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(
             run_systemctl_with_path(&executable, &["status"], Duration::from_secs(1)).unwrap(),
@@ -3562,7 +3562,7 @@ mod tests {
         fs::create_dir_all(snapshot.join("plugin/bin")).unwrap();
         fs::create_dir_all(snapshot.join("host/systemd")).unwrap();
         fs::write(snapshot.join("plugin/bin/daemon"), b"known-good").unwrap();
-        fs::write(snapshot.join("host/systemd/example.service"), b"[Unit]\\n").unwrap();
+        fs::write(snapshot.join("host/systemd/example.service"), b"[Unit]\n").unwrap();
         write_snapshot_integrity_manifest(&snapshot).unwrap();
         validate_last_good_snapshot(&snapshot, false).unwrap();
 
@@ -3591,7 +3591,7 @@ mod tests {
                 .contains("integrity mismatch")
         );
 
-        fs::write(snapshot.join("host/systemd/example.service"), b"[Unit]\\n").unwrap();
+        fs::write(snapshot.join("host/systemd/example.service"), b"[Unit]\n").unwrap();
         write_snapshot_integrity_manifest(&snapshot).unwrap();
         fs::set_permissions(
             snapshot.join("plugin/bin/daemon"),
@@ -4420,7 +4420,7 @@ mod tests {
                 .expect("spawn independent rollback recovery process");
             assert!(
                 output.status.success(),
-                "recovery child ({mode}) failed\\nstdout:\\n{}\\nstderr:\\n{}",
+                "recovery child ({mode}) failed\nstdout:\n{}\nstderr:\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -6311,13 +6311,13 @@ mod tests {
             let (mut stream, _) = health_listener.accept().unwrap();
             let mut request = Vec::new();
             let mut byte = [0_u8; 1];
-            while !request.ends_with(b"\\r\\n\\r\\n") {
+            while !request.ends_with(b"\r\n\r\n") {
                 assert_eq!(stream.read(&mut byte).unwrap(), 1);
                 request.push(byte[0]);
             }
-            assert!(request.starts_with(b"GET /healthz HTTP/1.1\\r\\n"));
+            assert!(request.starts_with(b"GET /healthz HTTP/1.1\r\n"));
             stream
-                .write_all(b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nOK")
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
                 .unwrap();
         });
         verify_update_readiness(&data_dir, health_address).unwrap();
