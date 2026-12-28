@@ -2380,8 +2380,6 @@ struct StartupGatePaths<'a> {
     capture_services: fn() -> ServiceState,
     stop_services: fn(&ServiceState) -> Result<(), String>,
     start_services: fn(&ServiceState) -> Result<(), String>,
-    reload_systemd: bool,
-    systemd_reload: fn() -> Result<(), String>,
 }
 
 fn startup_gate_with_paths(
@@ -2403,8 +2401,6 @@ fn startup_gate_with_paths(
             capture_services,
             stop_services: stop_update_services,
             start_services,
-            reload_systemd: true,
-            systemd_reload: run_systemd_daemon_reload,
         },
     )
 }
@@ -6208,8 +6204,6 @@ mod tests {
                 capture_services: capture_test_services,
                 stop_services: stop_test_services,
                 start_services: start_test_services,
-                reload_systemd: false,
-                systemd_reload: || Ok(()),
             },
         )
         .unwrap();
