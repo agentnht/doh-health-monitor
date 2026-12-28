@@ -2369,7 +2369,23 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     let root = plugin_root()?;
     let executable = std::env::current_exe()
         .map_err(|error| format!("resolve plugin executable before startup gate: {error}"))?;
-    startup_gate_with_paths(data_dir, &root, &executable, recover_rollback)
+    startup_gate_with_runtime(
+        data_dir,
+        &root,
+        &executable,
+        recover_rollback_with_startup_paths,
+        StartupGatePaths {
+            snapshot_root: Path::new(LAST_GOOD_ROOT),
+            host_libexec: Path::new(HOST_LIBEXEC),
+            unit_dir: Path::new(UNIT_DIR),
+            registration_file: Path::new(REGISTRATION_FILE),
+            capture_services,
+            stop_services: stop_update_services,
+            start_services,
+            reload_systemd: true,
+            systemd_reload: run_systemd_daemon_reload,
+        },
+    )
 }
 
 struct StartupGatePaths<'a> {
@@ -2384,6 +2400,34 @@ struct StartupGatePaths<'a> {
     systemd_reload: fn() -> Result<(), String>,
 }
 
+fn recover_rollback_with_startup_paths(
+    data_dir: &Path,
+    root: &Path,
+    executable: &Path,
+    state: UpdateState,
+    paths: &StartupGatePaths<'_>,
+) -> Result<(), String> {
+    recover_rollback_with_paths(
+        data_dir,
+        root,
+        executable,
+        state,
+        RollbackRecoveryPaths {
+            snapshot_root: paths.snapshot_root,
+            host_libexec: paths.host_libexec,
+            unit_dir: paths.unit_dir,
+            capture_services: paths.capture_services,
+            stop_services: paths.stop_services,
+            start_services: paths.start_services,
+            reload_systemd: paths.reload_systemd,
+            systemd_reload: paths.systemd_reload,
+            after_plugin_restored: no_op_after_plugin_restored,
+            after_config_restored: no_op_after_config_restored,
+        },
+    )
+}
+
+#[cfg(test)]
 fn startup_gate_with_paths(
     data_dir: &Path,
     root: &Path,
