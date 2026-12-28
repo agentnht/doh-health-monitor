@@ -3096,7 +3096,7 @@ mod tests {
                 reload_systemd: paths.reload_systemd,
                 systemd_reload: paths.systemd_reload,
                 after_plugin_restored: tx03_process_after_plugin_restored,
-                after_config_restored: no_op_after_config_restored,
+                after_config_restored: tx03_process_after_config_restored,
             },
         )
     }
@@ -3106,6 +3106,15 @@ mod tests {
             // Simulate SIGKILL/power-loss semantics: bypass Rust destructors,
             // panic hooks and rollback error persistence.
             unsafe { libc::_exit(86) };
+        }
+        Ok(())
+    }
+
+    fn tx03_process_after_config_restored() -> Result<(), String> {
+        if std::env::var("TX03_DAEMON_RELOAD_MODE").as_deref() == Ok("crash-after-config") {
+            // Exit after durable plugin/host/config/installed-state restore,
+            // but before any previously active service is started.
+            unsafe { libc::_exit(87) };
         }
         Ok(())
     }
@@ -4418,11 +4427,16 @@ mod tests {
                 )
                 .output()
                 .expect("spawn independent rollback recovery process");
-            if mode == "crash-after-plugin" {
+            let expected_crash = match mode {
+                "crash-after-plugin" => Some(86),
+                "crash-after-config" => Some(87),
+                _ => None,
+            };
+            if let Some(expected_code) = expected_crash {
                 assert_eq!(
                     output.status.code(),
-                    Some(86),
-                    "recovery child must terminate abruptly at the plugin/host boundary\nstdout:\n{}\nstderr:\n{}",
+                    Some(expected_code),
+                    "recovery child must terminate abruptly in mode {mode}\nstdout:\n{}\nstderr:\n{}",
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
                 );
@@ -4608,6 +4622,67 @@ mod tests {
                 .installed_build_id,
             "old-build"
         );
+        assert_eq!(
+            fs::read_to_string(&recovery_events).unwrap(),
+            "stop:3\nstop:3\nstart:5\n"
+        );
+
+        // Simulate abrupt process death after the full filesystem/config/
+        // installed-state restore but immediately before service activation.
+        fs::write(root.join("plugin.marker"), b"new-plugin").unwrap();
+        fs::write(host_libexec.join("recovery.marker"), b"new-host").unwrap();
+        fs::write(unit_dir.join(UNITS[0]), b"new-bot-unit").unwrap();
+        fs::write(unit_dir.join(UNITS[1]), b"new-broker-unit").unwrap();
+        for unit in UNITS.iter().skip(2) {
+            fs::write(unit_dir.join(unit), b"new-unit-not-in-snapshot").unwrap();
+        }
+        fs::write(data_dir.join("config.json"), format!("{previous_config}\n")).unwrap();
+        write_installed_state(
+            &data_dir,
+            &InstalledState {
+                installed_build_id: "new-build".into(),
+                release_id: "2.0".into(),
+                config_generation: "1.1".into(),
+                satellites_build_id: None,
+            },
+        )
+        .unwrap();
+        let mut service_crash_state = state.clone();
+        service_crash_state.status = "starting".into();
+        service_crash_state.phase = "readiness_retry".into();
+        service_crash_state.rollback_attempted = false;
+        write_update_state(&data_dir, &service_crash_state).unwrap();
+        fs::write(&recovery_events, b"").unwrap();
+
+        run_recovery_process("crash-after-config");
+        let service_crash = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(service_crash.status, "rollback_pending");
+        assert_eq!(service_crash.phase, "rollback_started");
+        assert!(service_crash.rollback_attempted);
+        assert_eq!(fs::read(root.join("plugin.marker")).unwrap(), b"old-plugin");
+        assert_eq!(
+            fs::read(host_libexec.join("recovery.marker")).unwrap(),
+            b"old-host"
+        );
+        assert_eq!(fs::read(unit_dir.join(UNITS[0])).unwrap(), b"old-bot-unit");
+        assert_eq!(
+            fs::read(data_dir.join("config.json")).unwrap(),
+            previous_config.as_bytes()
+        );
+        assert_eq!(
+            read_installed_state(&data_dir).unwrap().unwrap().installed_build_id,
+            "old-build"
+        );
+        assert_eq!(
+            fs::read_to_string(&recovery_events).unwrap(),
+            "stop:3\n",
+            "abrupt exit must happen before the start-services callback"
+        );
+
+        run_recovery_process("success");
+        let service_crash_recovered = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(service_crash_recovered.status, "rolled_back");
+        assert_eq!(service_crash_recovered.phase, "rollback_complete");
         assert_eq!(
             fs::read_to_string(&recovery_events).unwrap(),
             "stop:3\nstop:3\nstart:5\n"
