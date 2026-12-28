@@ -6349,11 +6349,7 @@ mod tests {
             Some("e2e01-target-build")
         );
         assert!(host_libexec.join("plugin-management.sh").is_file());
-        assert!(
-            host_libexec
-                .join("doh-health-monitor-recovery")
-                .is_file()
-        );
+        assert!(host_libexec.join("doh-health-monitor-recovery").is_file());
         assert!(snapshot_matches_build(&snapshot_root, "e2e01-target-build"));
         assert!(validate_last_good_snapshot(&snapshot_root, true).is_ok());
 
