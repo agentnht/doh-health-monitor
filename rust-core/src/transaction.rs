@@ -4546,7 +4546,10 @@ mod tests {
             format!("{previous_config}\n").as_bytes()
         );
         let installed_before_host_restore = read_installed_state(&data_dir).unwrap().unwrap();
-        assert_eq!(installed_before_host_restore.installed_build_id, "new-build");
+        assert_eq!(
+            installed_before_host_restore.installed_build_id,
+            "new-build"
+        );
         assert_eq!(
             TX03_START_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
             0
