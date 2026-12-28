@@ -4931,6 +4931,7 @@ mod tests {
             reload_systemd: true,
             systemd_reload: tx03_noop_daemon_reload,
             after_plugin_restored: tx03_fail_first_after_plugin_restored,
+            after_host_restored: no_op_after_host_restored,
             after_config_restored: no_op_after_config_restored,
         };
         let interrupted_plugin = recover_pending_rollback_with_paths(
