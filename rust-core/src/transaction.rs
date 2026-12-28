@@ -4670,7 +4670,10 @@ mod tests {
             previous_config.as_bytes()
         );
         assert_eq!(
-            read_installed_state(&data_dir).unwrap().unwrap().installed_build_id,
+            read_installed_state(&data_dir)
+                .unwrap()
+                .unwrap()
+                .installed_build_id,
             "old-build"
         );
         assert_eq!(
