@@ -9,6 +9,7 @@ use crate::active_doh_selector::{Candidate, ProbeResult};
 use crate::doh_client;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -240,31 +241,60 @@ fn run_probe_cycle_with_transport(
     let results = Mutex::new(Vec::with_capacity(candidates.len() * targets.len()));
 
     std::thread::scope(|scope| {
-        for _ in 0..worker_count {
+        for worker_index in 0..worker_count {
             scope.spawn(|| {
-                loop {
-                    if shutdown.load(Ordering::Acquire) {
-                        break;
+                let worker_result = catch_unwind(AssertUnwindSafe(|| {
+                    loop {
+                        if shutdown.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let index = next_candidate.fetch_add(1, Ordering::Relaxed);
+                        let Some(candidate) = candidates.get(index) else {
+                            break;
+                        };
+                        let candidate_results = match catch_unwind(AssertUnwindSafe(|| {
+                            probe_candidate(
+                                candidate,
+                                targets,
+                                configured_qtypes,
+                                plan,
+                                timeout,
+                                cycle_deadline,
+                                checked_at,
+                                shutdown,
+                                transport,
+                            )
+                        })) {
+                            Ok(candidate_results) => candidate_results,
+                            Err(_) => {
+                                crate::logging::emit(
+                                    "ERROR",
+                                    format_args!(
+                                        "ACTIVE_DOH probe worker {worker_index} panicked while probing candidate {}; continuing",
+                                        candidate.server_id
+                                    ),
+                                );
+                                failed_candidate_results(
+                                    candidate,
+                                    targets,
+                                    checked_at,
+                                    "probe worker panicked while processing candidate",
+                                )
+                            }
+                        };
+                        results
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .extend(candidate_results);
                     }
-                    let index = next_candidate.fetch_add(1, Ordering::Relaxed);
-                    let Some(candidate) = candidates.get(index) else {
-                        break;
-                    };
-                    let candidate_results = probe_candidate(
-                        candidate,
-                        targets,
-                        configured_qtypes,
-                        plan,
-                        timeout,
-                        cycle_deadline,
-                        checked_at,
-                        shutdown,
-                        transport,
+                }));
+                if worker_result.is_err() {
+                    crate::logging::emit(
+                        "ERROR",
+                        format_args!(
+                            "ACTIVE_DOH probe worker {worker_index} panicked outside candidate processing"
+                        ),
                     );
-                    results
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .extend(candidate_results);
                 }
             });
         }
@@ -279,6 +309,31 @@ fn run_probe_cycle_with_transport(
             .then_with(|| a.domain.cmp(&b.domain))
     });
     Ok(output)
+}
+
+fn failed_candidate_results(
+    candidate: &Candidate,
+    targets: &[ProbeTarget],
+    checked_at: SystemTime,
+    error: &str,
+) -> Vec<ProbeResult> {
+    targets
+        .iter()
+        .map(|target| ProbeResult {
+            server_id: candidate.server_id.clone(),
+            domain: target.domain.clone(),
+            success: false,
+            required: target.required,
+            checked_at,
+            duration: Duration::ZERO,
+            addresses: Vec::new(),
+            dns_ok: false,
+            http_checked: false,
+            http_ok: false,
+            http_status: None,
+            error: error.to_string(),
+        })
+        .collect()
 }
 
 fn bounded_request_timeout(timeout: Duration, deadline: Instant) -> Option<Duration> {
@@ -967,6 +1022,76 @@ mod tests {
                 .push(expected_host.to_string());
             Ok((200, b"ok".to_vec()))
         }
+    }
+
+    struct PanicOnceTransport {
+        panicked: AtomicBool,
+        success: RecordingSuccessTransport,
+    }
+
+    impl ProbeTransport for PanicOnceTransport {
+        fn send_dns_query(
+            &self,
+            endpoint_url: &str,
+            bootstrap_ip: IpAddr,
+            query: &[u8],
+            timeout: Duration,
+        ) -> Result<Vec<u8>, String> {
+            if !self.panicked.swap(true, Ordering::SeqCst) {
+                panic!("injected ActiveDoH probe panic");
+            }
+            self.success
+                .send_dns_query(endpoint_url, bootstrap_ip, query, timeout)
+        }
+
+        fn send_pinned_https_get(
+            &self,
+            url: &str,
+            expected_host: &str,
+            bootstrap_ip: IpAddr,
+            timeout: Duration,
+        ) -> Result<(u16, Vec<u8>), String> {
+            self.success
+                .send_pinned_https_get(url, expected_host, bootstrap_ip, timeout)
+        }
+    }
+
+    #[test]
+    fn probe_worker_survives_panicking_candidate_and_processes_next_candidate() {
+        let candidates = [candidate("one"), candidate("two")];
+        let target = ProbeTarget {
+            domain: "health.example".into(),
+            qtypes: vec![1],
+            required: true,
+            http_url: None,
+            expected_status: Vec::new(),
+            verify_oidc: false,
+        };
+        let transport = PanicOnceTransport {
+            panicked: AtomicBool::new(false),
+            success: RecordingSuccessTransport::default(),
+        };
+
+        let results = run_probe_cycle_with_transport(
+            &candidates,
+            &[target],
+            ProbePlan::new(false, true),
+            &[1],
+            Duration::from_secs(1),
+            1,
+            SystemTime::now(),
+            &AtomicBool::new(false),
+            &transport,
+        )
+        .unwrap();
+
+        assert_eq!(results.len(), 2);
+        let failed = results.iter().find(|result| result.server_id == "one").unwrap();
+        assert!(!failed.success);
+        assert!(failed.error.contains("worker panicked"));
+        let recovered = results.iter().find(|result| result.server_id == "two").unwrap();
+        assert!(recovered.success && recovered.dns_ok && recovered.http_ok);
+        assert!(transport.panicked.load(Ordering::SeqCst));
     }
 
     #[test]
