@@ -800,12 +800,19 @@ mod tests {
         let worker_processed = Arc::clone(&processed);
         let worker_counters = Arc::clone(&counters);
         let worker = thread::spawn(move || {
-            run_udp_worker_loop(receiver, stop, worker_counters, 0, || {}, move |_job| {
-                if worker_calls.fetch_add(1, Ordering::Relaxed) == 0 {
-                    panic!("injected UDP request-processing panic");
-                }
-                worker_processed.fetch_add(1, Ordering::Relaxed);
-            });
+            run_udp_worker_loop(
+                receiver,
+                stop,
+                worker_counters,
+                0,
+                || {},
+                move |_job| {
+                    if worker_calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                        panic!("injected UDP request-processing panic");
+                    }
+                    worker_processed.fetch_add(1, Ordering::Relaxed);
+                },
+            );
         });
 
         worker.join().unwrap();
