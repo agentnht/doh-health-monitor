@@ -80,19 +80,22 @@ struct UdpJob {
     packet: Vec<u8>,
 }
 
-fn run_udp_worker_loop<F>(
+fn run_udp_worker_loop<F, P>(
     receiver: Arc<Mutex<mpsc::Receiver<UdpJob>>>,
     stop: Arc<AtomicBool>,
     counters: Arc<DnsServerCounters>,
     worker_index: usize,
+    mut before_receive: P,
     mut handle_job: F,
 ) where
     F: FnMut(UdpJob),
+    P: FnMut(),
 {
     loop {
         if stop.load(Ordering::Acquire) {
             break;
         }
+        before_receive();
         let job = {
             let guard = receiver.lock().unwrap_or_else(|p| p.into_inner());
             guard.recv_timeout(Duration::from_millis(100))
@@ -112,6 +115,55 @@ fn run_udp_worker_loop<F>(
                     "DNS_UDP worker {worker_index} recovered from a request-processing panic"
                 ),
             );
+        }
+    }
+}
+
+fn udp_worker_restart_backoff(failures: u32) -> Duration {
+    let exponent = failures.saturating_sub(1).min(5);
+    Duration::from_millis(50).saturating_mul(1u32 << exponent)
+}
+
+fn run_udp_worker_supervised<F, P>(
+    receiver: Arc<Mutex<mpsc::Receiver<UdpJob>>>,
+    stop: Arc<AtomicBool>,
+    counters: Arc<DnsServerCounters>,
+    worker_index: usize,
+    mut before_receive: P,
+    mut handle_job: F,
+) where
+    F: FnMut(UdpJob),
+    P: FnMut(),
+{
+    let mut failures = 0u32;
+    while !stop.load(Ordering::Acquire) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_udp_worker_loop(
+                Arc::clone(&receiver),
+                Arc::clone(&stop),
+                Arc::clone(&counters),
+                worker_index,
+                &mut before_receive,
+                &mut handle_job,
+            );
+        }));
+        if result.is_ok() || stop.load(Ordering::Acquire) {
+            break;
+        }
+        failures = failures.saturating_add(1);
+        crate::logging::emit(
+            "ERROR",
+            format_args!(
+                "DNS_UDP worker supervisor restarting worker={worker_index} failures={failures}"
+            ),
+        );
+        let deadline = Instant::now() + udp_worker_restart_backoff(failures);
+        while !stop.load(Ordering::Acquire) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            thread::sleep(remaining.min(Duration::from_millis(25)));
         }
     }
 }
@@ -152,19 +204,26 @@ pub fn serve_udp_with_peer(
         let counters = Arc::clone(&counters);
         let send_errors = Arc::clone(&send_errors);
         workers.push(thread::spawn(move || {
-            run_udp_worker_loop(receiver, stop, counters, worker_index, move |job| {
-                if job.packet.len() < 12 || is_response(&job.packet) {
-                    return;
-                }
-                let response = invoke_peer_handler(&handler, &job.packet, job.peer);
-                if response.is_empty() {
-                    return;
-                }
-                let response = truncate_udp_response(response, udp_response_limit(&job.packet));
-                if socket.send_to(&response, job.peer).is_err() {
-                    send_errors.fetch_add(1, Ordering::Relaxed);
-                }
-            });
+            run_udp_worker_supervised(
+                receiver,
+                stop,
+                counters,
+                worker_index,
+                || {},
+                move |job| {
+                    if job.packet.len() < 12 || is_response(&job.packet) {
+                        return;
+                    }
+                    let response = invoke_peer_handler(&handler, &job.packet, job.peer);
+                    if response.is_empty() {
+                        return;
+                    }
+                    let response = truncate_udp_response(response, udp_response_limit(&job.packet));
+                    if socket.send_to(&response, job.peer).is_err() {
+                        send_errors.fetch_add(1, Ordering::Relaxed);
+                    }
+                },
+            );
         }));
     }
 
@@ -741,7 +800,7 @@ mod tests {
         let worker_processed = Arc::clone(&processed);
         let worker_counters = Arc::clone(&counters);
         let worker = thread::spawn(move || {
-            run_udp_worker_loop(receiver, stop, worker_counters, 0, move |_job| {
+            run_udp_worker_loop(receiver, stop, worker_counters, 0, || {}, move |_job| {
                 if worker_calls.fetch_add(1, Ordering::Relaxed) == 0 {
                     panic!("injected UDP request-processing panic");
                 }
@@ -755,6 +814,55 @@ mod tests {
         assert_eq!(processed.load(Ordering::Relaxed), 1);
         assert_eq!(counters.snapshot().active_udp, 0);
         assert_eq!(counters.snapshot().udp_queue_depth, 0);
+    }
+
+    #[test]
+    fn udp_worker_supervisor_restarts_after_unexpected_worker_panic_with_backoff() {
+        let (tx, rx) = mpsc::sync_channel(UDP_QUEUE_CAPACITY);
+        let receiver = Arc::new(Mutex::new(rx));
+        let stop = Arc::new(AtomicBool::new(false));
+        let counters = Arc::new(DnsServerCounters::default());
+        let before_calls = Arc::new(AtomicUsize::new(0));
+        let processed = Arc::new(AtomicUsize::new(0));
+
+        counters.udp_queue_depth.fetch_add(1, Ordering::Relaxed);
+        tx.send(UdpJob {
+            peer: "127.0.0.1:53000".parse().unwrap(),
+            packet: query(),
+        })
+        .unwrap();
+        drop(tx);
+
+        let worker_before_calls = Arc::clone(&before_calls);
+        let worker_processed = Arc::clone(&processed);
+        let worker_stop = Arc::clone(&stop);
+        let worker_counters = Arc::clone(&counters);
+        let worker = thread::spawn(move || {
+            run_udp_worker_supervised(
+                receiver,
+                worker_stop,
+                worker_counters,
+                11,
+                move || {
+                    if worker_before_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        panic!("injected panic outside UDP job processing");
+                    }
+                },
+                move |_job| {
+                    worker_processed.fetch_add(1, Ordering::SeqCst);
+                },
+            );
+        });
+
+        worker.join().unwrap();
+
+        assert!(before_calls.load(Ordering::SeqCst) >= 2);
+        assert_eq!(processed.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.snapshot().active_udp, 0);
+        assert_eq!(counters.snapshot().udp_queue_depth, 0);
+        assert_eq!(udp_worker_restart_backoff(1), Duration::from_millis(50));
+        assert_eq!(udp_worker_restart_backoff(2), Duration::from_millis(100));
+        assert_eq!(udp_worker_restart_backoff(10), Duration::from_millis(1600));
     }
 
     #[test]
