@@ -3080,12 +3080,75 @@ mod tests {
 
     #[test]
     fn update_lifecycle_event_messages_have_stable_structured_fields() {
-        let message = update_event_message("UPDATE_ROLLBACK_FAILED", "classification=retryable");
+        let events = [
+            "UPDATE_BEGIN",
+            "UPDATE_SERVICE_STOPPED",
+            "UPDATE_ONESHOT_IDLE",
+            "UPDATE_SATELLITE_INSTALLED",
+            "UPDATE_CONFIG_BACKUP_CREATED",
+            "UPDATE_CONFIG_MIGRATED",
+            "UPDATE_SERVICE_STARTED",
+            "UPDATE_READINESS_OK",
+            "UPDATE_READINESS_FAILED",
+            "UPDATE_COMMITTED",
+            "UPDATE_ROLLBACK_BEGIN",
+            "UPDATE_ROLLBACK_RESTORED",
+            "UPDATE_ROLLBACK_FAILED",
+        ];
+        for event in events {
+            let message = update_event_message(event, "phase=unit_test");
+            assert!(
+                message.starts_with(&format!("event={event} ")),
+                "{message}"
+            );
+            assert!(!message.contains('\n'));
+            assert!(!message.contains('\r'));
+        }
+
         assert_eq!(
-            message,
+            update_event_message("UPDATE_ROLLBACK_FAILED", "classification=retryable"),
             "event=UPDATE_ROLLBACK_FAILED classification=retryable"
         );
-        assert!(!message.contains('\n'));
+    }
+
+    #[test]
+    fn update_lifecycle_event_is_emitted_to_stderr_as_a_single_structured_line() {
+        const CHILD_ENV: &str = "RUST_CORE_UPDATE_EVENT_STDERR_CHILD";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            log_update_event(
+                "UPDATE_BEGIN",
+                "previous_build_id=previous target_build_id=next",
+            );
+            return;
+        }
+
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "transaction::tests::update_lifecycle_event_is_emitted_to_stderr_as_a_single_structured_line",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "child test failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let event_line = stderr
+            .lines()
+            .find(|line| line.contains("event=UPDATE_BEGIN"))
+            .expect("structured update event was not written to stderr");
+        assert!(event_line.contains("[INFO] event=UPDATE_BEGIN"));
+        assert!(event_line.contains("previous_build_id=previous"));
+        assert!(event_line.contains("target_build_id=next"));
+        assert!(!event_line.contains("token="));
+        assert!(!event_line.contains("password="));
+        assert!(!event_line.contains('\n'));
+        assert!(!event_line.contains('\r'));
     }
 
     #[test]
