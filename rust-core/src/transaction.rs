@@ -2380,6 +2380,8 @@ struct StartupGatePaths<'a> {
     capture_services: fn() -> ServiceState,
     stop_services: fn(&ServiceState) -> Result<(), String>,
     start_services: fn(&ServiceState) -> Result<(), String>,
+    reload_systemd: bool,
+    systemd_reload: fn() -> Result<(), String>,
 }
 
 fn startup_gate_with_paths(
@@ -2392,7 +2394,7 @@ fn startup_gate_with_paths(
         data_dir,
         root,
         executable,
-        recover,
+        |data_dir, root, executable, state, _paths| recover(data_dir, root, executable, state),
         StartupGatePaths {
             snapshot_root: Path::new(LAST_GOOD_ROOT),
             host_libexec: Path::new(HOST_LIBEXEC),
@@ -2401,17 +2403,22 @@ fn startup_gate_with_paths(
             capture_services,
             stop_services: stop_update_services,
             start_services,
+            reload_systemd: true,
+            systemd_reload: run_systemd_daemon_reload,
         },
     )
 }
 
-fn startup_gate_with_runtime(
+fn startup_gate_with_runtime<F>(
     data_dir: &Path,
     root: &Path,
     executable: &Path,
-    recover: RollbackRecoveryFn,
+    recover: F,
     paths: StartupGatePaths<'_>,
-) -> Result<StartupGate, String> {
+) -> Result<StartupGate, String>
+where
+    F: Fn(&Path, &Path, &Path, UpdateState, &StartupGatePaths<'_>) -> Result<(), String>,
+{
     if let Some(state) = read_update_state(data_dir)? {
         // The durable action is shared with the cross-process startup-gate test:
         // one readiness retry is claimed once, then the next startup rolls back.
@@ -2422,7 +2429,7 @@ fn startup_gate_with_runtime(
                 });
             }
             Some(StartupGatePendingAction::Rollback) => {
-                if let Err(error) = recover(data_dir, root, executable, state.clone()) {
+                if let Err(error) = recover(data_dir, root, executable, state.clone(), &paths) {
                     persist_rollback_failure(data_dir, &state, &error)?;
                     return Err(format!("update rollback failed: {error}"));
                 }
@@ -6200,6 +6207,8 @@ mod tests {
                 capture_services: capture_test_services,
                 stop_services: stop_test_services,
                 start_services: start_test_services,
+                reload_systemd: false,
+                systemd_reload: || Ok(()),
             },
         )
         .unwrap();
