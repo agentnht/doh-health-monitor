@@ -3659,7 +3659,8 @@ mod tests {
         // This is the durable filesystem shape left by a process crash after
         // moving last-good aside and before publishing the staged replacement.
         assert!(!snapshot.exists());
-        assert!(validate_last_good_snapshot(&previous, true).is_ok());
+        validate_last_good_snapshot(&previous, true)
+            .unwrap_or_else(|error| panic!("previous snapshot fixture is invalid: {error}"));
         assert!(ensure_snapshot_slot(&snapshot).unwrap());
         assert!(snapshot.is_dir());
         assert!(!previous.exists());
@@ -4718,7 +4719,7 @@ mod tests {
         assert_eq!(fs::read(unit_dir.join(UNITS[0])).unwrap(), b"old-bot-unit");
         assert_eq!(
             fs::read(data_dir.join("config.json")).unwrap(),
-            format!("{previous_config}\\n").as_bytes()
+            format!("{previous_config}\n").as_bytes()
         );
         assert_eq!(
             read_installed_state(&data_dir)
@@ -4727,7 +4728,7 @@ mod tests {
                 .installed_build_id,
             "new-build"
         );
-        assert_eq!(fs::read_to_string(&recovery_events).unwrap(), "stop:3\\n");
+        assert_eq!(fs::read_to_string(&recovery_events).unwrap(), "stop:3\n");
 
         run_recovery_process("success");
         let host_crash_recovered = read_update_state(&data_dir).unwrap().unwrap();
@@ -4742,7 +4743,7 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(&recovery_events).unwrap(),
-            "stop:3\\nstop:3\\nstart:5\\n"
+            "stop:3\nstop:3\nstart:5\n"
         );
 
         // Simulate abrupt process death after the full filesystem/config/
