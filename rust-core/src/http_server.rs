@@ -3567,6 +3567,7 @@ fn serve_inner(
             thread::Builder::new()
                 .name(format!("plugin-http-{index}"))
                 .spawn(move || {
+                    let request_shutdown = Arc::clone(&worker_shutdown);
                     run_http_worker_supervised(
                         receiver,
                         worker_done,
@@ -3580,7 +3581,7 @@ fn serve_inner(
                                 status_token.as_str(),
                                 &session,
                                 status.as_ref(),
-                                worker_shutdown.as_ref(),
+                                request_shutdown.as_ref(),
                             );
                         },
                     );
