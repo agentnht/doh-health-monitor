@@ -3047,7 +3047,7 @@ mod tests {
             )),
             Ok("success" | "crash-after-plugin" | "crash-after-host" | "crash-after-config") => {
                 Ok(())
-            },
+            }
             _ => Err("missing or invalid TX03_DAEMON_RELOAD_MODE".into()),
         }
     }
@@ -4734,7 +4734,10 @@ mod tests {
         assert_eq!(host_crash_recovered.status, "rolled_back");
         assert_eq!(host_crash_recovered.phase, "rollback_complete");
         assert_eq!(
-            read_installed_state(&data_dir).unwrap().unwrap().installed_build_id,
+            read_installed_state(&data_dir)
+                .unwrap()
+                .unwrap()
+                .installed_build_id,
             "old-build"
         );
         assert_eq!(
