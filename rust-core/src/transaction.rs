@@ -1011,6 +1011,26 @@ fn snapshot_current_with_paths(
     host_libexec: &Path,
     unit_dir: &Path,
 ) -> Result<(), String> {
+    snapshot_current_with_paths_and_hooks(
+        root,
+        destination,
+        host_libexec,
+        unit_dir,
+        no_op_snapshot_rotation_hook,
+        no_op_snapshot_rotation_hook,
+    )
+}
+
+fn no_op_snapshot_rotation_hook() {}
+
+fn snapshot_current_with_paths_and_hooks(
+    root: &Path,
+    destination: &Path,
+    host_libexec: &Path,
+    unit_dir: &Path,
+    after_previous_preserved: fn(),
+    after_new_published: fn(),
+) -> Result<(), String> {
     let parent = destination.parent().ok_or("last-good path has no parent")?;
     fs::create_dir_all(parent)
         .map_err(|error| format!("create last-good parent {}: {error}", parent.display()))?;
@@ -1057,6 +1077,7 @@ fn snapshot_current_with_paths(
         }
         fs::rename(destination, &previous)
             .map_err(|error| format!("preserve current last-good: {error}"))?;
+        after_previous_preserved();
     }
     if let Err(error) = fs::rename(&temporary, destination) {
         if previous.exists() {
@@ -1065,6 +1086,7 @@ fn snapshot_current_with_paths(
         let _ = fs::remove_dir_all(&temporary);
         return Err(format!("publish last-good snapshot: {error}"));
     }
+    after_new_published();
     fs::File::open(parent)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| format!("sync last-good parent: {error}"))?;
@@ -3638,9 +3660,34 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    fn tx01_snapshot_rotation_crash_hook() {
+        match std::env::var("TX01_SNAPSHOT_ROTATION_CRASH_AT").as_deref() {
+            Ok("after-previous") => unsafe { libc::_exit(88) },
+            Ok("after-publish") => unsafe { libc::_exit(89) },
+            _ => {}
+        }
+    }
+
     #[test]
     fn snapshot_rotation_recovers_previous_slot_after_interrupted_publish() {
         const TEST_NAME: &str = "transaction::tests::snapshot_rotation_recovers_previous_slot_after_interrupted_publish";
+        if std::env::var_os("TX01_SNAPSHOT_ROTATION_CHILD").is_some() {
+            let required_path = |key: &str| {
+                std::path::PathBuf::from(
+                    std::env::var_os(key).unwrap_or_else(|| panic!("missing {key}")),
+                )
+            };
+            snapshot_current_with_paths_and_hooks(
+                &required_path("TX01_SNAPSHOT_ROOT"),
+                &required_path("TX01_SNAPSHOT_DESTINATION"),
+                &required_path("TX01_SNAPSHOT_HOST"),
+                &required_path("TX01_SNAPSHOT_UNITS"),
+                tx01_snapshot_rotation_crash_hook,
+                tx01_snapshot_rotation_crash_hook,
+            )
+            .unwrap();
+            panic!("snapshot rotation crash hook did not terminate the child");
+        }
         if std::env::var_os("TX01_SNAPSHOT_ROTATION_ROOT").is_none() {
             let output = std::process::Command::new("sudo")
                 .args(["-n", "env", "TX01_SNAPSHOT_ROTATION_ROOT=1"])
@@ -3656,6 +3703,7 @@ mod tests {
             );
             return;
         }
+
         let directory = std::env::temp_dir().join(format!(
             "dhm-snapshot-rotation-recovery-{}-{}",
             std::process::id(),
@@ -3664,27 +3712,74 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
+        let root = directory.join("plugin-root");
+        let host = directory.join("host-libexec");
+        let units = directory.join("systemd");
         let snapshot = directory.join("last-good");
         let previous = directory.join(".last-good.previous");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(&host).unwrap();
+        fs::create_dir_all(&units).unwrap();
         fs::create_dir_all(snapshot.join("plugin/bin")).unwrap();
+        fs::create_dir_all(snapshot.join("host/libexec")).unwrap();
         fs::create_dir_all(snapshot.join("host/systemd")).unwrap();
-        fs::write(snapshot.join("plugin/build.marker"), b"previous-good").unwrap();
+        fs::write(root.join("plugin.marker"), b"new-plugin").unwrap();
+        fs::write(host.join("host.marker"), b"new-host").unwrap();
+        fs::write(units.join(UNITS[0]), b"new-unit").unwrap();
+        fs::write(snapshot.join("plugin/old.marker"), b"previous-good").unwrap();
+        fs::write(snapshot.join("host/libexec/host.marker"), b"old-host").unwrap();
+        fs::write(snapshot.join("host/systemd").join(UNITS[0]), b"old-unit").unwrap();
         write_snapshot_integrity_manifest(&snapshot).unwrap();
-        fs::rename(&snapshot, &previous).unwrap();
+        assert!(validate_last_good_snapshot(&snapshot, true).is_ok());
 
-        // This is the durable filesystem shape left by a process crash after
-        // moving last-good aside and before publishing the staged replacement.
+        let run_crash = |mode: &str, expected_code: i32| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .env("TX01_SNAPSHOT_ROTATION_CHILD", "1")
+                .env("TX01_SNAPSHOT_ROTATION_CRASH_AT", mode)
+                .env("TX01_SNAPSHOT_ROOT", &root)
+                .env("TX01_SNAPSHOT_DESTINATION", &snapshot)
+                .env("TX01_SNAPSHOT_HOST", &host)
+                .env("TX01_SNAPSHOT_UNITS", &units)
+                .output()
+                .expect("spawn snapshot rotation crash process");
+            assert_eq!(
+                output.status.code(),
+                Some(expected_code),
+                "snapshot rotation child must exit at {mode}\\nstdout:\\n{}\\nstderr:\\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+
+        // Crash after old last-good has been renamed away but before the staged
+        // replacement is published. Startup must restore the old slot.
+        run_crash("after-previous", 88);
         assert!(!snapshot.exists());
-        validate_last_good_snapshot(&previous, true)
-            .unwrap_or_else(|error| panic!("previous snapshot fixture is invalid: {error}"));
+        assert!(previous.is_dir());
+        assert!(validate_last_good_snapshot(&previous, true).is_ok());
         assert!(ensure_snapshot_slot(&snapshot).unwrap());
-        assert!(snapshot.is_dir());
-        assert!(!previous.exists());
         assert_eq!(
-            fs::read(snapshot.join("plugin/build.marker")).unwrap(),
+            fs::read(snapshot.join("plugin/old.marker")).unwrap(),
             b"previous-good"
         );
         assert!(validate_last_good_snapshot(&snapshot, true).is_ok());
+
+        // Crash after the new snapshot is published but before parent fsync and
+        // old-slot cleanup. The published snapshot must win and remain valid.
+        run_crash("after-publish", 89);
+        assert!(snapshot.is_dir());
+        assert!(previous.is_dir());
+        assert_eq!(
+            fs::read(snapshot.join("plugin/plugin.marker")).unwrap(),
+            b"new-plugin"
+        );
+        assert!(validate_last_good_snapshot(&snapshot, true).is_ok());
+        assert!(ensure_snapshot_slot(&snapshot).unwrap());
+        assert_eq!(
+            fs::read(snapshot.join("plugin/plugin.marker")).unwrap(),
+            b"new-plugin"
+        );
         fs::remove_dir_all(&directory).unwrap();
     }
 
