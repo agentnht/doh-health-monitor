@@ -1997,6 +1997,10 @@ fn no_op_after_plugin_restored() -> Result<(), String> {
     Ok(())
 }
 
+fn no_op_after_host_restored() -> Result<(), String> {
+    Ok(())
+}
+
 fn no_op_after_config_restored() -> Result<(), String> {
     Ok(())
 }
@@ -2024,6 +2028,7 @@ struct RollbackRecoveryPaths<'a> {
     reload_systemd: bool,
     systemd_reload: fn() -> Result<(), String>,
     after_plugin_restored: fn() -> Result<(), String>,
+    after_host_restored: fn() -> Result<(), String>,
     after_config_restored: fn() -> Result<(), String>,
 }
 
@@ -2072,6 +2077,7 @@ fn recover_rollback_with_paths(
         paths.reload_systemd,
         paths.systemd_reload,
     )?;
+    (paths.after_host_restored)()?;
 
     if let Some(backup) = &state.config_backup {
         if backup != "config.json.gen-1.bak" {
@@ -2192,6 +2198,7 @@ pub fn recover_pending_rollback(data_dir: &Path) -> Result<bool, String> {
             reload_systemd: true,
             systemd_reload: run_systemd_daemon_reload,
             after_plugin_restored: no_op_after_plugin_restored,
+            after_host_restored: no_op_after_host_restored,
             after_config_restored: no_op_after_config_restored,
         },
     )
@@ -2388,6 +2395,7 @@ fn recover_rollback_with_startup_paths(
             reload_systemd: paths.reload_systemd,
             systemd_reload: paths.systemd_reload,
             after_plugin_restored: no_op_after_plugin_restored,
+            after_host_restored: no_op_after_host_restored,
             after_config_restored: no_op_after_config_restored,
         },
     )
@@ -3037,7 +3045,7 @@ mod tests {
             Ok("fail") => Err(format!(
                 "{RETRYABLE_ROLLBACK_PREFIX}systemd daemon-reload failed: injected process-boundary outage"
             )),
-            Ok("success" | "crash-after-plugin" | "crash-after-config") => Ok(()),
+            Ok("success" | "crash-after-plugin" | "crash-after-host" | "crash-after-config") => Ok(()),
             _ => Err("missing or invalid TX03_DAEMON_RELOAD_MODE".into()),
         }
     }
@@ -3096,6 +3104,7 @@ mod tests {
                 reload_systemd: paths.reload_systemd,
                 systemd_reload: paths.systemd_reload,
                 after_plugin_restored: tx03_process_after_plugin_restored,
+                after_host_restored: tx03_process_after_host_restored,
                 after_config_restored: tx03_process_after_config_restored,
             },
         )
@@ -3106,6 +3115,15 @@ mod tests {
             // Simulate SIGKILL/power-loss semantics: bypass Rust destructors,
             // panic hooks and rollback error persistence.
             unsafe { libc::_exit(86) };
+        }
+        Ok(())
+    }
+
+    fn tx03_process_after_host_restored() -> Result<(), String> {
+        if std::env::var("TX03_DAEMON_RELOAD_MODE").as_deref() == Ok("crash-after-host") {
+            // Exit after plugin, host libexec and unit files are restored,
+            // before config.json and installed-state are rolled back.
+            unsafe { libc::_exit(89) };
         }
         Ok(())
     }
@@ -3616,6 +3634,39 @@ mod tests {
         fs::remove_file(snapshot.join("integrity.json")).unwrap();
         assert!(validate_last_good_snapshot(&snapshot, false).is_err());
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn snapshot_rotation_recovers_previous_slot_after_interrupted_publish() {
+        let directory = std::env::temp_dir().join(format!(
+            "dhm-snapshot-rotation-recovery-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let snapshot = directory.join("last-good");
+        let previous = directory.join(".last-good.previous");
+        fs::create_dir_all(snapshot.join("plugin/bin")).unwrap();
+        fs::create_dir_all(snapshot.join("host/systemd")).unwrap();
+        fs::write(snapshot.join("plugin/build.marker"), b"previous-good").unwrap();
+        write_snapshot_integrity_manifest(&snapshot).unwrap();
+        fs::rename(&snapshot, &previous).unwrap();
+
+        // This is the durable filesystem shape left by a process crash after
+        // moving last-good aside and before publishing the staged replacement.
+        assert!(!snapshot.exists());
+        assert!(validate_last_good_snapshot(&previous, true).is_ok());
+        assert!(ensure_snapshot_slot(&snapshot).unwrap());
+        assert!(snapshot.is_dir());
+        assert!(!previous.exists());
+        assert_eq!(
+            fs::read(snapshot.join("plugin/build.marker")).unwrap(),
+            b"previous-good"
+        );
+        assert!(validate_last_good_snapshot(&snapshot, true).is_ok());
+        fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
@@ -4429,6 +4480,7 @@ mod tests {
                 .expect("spawn independent rollback recovery process");
             let expected_crash = match mode {
                 "crash-after-plugin" => Some(86),
+                "crash-after-host" => Some(89),
                 "crash-after-config" => Some(87),
                 _ => None,
             };
@@ -4627,6 +4679,64 @@ mod tests {
             "stop:3\nstop:3\nstart:5\n"
         );
 
+        // Crash after plugin + host libexec + unit restoration, before config
+        // and installed-state restoration. A fresh process must finish the rest.
+        fs::write(root.join("plugin.marker"), b"new-plugin").unwrap();
+        fs::write(host_libexec.join("recovery.marker"), b"new-host").unwrap();
+        fs::write(unit_dir.join(UNITS[0]), b"new-bot-unit").unwrap();
+        fs::write(unit_dir.join(UNITS[1]), b"new-broker-unit").unwrap();
+        fs::write(data_dir.join("config.json"), format!("{previous_config}\\n")).unwrap();
+        write_installed_state(
+            &data_dir,
+            &InstalledState {
+                installed_build_id: "new-build".into(),
+                release_id: "2.0".into(),
+                config_generation: "1.1".into(),
+                satellites_build_id: None,
+            },
+        )
+        .unwrap();
+        let mut host_crash_state = state.clone();
+        host_crash_state.status = "starting".into();
+        host_crash_state.phase = "readiness_retry".into();
+        host_crash_state.rollback_attempted = false;
+        write_update_state(&data_dir, &host_crash_state).unwrap();
+        fs::write(&recovery_events, b"").unwrap();
+
+        run_recovery_process("crash-after-host");
+        let host_crash = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(host_crash.status, "rollback_pending");
+        assert_eq!(host_crash.phase, "rollback_started");
+        assert!(host_crash.rollback_attempted);
+        assert_eq!(fs::read(root.join("plugin.marker")).unwrap(), b"old-plugin");
+        assert_eq!(
+            fs::read(host_libexec.join("recovery.marker")).unwrap(),
+            b"old-host"
+        );
+        assert_eq!(fs::read(unit_dir.join(UNITS[0])).unwrap(), b"old-bot-unit");
+        assert_eq!(
+            fs::read(data_dir.join("config.json")).unwrap(),
+            format!("{previous_config}\\n").as_bytes()
+        );
+        assert_eq!(
+            read_installed_state(&data_dir).unwrap().unwrap().installed_build_id,
+            "new-build"
+        );
+        assert_eq!(fs::read_to_string(&recovery_events).unwrap(), "stop:3\\n");
+
+        run_recovery_process("success");
+        let host_crash_recovered = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(host_crash_recovered.status, "rolled_back");
+        assert_eq!(host_crash_recovered.phase, "rollback_complete");
+        assert_eq!(
+            read_installed_state(&data_dir).unwrap().unwrap().installed_build_id,
+            "old-build"
+        );
+        assert_eq!(
+            fs::read_to_string(&recovery_events).unwrap(),
+            "stop:3\\nstop:3\\nstart:5\\n"
+        );
+
         // Simulate abrupt process death after the full filesystem/config/
         // installed-state restore but immediately before service activation.
         fs::write(root.join("plugin.marker"), b"new-plugin").unwrap();
@@ -4726,6 +4836,7 @@ mod tests {
             reload_systemd: true,
             systemd_reload: tx03_noop_daemon_reload,
             after_plugin_restored: no_op_after_plugin_restored,
+            after_host_restored: no_op_after_host_restored,
             after_config_restored: tx03_fail_first_after_config_restored,
         };
         let interrupted = recover_pending_rollback_with_paths(
@@ -4907,6 +5018,7 @@ mod tests {
             reload_systemd: true,
             systemd_reload: tx03_fail_first_daemon_reload,
             after_plugin_restored: no_op_after_plugin_restored,
+            after_host_restored: no_op_after_host_restored,
             after_config_restored: no_op_after_config_restored,
         };
         let start_failure = recover_pending_rollback_with_paths(
@@ -4994,6 +5106,7 @@ mod tests {
             reload_systemd: true,
             systemd_reload: tx03_fail_first_daemon_reload,
             after_plugin_restored: no_op_after_plugin_restored,
+            after_host_restored: no_op_after_host_restored,
             after_config_restored: no_op_after_config_restored,
         };
         let stop_failure = recover_pending_rollback_with_paths(
