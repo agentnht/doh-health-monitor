@@ -3045,7 +3045,9 @@ mod tests {
             Ok("fail") => Err(format!(
                 "{RETRYABLE_ROLLBACK_PREFIX}systemd daemon-reload failed: injected process-boundary outage"
             )),
-            Ok("success" | "crash-after-plugin" | "crash-after-host" | "crash-after-config") => Ok(()),
+            Ok("success" | "crash-after-plugin" | "crash-after-host" | "crash-after-config") => {
+                Ok(())
+            },
             _ => Err("missing or invalid TX03_DAEMON_RELOAD_MODE".into()),
         }
     }
@@ -4685,7 +4687,7 @@ mod tests {
         fs::write(host_libexec.join("recovery.marker"), b"new-host").unwrap();
         fs::write(unit_dir.join(UNITS[0]), b"new-bot-unit").unwrap();
         fs::write(unit_dir.join(UNITS[1]), b"new-broker-unit").unwrap();
-        fs::write(data_dir.join("config.json"), format!("{previous_config}\\n")).unwrap();
+        fs::write(data_dir.join("config.json"), format!("{previous_config}\n")).unwrap();
         write_installed_state(
             &data_dir,
             &InstalledState {
@@ -4719,7 +4721,10 @@ mod tests {
             format!("{previous_config}\\n").as_bytes()
         );
         assert_eq!(
-            read_installed_state(&data_dir).unwrap().unwrap().installed_build_id,
+            read_installed_state(&data_dir)
+                .unwrap()
+                .unwrap()
+                .installed_build_id,
             "new-build"
         );
         assert_eq!(fs::read_to_string(&recovery_events).unwrap(), "stop:3\\n");
