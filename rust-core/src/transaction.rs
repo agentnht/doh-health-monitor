@@ -2192,6 +2192,7 @@ pub fn recover_pending_rollback(data_dir: &Path) -> Result<bool, String> {
             start_services,
             reload_systemd: true,
             systemd_reload: run_systemd_daemon_reload,
+            after_config_restored: no_op_after_config_restored,
         },
     )
 }
@@ -4577,6 +4578,7 @@ mod tests {
             start_services: tx03_record_started_services,
             reload_systemd: true,
             systemd_reload: tx03_fail_first_daemon_reload,
+            after_config_restored: no_op_after_config_restored,
         };
         let stop_failure = recover_pending_rollback_with_paths(
             &data_dir,
