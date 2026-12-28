@@ -4696,6 +4696,7 @@ mod tests {
             start_services: tx03_record_started_services,
             reload_systemd: true,
             systemd_reload: tx03_fail_first_daemon_reload,
+            after_plugin_restored: no_op_after_plugin_restored,
             after_config_restored: no_op_after_config_restored,
         };
         let stop_failure = recover_pending_rollback_with_paths(
