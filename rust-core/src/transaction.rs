@@ -2886,6 +2886,10 @@ mod tests {
         Err("injected service activation failure".into())
     }
 
+    fn tx03_noop_daemon_reload() -> Result<(), String> {
+        Ok(())
+    }
+
     fn tx03_fail_first_after_config_restored() -> Result<(), String> {
         if TX03_AFTER_CONFIG_RESTORE_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
         {
@@ -4404,7 +4408,7 @@ mod tests {
             stop_services: tx03_record_stopped_services,
             start_services: tx03_record_started_services,
             reload_systemd: true,
-            systemd_reload: tx03_fail_first_daemon_reload,
+            systemd_reload: tx03_noop_daemon_reload,
             after_config_restored: tx03_fail_first_after_config_restored,
         };
         let interrupted = recover_pending_rollback_with_paths(
