@@ -1975,6 +1975,10 @@ fn persist_rollback_failure(
     Ok(())
 }
 
+fn no_op_after_config_restored() -> Result<(), String> {
+    Ok(())
+}
+
 fn run_systemd_daemon_reload() -> Result<(), String> {
     if !systemctl_available() {
         return Err(format!(
@@ -1997,6 +2001,7 @@ struct RollbackRecoveryPaths<'a> {
     start_services: fn(&ServiceState) -> Result<(), String>,
     reload_systemd: bool,
     systemd_reload: fn() -> Result<(), String>,
+    after_config_restored: fn() -> Result<(), String>,
 }
 
 fn recover_rollback(
@@ -2019,6 +2024,7 @@ fn recover_rollback(
             start_services,
             reload_systemd: true,
             systemd_reload: run_systemd_daemon_reload,
+            after_config_restored: no_op_after_config_restored,
         },
     )
 }
@@ -2106,6 +2112,7 @@ fn recover_rollback_with_paths(
             satellites_build_id: state.previous_satellites_build_id.clone(),
         },
     )?;
+    (paths.after_config_restored)()?;
     let mut rollback_services = state.services.clone();
     rollback_services.bot_n_restarts = service_restart_count(MANAGED_SERVICES[0]);
     rollback_services.broker_n_restarts = service_restart_count(MANAGED_SERVICES[1]);
@@ -2821,6 +2828,8 @@ mod tests {
         std::sync::atomic::AtomicUsize::new(0);
     static TX03_START_SERVICE_MASK: std::sync::atomic::AtomicUsize =
         std::sync::atomic::AtomicUsize::new(0);
+    static TX03_AFTER_CONFIG_RESTORE_ATTEMPTS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
 
     fn tx03_service_mask(services: &ServiceState) -> usize {
         usize::from(services.bot)
@@ -2874,6 +2883,18 @@ mod tests {
             std::sync::atomic::Ordering::SeqCst,
         );
         Err("injected service activation failure".into())
+    }
+
+    fn tx03_fail_first_after_config_restored() -> Result<(), String> {
+        if TX03_AFTER_CONFIG_RESTORE_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            == 0
+        {
+            Err(format!(
+                "{RETRYABLE_ROLLBACK_PREFIX}injected interruption after config and installed-state restoration"
+            ))
+        } else {
+            Ok(())
+        }
     }
 
     fn tx03_fail_first_daemon_reload() -> Result<(), String> {
@@ -2951,6 +2972,7 @@ mod tests {
                 start_services: tx03_process_start_services,
                 reload_systemd: true,
                 systemd_reload: tx03_process_daemon_reload,
+                after_config_restored: no_op_after_config_restored,
             },
         )
     }
@@ -4349,6 +4371,93 @@ mod tests {
             include_str!("../../defaults/config.json")
         );
 
+        // Fault-inject a retryable interruption after config.json and installed-state
+        // have been restored, but before any previously active service is started.
+        // The second recovery attempt must safely replay the already completed
+        // filesystem/config work and then activate services.
+        fs::write(root.join("plugin.marker"), b"new-plugin").unwrap();
+        fs::write(host_libexec.join("recovery.marker"), b"new-host").unwrap();
+        fs::write(unit_dir.join(UNITS[0]), b"new-bot-unit").unwrap();
+        fs::write(unit_dir.join(UNITS[1]), b"new-broker-unit").unwrap();
+        for unit in UNITS.iter().skip(2) {
+            fs::write(unit_dir.join(unit), b"new-unit-not-in-snapshot").unwrap();
+        }
+        fs::write(data_dir.join("config.json"), format!("{previous_config}\n")).unwrap();
+        write_installed_state(
+            &data_dir,
+            &InstalledState {
+                installed_build_id: "new-build".into(),
+                release_id: "2.0".into(),
+                config_generation: "1.1".into(),
+                satellites_build_id: None,
+            },
+        )
+        .unwrap();
+        write_update_state(&data_dir, &state).unwrap();
+        TX03_AFTER_CONFIG_RESTORE_ATTEMPTS.store(0, std::sync::atomic::Ordering::SeqCst);
+        TX03_START_SERVICE_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+        let post_config_paths = || RollbackRecoveryPaths {
+            snapshot_root: &snapshot,
+            host_libexec: &host_libexec,
+            unit_dir: &unit_dir,
+            capture_services: tx03_capture_current_services,
+            stop_services: tx03_record_stopped_services,
+            start_services: tx03_record_started_services,
+            reload_systemd: true,
+            systemd_reload: tx03_fail_first_daemon_reload,
+            after_config_restored: tx03_fail_first_after_config_restored,
+        };
+        let interrupted = recover_pending_rollback_with_paths(
+            &data_dir,
+            Some(&root),
+            Some(&helper_fixture),
+            post_config_paths(),
+        )
+        .unwrap_err();
+        assert!(
+            interrupted.contains("injected interruption after config"),
+            "{interrupted}"
+        );
+        let pending = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(pending.status, "rollback_pending");
+        assert_eq!(pending.phase, "rollback_retry_pending");
+        assert!(pending.rollback_attempted);
+        assert_eq!(fs::read(root.join("plugin.marker")).unwrap(), b"old-plugin");
+        assert_eq!(
+            fs::read(host_libexec.join("recovery.marker")).unwrap(),
+            b"old-host"
+        );
+        assert_eq!(
+            fs::read(data_dir.join("config.json")).unwrap(),
+            previous_config.as_bytes()
+        );
+        let installed = read_installed_state(&data_dir).unwrap().unwrap();
+        assert_eq!(installed.installed_build_id, "old-build");
+        assert_eq!(installed.release_id, "1.0");
+        assert_eq!(
+            TX03_START_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "services must remain stopped when recovery is interrupted before activation"
+        );
+
+        assert!(
+            recover_pending_rollback_with_paths(
+                &data_dir,
+                Some(&root),
+                Some(&helper_fixture),
+                post_config_paths(),
+            )
+            .unwrap()
+        );
+        let recovered = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(recovered.status, "rolled_back");
+        assert_eq!(recovered.phase, "rollback_complete");
+        assert_eq!(
+            TX03_START_SERVICE_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the retry must activate the previously active services exactly once"
+        );
+
         // A service activation failure happens after the filesystem/config
         // snapshot has been restored. It must never be reported as a completed
         // rollback; persist the manual-recovery state instead.
@@ -4382,6 +4491,7 @@ mod tests {
             start_services: tx03_fail_start_services,
             reload_systemd: true,
             systemd_reload: tx03_fail_first_daemon_reload,
+            after_config_restored: no_op_after_config_restored,
         };
         let start_failure = recover_pending_rollback_with_paths(
             &data_dir,
