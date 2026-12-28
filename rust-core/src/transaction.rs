@@ -6300,6 +6300,62 @@ mod tests {
         );
         assert!(data_dir.join("config.json.gen-1.bak").is_file());
         assert!(validate_last_good_snapshot(&snapshot_root, true).is_ok());
+        assert!(read_installed_state(&data_dir).unwrap().is_none());
+
+        // Exercise the same HTTP readiness probe used by the daemon before
+        // allowing the durable update commit to proceed.
+        let health_listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let health_address = health_listener.local_addr().unwrap();
+        let health_server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = health_listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !request.ends_with(b"\\r\\n\\r\\n") {
+                assert_eq!(stream.read(&mut byte).unwrap(), 1);
+                request.push(byte[0]);
+            }
+            assert!(request.starts_with(b"GET /healthz HTTP/1.1\\r\\n"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nOK")
+                .unwrap();
+        });
+        verify_update_readiness(&data_dir, health_address).unwrap();
+        health_server.join().unwrap();
+        let ready_state = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(ready_state.status, "starting");
+        assert_eq!(ready_state.phase, "readiness_pending");
+
+        let running_executable = std::env::current_exe().unwrap();
+        commit_after_ready_with_paths(
+            &data_dir,
+            &root,
+            &host_libexec,
+            &unit_dir,
+            &snapshot_root,
+            &running_executable,
+        )
+        .unwrap();
+
+        let committed = read_update_state(&data_dir).unwrap().unwrap();
+        assert_eq!(committed.status, "committed");
+        assert_eq!(committed.phase, "committed");
+        let installed = read_installed_state(&data_dir).unwrap().unwrap();
+        assert_eq!(installed.installed_build_id, "e2e01-target-build");
+        assert_eq!(installed.release_id, "e2e01-target-release");
+        assert_eq!(installed.config_generation, "1.1");
+        assert_eq!(
+            installed.satellites_build_id.as_deref(),
+            Some("e2e01-target-build")
+        );
+        assert!(host_libexec.join("plugin-management.sh").is_file());
+        assert!(
+            host_libexec
+                .join("doh-health-monitor-recovery")
+                .is_file()
+        );
+        assert!(snapshot_matches_build(&snapshot_root, "e2e01-target-build"));
+        assert!(validate_last_good_snapshot(&snapshot_root, true).is_ok());
 
         fs::remove_dir_all(&base).unwrap();
     }
