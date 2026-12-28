@@ -316,7 +316,7 @@ where
 {
     let mut failures = 0u32;
     while !shutdown.load(Ordering::Acquire) {
-        let result = catch_unwind(AssertUnwindSafe(|| run_worker()));
+        let result = catch_unwind(AssertUnwindSafe(&mut run_worker));
         if result.is_ok() || shutdown.load(Ordering::Acquire) {
             break;
         }
@@ -1142,14 +1142,8 @@ mod tests {
 
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(processed.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            probe_worker_restart_backoff(1),
-            Duration::from_millis(50)
-        );
-        assert_eq!(
-            probe_worker_restart_backoff(2),
-            Duration::from_millis(100)
-        );
+        assert_eq!(probe_worker_restart_backoff(1), Duration::from_millis(50));
+        assert_eq!(probe_worker_restart_backoff(2), Duration::from_millis(100));
         assert_eq!(
             probe_worker_restart_backoff(10),
             Duration::from_millis(1600)
