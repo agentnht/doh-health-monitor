@@ -6030,11 +6030,10 @@ mod tests {
                     .as_nanos()
             ));
             let output = Command::new("sudo")
-                .args(["-n"])
+                .args(["-n", "env", "TX03_RUNTIME_UPDATE_CHILD=1"])
+                .arg(format!("TX03_RUNTIME_UPDATE_ROOT={}", base.display()))
                 .arg(std::env::current_exe().unwrap())
                 .args(["--exact", TEST_NAME, "--nocapture"])
-                .env("TX03_RUNTIME_UPDATE_CHILD", "1")
-                .env("TX03_RUNTIME_UPDATE_ROOT", &base)
                 .output()
                 .expect("launch root-owned startup-gate integration test");
             assert!(
