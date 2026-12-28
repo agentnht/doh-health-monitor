@@ -857,8 +857,12 @@ fn copy_regular_file_with_owner(
     Ok(())
 }
 
-fn install_satellites(root: &Path, manifest: &BuildManifest) -> Result<bool, String> {
-    let registration = Path::new(REGISTRATION_FILE);
+fn install_satellites_with_paths(
+    root: &Path,
+    manifest: &BuildManifest,
+    registration: &Path,
+    host_libexec: &Path,
+) -> Result<bool, String> {
     let telegram_registered = match fs::symlink_metadata(registration) {
         Ok(metadata)
             if metadata.file_type().is_symlink()
@@ -881,8 +885,13 @@ fn install_satellites(root: &Path, manifest: &BuildManifest) -> Result<bool, Str
             continue;
         }
         let source = packaged_file(root, &artifact.source)?;
-        copy_regular_file(&source, Path::new(&artifact.target), artifact.mode)?;
-        let installed_hash = sha256_file(Path::new(&artifact.target))?;
+        let relative_target = artifact
+            .target
+            .strip_prefix(&format!("{HOST_LIBEXEC}/"))
+            .ok_or("satellite target is outside the managed host libexec directory")?;
+        let target = host_libexec.join(relative_target);
+        copy_regular_file(&source, &target, artifact.mode)?;
+        let installed_hash = sha256_file(&target)?;
         if installed_hash != artifact.sha256 {
             return Err(format!(
                 "installed SHA-256 mismatch for satellite {}",
@@ -892,6 +901,15 @@ fn install_satellites(root: &Path, manifest: &BuildManifest) -> Result<bool, Str
         installed_any = true;
     }
     Ok(installed_any)
+}
+
+fn install_satellites(root: &Path, manifest: &BuildManifest) -> Result<bool, String> {
+    install_satellites_with_paths(
+        root,
+        manifest,
+        Path::new(REGISTRATION_FILE),
+        Path::new(HOST_LIBEXEC),
+    )
 }
 
 fn copy_tree(source: &Path, destination: &Path, skip_runtime_data: bool) -> Result<(), String> {
@@ -972,19 +990,23 @@ fn sync_directory_tree(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("sync directory {}: {error}", path.display()))
 }
 
-fn snapshot_host(snapshot: &Path) -> Result<(), String> {
+fn snapshot_host_with_paths(
+    snapshot: &Path,
+    host_libexec: &Path,
+    unit_dir: &Path,
+) -> Result<(), String> {
     let host = snapshot.join("host");
-    let libexec_source = Path::new(HOST_LIBEXEC);
+    let libexec_source = host_libexec;
     if libexec_source.is_dir() {
         require_root_directory(libexec_source)?;
         copy_tree(libexec_source, &host.join("libexec"), false)?;
     }
-    require_root_directory(Path::new(UNIT_DIR))?;
+    require_root_directory(unit_dir)?;
     let units_dir = host.join("systemd");
     fs::create_dir_all(&units_dir)
         .map_err(|error| format!("create snapshot systemd directory: {error}"))?;
     for unit in UNITS {
-        let source = Path::new(UNIT_DIR).join(unit);
+        let source = unit_dir.join(unit);
         if source.is_file() {
             copy_regular_file(&source, &units_dir.join(unit), 0o644)?;
         }
@@ -992,7 +1014,12 @@ fn snapshot_host(snapshot: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn snapshot_current(root: &Path, destination: &Path) -> Result<(), String> {
+fn snapshot_current_with_paths(
+    root: &Path,
+    destination: &Path,
+    host_libexec: &Path,
+    unit_dir: &Path,
+) -> Result<(), String> {
     let parent = destination.parent().ok_or("last-good path has no parent")?;
     fs::create_dir_all(parent)
         .map_err(|error| format!("create last-good parent {}: {error}", parent.display()))?;
@@ -1009,7 +1036,8 @@ fn snapshot_current(root: &Path, destination: &Path) -> Result<(), String> {
     }
     fs::create_dir(&temporary).map_err(|error| format!("create snapshot staging: {error}"))?;
     if let Err(error) =
-        copy_tree(root, &temporary.join("plugin"), true).and_then(|_| snapshot_host(&temporary))
+        copy_tree(root, &temporary.join("plugin"), true)
+            .and_then(|_| snapshot_host_with_paths(&temporary, host_libexec, unit_dir))
     {
         let _ = fs::remove_dir_all(&temporary);
         return Err(error);
@@ -1055,6 +1083,15 @@ fn snapshot_current(root: &Path, destination: &Path) -> Result<(), String> {
             .map_err(|error| format!("remove previous last-good: {error}"))?;
     }
     Ok(())
+}
+
+fn snapshot_current(root: &Path, destination: &Path) -> Result<(), String> {
+    snapshot_current_with_paths(
+        root,
+        destination,
+        Path::new(HOST_LIBEXEC),
+        Path::new(UNIT_DIR),
+    )
 }
 
 fn validate_snapshot_tree(path: &Path, require_root_owner: bool) -> Result<(), String> {
@@ -2345,11 +2382,45 @@ pub fn startup_gate(data_dir: &Path) -> Result<StartupGate, String> {
     startup_gate_with_paths(data_dir, &root, &executable, recover_rollback)
 }
 
+struct StartupGatePaths<'a> {
+    snapshot_root: &'a Path,
+    host_libexec: &'a Path,
+    unit_dir: &'a Path,
+    registration_file: &'a Path,
+    capture_services: fn() -> ServiceState,
+    stop_services: fn(&ServiceState) -> Result<(), String>,
+    start_services: fn(&ServiceState) -> Result<(), String>,
+}
+
 fn startup_gate_with_paths(
     data_dir: &Path,
     root: &Path,
     executable: &Path,
     recover: RollbackRecoveryFn,
+) -> Result<StartupGate, String> {
+    startup_gate_with_runtime(
+        data_dir,
+        root,
+        executable,
+        recover,
+        StartupGatePaths {
+            snapshot_root: Path::new(LAST_GOOD_ROOT),
+            host_libexec: Path::new(HOST_LIBEXEC),
+            unit_dir: Path::new(UNIT_DIR),
+            registration_file: Path::new(REGISTRATION_FILE),
+            capture_services,
+            stop_services: stop_update_services,
+            start_services,
+        },
+    )
+}
+
+fn startup_gate_with_runtime(
+    data_dir: &Path,
+    root: &Path,
+    executable: &Path,
+    recover: RollbackRecoveryFn,
+    paths: StartupGatePaths<'_>,
 ) -> Result<StartupGate, String> {
     if let Some(state) = read_update_state(data_dir)? {
         // The durable action is shared with the cross-process startup-gate test:
@@ -2414,12 +2485,12 @@ fn startup_gate_with_paths(
             && actual_generation == manifest.config_generation
         {
             crate::config::Config::from_json(&raw_config)?;
-            let snapshot = last_good_path();
+            let snapshot = paths.snapshot_root.to_path_buf();
             let snapshot_available = ensure_snapshot_slot(&snapshot)?;
             if !snapshot_available || !snapshot_matches_build(&snapshot, &manifest.build_id) {
                 // Commit metadata is durable before last-good rotation. If the
                 // process stopped between those writes, finish the snapshot now.
-                snapshot_current(root, &snapshot)?;
+                snapshot_current_with_paths(root, &snapshot, paths.host_libexec, paths.unit_dir)?;
             }
             return Ok(StartupGate::Continue {
                 update_pending: false,
@@ -2433,7 +2504,7 @@ fn startup_gate_with_paths(
         }
     }
 
-    let snapshot = last_good_path();
+    let snapshot = paths.snapshot_root.to_path_buf();
     let previous_build_id = installed
         .as_ref()
         .map(|state| state.installed_build_id.clone())
@@ -2455,7 +2526,7 @@ fn startup_gate_with_paths(
         // has already happened. Snapshot the current package plus the existing
         // host-level files so a failed metadata migration can still restore the
         // exact pre-transaction config and satellite executables.
-        snapshot_current(root, &snapshot)?;
+        snapshot_current_with_paths(root, &snapshot, paths.host_libexec, paths.unit_dir)?;
     } else {
         if !ensure_snapshot_slot(&snapshot)? {
             return Err("last-good snapshot is missing; refusing unsafe update".into());
@@ -2465,7 +2536,7 @@ fn startup_gate_with_paths(
         }
     }
 
-    let services = capture_services();
+    let services = (paths.capture_services)();
     let mut state = UpdateState {
         status: "update_pending".into(),
         phase: "prepared".into(),
@@ -2489,12 +2560,12 @@ fn startup_gate_with_paths(
         ),
     );
 
-    stop_update_services(&state.services)?;
+    (paths.stop_services)(&state.services)?;
     log_update_event("UPDATE_SERVICE_STOPPED", "scope=previously_active");
     state.phase = "satellites_stopped".into();
     write_update_state(data_dir, &state)?;
 
-    let satellites_installed = install_satellites(root, &manifest)?;
+    let satellites_installed = install_satellites_with_paths(root, &manifest, paths.registration_file, paths.host_libexec)?;
     state.phase = "satellites_installed".into();
     write_update_state(data_dir, &state)?;
     log_update_event(
@@ -2522,7 +2593,7 @@ fn startup_gate_with_paths(
         );
     }
 
-    start_services(&state.services)?;
+    (paths.start_services)(&state.services)?;
     state.status = "starting".into();
     state.phase = "readiness_pending".into();
     write_update_state(data_dir, &state)?;
