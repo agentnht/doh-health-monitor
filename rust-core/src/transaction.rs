@@ -1035,9 +1035,8 @@ fn snapshot_current_with_paths(
             .map_err(|error| format!("remove stale snapshot staging: {error}"))?;
     }
     fs::create_dir(&temporary).map_err(|error| format!("create snapshot staging: {error}"))?;
-    if let Err(error) =
-        copy_tree(root, &temporary.join("plugin"), true)
-            .and_then(|_| snapshot_host_with_paths(&temporary, host_libexec, unit_dir))
+    if let Err(error) = copy_tree(root, &temporary.join("plugin"), true)
+        .and_then(|_| snapshot_host_with_paths(&temporary, host_libexec, unit_dir))
     {
         let _ = fs::remove_dir_all(&temporary);
         return Err(error);
@@ -2565,7 +2564,12 @@ fn startup_gate_with_runtime(
     state.phase = "satellites_stopped".into();
     write_update_state(data_dir, &state)?;
 
-    let satellites_installed = install_satellites_with_paths(root, &manifest, paths.registration_file, paths.host_libexec)?;
+    let satellites_installed = install_satellites_with_paths(
+        root,
+        &manifest,
+        paths.registration_file,
+        paths.host_libexec,
+    )?;
     state.phase = "satellites_installed".into();
     write_update_state(data_dir, &state)?;
     log_update_event(
