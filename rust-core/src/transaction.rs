@@ -6119,9 +6119,27 @@ mod tests {
             config_generation: "1.1".into(),
             satellites,
         };
+        let manifest_json = serde_json::json!({
+            "format_version": manifest.format_version,
+            "build_id": manifest.build_id,
+            "release_id": manifest.release_id,
+            "config_generation": manifest.config_generation,
+            "satellites": manifest
+                .satellites
+                .iter()
+                .map(|artifact| serde_json::json!({
+                    "name": artifact.name,
+                    "scope": artifact.scope,
+                    "source": artifact.source,
+                    "target": artifact.target,
+                    "sha256": artifact.sha256,
+                    "mode": artifact.mode,
+                }))
+                .collect::<Vec<_>>(),
+        });
         fs::write(
             root.join("build-manifest.json"),
-            serde_json::to_vec_pretty(&manifest).unwrap(),
+            serde_json::to_vec_pretty(&manifest_json).unwrap(),
         )
         .unwrap();
         fs::write(
