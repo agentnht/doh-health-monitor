@@ -3661,9 +3661,7 @@ mod tests {
     }
 
     fn tx01_snapshot_crash_after_previous_preserved() {
-        if std::env::var("TX01_SNAPSHOT_ROTATION_CRASH_AT").as_deref()
-            == Ok("after-previous")
-        {
+        if std::env::var("TX01_SNAPSHOT_ROTATION_CRASH_AT").as_deref() == Ok("after-previous") {
             unsafe { libc::_exit(88) };
         }
     }
