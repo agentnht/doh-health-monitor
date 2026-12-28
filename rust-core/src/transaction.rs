@@ -6199,11 +6199,9 @@ mod tests {
         assert_eq!(state.target_build_id, "e2e01-target-build");
         assert_eq!(state.previous_config_generation, "1");
         assert_eq!(state.target_config_generation, "1.1");
-        let migrated = crate::config_sources::read_regular_text(
-            &data_dir.join("config.json"),
-            CONFIG_LIMIT,
-        )
-        .unwrap();
+        let migrated =
+            crate::config_sources::read_regular_text(&data_dir.join("config.json"), CONFIG_LIMIT)
+                .unwrap();
         assert_eq!(config_generation(&migrated).unwrap(), "1.1");
         assert!(migrated.contains("\"initialized\": true"));
         assert_eq!(
@@ -6215,7 +6213,11 @@ mod tests {
             fs::read(host_libexec.join("plugin-backup.sh")).unwrap(),
             b"fixture-plugin-backup"
         );
-        assert!(!host_libexec.join("doh-health-monitor-telegram-bot").exists());
+        assert!(
+            !host_libexec
+                .join("doh-health-monitor-telegram-bot")
+                .exists()
+        );
         assert!(data_dir.join("config.json.gen-1.bak").is_file());
         assert!(validate_last_good_snapshot(&snapshot_root, true).is_ok());
 
