@@ -2380,6 +2380,8 @@ struct StartupGatePaths<'a> {
     capture_services: fn() -> ServiceState,
     stop_services: fn(&ServiceState) -> Result<(), String>,
     start_services: fn(&ServiceState) -> Result<(), String>,
+    reload_systemd: bool,
+    systemd_reload: fn() -> Result<(), String>,
 }
 
 fn startup_gate_with_paths(
@@ -2401,6 +2403,8 @@ fn startup_gate_with_paths(
             capture_services,
             stop_services: stop_update_services,
             start_services,
+            reload_systemd: true,
+            systemd_reload: run_systemd_daemon_reload,
         },
     )
 }
@@ -3037,10 +3041,11 @@ mod tests {
     }
 
     fn tx03_process_startup_gate_recover(
-        _data_dir: &Path,
+        data_dir: &Path,
         root: &Path,
         _executable: &Path,
         state: UpdateState,
+        paths: &StartupGatePaths<'_>,
     ) -> Result<(), String> {
         let required_path = |key: &str| {
             std::path::PathBuf::from(
@@ -3048,24 +3053,21 @@ mod tests {
             )
         };
         let helper = required_path("TX03_HELPER");
-        let snapshot = required_path("TX03_SNAPSHOT");
-        let host_libexec = required_path("TX03_HOST_LIBEXEC");
-        let unit_dir = required_path("TX03_UNIT_DIR");
         let executable = ensure_external_recovery_target(root, &helper)?;
         recover_rollback_with_paths(
-            _data_dir,
+            data_dir,
             root,
             &executable,
             state,
             RollbackRecoveryPaths {
-                snapshot_root: &snapshot,
-                host_libexec: &host_libexec,
-                unit_dir: &unit_dir,
-                capture_services: tx03_capture_current_services,
-                stop_services: tx03_process_stop_services,
-                start_services: tx03_process_start_services,
-                reload_systemd: true,
-                systemd_reload: tx03_process_daemon_reload,
+                snapshot_root: paths.snapshot_root,
+                host_libexec: paths.host_libexec,
+                unit_dir: paths.unit_dir,
+                capture_services: paths.capture_services,
+                stop_services: paths.stop_services,
+                start_services: paths.start_services,
+                reload_systemd: paths.reload_systemd,
+                systemd_reload: paths.systemd_reload,
                 after_plugin_restored: no_op_after_plugin_restored,
                 after_config_restored: no_op_after_config_restored,
             },
@@ -3081,6 +3083,10 @@ mod tests {
         let data_dir = required_path("TX03_DATA_DIR");
         let root = required_path("TX03_PLUGIN_ROOT");
         let executable = required_path("TX03_HELPER");
+        let snapshot = required_path("TX03_SNAPSHOT");
+        let host_libexec = required_path("TX03_HOST_LIBEXEC");
+        let unit_dir = required_path("TX03_UNIT_DIR");
+        let registration_file = required_path("TX03_REGISTRATION_FILE");
         let mode =
             std::env::var("TX03_DAEMON_RELOAD_MODE").expect("missing TX03_DAEMON_RELOAD_MODE");
         if mode == "first" {
@@ -3109,11 +3115,22 @@ mod tests {
             assert_eq!(failed_readiness.phase, "readiness_failed");
             assert!(!failed_readiness.rollback_attempted);
         }
-        let result = startup_gate_with_paths(
+        let result = startup_gate_with_runtime(
             &data_dir,
             &root,
             &executable,
             tx03_process_startup_gate_recover,
+            StartupGatePaths {
+                snapshot_root: &snapshot,
+                host_libexec: &host_libexec,
+                unit_dir: &unit_dir,
+                registration_file: &registration_file,
+                capture_services: tx03_capture_current_services,
+                stop_services: tx03_process_stop_services,
+                start_services: tx03_process_start_services,
+                reload_systemd: true,
+                systemd_reload: tx03_process_daemon_reload,
+            },
         );
         match mode.as_str() {
             "first" => assert!(
@@ -4359,6 +4376,7 @@ mod tests {
                 .env("TX03_SNAPSHOT", &snapshot)
                 .env("TX03_HOST_LIBEXEC", &host_libexec)
                 .env("TX03_UNIT_DIR", &unit_dir)
+                .env("TX03_REGISTRATION_FILE", directory.join("registration.json"))
                 .output()
                 .expect("spawn independent rollback recovery process");
             assert!(
@@ -6204,6 +6222,8 @@ mod tests {
                 capture_services: capture_test_services,
                 stop_services: stop_test_services,
                 start_services: start_test_services,
+                reload_systemd: false,
+                systemd_reload: || Ok(()),
             },
         )
         .unwrap();
