@@ -717,3 +717,16 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - Daemon lock/PID, config lock, Broker socket, Bot runtime bind and other transient objects are not persistent user data or release artifacts. Keep their lifecycle/identity separate.
 - Current cleanup watcher treats missing plugin root as uninstall; standalone removal must be explicit, journaled and ownership-driven.
 - Tracker §4.29.5 lists path resolver, filesystem acceptance and fault-injection prerequisites. No physical path is frozen by this map.
+
+## 22. State readers/writers and compatibility map (§4.30)
+
+- Tracker §4.30 maps current state/metadata artifacts to their writers, readers, semantics and standalone disposition, plus the current update-state transition table.
+- Artifacts covered: build-manifest.json, config-schema.json, frozen installed-state.json and update-state.json, last-good/integrity.json, config.json.gen-1.bak, config.json.bak, Telegram registration, Telegram secret config, Bot update offset, status-api.token and daily package archive.
+- InstalledState/UpdateState are strict frozen v1 payloads (deny_unknown_fields). Do not extend them; new standalone installation/transaction/bootstrap metadata requires separate versioned schema and explicit old/new recovery compatibility.
+- Current update ordering: prepared intent before side effects; stop services; install satellites; generation backup; migration; restart prior active services; readiness_pending; one durable readiness retry; commit writes installed-state then committed update-state then rotates last-good.
+- Rollback validates complete snapshot before destructive changes, restores package/host/config/installed state and prior service activity, then records rolled_back. External recovery intentionally does not consume the readiness retry.
+- Telegram registration is optional component ownership metadata, not installation registration. It is currently written after multiple activation side effects and lacks durable per-resource checkpoints.
+- Bot update offset is persisted before command side effects, intentionally giving at-most-once handling. Do not silently change this guarantee.
+- satellites_build_id is not a full inventory identity; commit currently infers it from existence of one helper file.
+- Daily package archive, last-good, config-generation backup and Web UI config.json.bak are distinct artifacts; status-api.token is a regenerated runtime credential, not the Telegram Bot secret.
+- New standalone schema, transition invariants and recovery compatibility remain design work. No source changes.
