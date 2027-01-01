@@ -247,7 +247,7 @@ Telegram Bot и Management Broker являются отдельным админ
 
 ### Этап 4. Standalone release и GitHub installer
 
-- Изменить release pipeline для формирования standalone bundle со всеми обязательными компонентами, optional components, defaults, manifest и checksums.
+- Изменить release pipeline для формирования standalone bundle со всеми обязательными компонентами, optional components и defaults. Добавлять отдельный metadata-файл только если установщик/transaction engine действительно нуждается в нём; проверку целостности сохранить.
 - Разделить standalone release и plugin ZIP packaging; оба режима при необходимости используют общие исходники и компонентные сборки.
 - Installer должен получать release, проверять target и checksum, проверять права/пути и выполнять install, update, uninstall.
 - Установка должна подготовить staging, установить принадлежащие продукту host resources и службы, затем атомарно активировать релиз.
