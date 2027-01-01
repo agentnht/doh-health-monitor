@@ -705,3 +705,15 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - Satellite and external component paths are mapped in §4.28: Bot config/offset/runtime bind, Broker socket, host helper copies, backup archive, Telegram registration and systemd units.
 - The next path-map addition should focus on operation semantics: atomic temp+rename+fsync vs ordinary write/copy/delete; lock/PID/socket lifetimes; symlink/canonical containment; cross-filesystem rename constraints; and which files are durable user/config state versus regenerable runtime/cache.
 - Physical paths remain open until S0-11 validates Ubuntu 24.04.5 LTS x86_64 filesystem/mount/permissions semantics. No path should be frozen from the legacy plugin layout by copying its current absolute pathname.
+
+
+## 21. Filesystem roots and operation semantics (§4.29)
+
+- Tracker §§4.19 and 4.24 already contain the file-by-file runtime/data/host path inventory. New §4.29 adds the path-source map, target semantic root classes, operation durability matrix and path containment requirements; do not duplicate the original inventories.
+- Current path sources are fragmented: current_exe()/bin/.., LUCX_PLUGIN_DATA, data_dir-relative paths, transaction absolute constants, shell constants, systemd Environment/ExecStart arguments, Bot environment and Broker CLI arguments. Standalone needs one validated installation context.
+- Target semantic classes: stable install root; immutable release root; persistent config/data; durable transaction/state; independent recovery root; ephemeral runtime root; host-owned resources; separate package archive storage. Physical path names remain open pending Ubuntu 24.04.5 filesystem/mount validation.
+- Important durability finding: transaction::atomic_write(), config_sources::atomic_write_limited() and atomic_replace_regular_file() use sibling temp + file sync + rename + parent-directory sync. config_sources::atomic_create() instead publishes a no-overwrite default via hard-link and removes the temp; it has no explicit parent-directory fsync. Audit this difference before FreshInstall durability claims.
+- Preserve no-follow/special-file checks, same-filesystem atomic publication, parent fsync for durable entries, ownership/mode enforcement and idempotent recovery. Cross-filesystem rename must fail closed; no copy/delete fallback for current switch.
+- Daemon lock/PID, config lock, Broker socket, Bot runtime bind and other transient objects are not persistent user data or release artifacts. Keep their lifecycle/identity separate.
+- Current cleanup watcher treats missing plugin root as uninstall; standalone removal must be explicit, journaled and ownership-driven.
+- Tracker §4.29.5 lists path resolver, filesystem acceptance and fault-injection prerequisites. No physical path is frozen by this map.
