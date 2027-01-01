@@ -197,7 +197,7 @@ Telegram Bot и Management Broker являются отдельным админ
 - Составить inventory всех исполняемых компонентов, скриптов, конфигураций, данных, host resources, systemd units, сокетов и release artifacts.
 - Для каждого ресурса определить назначение, владельца, scope (always/optional), момент создания, обновления, восстановления и удаления.
 - Утвердить самостоятельные каталоги бинарников/версий, конфигурации, изменяемых данных, host helpers, журналов и backup.
-- Зафиксировать CLI/config interfaces, resolver путей, product identity и release manifest.
+- Зафиксировать CLI/config interfaces, resolver путей, product identity и минимальные release/build metadata; наличие отдельного manifest-файла не предполагать без обоснованной потребности.
 - Определить самостоятельный lifecycle interface, который может выполнять привилегированные host operations отдельно от DNS daemon.
 - Зафиксировать поддерживаемую init-систему и системного пользователя/группу первой standalone версии.
 - Сохранить текущие optional semantics Telegram: отсутствие регистрации отключает только Telegram-scoped компоненты, но не DNS/DoH и не always-scoped helpers.
