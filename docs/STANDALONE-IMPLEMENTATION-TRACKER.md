@@ -1,8 +1,8 @@
 # План-график и журнал реализации автономного продукта
 
-**Ветка:** `experiment/rust-quad-doh-integration`  
-**Спецификация продукта:** [PRODUCT-DESCRIPTION.md](PRODUCT-DESCRIPTION.md)  
-**Текущий этап:** 0 — инвентаризация и согласование контракта продукта  
+**Ветка:** `experiment/rust-quad-doh-integration`
+**Спецификация продукта:** [PRODUCT-DESCRIPTION.md](PRODUCT-DESCRIPTION.md)
+**Текущий этап:** 0 — инвентаризация и согласование контракта продукта
 **Общий статус:** в работе
 
 > Основной принцип: устраняем зависимость от среды распространения, а не возможности самого продукта. Сохраняем существующие DNS-функции, администрирование, транзакционное обновление и восстановление, резервное копирование и дополнительные компоненты, если их изменение отдельно не согласовано.
@@ -210,6 +210,7 @@
 |---|---|---|---|---|---|
 | 2027-01-01 | Исследование этапа 0 / S0-01–S0-09 | Зафиксирована первичная инвентаризация репозитория, runtime, транзакций, служб, пакета и администрирования; исходники приложения не менялись. | [6925c805](https://github.com/agentnht/doh-health-monitor/commit/6925c80529470fd6184a70b5e4449cb7246625fa) | [Проверки документации, запуск 190](https://github.com/agentnht/doh-health-monitor/actions/runs/53133457769) | Успешно: Markdown diff/whitespace и UTF-8. |
 | 2027-01-01 | Исследование этапа 0 / S0-03–S0-09 | Расширена трассировка runtime-путей, transaction snapshot/rollback, защиты от двойного владельца служб, Telegram cleanup и областей backup. Первый запуск docs CI (193) выявил лишнюю пустую строку в конце файла; исправлено следующим коммитом. | [dd46a6c7](https://github.com/agentnht/doh-health-monitor/commit/dd46a6c7ac042bfe2ce8da29665b63985aed2a5d), [b5918e6c](https://github.com/agentnht/doh-health-monitor/commit/b5918e6cccf99a943df30a243c949047a320defd) | [Проверки документации, запуск 193](https://github.com/agentnht/doh-health-monitor/actions/runs/53138427968) | Запуск 193 завершился ошибкой из-за пустой строки в EOF. Исправление проверено запуском [194](https://github.com/agentnht/doh-health-monitor/actions/runs/53138498374): успешно. |
+| 2027-01-01 | Перевод трекера на русский | Полностью переведён документ и добавлена трассировка путей/IPC. Первый CI (196) выявил завершающие пробелы, использованные для Markdown line breaks; удалены. | [a215c395](https://github.com/agentnht/doh-health-monitor/commit/a215c39571226c0af7402b482a9935048e886b6d) | [Проверки документации, запуск 196](https://github.com/agentnht/doh-health-monitor/actions/runs/53139081036) | Ошибка `git diff --check`: завершающие пробелы в трёх строках заголовка. Исправление подготовлено в следующем коммите. |
 | 2027-01-01 | Исследование этапа 0 / S0-03–S0-09 | Продолжена проверка путей Rust Core, Broker, LucX socket, Telegram cleanup, переменных окружения и release package. | [0890c8e1](https://github.com/agentnht/doh-health-monitor/commit/0890c8e14f73a0f20e4261de4a15fa8f33be0456) | [Проверки документации, запуск 194](https://github.com/agentnht/doh-health-monitor/actions/runs/53138498374) | Успешно для предыдущего документа; текущая русская редакция требует собственного запуска CI. |
 
 ## 7. Запись о завершении этапов
