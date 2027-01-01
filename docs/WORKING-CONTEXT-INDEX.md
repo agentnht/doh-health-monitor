@@ -680,7 +680,7 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - Preserve transaction invariants: recovery before candidate metadata validation; durable intent before side effects; restore only previously active services; config-generation backup before migration; validate recovery input before destructive restore; atomic publication/fsync/ownership checks; idempotent retryable recovery.
 - Plugin-specific assumptions include current_exe-derived plugin_root, overlay/adoption, five fixed satellite destinations/scopes, legacy host paths/unit names, package-tree snapshot model, and the weak satellites_build_id commit heuristic.
 - The function map is an inventory of current implementation, not a standalone implementation claim. No Rust source, scripts or workflow files changed.
-- Remaining maps are tracked in tracker §4.27.6: satellite consumers/ownership; complete path and filesystem operations; state readers/writers/compatibility; systemd/privileges; builder/release artifact graph.
+- The five remaining maps have now been completed and fixed in tracker §§4.28–4.32: satellite consumers/ownership; path/filesystem operations; state readers/writers/compatibility; systemd/privileges; builder/release artifact graph.
 - Docs CI for the preceding index commit 8060b783df26a78ac120674aca75abb5d05a05fe (run 53202071213) was subsequently verified as success.
 
 
@@ -698,13 +698,13 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - Tracker §§4.18 and 4.27 remain authoritative for previously mapped unit/satellite lifecycle and transaction engine; §4.28 adds the cross-component consumer graph and preliminary disposition.
 
 
-## 20. Path and filesystem operation map — in progress
+## 20. Path and filesystem operation map (§4.29)
 
 - Existing path/data inventory is already documented in tracker §§4.19 and 4.24. Do not duplicate those file catalogs; the remaining task is to map each reader/writer and filesystem operation to the future installation/release/persistent/recovery/runtime/host-owned roots.
 - Transaction-specific path dependencies are mapped in §4.27: current_exe-derived plugin_root, fixed last-good/host-libexec/registration/unit roots, data-root state/config, and Broker socket readiness.
 - Satellite and external component paths are mapped in §4.28: Bot config/offset/runtime bind, Broker socket, host helper copies, backup archive, Telegram registration and systemd units.
-- The next path-map addition should focus on operation semantics: atomic temp+rename+fsync vs ordinary write/copy/delete; lock/PID/socket lifetimes; symlink/canonical containment; cross-filesystem rename constraints; and which files are durable user/config state versus regenerable runtime/cache.
-- Physical paths remain open until S0-11 validates Ubuntu 24.04.5 LTS x86_64 filesystem/mount/permissions semantics. No path should be frozen from the legacy plugin layout by copying its current absolute pathname.
+- Completed in tracker §4.29: operation semantics, atomic temp+rename+fsync vs hard-link create, lock/PID/socket lifetimes, symlink/canonical containment, cross-filesystem rename constraints and durable-vs-runtime resource classes.
+- Physical paths remain open until S0-11 validates Ubuntu 24.04.5 LTS x86_64 filesystem/mount/permissions semantics. No path is frozen from the legacy plugin layout.
 
 
 ## 21. Filesystem roots and operation semantics (§4.29)
@@ -750,3 +750,13 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - Workflow uploads ZIP + SHA-256 as an Actions artifact (30-day retention); it does not publish a GitHub Release or standalone artifact. Current ZIP is written directly at final dist path, so standalone publication should stage/validate then atomically publish.
 - Existing plugin-specific version coupling, root manifest, ZIP assertions, cleanup watcher, satellite targets and stale systemd path filters must be replaced only alongside standalone equivalents.
 - No source/build/workflow changes. Main tracker §4.32.4 lists implementation prerequisites.
+## 25. Stage 0 cross-component maps completed
+
+- Tracker §4.27 records the function-level transaction engine map.
+- Tracker §4.28 records all five satellite artifacts and their actual consumers/ownership lifecycle.
+- Tracker §4.29 maps path sources, semantic filesystem roots, durability differences and path containment requirements; physical paths remain open.
+- Tracker §4.30 maps state readers/writers, update transitions, frozen legacy schemas and recovery compatibility constraints.
+- Tracker §4.31 maps current systemd units, active/enabled semantics, service ordering, privilege boundaries and hardening.
+- Tracker §4.32 maps builder inputs, three executables/four scripts, manifests, ZIP packaging, CI test gates and artifact upload. It corrects two important points: runtime E2E and host preservation run later in the workflow; explicit ELF ISA-note baseline validation currently checks only Core, while no-INTERP checks cover all three binaries.
+- Tracker §4.27.6 now marks this map set complete. This means current implementation inventory is complete enough to proceed to target contract design; it does not mean open physical paths, state schema, unit set, optional components, installer format or test acceptance decisions are already resolved.
+- All changes in this map sequence are documentation-only. No Rust source, shell script, workflow or runtime configuration was modified.
