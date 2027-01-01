@@ -403,3 +403,5 @@ Workflow .github/workflows/rust-core.yml имеет jobs rust-format и telegram
 - Выяснено, что systemd units генерируются скриптом; отдельного systemd/ каталога и действующего standalone daemon unit template в текущем дереве нет. Legacy direct-systemd identifiers удаляются при миграции на panel API autostart.
 - Уточнено CI: builder отдельно не запускает runtime E2E/preservation, но workflow запускает их отдельными шагами после сборки.
 - Изменён только этот Markdown tracker; исходники, скрипты и workflow не менялись.
+
+- Commit: f5549179dbfcd0b9a198aa0d8677ce75dbbfb138. Docs-only CI run #199 (53140532699) — success: Markdown diff checks passed. Run: https://github.com/agentnht/doh-health-monitor/actions/runs/53140532699.
