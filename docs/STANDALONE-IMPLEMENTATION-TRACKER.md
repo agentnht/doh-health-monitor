@@ -1769,13 +1769,16 @@ Systemd unit использует стабильный путь `<install_root>/
 
 Эта карта дополняет существующие разделы и не переопределяет их. Если между историческим inventory и целевым решением есть расхождение, исторический код описывается как факт, а standalone contract задаётся более поздними подтверждёнными решениями пользователя и §4.26.
 
-#### 4.27.6. Остаток карт, который требуется завершить
+#### 4.27.6. Завершённые карты и оставшиеся design decisions
 
-1. **Satellite consumer/ownership map:** для каждого из пяти manifest entries — builder source, runtime consumer, installer/installer helper, unit/process consumer, update/rollback/cleanup consumer, data/secret dependencies, целевой владелец и release-vs-host placement.
-2. **Path and filesystem operation map:** все чтения/записи/rename/copy/remove/lock/socket/PID/temp operations в Core, Broker, Bot и scripts; классификация по install root, release root, persistent data/config/state, recovery root, runtime root и host-owned resources.
-3. **State transition and compatibility map:** фактические readers/writers каждого state/config/registration/backup file, writer ordering, strict schemas, legacy readers, crash reconciliation и безопасный upgrade.
-4. **Systemd and privilege map:** все units, ExecStart/Environment/StateDirectory/RuntimeDirectory, user/group/capabilities, enabled/active semantics, ownership и порядок создания/удаления.
-5. **Builder/release artifact map:** связь build script, workflow, manifests, binaries/scripts, tests и runtime dependencies с будущим standalone artifact.
+Пять карт, обозначенных при первоначальной трассировке, завершены и зафиксированы в следующих разделах:
+1. Satellite consumer/ownership map — §4.28.
+2. Path and filesystem operation map — §4.29; исходный file inventory уже был в §§4.19/4.24.
+3. State readers/writers/transition/compatibility map — §4.30.
+4. Systemd and privilege map — §4.31.
+5. Builder/workflow/release artifact map — §4.32.
+
+Завершение карт означает, что текущие consumers и известные границы адаптации инвентаризированы. Оно **не** означает, что все целевые решения приняты или реализация готова. Открытыми остаются физические пути и filesystem acceptance, standalone state schema, точное распределение release-owned/host-owned ресурсов, окончательный unit set, optional Bot/backup policy, installer/release format и полный standalone test matrix.
 
 **Статус:** функциональная карта transaction engine зафиксирована как анализ текущей реализации. Никакие Rust source files, scripts или workflows этим разделом не изменяются.
 
