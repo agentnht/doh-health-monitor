@@ -78,7 +78,7 @@
 3. Подкоманда `web` запускает временный listener и завершается при EOF stdin или сигнале остановки.
 4. При запуске daemon вызывает `transaction::startup_gate` до старта DNS/background workers. Транзакционная обработка является частью старта продукта, а не просто внешним скриптом упаковки.
 5. `transaction.rs` задаёт фиксированные пути для last-good storage, host libexec, Telegram registration и systemd units. Корень установки вычисляется из `bin/..` исполняемого файла; перед применением проверяются упакованные артефакты.
-6. Build manifest содержит `format_version`, `build_id`, `release_id`, `config_generation` и satellite artifacts с полями `name`, `scope`, `source`, `target`, `sha256`, `mode`.
+6. Текущий `build-manifest.json` содержит `format_version`, `build_id`, `release_id`, `config_generation` и satellite artifacts (`name`, `scope`, `source`, `target`, `sha256`, `mode`). Это описание текущего plugin transaction input, а не требование к standalone package.
 7. Сборщик релиза компилирует Rust Core, Broker и Telegram Bot для `x86_64-unknown-linux-musl`, упаковывает три исполняемых файла и скрипты и создаёт ровно пять satellite-записей: четыре со scope telegram и одну always.
 8. Allowlist Broker включает команды жизненного цикла плагина и команды Smart Hosts/settings. Broker проверяет UID Unix peer и применяет ограничения на запросы, параллелизм, время выполнения и размер вывода.
 9. Telegram Bot использует отдельный файл конфигурации, Unix socket Broker и долговечный файл update offset. Его systemd unit генерируется скриптом администрирования.
