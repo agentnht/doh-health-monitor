@@ -1525,3 +1525,175 @@ FreshInstall не имеет предыдущей принятой устано�
 
 **Статус:** Ubuntu 24.04.5 LTS x86_64 + systemd — подтверждённый baseline; остальные технические параметры не считаются автоматически решёнными.
 
+### 4.26. Целевая модель release deployment, update transaction и recovery для standalone v1
+
+**Статус раздела:** архитектура версионных каталогов подтверждена пользователем; подробный transaction contract ниже является целевой спецификацией для дальнейшей сверки и реализации. Физические пути, точная схема нового durable state и конкретные systemd units остаются открытыми до завершения S0-11/S0-12.
+
+#### 4.26.1. Подтверждённая модель каталогов
+
+Для первой standalone-версии используется модель версионных каталогов релизов с атомарным переключением активной ссылки:
+
+- `install_root` — постоянная идентичность установки и корень управления релизами.
+- `releases/<build-id>/` — отдельный каталог конкретного релиза. После публикации релиз считается неизменяемым.
+- `current` — единственная активная ссылка на каталог внутри `releases/`; переключается атомарно.
+- `recovery/` — независимый от активного релиза recovery executable и необходимые для восстановления компоненты.
+- Persistent product data, transaction state, installation registration, last-good metadata и секреты располагаются вне release directories. Их точные физические пути ещё не утверждены.
+- Ephemeral runtime resources (socket, PID/lock, transient files) размещаются согласно отдельному runtime-path contract; они не должны зависеть от жизненного цикла конкретного релиза.
+
+Схематический пример, не являющийся утверждением окончательных физических путей:
+
+```text
+<install_root>/
+  releases/
+    <build-id-A>/
+    <build-id-B>/
+  current -> releases/<active-build-id>
+  recovery/
+    doh-health-monitor-recovery
+
+<persistent roots outside releases/>
+  installation registration
+  installed/update state
+  product config and data
+  last-good metadata
+  protected secrets
+```
+
+Systemd unit использует стабильный путь к executable через `current`. Запущенный процесс при переключении ссылки продолжает исполнять уже загруженный старый executable; поэтому переключение ссылки не заменяет контролируемый stop/start и readiness check.
+
+#### 4.26.2. Инварианты релизов и активной ссылки
+
+1. Каждый опубликованный release directory соответствует одному проверенному `build_id` и не изменяется на месте.
+2. До публикации в `releases/<build-id>` кандидат собирается в отдельном staging-каталоге на той же файловой системе, проверяется по manifest и checksum, затем публикуется атомарным rename.
+3. Нельзя перезаписывать каталог существующего build ID. Повторная доставка того же ID допускается только после проверки, что содержимое идентично; иначе операция завершается fail-closed.
+4. `current` может ссылаться только на непосредственный допустимый каталог внутри данного `install_root/releases/`. Resolver проверяет symlink без доверия к тексту пути: canonical containment, отсутствие неожиданных промежуточных symlink, root ownership и допустимый тип конечного объекта.
+5. Временная ссылка создаётся рядом с `current`; затем выполняется atomic rename/replace и fsync каталога-родителя. Все staging/final release каталоги и ссылка должны находиться на одной файловой системе.
+6. Нельзя удалять previous/target release, пока транзакция не завершена и durable state/last-good/активные процессы ещё могут на него ссылаться.
+7. Нельзя определять постоянный `install_root` через `current_exe()`: при запуске через `current` Linux может вернуть физический путь бинарника в `releases/<build-id>`. Install identity разрешается через отдельную registration с проверками владения и соответствия systemd unit.
+8. Recovery executable не хранится только в release tree и не разрешается через `current`. Он должен оставаться доступен при повреждённой/неверной активной ссылке и незавершённом обновлении.
+
+#### 4.26.3. Forward update transaction
+
+Целевой порядок обновления:
+
+1. **Resolve installation.** Прочитать и проверить installation registration, install root, persistent state roots, systemd unit ownership и текущий active release. Не принимать неоднозначные overrides.
+2. **Validate candidate.** Проверить формат и размер release metadata, безопасные пути, build/release/config-generation identity, полный перечень обязательных артефактов и SHA-256. Проверять candidate по его staging path, а не по текущему `current`.
+3. **Stage release.** Создать staging directory под `releases/`, разместить все release-owned binaries/scripts/defaults/schema/metadata, проверить режимы/владельцев и выполнить fsync файлов и дерева.
+4. **Publish immutable release.** Атомарно переименовать staging в `releases/<build-id>`, синхронизировать родительский каталог. С этого момента содержимое каталога не редактируется.
+5. **Persist transaction intent.** До первого остановочного или иного внешнего side effect durable update state должен содержать как минимум ожидаемые previous и target build IDs, release IDs, config generations, service activity snapshot и phase. Существующие frozen v1 `UpdateState` нельзя расширять несовместимыми полями; новый формат, если нужен, оформляется отдельно и версионируется.
+6. **Quiesce managed services.** Остановить только те product services/timers, которые были активны и которыми владеет установка; сохранить исходное состояние. Stop/Start без update не должен выполнять установку релиза, миграцию или ротацию артефактов.
+7. **Migrate configuration if required.** Только если target config generation требует миграции: создать и проверить generation backup, durable-связать его с транзакцией, выполнить миграцию атомарно. Не перезаписывать persistent data при обычной замене бинарников.
+8. **Activate target.** Подготовить временную ссылку на target release, проверить её разрешение и атомарно заменить `current`; fsync install root. Durable phase до/после операции должна позволять recovery определить исход даже при process/power loss вокруг rename.
+9. **Start previously active services.** Запустить прежний набор активных служб в определённом порядке. Новый daemon стартует через стабильный `current` path.
+10. **Readiness.** Проверить main daemon и только те sidecars/services, которые должны быть активны по сохранённому состоянию. Допускается ранее установленная политика одной ограниченной readiness retry; повтор не должен бесконечно продлевать транзакцию.
+11. **Commit.** После успешной readiness повторно проверить active release/build identity, записать installed state и committed transaction state с корректным порядком durable writes. Обновить last-good metadata/host snapshot так, чтобы предыдущий accepted release оставался доступен до полной фиксации.
+12. **Retention/GC.** Очистка старых релизов выполняется отдельно или как безопасный постcommit этап. Она не является условием успешного запуска и не удаляет release, на который ссылаются active, last-good, незавершённая транзакция или работающий процесс.
+
+Порядок commit и last-good должен быть детализирован при проектировании нового durable state: ни один crash window не должен оставлять committed state без доступного accepted release/recovery path или удалять единственную предыдущую версию до завершения commit.
+
+#### 4.26.4. Crash recovery и rollback
+
+Recovery сначала проверяет installation identity и durable transaction state, затем сопоставляет состояние с фактической ссылкой `current`, существующими release directories и manifest identity. Само значение symlink не является единственным источником истины.
+
+Обязательные crash cases:
+
+| Граница отказа | Ожидаемое восстановление |
+|---|---|
+| До создания staging | Нет изменений установленной версии; штатный запуск |
+| Во время staging | Удалить/пересоздать только принадлежащий транзакции staging после проверки; active release не затронут |
+| После публикации target, до transaction intent | Target остаётся неактивным orphan candidate; active release не меняется; безопасная последующая GC |
+| После durable intent, до остановки служб | Recovery видит pending transaction; сохраняет/восстанавливает previous active release и исходное service state |
+| Во время остановки служб | Идемпотентно завершить quiesce либо выполнить rollback; не запускать неизвестные чужие службы |
+| Во время config migration | По durable phase и generation backup восстановить исходную конфигурацию либо безопасно продолжить migration; не угадывать по одному наличию backup |
+| Перед atomic switch | current всё ещё previous; target не считать активным |
+| После switch, до записи следующей phase | Сравнить current с previous/target из durable intent; target не принимать без readiness/commit |
+| Во время старта/readiness | Остановить target services, вернуть current на previous, восстановить config/host resources, запустить прежнее service state |
+| После readiness, до commit | Повторно проверить readiness/identity или выполнить rollback по формализованной retry policy; не считать update committed |
+| Во время commit writes | Разрешить состояние по durable commit protocol; не удалять previous release, пока commit outcome неоднозначен |
+| После commit, до last-good metadata/retention completion | Завершить postcommit reconciliation; committed target остаётся активным, previous не удалять до подтверждённой фиксации |
+| Во время reboot/recovery | Независимый recovery executable должен быть доступен без current; восстановление идемпотентно и повторяемо |
+
+Rollback для versioned releases не копирует содержимое старого release поверх нового дерева. Он:
+- останавливает target services;
+- проверяет сохранённый previous release и его build identity;
+- атомарно переключает `current` на previous;
+- восстанавливает generation config backup и host-owned resources, если они изменялись транзакцией;
+- запускает ранее активные services;
+- проверяет readiness/rollback result;
+- фиксирует `rolled_back` либо terminal recovery failure.
+
+Если previous release отсутствует, повреждён или не проходит проверку, recovery не выбирает произвольный каталог. Оно прекращает автоматическое восстановление с явной ошибкой и сохраняет диагностические данные. FreshInstall не имеет previous release и не может использовать обычный update rollback как будто last-good уже существует.
+
+#### 4.26.5. Last-good в versioned layout
+
+Last-good больше не должен быть обязательной полной копией release tree: immutable previous release уже является физическим rollback artifact.
+
+Целевая семантика last-good:
+- durable reference на accepted build ID/release ID;
+- проверяемая связь с конкретным каталогом под `releases/`;
+- необходимые manifest/integrity identity;
+- snapshot только тех host-owned ресурсов и systemd units, которые действительно изменяются update transaction и не принадлежат immutable release;
+- достаточная информация для recovery без зависимости от `current`.
+
+Package archive, last-good, config-generation backup и Web UI `config.json.bak` сохраняют разные назначения. Ни один из них не является пользовательской полной резервной копией.
+
+Переход от текущего snapshot, содержащего release tree + host resources, к release reference + host snapshot требует отдельной проверки restore/commit ordering и backward compatibility. Старый snapshot нельзя удалять до завершения перехода и подтверждения recovery.
+
+#### 4.26.6. FreshInstall bootstrap transaction
+
+FreshInstall — отдельный bootstrap, а не update и не adoption существующего plugin tree.
+
+1. Проверить target OS/architecture/systemd и необходимые filesystem properties до side effects.
+2. Проверить, что установка отсутствует либо явно распознать уже зарегистрированную установку. Не перехватывать чужие unit, каталоги, users/groups или процессы по совпадению имени.
+3. Создать bootstrap intent/journal вне release tree до первого внешнего side effect; journal фиксирует installation ID, выбранные root paths и checkpoints ownership.
+4. Создать install/release/persistent/runtime directories с утверждёнными owner/modes и mount constraints.
+5. Установить и проверить первый immutable release в `releases/<build-id>`.
+6. Создать persistent defaults только при отсутствии целевых файлов; не затирать существующие данные.
+7. Установить независимый recovery executable и необходимые systemd units с проверкой ownership.
+8. Создать `current` атомарно, указывая на первый проверенный release.
+9. Атомарно опубликовать installation registration в соответствии с отдельным identity contract; unit должен однозначно соответствовать registration.
+10. Включить/запустить службу и выполнить readiness.
+11. Завершить bootstrap journal только после успешной проверки; зафиксировать installed state и начальный accepted release.
+12. При ошибке компенсировать только ресурсы, созданные этим bootstrap journal. Не удалять неизвестные или ранее существовавшие пользовательские данные. Не создавать фиктивный previous release/last-good.
+
+Uninstall также должен быть явным ownership-driven протоколом; исчезновение install root не является доказательством авторизованного удаления.
+
+#### 4.26.7. State schema и backward compatibility
+
+Текущие `InstalledState` и `UpdateState` в `transaction.rs` объявлены frozen v1 payloads и используют strict deserialization (`deny_unknown_fields`). Их нельзя расширять новыми полями, если старый recovery binary должен читать эти файлы.
+
+До реализации необходимо:
+- сохранить старые структуры и определить, какие существующие build/release fields остаются семантически совместимыми;
+- определить отдельный versioned transaction/installation state для active/previous/target release references и bootstrap phases;
+- определить reader/writer compatibility между recovery executable текущей и предыдущей версий;
+- определить upgrade path для уже существующих state files;
+- не переиспользовать `satellites_build_id` как идентификатор всего standalone release: его текущая commit-time логика основана на наличии одного host helper и не доказывает целостность набора;
+- сохранить `build-manifest.json` как реально потребляемый transaction механизм: текущий Core читает его для проверки build identity, config generation и satellite artifacts. Его plugin-coupled satellite schema/targets требуется адаптировать к standalone inventory, а не удалять без замены проверок и update consumers.
+- не переносить корневой Plugin Manager `manifest.json` и ZIP package flow в standalone без отдельного реального consumer.
+
+#### 4.26.8. Recovery executable и systemd lifecycle
+
+Recovery executable размещается вне `releases/`, принадлежит установке и проверяется через installation registration/ownership. Он не должен требовать запуска main daemon через потенциально повреждённый `current`, чтобы восстановить ссылку или release state.
+
+Systemd unit использует стабильный путь `<install_root>/current/bin/<daemon>`; exact unit name, unit directory, drop-in policy и ownership проверки остаются частью S0-06/S0-12. После переключения ссылки требуется контролируемый restart: уже работающий процесс не меняет executable вслед за symlink. Recovery должен учитывать MainPID/cgroup/executable identity и не воздействовать на не принадлежащие установке процессы.
+
+#### 4.26.9. Обязательные проверки до реализации
+
+- Atomic symlink replacement на Ubuntu 24.04.5 в целевой файловой системе; fsync файла/родительского каталога и поведение после принудительного process kill и reboot.
+- Запрет symlink/path traversal и проверка canonical containment для install root, releases и current target.
+- Проверка root ownership, modes, hardlink/symlink policy и immutable release tree.
+- Crash injection до/после каждой durable phase и atomic rename.
+- Recovery при current=previous, current=target, missing current, malformed current, missing/corrupt previous/target.
+- Старый recovery binary читает legacy state; новый recovery безопасно обрабатывает legacy и новый versioned state.
+- Main daemon и sidecars действительно перезапускаются с ожидаемого физического release; проверить `/proc/<pid>/exe`, MainPID и cgroup.
+- FreshInstall crash/compensation на каждом bootstrap checkpoint; повторный запуск installer идемпотентен и не присваивает чужие ресурсы.
+- GC никогда не удаляет active/previous/last-good/pending/used release.
+- Stop/Start без update не меняет current, release inventory, installed state, backups или config generation.
+- Обновление без config migration не изменяет persistent data; миграция и её rollback проверяются отдельно.
+- Проверить manifest consumers и все пять текущих satellite entries; для standalone определить, какие компоненты остаются внешними host resources, а какие принадлежат release tree.
+
+#### 4.26.10. Что этим разделом не зафиксировано
+
+Не утверждены: окончательные физические пути; точное имя/формат нового state file; число сохраняемых старых релизов; точный состав host-owned resources; окончательный порядок durable commit/last-good writes; точные unit names; ABI/runtime dependencies; installer interface; migration с plugin install. Эти решения требуют завершения связанных S0 задач и отдельной проверки исходников/тестов.
+
+**Решение пользователя:** использовать versioned release directories и атомарный `current` pointer для standalone v1. **Код этим разделом не изменяется.**
