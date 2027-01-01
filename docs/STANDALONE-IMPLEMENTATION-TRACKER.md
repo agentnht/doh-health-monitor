@@ -1,314 +1,329 @@
-# Standalone Product Implementation Tracker
+# План-график и журнал реализации автономного продукта
 
-**Branch:** experiment/rust-quad-doh-integration  
-**Specification:** [PRODUCT-DESCRIPTION.md](PRODUCT-DESCRIPTION.md)  
-**Current stage:** 0 — inventory and product contract  
-**Overall status:** in progress
+**Ветка:** `experiment/rust-quad-doh-integration`  
+**Спецификация продукта:** [PRODUCT-DESCRIPTION.md](PRODUCT-DESCRIPTION.md)  
+**Текущий этап:** 0 — инвентаризация и согласование контракта продукта  
+**Общий статус:** в работе
 
-> Governing rule: remove dependencies on the distribution environment, not product capabilities. Preserve the existing runtime, administration, transaction/update/recovery, backup, and optional satellite capabilities unless a change is explicitly approved.
+> Основной принцип: устраняем зависимость от среды распространения, а не возможности самого продукта. Сохраняем существующие DNS-функции, администрирование, транзакционное обновление и восстановление, резервное копирование и дополнительные компоненты, если их изменение отдельно не согласовано.
 
-## 1. Working rules
+## 1. Правила ведения работ
 
-This file is the durable work log for the standalone transition. Update it in the same branch as each meaningful batch.
+Этот документ — постоянный журнал перехода на автономную поставку. Существенные результаты каждого пакета работ фиксируются здесь в той же ветке.
 
-For every item, record status, source evidence, decisions, changed files, commit, exact checks, CI run and observed result. A test existing in the repository or a workflow merely starting is not evidence that it passed.
+Для каждой задачи указываются статус, подтверждение в исходниках, принятые решения, изменённые файлы, коммит, конкретные проверки, запуск CI и фактически полученный результат. Наличие теста в репозитории или сам факт запуска workflow не доказывают успешное прохождение проверки.
 
-Statuses: **not started**, **in progress**, **blocked**, **done**.
+Статусы: **не начато**, **в работе**, **заблокировано**, **выполнено**.
 
-An item is done only when its acceptance condition is met and evidence is linked. Follow AGENTS.md for branch and CI rules. Markdown-only changes use docs-only.yml; source, scripts, manifests, config or workflow changes require the full applicable CI. Never remove or weaken tests to obtain a green result.
+Задача считается выполненной только после достижения критерия приёмки и появления проверяемого подтверждения. Соблюдать AGENTS.md и правила ветки/CI. Для изменений только Markdown использовать docs-only.yml; изменения исходников, скриптов, манифестов, конфигурации или workflow требуют соответствующих полных проверок. Нельзя удалять или ослаблять тесты ради зелёного CI.
 
-Do not simplify standalone packaging by silently dropping a product capability. Any proposed functional removal or behavior change requires an explicit decision.
+Нельзя упрощать автономную поставку за счёт незаметного исключения возможностей продукта. Любое предлагаемое удаление функций или изменение поведения требует отдельного явного решения.
 
-## 2. Confirmed product boundaries
+## 2. Согласованные границы продукта
 
-| Topic | Agreement |
+| Тема | Договорённость |
 |---|---|
-| Product identity | DoH Health Monitor is a standalone Linux product; LucX-UI does not define its architecture. |
-| Capability preservation | Preserve runtime, administration, transaction/update/recovery, host helpers, service management, backup/restore, Telegram Bot and Management Broker. |
-| LucX-UI | External environment and optional integration/distribution adapter, not a mandatory runtime dependency. |
-| Xray | External system. Operator configures DNS routing manually. Product diagnostics may inspect integration read-only; product does not rewrite Xray or panel configuration. |
-| Platform scope | Keenetic, Entware, OpenWrt and general multi-platform adapters are out of scope for this transition. |
-| First standalone target | Current implementation/release pipeline is Linux x86_64 oriented. Exact OS and init/service contract must be confirmed in Stage 0. |
-| Architecture strategy | Adapt the existing implementation and its boundaries; do not rewrite the product from scratch. |
+| Идентичность продукта | DoH Health Monitor — самостоятельный Linux-продукт; LucX-UI не определяет его архитектуру. |
+| Сохранение возможностей | Сохраняем runtime, администрирование, транзакции обновления/восстановления, host helpers, управление службами, backup/restore, Telegram Bot и Management Broker. |
+| LucX-UI | Внешняя среда и необязательный адаптер интеграции/распространения, но не обязательная зависимость runtime. |
+| Xray | Внешняя система. DNS-маршрутизацию оператор настраивает вручную. Продукт может выполнять диагностические проверки только для чтения; он не переписывает конфигурацию Xray или панели. |
+| Поддерживаемые платформы | Адаптеры Keenetic, Entware, OpenWrt и общая многоплатформенность в рамках этого перехода не разрабатываются. |
+| Первая автономная платформа | Текущая реализация и выпуск ориентированы на Linux x86_64. Конкретную ОС и контракт init/service manager необходимо согласовать на этапе 0. |
+| Стратегия архитектуры | Адаптировать существующую реализацию и её границы; не переписывать продукт с нуля. |
 
-## 3. Stage overview
+## 3. Общая последовательность этапов
 
-| Stage | Status | Exit condition |
+| Этап | Статус | Условие завершения |
 |---|---|---|
-| 0. Inventory and product contract | **In progress** | Complete component/resource inventory, ownership and lifecycle map, approved standalone paths/interfaces, release contract, service/init assumptions and migration policy. |
-| 1. Standalone identity and Rust Core paths | Not started | Rust Core and CLI run without required LUCX_* environment or panel installation. |
-| 2. Transactional lifecycle | Not started | Standalone lifecycle retains integrity checks, last-good, readiness, commit, rollback and crash recovery. |
-| 3. Administration interfaces | Not started | Admin, Broker, Telegram, diagnostics and backup work without Plugin Manager. |
-| 4. Standalone release and GitHub installer | Not started | Verified standalone install/update/uninstall package and lifecycle. |
-| 5. Documentation and transition | Not started | Operational docs and migration/release procedures match implementation. |
+| 0. Инвентаризация и контракт продукта | **В работе** | Полная карта компонентов и ресурсов, владельцев и жизненного цикла; согласованные автономные пути и интерфейсы, контракт поставки, предположения о службах/init и политика миграции. |
+| 1. Автономная идентичность и пути Rust Core | Не начат | Rust Core и CLI работают без обязательных переменных LUCX_* и установки панели. |
+| 2. Транзакционный жизненный цикл | Не начат | Автономный жизненный цикл сохраняет проверку целостности, last-good, readiness, commit, rollback и восстановление после аварийного прерывания. |
+| 3. Интерфейсы администрирования | Не начат | Admin, Broker, Telegram, диагностика и резервное копирование работают без Plugin Manager. |
+| 4. Автономный выпуск и установщик GitHub | Не начат | Проверенный пакет автономной установки, обновления и удаления с управлением жизненным циклом. |
+| 5. Документация и переход | Не начат | Эксплуатационная документация и процедуры миграции/выпуска соответствуют реализации. |
 
-## 4. Stage 0 — inventory and product contract
+## 4. Этап 0 — инвентаризация и контракт продукта
 
-### 4.1. Initial repository inventory
+### 4.1. Первичная инвентаризация репозитория
 
-**Status: in progress.** The recursive repository tree and primary execution/lifecycle files were inspected at branch head b11e3aec2f1630886897b18e011819437c48644c.
+**Статус: в работе.** Рекурсивное дерево репозитория и основные файлы исполнения/жизненного цикла проверены на ревизии ветки `b11e3aec2f1630886897b18e011819437c48644c`.
 
-| Area | Existing implementation | Responsibility to preserve | Coupling / follow-up |
+| Область | Существующая реализация | Что необходимо сохранить | Связь со средой / что проверить |
 |---|---|---|---|
-| Rust Core | rust-core/src/main.rs and modules under rust-core/src/ | DNS UDP/TCP, DoH, ActiveDoH, Quad DoH, cache, Smart Hosts/SRC, HTTP health/status API, process lock and signal shutdown | main.rs requires LUCX_PLUGIN_DATA; reads LUCX_PLUGIN_ID/VERSION for identity; starts transaction gate. Enumerate all path/env dependencies. |
-| Config and runtime data | config.rs, config_sources.rs, defaults/* | Validation, migrations, default creation, sources, runtime state | Shared root is currently plugin data. Inventory all files, subdirectories, persistence and backup semantics. |
-| Web UI | webui/index.html, webui/app.js embedded by main.rs; main.rs web subcommand | Authenticated local administration and diagnostics | Temporary process watches stdin EOF as supervisor stop. Keep panel supervisor support but define standalone lifecycle. |
-| HTTP API | rust-core/src/http_server.rs | Loopback health/status, authenticated UI, config/source/admin endpoints, Xray read-only diagnostics | Separate generic product API from panel-specific checks. |
-| Transaction engine | rust-core/src/transaction.rs | Build identity/checksums, manifest validation, config migration, installed/update state, last-good snapshots, service stop/restore, component install, readiness, commit/rollback/recovery | Discovers plugin root from executable bin/.. and hardcodes data/last-good, host libexec and systemd paths/units. Preserve responsibilities; replace environment-specific contracts. |
-| Release builder | scripts/build-rust-core-release.sh | Build executables, create build identity/manifest/checksums, validate package | Builds x86_64 musl sidecar ZIP; three executables, scripts and five satellite entries. Runtime host/emulator smoke and preservation checks are explicitly excluded in this branch. |
-| LucX event adapter | rust-core/src/lucx_events.rs; optional LUCX_PLUGIN_SOCKET in main.rs | Panel lifecycle/event integration | LucX-specific protocol; optional adapter only. Missing socket must not affect core runtime. |
-| Preflight | rust-core/src/plugin_check.rs | Health/process/listener diagnostics useful to operations | Defaults to LucX service name, reads LUCX_PLUGIN_DATA, requires root/systemd and plugin config semantics. Split product self-check from panel diagnostics. |
-| Admin menu | scripts/plugin-management.sh | SSH admin, service/feature controls, diagnostics, Web UI launch, Telegram activation, backup | Mixes product administration with Plugin Manager API, plugin paths and panel cwd/service. Classify every menu action. |
-| Management Broker | rust-core/src/bin/management-broker.rs | Privileged allowlisted IPC, peer UID validation, request/concurrency/time/output limits | Current operations call plugin-management script and require plugin binary/data identity. Preserve security boundary and useful operations. |
-| Telegram Bot | telegram-bot/src/main.rs | Private-chat/user allowlist, long polling, confirmation, durable update offset, Broker client | Config/socket/state paths are set by env and current systemd unit. Preserve behavior/security. |
-| Telegram activation | scripts/plugin-management.sh | Explicit opt-in, credentials/config, service account/group creation, units and registration | Registration stores plugin_root and created-resource flags. Define standalone registration and cleanup ownership. |
-| Telegram cleanup | scripts/telegram-bot-cleanup.sh | Safe cleanup after actual removal; avoid false cleanup during transient absence | Currently detects plugin-tree absence. Replace uninstall signal, not safety/confirmation behavior. |
-| Backup helper | scripts/plugin-backup.sh | Administrator backup archive with validation and atomic publication | Archives package tree and excludes data/. Confirm exact backup promise; do not call it full user-data backup without evidence. |
-| Services | Generated/managed by plugin-management.sh; referenced by transaction.rs | Daemon, healthcheck, Telegram/Broker, cleanup and backup supervision | Reconcile units declared, generated, enabled, active and tracked by transaction. |
-| Manifests | manifest.json, config-schema.json, generated build-manifest.json | Product/release identity, config generation, component inventory, checksum, mode, target and scope | Root manifest says sidecar/amd64; build manifest has five fixed satellite targets. Define standalone format without losing integrity metadata. |
-| CI/tests | .github/workflows/*, scripts/test-*, Rust unit tests | Formatting, Rust tests/lint, shell/Python/runtime/package/Telegram regression | Audit active jobs and skipped checks; test presence is not a pass. |
-| Documentation | README.md and docs/*.md | Product behavior, operations, security, migration | Identify canonical current contracts and stale environment-specific assumptions. |
+| Rust Core | `rust-core/src/main.rs` и модули в `rust-core/src/` | DNS UDP/TCP, DoH, ActiveDoH, Quad DoH, cache, Smart Hosts/SRC, HTTP health/status API, блокировка процесса и завершение по сигналу | `main.rs` требует `LUCX_PLUGIN_DATA`; читает `LUCX_PLUGIN_ID/VERSION` для идентичности; запускает transaction gate. Перечислить все зависимости от путей и переменных окружения. |
+| Конфигурация и runtime-данные | `config.rs`, `config_sources.rs`, `defaults/*` | Проверка, миграции, создание файлов по умолчанию, источники и runtime-состояние | Общий корень сейчас является каталогом данных плагина. Перечислить все файлы, подкаталоги, сохранение и резервирование. |
+| Web UI | `webui/index.html`, `webui/app.js`, встроенные через `main.rs`; подкоманда `web` | Авторизованное локальное администрирование и диагностика | Временный процесс завершается при EOF stdin как при остановке супервизора. Сохранить поддержку супервизора панели, но определить автономный жизненный цикл. |
+| HTTP API | `rust-core/src/http_server.rs` | Loopback health/status, авторизованный UI, endpoints конфигурации/источников/администрирования, read-only диагностика Xray | Отделить общие API продукта от проверок, специфичных для панели. |
+| Транзакционный механизм | `rust-core/src/transaction.rs` | Идентичность сборки и контрольные суммы, проверка манифеста, миграция конфигурации, installed/update state, last-good snapshots, остановка/восстановление служб, установка компонентов, readiness, commit/rollback/recovery | Определяет корень плагина через `bin/..` исполняемого файла и жёстко задаёт пути data/last-good, host libexec и systemd. Сохранить ответственность, заменить контракты, привязанные к среде. |
+| Сборщик релиза | `scripts/build-rust-core-release.sh` | Сборка исполняемых файлов, формирование build identity/manifest/checksums, проверка пакета | Создаёт ZIP sidecar для x86_64 musl; три исполняемых файла, скрипты и пять satellite-записей. Smoke-тесты runtime на хосте/эмуляторе и проверки сохранности явно исключены в этой ветке. |
+| Адаптер событий LucX | `rust-core/src/lucx_events.rs`; необязательный `LUCX_PLUGIN_SOCKET` в `main.rs` | Интеграция событий и жизненного цикла панели | Протокол LucX; только необязательный адаптер. Отсутствие сокета не должно влиять на Core runtime. |
+| Предварительная диагностика | `rust-core/src/plugin_check.rs` | Полезная для эксплуатации диагностика здоровья, процессов и портов | По умолчанию использует имя службы LucX, читает `LUCX_PLUGIN_DATA`, требует root/systemd и семантику конфигурации плагина. Разделить самопроверку продукта и диагностику панели. |
+| Меню администрирования | `scripts/plugin-management.sh` | SSH-администрирование, управление службами/функциями, диагностика, запуск Web UI, активация Telegram, backup | Смешивает администрирование продукта с API Plugin Manager, путями плагина и cwd/службой панели. Классифицировать каждый пункт меню. |
+| Management Broker | `rust-core/src/bin/management-broker.rs` | Привилегированный IPC с allowlist, проверка UID клиента, ограничения запросов/параллелизма/времени/вывода | Текущие операции вызывают plugin-management script и требуют идентичности binary/data плагина. Сохранить границу безопасности и полезные операции. |
+| Telegram Bot | `telegram-bot/src/main.rs` | Проверка приватного чата и allowlist пользователей, long polling, подтверждение, долговечное смещение update offset, клиент Broker | Пути конфигурации/сокета/состояния задаются через env и текущий systemd unit. Сохранить поведение и безопасность. |
+| Активация Telegram | `scripts/plugin-management.sh` | Явное opt-in, credentials/config, создание service account/group, units и registration | Registration хранит `plugin_root` и флаги созданных ресурсов. Определить автономную регистрацию и владение ресурсами для cleanup. |
+| Очистка Telegram | `scripts/telegram-bot-cleanup.sh` | Безопасная очистка после фактического удаления; защита от ложной очистки при временном отсутствии каталога | Сейчас отслеживает отсутствие каталога плагина. Заменить сигнал удаления, но сохранить подтверждение безопасности и поведение повторных попыток. |
+| Backup helper | `scripts/plugin-backup.sh` | Администраторский архив с проверкой и атомарной публикацией | Архивирует дерево пакета, исключая data/. Не называть полной резервной копией пользовательских данных без подтверждения состава. |
+| Службы | Создаются/управляются через `plugin-management.sh`; используются `transaction.rs` | Daemon, healthcheck, Telegram/Broker, cleanup и backup supervision | Сопоставить объявленные, генерируемые, включённые, активные и учитываемые транзакциями units. |
+| Манифесты | `manifest.json`, `config-schema.json`, генерируемый `build-manifest.json` | Идентичность продукта/релиза, поколение конфигурации, состав компонентов, checksum, mode, target и scope | Корневой manifest указывает sidecar/amd64; build manifest содержит пять фиксированных satellite targets. Определить автономный формат без потери метаданных целостности. |
+| CI и тесты | `.github/workflows/*`, `scripts/test-*`, Rust unit tests | Форматирование, Rust tests/lint, shell/Python/runtime/package/Telegram regression | Проверить активные jobs и пропущенные проверки; наличие теста не равно успешному прохождению. |
+| Документация | `README.md` и `docs/*.md` | Поведение продукта, эксплуатация, безопасность, миграция | Определить актуальные нормативные контракты и устаревшие предположения о среде. |
 
-### 4.2. Confirmed source observations
+### 4.2. Подтверждённые наблюдения по исходникам
 
-These are source observations at the branch head stated above, not design proposals.
+Это наблюдения по исходному коду на указанной выше ревизии ветки, а не проектные предложения.
 
-1. main.rs has one plugin_data_dir resolver that fails unless LUCX_PLUGIN_DATA is set. Daemon, Web UI and CLI operations use the resulting data root.
-2. Daemon startup identity reads LUCX_PLUGIN_ID and LUCX_PLUGIN_VERSION with package defaults as fallbacks. LUCX_PLUGIN_SOCKET is optional and starts the LucX event listener only when present.
-3. The web subcommand starts a temporary listener and terminates when stdin reaches EOF or a shutdown signal arrives.
-4. The daemon invokes transaction::startup_gate before DNS/background workers. Transaction handling is part of startup behavior, not merely an external packaging script.
-5. transaction.rs defines fixed paths for last-good storage, host libexec, Telegram registration and systemd units. It derives installation root from executable bin/.. and validates packaged artifacts before applying them.
-6. Build manifest contains format_version, build_id, release_id, config_generation and satellite artifacts with name, scope, source, target, sha256 and mode.
-7. Release builder compiles Rust Core, Broker and Telegram Bot for x86_64-unknown-linux-musl, packages three executables and scripts, and generates exactly five satellite entries: four telegram-scoped and one always-scoped.
-8. Broker allowlist includes plugin lifecycle commands and Smart Hosts/settings commands. It validates Unix peer UID and applies request, concurrency, timeout and output limits.
-9. Telegram Bot uses a separate config file, Broker Unix socket and durable update-offset file. Its systemd unit is generated by the admin script.
-10. Backup helper archives the package tree, not runtime data/. Its current behavior must not be described as complete user-data backup until scope is verified.
-11. plugin-management.sh mixes product administration with panel API/service operations, plus standalone systemd/Telegram/backup operations.
-12. transaction.rs lists seven unit names but its MANAGED_SERVICES state model tracks four. The admin script generates four Telegram-related units and declares additional service constants. Their exact relationships remain to be reconciled.
-13. Release builder comments explicitly state runtime host/emulator smoke and preservation checks are excluded during current Quad DoH integration. Exact CI coverage and restoration point must be recorded before relying on those checks.
+1. В `main.rs` есть resolver `plugin_data_dir`, который завершается ошибкой, если не задан `LUCX_PLUGIN_DATA`. Daemon, Web UI и CLI используют этот корень данных.
+2. При запуске daemon читает `LUCX_PLUGIN_ID` и `LUCX_PLUGIN_VERSION`, используя значения пакета по умолчанию как fallback. `LUCX_PLUGIN_SOCKET` необязателен: listener событий LucX запускается только при наличии переменной.
+3. Подкоманда `web` запускает временный listener и завершается при EOF stdin или сигнале остановки.
+4. При запуске daemon вызывает `transaction::startup_gate` до старта DNS/background workers. Транзакционная обработка является частью старта продукта, а не просто внешним скриптом упаковки.
+5. `transaction.rs` задаёт фиксированные пути для last-good storage, host libexec, Telegram registration и systemd units. Корень установки вычисляется из `bin/..` исполняемого файла; перед применением проверяются упакованные артефакты.
+6. Build manifest содержит `format_version`, `build_id`, `release_id`, `config_generation` и satellite artifacts с полями `name`, `scope`, `source`, `target`, `sha256`, `mode`.
+7. Сборщик релиза компилирует Rust Core, Broker и Telegram Bot для `x86_64-unknown-linux-musl`, упаковывает три исполняемых файла и скрипты и создаёт ровно пять satellite-записей: четыре со scope telegram и одну always.
+8. Allowlist Broker включает команды жизненного цикла плагина и команды Smart Hosts/settings. Broker проверяет UID Unix peer и применяет ограничения на запросы, параллелизм, время выполнения и размер вывода.
+9. Telegram Bot использует отдельный файл конфигурации, Unix socket Broker и долговечный файл update offset. Его systemd unit генерируется скриптом администрирования.
+10. Backup helper архивирует дерево пакета, но не runtime data/. Нельзя описывать его как полную резервную копию пользовательских данных, пока состав не подтверждён.
+11. `plugin-management.sh` смешивает администрирование продукта с операциями panel API/service, а также с автономными systemd/Telegram/backup операциями.
+12. `transaction.rs` перечисляет семь имён units, но модель `MANAGED_SERVICES` отслеживает четыре. Скрипт администрирования генерирует четыре Telegram-related units и объявляет дополнительные константы служб. Их точные отношения необходимо сверить.
+13. Комментарии сборщика релиза явно указывают, что runtime smoke-тесты на хосте/эмуляторе и preservation checks отключены во время интеграции Quad DoH. Перед опорой на эти проверки нужно зафиксировать фактическое покрытие CI и условие их возврата.
 
-### 4.3. Stage 0 work items
+### 4.3. Задачи этапа 0
 
-| ID | Work item | Status | Evidence / result | Acceptance condition |
+| ID | Задача | Статус | Подтверждение / результат | Критерий приёмки |
 |---|---|---|---|---|
-| S0-01 | Read repository instructions and establish branch baseline | **Done** | AGENTS.md; branch head b11e3aec2f1630886897b18e011819437c48644c | Work follows branch/CI rules; no branch switch. |
-| S0-02 | Enumerate repository components and artifacts | **Done — initial inventory** | Recursive Git tree; component table above | Every executable, script, config/default, service, test and release artifact classified. Detailed service/resource inventory remains open. |
-| S0-03 | Trace Rust Core runtime paths and startup lifecycle | **In progress — initial trace done** | main.rs, config_sources.rs, http_server.rs, lucx_events.rs, plugin_check.rs, transaction.rs. Initial env inventory: LUCX_PLUGIN_DATA, LUCX_PLUGIN_ID, LUCX_PLUGIN_VERSION, LUCX_PLUGIN_SOCKET; HTTP diagnostics also read DOH_PLUGIN_PORT, DOH_STATUS_URL, DOH_SKIP_PLUGIN_HEALTH_CHECK. | Full list of required/optional env vars, paths, files, sockets, processes, startup/shutdown behavior; enumerate module-level data paths and all CLI call sites. |
-| S0-04 | Trace transaction/update/rollback resource ownership | **In progress** | transaction.rs; config-generation-and-transactional-updates.md | Map every snapshot, installed artifact, unit, registration and state file to create/update/restore/remove behavior. |
-| S0-05 | Trace all admin menu operations and panel API use | **In progress — top-level menu classified** | Main menu: read-only plugin/Xray diagnostics; product initialization; Web UI over SSH tunnel; Smart Hosts; LucX API/autostart submenu; Telegram administration. | Trace each operation's full call path, side effects, service control target and dependencies; classify every nested action. |
-| S0-06 | Reconcile systemd unit inventory and service state model | **In progress — roles reconciled from source** | plugin-management.sh declares nine distinct names: four Telegram, two backup, one panel autostart, two legacy direct-systemd healthcheck units. transaction.rs snapshots seven and tracks four persistent active services/timers. | Verify every generation, enablement, disablement, snapshot/restore and uninstall path; confirm actual installed state on a clean test system. |
-| S0-07 | Trace Telegram/Broker registration, config, IPC and cleanup | **In progress — initial flow traced** | Bot config/env, Broker args and allowlist, registration schema, generated units and cleanup script inspected. | Complete all failure/rollback paths, secret backup policy, and conditional removal of created users/groups. |
-| S0-08 | Establish backup vs last-good scope and recovery | **In progress — scope distinction confirmed** | Admin backup excludes data/, backup/ and plugin.log; transaction last-good covers package tree/host helpers/units; config migration has a separate config backup. | Verify restore implementation and end-to-end recoverability, including user data and secrets; document exact backup promise. |
-| S0-09 | Audit release inventory and CI coverage | **In progress — package inventory traced** | Builder packages three binaries and four scripts, manifest/schema and generated build manifest; CI workflow and skipped runtime checks identified. | Match every runtime/script read to package contents; enumerate every job and skipped test, then verify actual workflow run. |
-| S0-10 | Define resource ownership/lifecycle matrix | Not started | Depends on S0-03 through S0-09 | Every path/resource classified as product-owned, user data, external, panel adapter or transient; create/update/backup/restore/uninstall policy. |
-| S0-11 | Define standalone directories, identity and config contract | Not started | Depends on complete inventory | Approved paths, user/group, env/config/CLI precedence, release identity and migration behavior. |
-| S0-12 | Define lifecycle/init and privilege boundary | Not started | Current systemd integration inspected; standalone contract not approved | Approved init/service manager, installer privileges, runtime user, broker/lifecycle privileges and ownership. |
-| S0-13 | Define standalone release manifest and scopes | Not started | Current sidecar and build manifests inspected | Schema covers retained components, dependencies, target paths, permissions, scopes, checksums and optional activation. |
-| S0-14 | Define migration from existing plugin installation | Not started | Existing paths/data flow identified at high level | Repeatable migration preserves config/data/credentials/registration and prevents dual service ownership/port collision. |
-| S0-15 | Stage 0 review and contract approval | Not started | Depends on S0-01 through S0-14 | All unresolved choices listed; product contract ready before Stage 1. |
+| S0-01 | Изучить инструкции репозитория и зафиксировать исходное состояние ветки | **Выполнено** | AGENTS.md; исходная ревизия ветки b11e3aec2f1630886897b18e011819437c48644c | Работа соответствует правилам ветки/CI; переключения ветки нет. |
+| S0-02 | Перечислить компоненты и артефакты репозитория | **Выполнено — первичная инвентаризация** | Рекурсивное дерево Git; таблица компонентов выше | Классифицированы все executable, scripts, config/default, services, tests и release artifacts. Детальная инвентаризация служб/ресурсов остаётся открытой. |
+| S0-03 | Проследить runtime-пути и жизненный цикл запуска Rust Core | **В работе — первичная трассировка выполнена** | main.rs, config_sources.rs, http_server.rs, lucx_events.rs, plugin_check.rs, transaction.rs. Первоначальный список env: LUCX_PLUGIN_DATA, LUCX_PLUGIN_ID, LUCX_PLUGIN_VERSION, LUCX_PLUGIN_SOCKET; HTTP diagnostics также читают DOH_PLUGIN_PORT, DOH_STATUS_URL, DOH_SKIP_PLUGIN_HEALTH_CHECK. | Полный список обязательных/необязательных env, путей, файлов, сокетов, процессов и поведения запуска/остановки; перечислить пути данных по модулям и все CLI call sites. |
+| S0-04 | Проследить владение ресурсами при транзакциях/обновлении/rollback | **В работе** | transaction.rs; config-generation-and-transactional-updates.md | Для каждого snapshot, установленного артефакта, unit, registration и state file определить действия создания/обновления/восстановления/удаления. |
+| S0-05 | Проследить все пункты админ-меню и использование panel API | **В работе — верхний уровень меню классифицирован** | Главное меню: read-only диагностика плагина/Xray; инициализация продукта; Web UI через SSH tunnel; Smart Hosts; подменю LucX API/autostart; администрирование Telegram. | Проследить полный call path, побочные эффекты, цель управления службами и зависимости каждой операции; классифицировать все вложенные действия. |
+| S0-06 | Сверить список systemd units и модель состояния служб | **В работе — роли сверены по исходникам** | plugin-management.sh объявляет девять разных имён: четыре Telegram, два backup, один panel autostart, два legacy direct-systemd healthcheck units. transaction.rs сохраняет snapshot семи и отслеживает четыре постоянные активные службы/timers. | Проверить каждый путь генерации, enable/disable, snapshot/restore и uninstall; подтвердить фактическое состояние на чистой тестовой системе. |
+| S0-07 | Проследить Telegram/Broker registration, config, IPC и cleanup | **В работе — первичный поток прослежен** | Проверены Bot config/env, аргументы и allowlist Broker, схема registration, генерируемые units и cleanup script. | Завершить разбор всех failure/rollback paths, политики резервирования секретов и условного удаления созданных пользователей/групп. |
+| S0-08 | Установить различия backup и last-good, проверить восстановление | **В работе — различия областей подтверждены** | Admin backup исключает data/, backup/ и plugin.log; transaction last-good включает package tree/host helpers/units; у миграции конфигурации отдельная копия. | Проверить реализацию restore и сквозное восстановление, включая пользовательские данные и секреты; точно описать обещаемый состав backup. |
+| S0-09 | Проверить состав релиза и покрытие CI | **В работе — состав пакета прослежен** | Сборщик упаковывает три binary и четыре script, manifest/schema и генерируемый build manifest; workflow CI и отключённые runtime checks выявлены. | Сопоставить все runtime/script reads с содержимым пакета; перечислить все jobs и пропущенные тесты, проверить фактический запуск workflow. |
+| S0-10 | Составить матрицу владения ресурсами и жизненного цикла | Не начато | Зависит от S0-03 — S0-09 | Каждый путь/ресурс отнесён к продукту, пользовательским данным, внешней системе, panel adapter или временным ресурсам; определены правила create/update/backup/restore/uninstall. |
+| S0-11 | Определить каталоги, идентичность и конфигурационный контракт автономного продукта | Не начато | Требуется полная инвентаризация | Согласованы пути, user/group, приоритет env/config/CLI, идентичность релиза и поведение миграции. |
+| S0-12 | Определить жизненный цикл/init и границу привилегий | Не начато | Текущая интеграция systemd изучена; автономный контракт не согласован | Согласованы init/service manager, привилегии установщика, runtime user, привилегии Broker/lifecycle и владение ресурсами. |
+| S0-13 | Определить manifest и scopes автономного релиза | Не начато | Текущие sidecar и build manifests изучены | Схема описывает сохраняемые компоненты, зависимости, целевые пути, права, scopes, checksums и необязательную активацию. |
+| S0-14 | Определить миграцию с существующей установки-плагина | Не начато | Существующие пути и поток данных выявлены на общем уровне | Повторяемая миграция сохраняет config/data/credentials/registration и исключает двойное владение службой/конфликт портов. |
+| S0-15 | Проверка результатов этапа 0 и согласование контракта | Не начато | Зависит от S0-01 — S0-14 | Все нерешённые вопросы перечислены; контракт продукта готов до начала этапа 1. |
 
-### 4.4. Administrative menu classification — initial source trace
+### 4.4. Первичная классификация административного меню
 
-The current top-level SSH menu in scripts/plugin-management.sh exposes six functional areas:
+Текущее верхнеуровневое SSH-меню в `scripts/plugin-management.sh` содержит шесть функциональных областей:
 
-| Menu item | Existing behavior | Initial classification | Follow-up |
+| Пункт меню | Текущее поведение | Первичная классификация | Что требуется дальше |
 |---|---|---|---|
-| Check plugin and Xray DNS policy | Runs Rust preflight plus bundled read-only Xray DNS integration check | Product diagnostics plus panel/environment preflight adapter | Split generic product health checks from panel service checks; preserve Xray check as read-only. |
-| Initialize plugin / choose DNS port / restart | Initializes product config and applies the selected DNS listener settings | Product administration | Trace restart target and ensure standalone mode uses the product's own lifecycle control. |
-| Web UI through SSH tunnel | Starts temporary Web UI process and builds SSH forwarding workflow | Product administration | Preserve secure tunnel/session behavior; remove mandatory panel stdin supervisor only from standalone mode. |
-| Smart Hosts | Calls Rust CLI for status/enable/disable | Product administration | Preserve existing CLI/API behavior. |
-| LucX-UI API and autostart | Plugin start/stop/restart, panel status, API Host override, panel autostart unit | Panel adapter | Keep as optional LucX integration; do not make these actions the standalone control plane. |
-| Telegram Bot | Activates/configures/starts/stops/restarts Bot and Broker | Product optional administration | Preserve activation, security and lifecycle; replace plugin-specific targets. |
+| Проверка плагина и Xray DNS policy | Запускает Rust preflight и встроенную read-only проверку интеграции Xray DNS | Диагностика продукта плюс preflight адаптера панели/окружения | Разделить общие проверки здоровья продукта и проверки службы панели; оставить проверку Xray только для чтения. |
+| Инициализация плагина / выбор DNS-порта / перезапуск | Инициализирует конфигурацию продукта и применяет выбранные параметры DNS listener | Администрирование продукта | Проследить цель перезапуска; в автономном режиме использовать собственное управление жизненным циклом продукта. |
+| Web UI через SSH tunnel | Запускает временный процесс Web UI и организует SSH forwarding | Администрирование продукта | Сохранить безопасное поведение туннеля/сессии; только в автономном режиме убрать обязательную зависимость от stdin supervisor панели. |
+| Smart Hosts | Вызывает Rust CLI для status/enable/disable | Администрирование продукта | Сохранить существующее поведение CLI/API. |
+| LucX-UI API и autostart | Start/stop/restart плагина, состояние панели, Host override API, panel autostart unit | Адаптер панели | Оставить необязательной интеграцией LucX; не превращать эти действия в control plane автономного продукта. |
+| Telegram Bot | Активирует/настраивает/запускает/останавливает/перезапускает Bot и Broker | Необязательное администрирование продукта | Сохранить активацию, безопасность и жизненный цикл; заменить привязки к путям плагина. |
 
-The nested LucX submenu is explicitly panel-specific. The Telegram submenu contains product functions but currently derives paths and identity from plugin installation. The Smart Hosts submenu calls Rust Core directly with LUCX_PLUGIN_DATA. This is a preliminary classification: individual function side effects and failure/rollback paths remain part of S0-05.
+Вложенное подменю LucX явно относится к панели. Подменю Telegram содержит продуктовые функции, но сейчас вычисляет пути и идентичность из установки плагина. Подменю Smart Hosts вызывает Rust Core напрямую с `LUCX_PLUGIN_DATA`. Это предварительная классификация: побочные эффекты отдельных функций и failure/rollback paths остаются задачей S0-05.
 
-### 4.5. Runtime environment and service inventory — current source facts
+### 4.5. Переменные окружения и инвентаризация служб — подтверждённые факты исходников
 
-**Environment variables observed in the inspected primary files**
+**Переменные окружения, обнаруженные в проверенных основных файлах**
 
-| Variable | Current use | Classification |
+| Переменная | Текущее использование | Классификация |
 |---|---|---|
-| LUCX_PLUGIN_DATA | Required Rust Core data root; also injected into Broker service and used by panel scripts | Mandatory today; must be replaced by product path resolution. |
-| LUCX_PLUGIN_ID / LUCX_PLUGIN_VERSION | Daemon startup log identity, with package defaults | Panel metadata; product identity should come from product release metadata. |
-| LUCX_PLUGIN_SOCKET | Optional LucX event socket | Optional panel adapter. |
-| DOH_PLUGIN_PORT / DOH_STATUS_URL / DOH_SKIP_PLUGIN_HEALTH_CHECK | HTTP diagnostic/preflight controls | Diagnostic integration inputs; trace call sites and retain appropriate read-only checks. |
-| DOH_TELEGRAM_BOT_CONFIG | Bot config file path | Product configuration interface; currently supplied by systemd unit. |
-| DOH_MANAGEMENT_SOCKET | Broker Unix socket path | Product IPC configuration; default is /run/doh-health-monitor/management.sock. |
-| DOH_TELEGRAM_BOT_STATE_FILE | Durable Telegram update-offset path | Product state path; default is /var/lib/doh-health-monitor-telegram-bot/update-offset. |
-| DOH_TELEGRAM_TEST_API_BASE_URL | Integration-test-only Telegram API endpoint | Test-only; not a production dependency. |
+| LUCX_PLUGIN_DATA | Обязательный корень данных Rust Core; также передаётся службе Broker и используется panel scripts | Сейчас обязательна; должна быть заменена разрешением путей продукта. |
+| LUCX_PLUGIN_ID / LUCX_PLUGIN_VERSION | Идентичность в startup logs daemon, с fallback на значения пакета | Метаданные панели; идентичность продукта должна браться из release metadata продукта. |
+| LUCX_PLUGIN_SOCKET | Необязательный сокет событий LucX | Необязательный panel adapter. |
+| DOH_PLUGIN_PORT / DOH_STATUS_URL / DOH_SKIP_PLUGIN_HEALTH_CHECK | Параметры HTTP diagnostics/preflight | Входные параметры интеграционной диагностики; проследить call sites и сохранить необходимые read-only проверки. |
+| DOH_TELEGRAM_BOT_CONFIG | Путь к конфигурации Bot | Интерфейс конфигурации продукта; сейчас задаётся systemd unit. |
+| DOH_MANAGEMENT_SOCKET | Путь Unix socket Broker | Настройка IPC продукта; значение по умолчанию — /run/doh-health-monitor/management.sock. |
+| DOH_TELEGRAM_BOT_STATE_FILE | Долговечный файл update offset Telegram | Путь состояния компонента; значение по умолчанию — /var/lib/doh-health-monitor-telegram-bot/update-offset. |
+| DOH_TELEGRAM_TEST_API_BASE_URL | Тестовый endpoint Telegram API для интеграционных тестов | Только тесты; не является production-зависимостью. |
 
-**Systemd unit roles observed in source**
+**Роли systemd units, обнаруженные в исходниках**
 
-| Unit | Producer / current role | Transaction behavior |
+| Unit | Кто создаёт / текущая роль | Поведение транзакции |
 |---|---|---|
-| doh-health-monitor-telegram-bot.service | Generated during explicit Telegram activation | Active state captured/restored. |
-| doh-health-monitor-management-broker.service | Generated during explicit Telegram activation | Active state captured/restored. |
-| doh-health-monitor-telegram-bot-cleanup.service | Generated during explicit Telegram activation; oneshot cleanup | Included in host unit snapshot; waited to become idle. |
-| doh-health-monitor-telegram-bot-cleanup.timer | Generated during explicit Telegram activation | Active state captured/restored. |
-| doh-health-monitor-backup.service | Generated when daily package backup is enabled; oneshot | Included in host unit snapshot; waited to become idle. |
-| doh-health-monitor-backup.timer | Generated with backup service | Active state captured/restored. |
-| doh-health-monitor-panel-autostart.service | Generated for LucX-UI API autostart after x-ui.service | Included in host unit snapshot; panel-specific and not a standalone service. |
-| doh-health-monitor.service | Legacy direct-systemd daemon manager | Legacy path; script removes it when switching to panel API autostart. |
-| doh-health-monitor-healthcheck.service | Legacy direct-systemd healthcheck | Legacy path; removed with legacy manager. |
-| doh-health-monitor-healthcheck.timer | Legacy direct-systemd healthcheck timer | Legacy path; removed with legacy manager. |
+| doh-health-monitor-telegram-bot.service | Создаётся при явной активации Telegram | Активное состояние сохраняется и восстанавливается. |
+| doh-health-monitor-management-broker.service | Создаётся при явной активации Telegram | Активное состояние сохраняется и восстанавливается. |
+| doh-health-monitor-telegram-bot-cleanup.service | Создаётся при явной активации Telegram; oneshot cleanup | Включён в snapshot host units; ожидается завершение. |
+| doh-health-monitor-telegram-bot-cleanup.timer | Создаётся при явной активации Telegram | Активное состояние сохраняется и восстанавливается. |
+| doh-health-monitor-backup.service | Создаётся при включении ежедневного package backup; oneshot | Включён в snapshot host units; ожидается завершение. |
+| doh-health-monitor-backup.timer | Создаётся вместе с backup service | Активное состояние сохраняется и восстанавливается. |
+| doh-health-monitor-panel-autostart.service | Создаётся для LucX-UI API autostart после x-ui.service | Включён в snapshot host units; относится к панели, не к автономной службе продукта. |
+| doh-health-monitor.service | Устаревший direct-systemd daemon manager | Устаревший путь; скрипт удаляет его при переходе на panel API autostart. |
+| doh-health-monitor-healthcheck.service | Устаревшая direct-systemd healthcheck служба | Устаревший путь; удаляется вместе с прежним менеджером. |
+| doh-health-monitor-healthcheck.timer | Устаревший direct-systemd healthcheck timer | Устаревший путь; удаляется вместе с прежним менеджером. |
 
-The transaction snapshot inventory intentionally covers seven unit files (Telegram four, backup two, panel autostart one). Its active-state structure tracks four persistent services/timers (bot, broker, cleanup timer, backup timer). The two oneshot services are waited idle; the legacy direct-systemd service and healthcheck units are not part of that snapshot list. This source-level reconciliation is not yet a runtime installation audit.
+В transaction snapshot намеренно включены семь unit-файлов (четыре Telegram, два backup, один panel autostart). Структура active-state отслеживает четыре постоянные службы/timers (bot, broker, cleanup timer, backup timer). Две oneshot-службы ожидаются до завершения; legacy direct-systemd service и healthcheck units в этот snapshot не входят. Это сверка исходников, а не аудит реально установленных в системе служб.
 
-### 4.6. Initial resource ownership matrix
+### 4.6. Первичная матрица владения ресурсами
 
-This is a discovery matrix, not an approved path layout. Complete exact file lists and policies during Stage 0.
+Это матрица исследования, а не утверждённая схема каталогов. Полные списки файлов и правила необходимо завершить на этапе 0.
 
-| Resource class | Current example | Initial owner classification | Lifecycle policy to specify |
+| Класс ресурса | Текущий пример | Предварительный владелец | Политика жизненного цикла, которую нужно определить |
 |---|---|---|---|
-| Executable release | Plugin bin/ | Product package, currently installed by Plugin Manager | Staging, activation, rollback, retention, uninstall. |
-| Runtime config | config.json, doh-servers.txt, tst-domen.txt, local-hosts.txt under LUCX_PLUGIN_DATA | User/product data | Defaults, migration, atomic writes, backup/restore, preserve on update/uninstall. |
-| Runtime state | PID/lock, status token, caches, SRC/Smart Hosts generations, transaction state | Product runtime | Per-file persistence, permissions, regeneration and cleanup. |
-| Last-good | /var/lib/doh-health-monitor/last-good | Product lifecycle | Snapshot rotation, integrity, recovery and retention. |
-| Host helpers | /usr/local/libexec/doh-health-monitor/ | Product lifecycle | Version synchronization, checksum, permissions and rollback. |
-| Service definitions | /etc/systemd/system/doh-health-monitor-* | Product, with panel-specific unit(s) to distinguish | Enable/disable, state capture/restore, reload, uninstall; never touch foreign units. |
-| Telegram credentials/config | telegram-bot.env and registration JSON | Product secret/config; exact owner/mode/path to confirm | Explicit activation, protected storage, rotation, backup policy, deactivation and removal. |
-| Telegram state | /var/lib/doh-health-monitor-telegram-bot/update-offset | Telegram component | Durable offset, preserve across restart/update, cleanup policy. |
-| IPC/runtime sockets | /run/doh-health-monitor/management.sock and LucX event socket | Product Broker / optional panel adapter | Runtime dir, owner/group/mode, stale socket safety, shutdown cleanup. |
-| Logs | plugin.log and daemon/admin logs | Product operational data | Location, rotation, redaction, permissions and retention. |
-| Admin backup | backup/dhm.gen-*.tar.gz under plugin root | Administrator/product | Exact archive scope, retention and restore target. |
-| External resources | Xray config, LucX-UI files/units, Plugin Manager state | External owner | Read-only diagnostics; never modify/delete during standalone lifecycle. |
-| Transient files | staging dirs, temp files, lock files | Operation that creates them | Atomic publication, crash recovery and safe cleanup. |
+| Исполняемый релиз | Plugin bin/ | Пакет продукта, сейчас устанавливается Plugin Manager | Staging, activation, rollback, retention, uninstall. |
+| Runtime-конфигурация | config.json, doh-servers.txt, tst-domen.txt, local-hosts.txt в LUCX_PLUGIN_DATA | Пользовательские/продуктовые данные | Defaults, migration, atomic writes, backup/restore, сохранение при update/uninstall. |
+| Runtime-состояние | PID/lock, status token, caches, SRC/Smart Hosts generations, transaction state | Runtime продукта | Сохранение каждого файла, права, регенерация и очистка. |
+| Last-good | /var/lib/doh-health-monitor/last-good | Жизненный цикл продукта | Ротация snapshot, целостность, восстановление и retention. |
+| Host helpers | /usr/local/libexec/doh-health-monitor/ | Жизненный цикл продукта | Синхронизация версий, checksum, права и rollback. |
+| Service definitions | /etc/systemd/system/doh-health-monitor-* | Продукт; отдельно выделить panel-specific units | Enable/disable, state capture/restore, reload, uninstall; никогда не трогать чужие units. |
+| Telegram credentials/config | telegram-bot.env и registration JSON | Секреты/конфигурация продукта; точные владелец/mode/path уточнить | Явная активация, защищённое хранение, rotation, backup policy, деактивация и удаление. |
+| Telegram state | /var/lib/doh-health-monitor-telegram-bot/update-offset | Компонент Telegram | Долговечный offset, сохранение при restart/update, политика очистки. |
+| IPC/runtime sockets | /run/doh-health-monitor/management.sock и LucX event socket | Broker продукта / необязательный panel adapter | Runtime dir, owner/group/mode, безопасная обработка stale socket, очистка при shutdown. |
+| Логи | plugin.log и daemon/admin logs | Эксплуатационные данные продукта | Расположение, rotation, redaction, права и retention. |
+| Администраторский backup | backup/dhm.gen-*.tar.gz в корне плагина | Администратор/продукт | Точный состав архива, retention и цель восстановления. |
+| Внешние ресурсы | Xray config, файлы/units LucX-UI, состояние Plugin Manager | Внешний владелец | Только read-only диагностика; не менять и не удалять при автономном жизненном цикле. |
+| Временные файлы | staging dirs, temp files, lock files | Операция, создавшая их | Атомарная публикация, восстановление после аварии и безопасная очистка. |
 
-### 4.7. Open questions before Stage 0 exit
+### 4.7. Открытые вопросы до завершения этапа 0
 
-1. What is the authoritative list of all systemd units actually generated, installed, enabled and managed? Why do the transaction inventory and service-state model have different cardinalities?
-2. Which current units are product-owned, and which are specifically tied to panel autostart or Plugin Manager?
-3. What is the complete runtime data tree, including cache, SRC generations, Smart Hosts, status token, logs, backups and transaction state? Which parts are durable user data?
-4. What exactly does administrator backup promise to restore? Current helper excludes data/. Is there another backup path for user configuration/data?
-5. Does first install, startup gate, update or recovery create/modify host resources before or after Plugin Manager starts the executable? Record each privileged action and caller identity.
-6. What is the complete Telegram registration schema and ownership of bot user/group, management group, env file, state dir, socket and units? Which cleanup actions depend on resources created by this product?
-7. Which Broker plugin lifecycle operations have direct standalone equivalents, and which should become product service operations without widening the allowlist?
-8. Which release files are required at runtime but not in the ZIP? Which are built/generated rather than shipped? Verify package contents against runtime reads and script references.
-9. Which runtime, preservation and emulator checks are currently excluded or skipped, and what is their restoration/acceptance point?
-10. What is the first standalone OS baseline and init/service manager contract? x86_64 musl alone does not establish OS compatibility.
-11. What is the migration policy for an existing plugin install, including data, active service state, Telegram registration, host helpers, snapshots and interrupted migration rollback?
-12. Which older docs remain authoritative for behavior, and which describe superseded plugin-only assumptions? Record links and status.
+1. Каков точный перечень systemd units, которые реально создаются, устанавливаются, включаются и управляются? Почему число units в transaction inventory и service-state model различается?
+2. Какие текущие units принадлежат продукту, а какие относятся исключительно к panel autostart или Plugin Manager?
+3. Каково полное дерево runtime data, включая cache, SRC generations, Smart Hosts, status token, logs, backups и transaction state? Какие части являются долговечными пользовательскими данными?
+4. Что именно обещает восстановить администраторский backup? Текущий helper исключает data/. Есть ли другой механизм резервирования пользовательской конфигурации/данных?
+5. Создают или изменяют ли first install, startup gate, update или recovery host resources до или после запуска executable через Plugin Manager? Зафиксировать каждое привилегированное действие и identity вызывающего процесса.
+6. Какова полная схема Telegram registration и владение bot user/group, management group, env file, state dir, socket и units? Какие действия cleanup зависят от ресурсов, созданных этим продуктом?
+7. Какие Broker lifecycle operations для плагина имеют прямой автономный эквивалент, а какие должны стать операциями службы продукта без расширения allowlist?
+8. Какие release files нужны во время runtime, но отсутствуют в ZIP? Какие файлы создаются/генерируются, а не поставляются? Сверить содержимое пакета с runtime reads и ссылками из scripts.
+9. Какие runtime, preservation и emulator checks сейчас исключены или пропущены? Каковы условие и критерий их возврата?
+10. Какова базовая ОС первой автономной версии и контракт init/service manager? Одна лишь сборка x86_64 musl не доказывает совместимость с ОС.
+11. Какова политика миграции существующей plugin install, включая data, активное состояние служб, Telegram registration, host helpers, snapshots и откат прерванной миграции?
+12. Какие старые документы остаются нормативными по поведению, а какие описывают устаревшие предположения о plugin-only окружении? Зафиксировать ссылки и статус.
 
-## 5. Decision log
+## 5. Журнал решений
 
-| ID | Decision | Status | Notes |
+| ID | Решение | Статус | Примечание |
 |---|---|---|---|
-| D-01 | Preserve product capabilities; replace or optionalize distribution-specific adapters. | **Confirmed** | Governing principle for all stages. |
-| D-02 | LucX-UI and Xray remain external; Xray routing is configured manually. | **Confirmed** | Product may provide read-only diagnostics; no automatic Xray/panel edits. |
-| D-03 | Platform adapters beyond current Linux target are out of scope. | **Confirmed** | No Keenetic/Entware/OpenWrt work in this transition. |
-| D-04 | Standalone directory layout and user/group model. | Pending | Resolve from complete resource inventory. |
-| D-05 | systemd/init contract for first standalone release. | Pending | Inspect current unit behavior, then approve. |
-| D-06 | Telegram/Broker release and activation policy. | Pending | Preserve functions; decide packaging/activation details. |
-| D-07 | Standalone release manifest schema. | Pending | Preserve integrity and component inventory semantics. |
-| D-08 | Migration and rollback policy from plugin installation. | Pending | Must be recoverable and prevent dual ownership. |
+| D-01 | Сохранять возможности продукта; зависимости от среды распространения заменять или делать необязательными адаптерами. | **Подтверждено** | Основной принцип для всех этапов. |
+| D-02 | LucX-UI и Xray остаются внешними системами; Xray routing настраивается вручную. | **Подтверждено** | Продукт может выполнять read-only диагностику; автоматических изменений Xray/панели нет. |
+| D-03 | Адаптеры платформ за пределами текущей Linux-цели не входят в объём работ. | **Подтверждено** | В рамках этого перехода не разрабатываем Keenetic/Entware/OpenWrt. |
+| D-04 | Структура автономных каталогов и модель user/group. | Ожидает решения | Определить по полной инвентаризации ресурсов. |
+| D-05 | Контракт systemd/init первой автономной версии. | Ожидает решения | Сначала проверить поведение текущих units, затем согласовать. |
+| D-06 | Поставка и активация Telegram/Broker. | Ожидает решения | Функции сохраняются; согласовать детали упаковки/активации. |
+| D-07 | Схема manifest автономного релиза. | Ожидает решения | Сохранить семантику целостности и инвентаризации компонентов. |
+| D-08 | Политика миграции и rollback с plugin installation. | Ожидает решения | Миграция должна восстанавливаться и исключать двойное владение. |
 
-## 6. Implementation and verification log
+## 6. Журнал реализации и проверок
 
-Add one entry per meaningful implementation batch. Keep it factual and link commits, changed files, CI runs and results.
+Добавлять по одной записи на каждый существенный пакет работ. Фиксировать только факты и указывать коммиты, изменённые файлы, CI runs и результаты.
 
-| Date (UTC) | Stage / item | Change | Commit | Verification | Result |
+| Дата (UTC) | Этап / задача | Изменение | Коммит | Проверка | Результат |
 |---|---|---|---|---|---|
-| 2027-01-01 | Stage 0 discovery / S0-01–S0-09 | Initial repository, runtime, transaction, service, package and admin inventory recorded; application source unchanged. | [6925c805](https://github.com/agentnht/doh-health-monitor/commit/6925c80529470fd6184a70b5e4449cb7246625fa) | [Documentation checks, run 190](https://github.com/agentnht/doh-health-monitor/actions/runs/53133457769) | Passed (Markdown diff/whitespace and UTF-8 checks).
-| 2027-01-01 | Stage 0 discovery / S0-03–S0-09 | Expanded runtime path, transaction snapshot/rollback, admin dual-owner, Telegram cleanup and backup-scope findings. First docs check (run 193) failed only on an extra blank line at EOF; corrected in the following commit. | [dd46a6c7](https://github.com/agentnht/doh-health-monitor/commit/dd46a6c7ac042bfe2ce8da29665b63985aed2a5d), [b5918e6c](https://github.com/agentnht/doh-health-monitor/commit/b5918e6cccf99a943df30a243c949047a320defd) | [Documentation checks, run 193](https://github.com/agentnht/doh-health-monitor/actions/runs/53138427968) | Failed: `git diff --check` reported a new blank line at EOF. Corrected; follow-up run not yet observed. |
+| 2027-01-01 | Исследование этапа 0 / S0-01–S0-09 | Зафиксирована первичная инвентаризация репозитория, runtime, транзакций, служб, пакета и администрирования; исходники приложения не менялись. | [6925c805](https://github.com/agentnht/doh-health-monitor/commit/6925c80529470fd6184a70b5e4449cb7246625fa) | [Проверки документации, запуск 190](https://github.com/agentnht/doh-health-monitor/actions/runs/53133457769) | Успешно: Markdown diff/whitespace и UTF-8. |
+| 2027-01-01 | Исследование этапа 0 / S0-03–S0-09 | Расширена трассировка runtime-путей, transaction snapshot/rollback, защиты от двойного владельца служб, Telegram cleanup и областей backup. Первый запуск docs CI (193) выявил лишнюю пустую строку в конце файла; исправлено следующим коммитом. | [dd46a6c7](https://github.com/agentnht/doh-health-monitor/commit/dd46a6c7ac042bfe2ce8da29665b63985aed2a5d), [b5918e6c](https://github.com/agentnht/doh-health-monitor/commit/b5918e6cccf99a943df30a243c949047a320defd) | [Проверки документации, запуск 193](https://github.com/agentnht/doh-health-monitor/actions/runs/53138427968) | Запуск 193 завершился ошибкой из-за пустой строки в EOF. Исправление проверено запуском [194](https://github.com/agentnht/doh-health-monitor/actions/runs/53138498374): успешно. |
+| 2027-01-01 | Исследование этапа 0 / S0-03–S0-09 | Продолжена проверка путей Rust Core, Broker, LucX socket, Telegram cleanup, переменных окружения и release package. | [0890c8e1](https://github.com/agentnht/doh-health-monitor/commit/0890c8e14f73a0f20e4261de4a15fa8f33be0456) | [Проверки документации, запуск 194](https://github.com/agentnht/doh-health-monitor/actions/runs/53138498374) | Успешно для предыдущего документа; текущая русская редакция требует собственного запуска CI. |
 
-## 7. Stage completion record
+## 7. Запись о завершении этапов
 
-### Stage 0
+### Этап 0
 
-**Status:** in progress.
+**Статус:** в работе.
 
-**Completed**
-- Repository instructions and branch baseline checked.
-- Recursive repository inventory collected.
-- Initial component, runtime, transaction, packaging, admin, Telegram/Broker and resource classes documented.
-- Confirmed product boundaries recorded.
-- Initial discrepancies and unresolved contract questions listed.
+**Выполнено**
+- Проверены инструкции репозитория и исходное состояние ветки.
+- Собрана рекурсивная инвентаризация репозитория.
+- Задокументированы первичные компоненты, runtime, транзакции, упаковка, администрирование, Telegram/Broker и классы ресурсов.
+- Зафиксированы согласованные границы продукта.
+- Перечислены первичные расхождения и нерешённые вопросы контракта.
 
-**Remaining**
-- Complete detailed path/environment/resource trace.
-- Reconcile unit and service lifecycle.
-- Trace Telegram registration and cleanup end-to-end.
-- Establish exact backup/restore coverage.
-- Match release contents to runtime/script dependencies and active CI checks.
-- Approve standalone paths, ownership, privilege/init model, manifest and migration contract.
+**Осталось**
+- Завершить подробную трассировку путей, переменных окружения и ресурсов.
+- Сверить жизненный цикл units и служб.
+- Проследить Telegram registration и cleanup от начала до конца.
+- Установить точный охват backup/restore.
+- Сопоставить содержимое релиза с runtime/script dependencies и активными проверками CI.
+- Согласовать автономные пути, владение ресурсами, модель привилегий/init, manifest и контракт миграции.
 
-**Exit review:** do not mark Stage 0 complete until S0-01 through S0-15 are done or explicitly dispositioned with an approved decision. Do not begin Stage 1 source implementation against guessed paths or ownership rules.
+**Проверка завершения:** не отмечать этап 0 завершённым, пока S0-01 — S0-15 не выполнены либо по каждой незакрытой задаче не принято явное согласованное решение. Не начинать реализацию этапа 1 на основании предположений о путях или владении ресурсами.
 
+### 4.8. Подробная трассировка runtime и транзакций — второй пакет исследования
 
-### 4.8. Detailed runtime and transaction trace — second discovery batch
+Ниже приведены результаты проверки исходников текущей ветки. Они уточняют, но не отменяют первичную инвентаризацию.
 
-The following findings were verified directly against the current branch source during the next Stage 0 pass. They refine, rather than replace, the initial inventory above.
+#### Корень данных Rust Core и контракт запуска
 
-#### Rust Core data-root and startup contract
-
-1. `main.rs::plugin_data_dir()` is the central CLI resolver and currently returns an error unless `LUCX_PLUGIN_DATA` is set. The daemon and temporary Web UI have separate direct reads of the same variable. This means removing the variable requires consolidating all three entry paths, not just changing one helper.
-2. CLI operations depending on the data root include feature status/configuration, Smart Hosts enable/disable, and DNS explanation. The standalone contract must cover daemon, Web UI and every CLI invocation.
-3. The data root is used for:
+1. `main.rs::plugin_data_dir()` — центральный resolver для CLI; сейчас он возвращает ошибку, если не задан `LUCX_PLUGIN_DATA`. У daemon и временного Web UI есть отдельные прямые чтения той же переменной. Следовательно, для отказа от неё нужно унифицировать все три точки входа, а не только изменить один helper.
+2. От корня данных зависят CLI-операции получения состояния/настройки функций, включения/отключения Smart Hosts и объяснения DNS. Автономный контракт должен охватывать daemon, Web UI и каждый CLI-вызов.
+3. Корень данных используется для:
    - `config.json`;
    - `doh-servers.txt`, `tst-domen.txt`, `local-hosts.txt`;
    - `status-api.token`;
-   - `doh-health-monitor.lock` and `doh-health-monitor.pid`;
+   - `doh-health-monitor.lock` и `doh-health-monitor.pid`;
    - `config.json.bak`, `config.json.lock`;
    - `installed-state.json`, `update-state.json`, `config.json.gen-1.bak`;
-   - runtime subtrees used by cache, Smart Hosts/SRC and updater generations (module-level enumeration remains open).
-4. `config_sources::initialize_files()` creates the data directory as mode 0700 and creates the four default configuration/source files only when absent. Existing files are not treated as disposable package content.
-5. The HTTP configuration editor writes a protected `config.json.bak` before atomically replacing the config. Feature CLI and Web UI share this managed-config path. This is a separate backup from both the package archive and last-good snapshot.
-6. `transaction::validate_data_directory()` currently requires a real root-owned directory. Standalone runtime-user design must preserve safe access while deciding whether the daemon remains root or receives a narrower ownership model; do not casually change this validation.
-7. Process locking is inside the data root. A path migration must prevent two binaries using different data roots from both acquiring independent locks against the same product installation.
+   - runtime-подкаталогов cache, Smart Hosts/SRC и поколений updater (перечень по модулям ещё не завершён).
+4. `config_sources::initialize_files()` создаёт каталог данных с mode 0700 и создаёт четыре стандартных конфигурационных/source-файла только при их отсутствии. Существующие файлы не считаются удаляемым содержимым пакета.
+5. HTTP-редактор конфигурации перед атомарной заменой config записывает защищённую копию `config.json.bak`. Feature CLI и Web UI используют этот общий механизм. Это отдельная копия, не совпадающая ни с package archive, ни с last-good snapshot.
+6. `transaction::validate_data_directory()` сейчас требует реальный каталог с владельцем root. При проектировании автономного runtime user нужно сохранить безопасный доступ и отдельно решить, остаётся ли daemon под root или получает более узкие права. Нельзя менять эту проверку без согласованной модели владения.
+7. Process lock расположен внутри корня данных. Миграция путей должна исключить ситуацию, когда два binary с разными корнями данных получают независимые блокировки для одной установки продукта.
 
-#### Transaction state, snapshots and recovery
+#### Состояние транзакции, snapshots и восстановление
 
-1. Transaction state is persisted in the data root:
-   - `installed-state.json` records installed build/release/config generation and satellites build identity;
-   - `update-state.json` records previous/target identities, phase/status, active service state, optional config backup name and rollback-attempt state.
-   Both are versioned on-disk compatibility contracts; the source explicitly warns that adding fields to the frozen v1 structs can break rollback by older binaries.
-2. Last-good is not under the data root. It is fixed at `/var/lib/doh-health-monitor/last-good`. Host helpers are fixed at `/usr/local/libexec/doh-health-monitor`; systemd units at `/etc/systemd/system`; Telegram registration at `/var/lib/doh-health-monitor/telegram-bot-registration.json`.
-3. A last-good snapshot contains:
-   - a copy of the package tree under `plugin/`, with runtime data skipped;
-   - host libexec contents under `host/libexec/`;
-   - the seven explicitly listed managed unit files under `host/systemd/`;
-   - a snapshot integrity manifest with path, type, mode, uid/gid, size and file SHA-256.
-4. Snapshot publication is staged and validated before rotation. The current snapshot is preserved as a previous slot during publication; recovery logic handles interrupted directory swaps. Rollback validates the complete snapshot before stopping services or mutating package/host state.
-5. Rollback restores package tree, host libexec tree and captured unit files, restores the prior config generation from the migration backup when required, rewrites installed state, restores previously active Bot/Broker/timers, and records rollback completion. Retryable failures leave durable rollback-pending state; terminal rollback failure requires manual recovery.
-6. The startup gate validates the package manifest and satellites, ensures a baseline snapshot for a first accepted installation, records an update transaction, stops previously active satellites/timers, installs required satellite artifacts, migrates config, restores the previous active service state and then waits for main HTTP/satellite readiness before commit.
-7. Commit persists installed identity before rotating last-good. A later startup reconciles the snapshot against installed identity if the process stopped between these writes. This ordering and crash recovery are product guarantees to preserve.
-8. The transaction engine invokes `systemctl` directly and assumes systemd paths. It captures active state for four persistent services/timers (Bot, Broker, cleanup timer, backup timer), while the seven-unit snapshot also contains cleanup/backup oneshots and panel autostart. The latter is a snapshot of files, not proof that those services are active or product-owned.
-9. External rollback recovery is deliberately designed to run from host libexec when the package executable is absent or replaced. Any standalone installer must preserve an independently executable recovery path and its safe target validation.
+1. Состояние транзакции хранится в корне данных:
+   - `installed-state.json` содержит установленный build/release/config generation и идентичность сборки satellites;
+   - `update-state.json` содержит предыдущую/целевую идентичность, фазу/статус, состояние активных служб, необязательное имя config backup и состояние попыток rollback.
+   Обе структуры — версионируемые on-disk compatibility contracts. В исходнике есть прямое предупреждение: добавление полей во frozen v1 structs может сломать rollback для старых binary.
+2. Last-good расположен не в data root, а жёстко задан в `/var/lib/doh-health-monitor/last-good`. Host helpers — в `/usr/local/libexec/doh-health-monitor`; systemd units — в `/etc/systemd/system`; Telegram registration — в `/var/lib/doh-health-monitor/telegram-bot-registration.json`.
+3. Last-good snapshot содержит:
+   - копию дерева пакета в `plugin/`, без runtime data;
+   - содержимое host libexec в `host/libexec/`;
+   - семь явно перечисленных managed unit files в `host/systemd/`;
+   - integrity manifest snapshot с path, type, mode, uid/gid, size и SHA-256 файлов.
+4. Публикация snapshot сначала выполняется во временную область и проверяется, затем производится ротация. Текущий snapshot сохраняется как предыдущий слот; recovery logic обрабатывает прерванные перестановки каталогов. Перед остановкой служб или изменением package/host state rollback проверяет snapshot целиком.
+5. Rollback восстанавливает package tree, host libexec tree и сохранённые unit files; при необходимости возвращает предыдущую config generation из migration backup; переписывает installed state; восстанавливает ранее активные Bot/Broker/timers и записывает завершение rollback. Повторяемые ошибки оставляют durable rollback-pending state; окончательная ошибка rollback требует ручного восстановления.
+6. Startup gate проверяет package manifest и satellites, обеспечивает baseline snapshot для первой принятой установки, записывает update transaction, останавливает ранее активные satellites/timers, устанавливает обязательные satellite artifacts, мигрирует config, восстанавливает предыдущее активное состояние служб и ожидает готовности основного HTTP endpoint/satellites перед commit.
+7. Commit сначала сохраняет installed identity, затем ротирует last-good. При следующем запуске система сверяет snapshot с installed identity, если процесс остановился между этими записями. Этот порядок и crash recovery — гарантии продукта, которые необходимо сохранить.
+8. Transaction engine напрямую вызывает `systemctl` и предполагает systemd paths. Он фиксирует active state четырёх постоянных служб/timers (Bot, Broker, cleanup timer, backup timer), тогда как snapshot семи units дополнительно включает cleanup/backup oneshots и panel autostart. Наличие файла в snapshot не доказывает, что служба активна или принадлежит продукту.
+9. Внешний rollback recovery специально рассчитан на запуск из host libexec, когда package executable отсутствует или заменён. Автономный установщик должен сохранить независимый recovery path и безопасную проверку целевых путей.
 
-#### Admin script: standalone and panel modes coexist in source
+#### Admin script: режимы standalone и panel сосуществуют в исходниках
 
-A more detailed pass found that `plugin-management.sh` already contains both panel-specific and standalone-related branches; the initial menu classification alone understated this.
+Дополнительная проверка показала, что `plugin-management.sh` уже содержит ветви как для панели, так и для автономной службы. Первичная классификация меню не отражала эту часть полностью.
 
-1. `detect_plugin_service()` checks both `lucx-plugin-doh-health-monitor` and the standalone `SYSTEMD_SERVICE_NAME`. It refuses to proceed if both are active, and also refuses to guess if both units are installed but inactive. This dual-owner guard is an existing invariant.
-2. Panel API autostart is a distinct optional adapter: its generated unit depends on `x-ui.service`, injects `LUCX_PLUGIN_DATA`, and calls the Plugin Manager API. Its menu actions include start/stop/restart, API status, Host override and enabling/disabling this panel autostart unit.
-3. The panel-autostart migration path removes legacy direct-systemd daemon/healthcheck units before installing the panel API unit. This is not a generic standalone uninstall path and must not be reused to remove standalone service definitions.
-4. Daily package backup creates a separate systemd service/timer. The helper archives the package tree and excludes `data/`, `backup/` and `plugin.log`; this archive is not a full data backup.
-5. Web UI launch explicitly runs `LUCX_PLUGIN_DATA="$PLUGIN_DATA_DIR" "$PLUGIN_BIN" web` under a coprocess and closes the pipe to stop it. The standalone CLI contract can keep the stdin supervisor behavior as a supported mode, but must not require LucX to provide the pipe.
-6. Smart Hosts administration invokes the Rust CLI with `LUCX_PLUGIN_DATA` explicitly. This is a second concrete call path to convert alongside the daemon and Web UI.
-7. Telegram activation creates/validates service accounts and groups, writes `telegram-bot.env` under the package root, stages Bot/Broker/management/cleanup binaries and four systemd units in host locations, and writes a root-only registration record. Activation is explicit and opt-in.
-8. The cleanup watcher is not a simple immediate delete hook. It requires six consecutive five-minute checks with the plugin directory absent, resets the counter if the directory returns, disables Bot/Broker, checks for active processes, conditionally removes only accounts/groups it created, and removes cleanup units/registration only after successful cleanup. It is currently coupled to package-directory absence; standalone uninstall needs an explicit product-owned removal signal while retaining retry safety and ownership checks.
+1. `detect_plugin_service()` проверяет и `lucx-plugin-doh-health-monitor`, и автономную `SYSTEMD_SERVICE_NAME`. Скрипт отказывается продолжать, если активны обе службы, а также не выбирает произвольно одну из них, если обе установлены, но неактивны. Эта защита от двойного владельца уже является существующим инвариантом.
+2. Panel API autostart — отдельный необязательный адаптер: его unit зависит от `x-ui.service`, передаёт `LUCX_PLUGIN_DATA` и вызывает API Plugin Manager. Пункты меню включают start/stop/restart, API status, Host override и включение/отключение panel autostart unit.
+3. Путь миграции на panel autostart удаляет legacy direct-systemd daemon/healthcheck units перед установкой panel API unit. Это не общий uninstall автономного продукта; нельзя использовать этот путь для удаления standalone service definitions.
+4. Ежедневный package backup создаёт отдельные systemd service/timer. Helper архивирует дерево пакета, исключая `data/`, `backup/` и `plugin.log`; архив не является полной копией данных.
+5. Запуск Web UI явно выполняет `LUCX_PLUGIN_DATA="$PLUGIN_DATA_DIR" "$PLUGIN_BIN" web` внутри coprocess и закрывает pipe для остановки процесса. Автономный CLI-контракт может сохранить stdin-supervisor как поддерживаемый режим, но не должен требовать, чтобы pipe предоставляла LucX.
+6. Smart Hosts administration вызывает Rust CLI с явной передачей `LUCX_PLUGIN_DATA`. Это вторая конкретная точка вызова, которую нужно преобразовать вместе с daemon и Web UI.
+7. Активация Telegram создаёт/проверяет service accounts и groups, записывает `telegram-bot.env` в корень пакета, размещает Bot/Broker/management/cleanup binaries и четыре systemd units в host paths и записывает root-only registration record. Активация выполняется явно и opt-in.
+8. Cleanup watcher не удаляет ресурсы немедленно. Он требует шесть последовательных проверок с интервалом пять минут, когда каталог плагина отсутствует; сбрасывает счётчик, если каталог возвращается; отключает Bot/Broker; проверяет активные процессы; удаляет только те accounts/groups, которые создал сам; удаляет cleanup units/registration только после успешной очистки. Сейчас механизм привязан к отсутствию каталога плагина. Для standalone uninstall нужен явный сигнал удаления продукта при сохранении повторных попыток и проверок владения.
 
-#### Backup scopes — do not conflate
+#### Области резервного копирования — не смешивать
 
-| Mechanism | Current scope | Does not establish |
+| Механизм | Текущий охват | Чего он не гарантирует |
 |---|---|---|
-| Web UI / feature config backup | Previous `config.json` as `config.json.bak` | Full source lists, tokens, caches, Telegram credentials or package restore. |
-| Config-generation migration backup | Pre-migration `config.json` as `config.json.gen-1.bak`, referenced from transaction state | General user-data backup or long-term retention. |
-| Last-good transaction snapshot | Package tree (excluding runtime data), host libexec, seven managed unit files, integrity manifest | A copy of runtime data root; secrets/config files stored outside captured package/data boundaries need separate policy. |
-| Admin package backup | Package tree excluding `data/`, `backup/`, `plugin.log`; one verified archive retained | User configuration/data restore. It is a package archive, not a complete product backup. |
+| Web UI / backup конфигурации функций | Предыдущий `config.json` как `config.json.bak` | Полные source lists, tokens, caches, Telegram credentials или восстановление пакета. |
+| Backup миграции config generation | `config.json` до миграции как `config.json.gen-1.bak`, ссылка хранится в transaction state | Общее резервирование пользовательских данных или долгосрочное хранение. |
+| Last-good transaction snapshot | Package tree (без runtime data), host libexec, семь managed unit files, integrity manifest | Копию runtime data root; для секретов/config files за пределами сохранённых package/data границ нужна отдельная политика. |
+| Admin package backup | Package tree без `data/`, `backup/`, `plugin.log`; хранится один проверенный архив | Восстановление пользовательской конфигурации/данных. Это архив пакета, а не полная резервная копия продукта. |
 
-A complete standalone backup/restore contract therefore remains an explicit Stage 0 decision. The implementation must not silently expand or shrink any existing archive promise.
+Таким образом, полный контракт backup/restore автономного продукта остаётся отдельным решением этапа 0. Нельзя незаметно расширять или сужать обещанный состав существующих архивов.
 
-### 4.9. Refined Stage 0 findings and remaining checks
+### 4.9. Уточнённые результаты этапа 0 и оставшиеся проверки
 
-| Item | Newly confirmed | Still open before completion |
+| Пункт | Что подтверждено дополнительно | Что ещё необходимо до завершения |
 |---|---|---|
-| S0-03 runtime paths | Central and direct `LUCX_PLUGIN_DATA` call sites; CLI/Web UI/daemon paths; config/source files; token, lock/PID and transaction state; root-owned data-root validation | Enumerate every module subdirectory and all filesystem paths in runtime modules; inventory every environment variable across all executables/scripts and distinguish tests. |
-| S0-04 transaction | State files, hardcoded host paths, snapshot contents/integrity, staging/rotation, config migration backup, rollback and independent recovery flow | Map all failure boundaries and cleanup effects to resource ownership; validate compatibility of state schema and exact satellite replacement/removal rules. |
-| S0-05 admin | Standalone-vs-panel service detection, dual-active refusal, panel API autostart and legacy-unit removal, Web UI and Smart Hosts env call sites, Telegram activation flow | Trace initialization/restart and read-only diagnostics fully; verify all menu actions' side effects and standalone lifecycle command. |
-| S0-06 systemd | Seven snapshot units vs four active-state entries; generated Bot/Broker/cleanup and backup units; separate panel-autostart and legacy units | Inspect exact standalone unit template, runtime identity, dependencies, install/enable/disable/upgrade/uninstall flows and test fixture coverage. |
-| S0-07 Telegram/Broker | Registration ownership flags, root-only file, env/config placement, unit staging, cleanup retry logic and conditional account/group deletion | Full Broker command dispatch and exact IPC directory/socket permissions; all activation partial-failure/rollback cases; credentials/state backup and migration policy. |
-| S0-08 backup | Four distinct backup/recovery mechanisms and their non-overlapping scopes documented | Find any additional restore path; define complete product backup policy for data, secrets, Telegram state and transaction metadata. |
-| S0-09 release/CI | Three executables/four scripts and fixed satellite destinations verified; host recovery helper is installed during commit | Full archive-vs-runtime dependency closure, workflow jobs and intentionally skipped smoke/preservation checks. |
+| S0-03 runtime paths | Центральная и прямые точки чтения LUCX_PLUGIN_DATA; пути CLI/Web UI/daemon; config/source files; token, lock/PID и transaction state; проверка root-owned data root | Перечислить подкаталоги всех модулей и все файловые пути runtime; собрать env vars всех executable/scripts, отделить тестовые переменные. |
+| S0-04 transaction | State files, жёстко заданные host paths, состав/integrity snapshot, staging/rotation, config migration backup, rollback и независимый recovery flow | Сопоставить все failure boundaries и эффекты cleanup с владельцами ресурсов; проверить совместимость state schema и точные правила замены/удаления satellites. |
+| S0-05 admin | Различение standalone/panel service, отказ при двойном активном владельце, panel API autostart и удаление legacy units, Web UI и Smart Hosts env call sites, Telegram activation flow | Полностью проследить initialization/restart и read-only diagnostics; проверить побочные эффекты всех пунктов меню и автономную lifecycle command. |
+| S0-06 systemd | Семь units в snapshot против четырёх записей active-state; генерируемые Bot/Broker/cleanup и backup units; отдельные panel-autostart и legacy units | Изучить точный standalone unit template, runtime identity, зависимости, install/enable/disable/upgrade/uninstall flows и покрытие тестовыми fixtures. |
+| S0-07 Telegram/Broker | Флаги владения в registration, root-only файл, размещение env/config, staging units, повторяемая cleanup logic и условное удаление accounts/groups | Полный dispatch команд Broker и точные IPC directory/socket permissions; все partial-failure/rollback cases активации; политика backup/migration credentials и state. |
+| S0-08 backup | Задокументированы четыре разных механизма backup/recovery и их непересекающиеся области | Найти другие пути restore; определить политику полной копии данных, секретов, Telegram state и transaction metadata. |
+| S0-09 release/CI | Проверены три executable и четыре script, фиксированные destinations satellites; host recovery helper устанавливается во время commit | Полное соответствие archive runtime dependencies, workflow jobs и намеренно отключённых smoke/preservation checks. |
 
-**Important correction to the initial inventory:** the admin script already contains a standalone service detection branch and explicitly rejects simultaneous active panel and standalone managers. This does not mean the complete standalone install/update/uninstall contract is finished; it means Stage 0 must preserve and complete an existing dual-owner safeguard rather than inventing one later.
+**Важное уточнение к первичной инвентаризации:** в admin script уже есть ветка определения standalone service и явный отказ при одновременной работе panel и standalone managers. Это не означает, что контракт полной автономной установки/обновления/удаления завершён. Это означает, что существующую защиту от двойного владельца нужно сохранить и довести, а не изобретать заново.
+
+### 4.10. Дополнительная трассировка путей и IPC — третий пакет исследования
+
+1. Повторная проверка `main.rs` подтвердила три отдельные точки чтения `LUCX_PLUGIN_DATA`: общий CLI resolver, запуск Web UI и запуск daemon. Переменные `LUCX_PLUGIN_ID` и `LUCX_PLUGIN_VERSION` используются только для startup identity/logging; `LUCX_PLUGIN_SOCKET` включает необязательный LucX event listener.
+2. `gemini.rs` читает Gemini API key относительно корня данных. Путь должен быть относительным и не может выходить за пределы data root; проверяются symlink/path traversal и свойства файла. Ключ — часть защищаемых данных продукта, а не release package.
+3. `lucx_events.rs` создаёт родительский каталог сокета, проверяет stale socket и отказывается удалять путь, который не является сокетом либо изменился во время проверки. Сокет должен иметь закрытые права (0600); при штатном завершении listener удаляет только тот socket, идентичность которого проверена. Это поведение относится к необязательному LucX adapter.
+4. В `management-broker.rs` Broker проверяет родительский каталог socket: он должен принадлежать root и не быть доступным на запись группе/остальным. Сам socket создаётся с mode 0660 и назначенной management group. Перед заменой stale path проверяется, что это root-owned Unix socket; произвольный файл/каталог не удаляется.
+5. Текущий Broker CLI требует абсолютные пути для socket, plugin-management script, plugin binary и plugin data, а также UID/GID и allowed UID. Вызов management script передаёт `LUCX_PLUGIN_DATA`. Значит, Broker пока не отделён от plugin-specific admin entrypoint; автономная замена должна сохранить allowlist и peer-credential checks.
+6. `telegram-bot-cleanup.sh` использует фиксированные каталоги `/var/lib/doh-health-monitor`, `/usr/local/libexec/doh-health-monitor` и lock в `/run/lock`. Registration проверяется на root:root, mode 0600; каталог registration — root:root, mode 0700. Удалять registration разрешается только после завершения всех cleanup steps.
+7. Cleanup отключает Bot/Broker, проверяет, что службы действительно неактивны, и оставляет registration для повторной попытки при ошибке. Если каталог плагина возвращается, службы восстанавливаются. Runtime-каталоги `/run/doh-health-monitor` и `/run/doh-health-monitor-telegram-bot` удаляются в процессе очистки. Пользователи и группы удаляются только при соответствующих ownership flags и дополнительных проверках процессов/членства.
+8. `plugin-management.sh` использует `/usr/local/bin/dhm` как административную ссылку, `/run/lock` для блокировок, фиксированные host paths для healthcheck/backup/Telegram и `/var/lib/doh-health-monitor` для registration/last-good. Эти пути должны быть разнесены по назначению в автономном контракте, а не заменены одной общей директорией.
+9. Скрипт релиза действительно включает в ZIP три binary, четыре scripts (`plugin-management.sh`, `check-dns-integration.sh`, `telegram-bot-cleanup.sh`, `plugin-backup.sh`), `manifest.json`, `config-schema.json` и генерируемый `build-manifest.json`. Сборка требует уже собранный integration-test Bot binary. Runtime host/emulator smoke и preservation checks по-прежнему явно исключены комментарием сборщика.
+10. Проверенные в этом пакете env/path call sites ещё не образуют исчерпывающий реестр. В частности, нужно завершить инвентаризацию всех модулей runtime data (cache, Smart Hosts/SRC/updater generations), всех unit templates и всех переменных в Telegram Bot и workflows.
+
+**Следствие для проектирования:** нельзя сводить автономизацию к простой замене имени переменной окружения. Требуется единый контракт путей продукта для Core/CLI/Web UI, отдельный контракт host-level ресурсов для транзакций и служб, отдельный runtime IPC contract для Broker и отдельный необязательный адаптер LucX. Эти границы должны ссылаться на одни и те же утверждённые каталоги и владельцев, но не обязаны физически находиться в одном каталоге.
