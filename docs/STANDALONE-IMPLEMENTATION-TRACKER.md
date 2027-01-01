@@ -1116,3 +1116,96 @@ IPC security не зависит от того, кто управляет daemon
 - Проверить, что release/update/rollback не удаляет user config, source catalogues, SRC generations и secrets; package archive, last-good и config generation backup остаются разными механизмами.
 
 **Статус:** S0-05 инвентаризация операций и основных side effects выполнена на уровне текущих реализаций. Этап не закрыт: остаются lifecycle contract, service identity abstraction, fault-injection и host-level tests. Выявлена критическая panel dependency в `initialize_plugin` и Web UI preflight; также подтверждено, что ежедневный backup timer сейчас provisioning-ится при открытии меню. Source code не изменялся.
+
+### 4.21. Контракт управления основным DNS daemon — S0-06
+
+Контракт определён по текущим реализациям `detect_plugin_service`, `panel_api_action`, `panel_api_read_plugin_state`, `initialize_plugin`, CLI lifecycle-команд и Broker `Operation`. Это целевая спецификация для следующего этапа адаптации; код не изменялся.
+
+#### 4.21.1. Назначение и границы
+
+Единый lifecycle contract — внутренняя граница между вызывающими компонентами продукта и конкретным владельцем основного Rust DNS daemon. Он скрывает способ управления процессом, но не скрывает и не подменяет состояние самого продукта.
+
+В контракт входят только четыре операции:
+
+- `status` — получить подтверждённое состояние выбранного экземпляра;
+- `start` — запустить его;
+- `stop` — остановить его;
+- `restart` — перезапустить его.
+
+Контракт **не** выполняет установку/обновление/удаление, config migration, backup/rollback, provisioning host resources, управление Telegram/Broker, настройку Xray или установку системных пакетов. Он не меняет конфигурацию продукта и не выбирает произвольный процесс по совпадению имени/порта.
+
+#### 4.21.2. Владельцы и реализации
+
+| Adapter | Владелец процесса | Механизм | Применение |
+|---|---|---|---|
+| `StandaloneSystemd` | standalone installation | Управление выделенным standalone systemd unit | Целевой самостоятельный deployment |
+| `LucXPluginManager` | LucX-UI Plugin Manager | Существующий локальный CLI/API панели, временный admin token, проверка ответа и последующего состояния | Совместимость с существующей panel deployment |
+| `None` | Владелец не выбран/не установлен | Операции lifecycle запрещены | FreshInstall до фиксации владельца; некорректная или неполная установка |
+
+Выбор владельца — свойство зарегистрированной установки, а не эвристика каждого вызова. Standalone installer явно регистрирует `StandaloneSystemd`; существующая panel installation сохраняет `LucXPluginManager`. Отсутствие конфигурации не должно молча означать panel mode.
+
+Текущая `detect_plugin_service` полезна как safety diagnostic, но недостаточна как resolver для команд: она в основном выбирает службу по текущему active state и при отсутствии активной службы использует LoadState. Для `start` это не даёт надёжной идентичности остановленного экземпляра. Целевой resolver читает сохранённый owner, затем сверяет host reality. Active state используется для проверки конфликтов, но не для произвольного выбора владельца.
+
+#### 4.21.3. Общая семантика операций
+
+| Операция | Предусловия | Успех подтверждается | Ошибка / неоднозначность |
+|---|---|---|---|
+| `status` | Owner однозначен; adapter доступен | Возвращено нормализованное состояние выбранного owner и его наблюдаемое состояние | `unavailable`, неизвестный owner или конфликт не маскируются под `stopped` |
+| `start` | Owner зарегистрирован; нет другого активного владельца; host manager доступен | Adapter подтвердил active/running и, где применимо, завершение штатного запуска | Ошибка команды, timeout, не наступило ожидаемое состояние или конфликт владельцев |
+| `stop` | Owner зарегистрирован; нет второго активного владельца | Adapter подтвердил inactive/stopped; если процесс ещё жив, операция не считается успешной | Timeout или процесс остался активен; нельзя сообщать успех только по exit code команды |
+| `restart` | Owner зарегистрирован; нет второго активного владельца | Adapter подтвердил running после перезапуска | Ошибка команды, timeout или не наступило running; вызывающий код решает, нужна ли компенсация |
+
+Нормализованные состояния для вызывающих компонентов: `running`, `stopped`, `failed`, `not_installed`, `unavailable`, `ambiguous`. Adapter может иметь дополнительные внутренние детали, но не должен сводить `failed`, `unavailable` или `ambiguous` к `stopped`.
+
+Команды должны быть ограничены timeout и возвращать подтверждённый результат. Принятие команды менеджером не равно успешному переходу состояния. Повторный `start` уже работающего экземпляра и `stop` уже остановленного экземпляра должны иметь определённую идемпотентную семантику; `restart` остаётся фактическим restart, а не no-op. Конкретные пределы ожидания задаются конфигурацией adapter-а и проверяются тестами; текущий panel adapter ждёт ожидаемое состояние до 20 секунд.
+
+#### 4.21.4. Инварианты владения и безопасности
+
+1. В каждый момент допускается не более одного активного владельца Rust DNS daemon. Если одновременно активны panel unit и standalone unit, все изменяющие lifecycle команды завершаются отказом; автоматического выбора или остановки второго владельца нет.
+2. Если owner не зарегистрирован, lifecycle команда не угадывает его по имени unit, PID-файлу, порту или наличию установленного unit.
+3. Если зарегистрированный owner не совпадает с host reality (unit отсутствует, panel API не обнаруживается, зарегистрированный service не принадлежит ожидаемому deployment), команда завершается ошибкой диагностики. Нельзя автоматически переключаться на другой adapter.
+4. Lifecycle adapter не удаляет unit files, helper binaries, API tokens, учётные записи и другие host resources. Provisioning/removal принадлежат installer/remover или отдельной явной миграции владельца.
+5. Panel adapter сохраняет текущие гарантии временного API token: ограниченный срок жизни, root-only временный curl config, lock и cleanup/revocation. Он не должен вызывать `remove_legacy_standalone_autostart` из общего lifecycle path: это destructive owner migration, а не часть restart/start/stop/status.
+6. Standalone adapter работает только с зарегистрированным standalone unit и не обращается к `x-ui`, panel API, panel token или `panel-api-host`.
+7. Xray DNS policy остаётся read-only advisory; lifecycle операции не меняют Xray и не перезапускают Xray.
+
+#### 4.21.5. Вызывающие компоненты
+
+| Caller | Требуемое использование |
+|---|---|
+| SSH `initialize_plugin` | Основной restart после атомарной записи config и компенсационный restart после восстановления backup проходят через один и тот же выбранный adapter. Ошибка restart/readiness сохраняет текущую компенсационную семантику; нельзя оставить panel API только в rollback path |
+| Broker `plugin.status/start/stop/restart` | Перенаправить с `--plugin-api-*` на общий lifecycle contract. Сохранить фиксированный allowlist, peer UID, confirmations в Bot, timeout, process-group/output bounds и JSON response |
+| Web UI Admin Tests / preflight | Получать service identity из того же installation owner contract; проверять PID/listener ownership выбранной службы. Убрать hardcoded `lucx-plugin-doh-health-monitor` |
+| SSH `dhm check` и Xray checker | Использовать ту же service identity и standalone data path; Xray проверка остаётся read-only |
+| Update transaction | Использует transaction-specific stop/start/snapshot/restore protocol и его сохранённую prior-active state. Не заменять его слепым вызовом общего `restart`; adapter должен предоставить нужные примитивы без потери транзакционных гарантий |
+| Web UI config/source editing и Smart Hosts CLI | Не вызывают lifecycle без необходимости: daemon применяет поддерживаемые изменения через reload interval. Не добавлять restart как побочный эффект всех сохранений |
+
+#### 4.21.6. Broker contract и privilege boundary
+
+Публичные Broker команды `plugin.status`, `plugin.start`, `plugin.stop`, `plugin.restart` остаются стабильными для Bot. Меняется только внутренний executor: вместо вызова shell CLI с `--plugin-api-*` он вызывает ограниченный lifecycle adapter entrypoint.
+
+`settings.status`, `settings.smart_hosts.enable` и `settings.smart_hosts.disable` остаются отдельными Rust CLI операциями от plugin UID/GID с очищенным environment и явным data root. Не объединять их с root lifecycle executor и не расширять Broker до произвольной команды systemctl или произвольного shell.
+
+Текущая Bot confirmation для stop/restart остаётся обязательной. Lifecycle adapter сам не должен обходить пользовательское подтверждение: он принимает уже авторизованную команду от Broker.
+
+#### 4.21.7. Ошибки, гонки и восстановление
+
+- Проверка owner и конфликтов выполняется перед каждой изменяющей операцией. Между проверкой и командой возможна гонка; adapter должен сериализовать свои собственные команды и после перехода повторно проверять фактическое состояние.
+- Если host manager недоступен, это `unavailable`, а не `stopped`.
+- Если команда завершилась успешно, но ожидаемое состояние не наступило, возвращается ошибка подтверждения состояния.
+- Если команда завершилась timeout, нельзя предполагать, что действие не произошло: сначала перечитать состояние. Не выполнять слепой повтор start/stop/restart.
+- Ошибка restart в `initialize_plugin` запускает существующую компенсацию: вернуть исходный config и повторно применить его через тот же adapter. Если компенсационный restart не подтверждён, явно сообщить оба результата; не скрывать ошибку компенсации.
+- Для update/rollback действуют более строгие durable transaction phases и recovery protocol из раздела 4.17; общий lifecycle contract не должен обходить transaction gate или самостоятельно менять update-state.
+
+#### 4.21.8. Проверки реализации до закрытия S0-06
+
+1. Owner resolution: standalone, panel, None, отсутствующая registration, неизвестное значение, повреждённая registration, отсутствующий unit/API и оба установленных unit.
+2. Conflict matrix: оба владельца inactive; только panel active; только standalone active; оба active; зарегистрированный owner inactive при активном другом owner. Никакого автоматического переключения.
+3. Для каждого adapter: status/start/stop/restart, уже running/stopped, command failure, timeout, accepted-but-no-state-transition, повторное чтение состояния после timeout.
+4. Проверка, что lifecycle commands не удаляют units/helpers, не меняют data/config и не вызывают panel API из standalone.
+5. `initialize_plugin`: успешный restart, failure до запуска, listener timeout, config restore, успешный и неуспешный compensation restart на обоих adapter-ах.
+6. Broker: все четыре lifecycle команды направлены в общий contract; allowlist, UID boundary, confirmation, deadlines, output limits и response schema не ослаблены.
+7. Web UI preflight и SSH check используют один service identity; ни один путь не содержит обязательной ссылки на panel unit в standalone mode.
+8. Update/rollback regression: прежний active state, stop/start ordering, readiness, last-good restore и durable phases не меняются от введения adapter-а.
+
+**Статус:** контракт и его границы определены документально. S0-06 не закрыт до реализации двух adapter-ов, явного хранения installation owner и прохождения перечисленных проверок. Source code не изменялся.
