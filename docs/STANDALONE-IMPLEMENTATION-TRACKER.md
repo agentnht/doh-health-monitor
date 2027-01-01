@@ -1778,3 +1778,59 @@ Systemd unit использует стабильный путь `<install_root>/
 5. **Builder/release artifact map:** связь build script, workflow, manifests, binaries/scripts, tests и runtime dependencies с будущим standalone artifact.
 
 **Статус:** функциональная карта transaction engine зафиксирована как анализ текущей реализации. Никакие Rust source files, scripts или workflows этим разделом не изменяются.
+
+
+### 4.28. Карта пяти текущих satellite artifacts: consumers, ownership и standalone disposition
+
+**Основание:** `scripts/build-rust-core-release.sh`, `rust-core/src/transaction.rs`, `scripts/plugin-management.sh`, `scripts/plugin-backup.sh`, `scripts/telegram-bot-cleanup.sh`, `rust-core/src/bin/management-broker.rs`, `telegram-bot/src/main.rs` и unit generation в management script. Это карта текущих consumers и предварительная классификация. Целевое размещение ниже — проектное предложение для дальнейшего согласования, а не утверждение, что уже принято окончательное решение о каждой физической директории.
+
+#### 4.28.1. Пять записей build-manifest
+
+| Artifact | Builder source → current target | Прямые consumers / lifecycle | Наблюдаемая роль и риски |
+|---|---|---|---|
+| `telegram-bot` | `bin/doh-health-monitor-telegram-bot` → `/usr/local/libexec/doh-health-monitor/doh-health-monitor-telegram-bot`; scope `telegram` | Telegram Bot systemd unit; `plugin-management.sh` stages it; `transaction.rs` installs it only with Telegram registration; cleanup watcher removes it | Отдельный unprivileged process. Читает Telegram token/allowlist из config file, использует management Broker Unix socket, хранит Telegram update offset в отдельном StateDirectory. Это продуктовая опциональная функция, не panel adapter |
+| `management-broker` | `bin/doh-health-monitor-management-broker` → `/usr/local/libexec/doh-health-monitor/doh-health-monitor-management-broker`; scope `telegram` | Broker systemd unit; Bot connects to socket; `plugin-management.sh` stages it; `transaction.rs` conditional install/readiness; cleanup watcher removes it | Root process с ограниченным capability set; проверяет Unix peer UID, allowlist commands, deadlines/output bounds/process groups. Lifecycle commands сейчас делегирует shell script CLI, который обращается к LucX API; settings commands запускают Core CLI с `LUCX_PLUGIN_DATA` и drop privileges. Нужно сохранить broker security boundary, но заменить panel lifecycle consumer на product-native service operations |
+| `plugin-management` | `scripts/plugin-management.sh` → `/usr/local/libexec/doh-health-monitor/plugin-management.sh`; scope `telegram` | Broker запускает CLI аргументы; Telegram activation stages script; transaction commit копирует script в host libexec; legacy panel-autostart unit также вызывает его | Это смешанный administrative script: menu, Web UI tunnel, diagnostics, Smart Hosts, Telegram activation, package backup timer, transaction bootstrap helper и LucX API lifecycle/autostart. Panel-related parts должны быть удалены полностью; продуктовые admin operations и Broker interface нужно разнести/адаптировать. Нельзя считать весь script чистым Telegram component только из-за scope |
+| `telegram-cleanup` | `scripts/telegram-bot-cleanup.sh` → `/usr/local/libexec/doh-health-monitor/telegram-bot-cleanup.sh`; scope `telegram` | Cleanup oneshot/timer; registration file; systemd unit and libexec backups; removes Bot/Broker units, host binaries, users/groups and registration after repeated missing-plugin-root checks | Это legacy plugin-directory disappearance watcher, который интерпретирует отсутствие plugin root как вероятный uninstall. Для standalone это неверная модель: исчезновение install root не является authorization. Его cleanup ownership work must move to explicit uninstall journal/protocol; watcher itself should not be carried over as-is |
+| `plugin-backup` | `scripts/plugin-backup.sh` → `/usr/local/libexec/doh-health-monitor/plugin-backup.sh`; scope `always` | Daily backup service/timer; script reads `build-manifest.json`; writes `backup/dhm.gen-<generation>.tar.gz` | Это внутренний verified package archive, не пользовательский полный backup. Исключает `data/`, `backup/`, `plugin.log`; валидирует tar, публикует атомарно и оставляет один последний архив. Сохранять отдельное назначение, не смешивать с last-good или config-generation backup |
+
+#### 4.28.2. Shared consumers и взаимодействия
+
+- Builder создаёт три executables (Core, Bot, Broker), четыре scripts (management, DNS check, Telegram cleanup, package backup) и пять manifest entries. DNS check script упакован в release scripts, но не является одной из пяти satellite entries.
+- `transaction.rs::validate_manifest()` требует ровно эти пять записей и их точные source/target/scope/mode/hash; `install_satellites_with_paths()` пропускает Telegram-scoped entries без root-owned Telegram registration, а always-scoped package backup helper устанавливает независимо.
+- Telegram activation в `plugin-management.sh` проверяет наличие Bot/Broker/cleanup/management artifacts, выполняет dependency preflight, определяет владельца plugin binary, создаёт/проверяет отдельные bot/management accounts, записывает Bot token и allowlist, stages Bot/Broker/management/cleanup в host libexec, генерирует units и записывает registration.
+- Bot unit запускается от отдельного системного пользователя; его token config bind-mounted read-only в runtime directory. Update offset хранится в `/var/lib/doh-health-monitor-telegram-bot/update-offset`. Bot не должен получать root privileges.
+- Broker unit запускается от root с ограниченным capability set и socket group. Broker socket находится в `/run/doh-health-monitor/management.sock`; Bot допущен через peer UID + socket group. Broker запускает фиксированный management script для lifecycle commands и Core binary для settings commands.
+- Telegram registration сейчас содержит plugin root/data paths, ownership flags для созданных accounts и unit names. Cleanup watcher использует эти flags, чтобы удалять только созданные им user/group resources, но сам trigger основан на периодическом отсутствии plugin root.
+- Daily package backup timer создаётся при обычном запуске management script; service запускает host-копию `plugin-backup.sh` с package root argument. Это не last-good и не generation backup.
+- В transaction code recovery executable не входит в эти пять entries: он отдельно публикуется из Core binary в host libexec. Management script также отдельно копируется при commit для legacy host-level consumers. Эти специальные host copies не должны незаметно теряться при переработке manifest inventory.
+
+#### 4.28.3. Предварительная standalone-классификация
+
+| Artifact / resource | Предварительная роль в standalone v1 | Что требуется до фиксации окончательного placement |
+|---|---|---|
+| Core daemon binary | Immutable release-owned | Стабильный systemd ExecStart через `current`; main daemon root — уже подтверждено |
+| Telegram Bot binary | Optional immutable release-owned | Сохранить unprivileged service, secret isolation, offset state и optional registration; service unit host-owned |
+| Management Broker binary | Optional immutable release-owned | Сохранить peer credential/capability boundary; переписать lifecycle adapter без LucX API; unit/socket host/runtime-owned |
+| Admin/management script | Не считать автоматически host-owned satellite | Разделить standalone installer/update/remove interface и runtime admin/Broker operations; удалить panel API/autostart полностью |
+| Telegram cleanup watcher | Не переносить как watcher | Его безопасные ownership-aware cleanup операции переработать в явный uninstall transaction; отсутствие каталога не trigger |
+| Daily package backup helper | Сохранить внутренний archive mechanism, вероятно release-owned | Перепривязать source/manifest/config generation и timer ExecStart к immutable release contract; отдельно определить, нужно ли оставлять daily timer в v1 |
+| DNS integration checker | Release/admin diagnostic helper, не satellite | Сохранить read-only диагностику, проверить отсутствие panel/Xray mutation |
+| Telegram registration | Persistent installation-owned record, не release artifact | Перевести с plugin_root/plugin_data_dir на installation identity и durable ownership ledger; strict owner/mode/schema |
+| Bot token/allowlist | Protected persistent secret/config | Вынести из replaceable release tree; сохранить root-owned restricted permissions и read-only Bot access |
+| systemd units | Host-owned resources | Installation-owned registration, exact unit identity, safe update/rollback snapshot и explicit uninstall |
+| Recovery executable | Отдельный installation-owned recovery artifact вне releases/current | Стабильный bootstrap/update lifecycle и проверка identity/integrity; не считать одним из пяти satellites |
+
+Эта классификация сохраняет product capability, но удаляет конкретную зависимость от Plugin Manager. Она не разрешает пока конкретные физические пути и не утверждает, что все optional components обязательно должны включаться в минимальную поставку.
+
+#### 4.28.4. Обязательные решения и проверки
+
+1. Установить, какие функции management script остаются в standalone admin interface, а какие команды заменяются native installer/service lifecycle.
+2. Перевести Broker `plugin.status/start/stop/restart` с LucX API на standalone service manager, не ослабляя peer UID, allowlist, process group, timeout и output bounds.
+3. Определить lifecycle optional Telegram Bot: activation, credential rotation, enable/disable, update, uninstall, account ownership и сохранение offset.
+4. Заменить disappearance watcher явным uninstall journal; проверять, что ни одна незарегистрированная/чужая учётная запись или unit не удаляется.
+5. Сохранить различие package archive, last-good release reference и config-generation backup; определить, остаётся ли daily package archive/timer обязательным standalone v1.
+6. Составить полную ownership inventory host files/units, включая recovery executable, management script copy и cleanup unit backups.
+7. Добавить tests на Bot/Broker service privilege boundaries, registration mismatch, partial activation compensation, explicit uninstall retries, and update while Bot/Broker are active/inactive.
+
+**Статус:** текущие consumers пяти manifest entries и основные side effects прослежены. Предварительная release-vs-host классификация записана для последующего уточнения вместе с path, state и systemd maps. Никакие source files, scripts или workflows этим разделом не изменяются.
