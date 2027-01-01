@@ -698,12 +698,11 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - Tracker §§4.18 and 4.27 remain authoritative for previously mapped unit/satellite lifecycle and transaction engine; §4.28 adds the cross-component consumer graph and preliminary disposition.
 
 
-## 20. Path and filesystem operation map (§4.29)
+## 20. Existing path/data inventory cross-reference
 
-- Existing path/data inventory is already documented in tracker §§4.19 and 4.24. Do not duplicate those file catalogs; the remaining task is to map each reader/writer and filesystem operation to the future installation/release/persistent/recovery/runtime/host-owned roots.
-- Transaction-specific path dependencies are mapped in §4.27: current_exe-derived plugin_root, fixed last-good/host-libexec/registration/unit roots, data-root state/config, and Broker socket readiness.
-- Satellite and external component paths are mapped in §4.28: Bot config/offset/runtime bind, Broker socket, host helper copies, backup archive, Telegram registration and systemd units.
-- Completed in tracker §4.29: operation semantics, atomic temp+rename+fsync vs hard-link create, lock/PID/socket lifetimes, symlink/canonical containment, cross-filesystem rename constraints and durable-vs-runtime resource classes.
+- The file-by-file runtime/data/host path inventory was already documented in tracker §§4.19 and 4.24.
+- Transaction-specific path dependencies are cross-referenced in §4.27; satellite/external component paths and consumers in §4.28.
+- The additional path resolver, target root classes, operation durability matrix and containment requirements are completed in tracker §4.29 (summarized in index §21).
 - Physical paths remain open until S0-11 validates Ubuntu 24.04.5 LTS x86_64 filesystem/mount/permissions semantics. No path is frozen from the legacy plugin layout.
 
 
