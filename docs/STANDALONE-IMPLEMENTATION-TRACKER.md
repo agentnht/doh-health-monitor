@@ -436,7 +436,7 @@ Workflow .github/workflows/rust-core.yml имеет jobs rust-format и telegram
 |---|---|---|
 | Package tree | Snapshot без data/, backup/, plugin.log; staged restore и атомарная замена дерева | Нужен однозначный install root и сохранение crash-safe directory swap. |
 | Runtime data root | installed/update state и config migration backup; целиком в last-good не копируется | Данные/секреты требуют отдельного backup contract, не подменять last-good. |
-| Host libexec | Устанавливает satellites и при commit сохраняет management/recovery helpers; snapshot всего дерева | Нужны owner manifest и политика удаления только ресурсов, которыми владеет продукт. |
+| Host libexec | Устанавливает satellites и при commit сохраняет management/recovery helpers; snapshot всего дерева | Нужен durable ownership ledger и политика удаления только ресурсов, которыми владеет продукт. |
 | Systemd unit files | Snapshot семи имён; active state четырёх постоянных служб/timers; daemon-reload при восстановлении | Отделить файлы определения от фактического active/enabled state; не считать все семь активными. |
 | Telegram registration | Определяет, можно ли ставить Telegram-scoped satellites | Registration — переключатель scope, а не доказательство здоровья Bot/Broker. |
 | Last-good | Временная staging копия, integrity manifest, ротация current/previous, recovery после прерванной ротации | Сохранить staging/validation/fsync/rotation semantics при смене путей. |
