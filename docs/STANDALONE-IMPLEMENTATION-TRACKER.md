@@ -209,6 +209,7 @@ Add one entry per meaningful implementation batch. Keep it factual and link comm
 | Date (UTC) | Stage / item | Change | Commit | Verification | Result |
 |---|---|---|---|---|---|
 | 2027-01-01 | Stage 0 discovery / S0-01–S0-09 | Initial repository, runtime, transaction, service, package and admin inventory recorded; application source unchanged. | [6925c805](https://github.com/agentnht/doh-health-monitor/commit/6925c80529470fd6184a70b5e4449cb7246625fa) | [Documentation checks, run 190](https://github.com/agentnht/doh-health-monitor/actions/runs/53133457769) | Passed (Markdown diff/whitespace and UTF-8 checks).
+| 2027-01-01 | Stage 0 discovery / S0-03–S0-09 | Expanded runtime path, transaction snapshot/rollback, admin dual-owner, Telegram cleanup and backup-scope findings. First docs check (run 193) failed only on an extra blank line at EOF; corrected in the following commit. | [dd46a6c7](https://github.com/agentnht/doh-health-monitor/commit/dd46a6c7ac042bfe2ce8da29665b63985aed2a5d), [b5918e6c](https://github.com/agentnht/doh-health-monitor/commit/b5918e6cccf99a943df30a243c949047a320defd) | [Documentation checks, run 193](https://github.com/agentnht/doh-health-monitor/actions/runs/53138427968) | Failed: `git diff --check` reported a new blank line at EOF. Corrected; follow-up run not yet observed. |
 
 ## 7. Stage completion record
 
