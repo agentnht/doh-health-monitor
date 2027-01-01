@@ -1834,3 +1834,76 @@ Systemd unit использует стабильный путь `<install_root>/
 7. Добавить tests на Bot/Broker service privilege boundaries, registration mismatch, partial activation compensation, explicit uninstall retries, and update while Bot/Broker are active/inactive.
 
 **Статус:** текущие consumers пяти manifest entries и основные side effects прослежены. Предварительная release-vs-host классификация записана для последующего уточнения вместе с path, state и systemd maps. Никакие source files, scripts или workflows этим разделом не изменяются.
+
+### 4.29. Path resolver и filesystem operation map: текущие consumers и целевые границы
+
+**Основание:** §§4.19 и 4.24 уже содержат пофайловую инвентаризацию persistent/runtime data. Этот раздел не повторяет полный список файлов, а связывает ключевые path consumers и filesystem operations с целевыми root classes. Проверены transaction.rs, main.rs, config_sources.rs, http_server.rs, Broker, Bot и текущие management/backup/cleanup scripts.
+
+#### 4.29.1. Текущие источники путей
+
+| Path source | Текущее использование | Проблема для standalone |
+|---|---|---|
+| current_exe()/bin/.. | transaction.rs::plugin_root(); recovery/re-exec использует текущий executable | При versioned release физический executable может находиться внутри releases/<build-id>; это не стабильный install root |
+| LUCX_PLUGIN_DATA | Main daemon, CLI, Web UI child process, Broker settings CLI, recovery entrypoint, generated units | Mandatory panel-era data path contract; заменить единым validated installation context, а не переименовать env variable в нескольких местах независимо |
+| data_dir.join(...) | config/source files, installed/update state, generation backup, daemon lock/PID, status token, Web UI locks and config backup | Один root смешивает config, durable transaction state, runtime coordination, secrets и derived product data; разделение требует file-by-file consumer migration |
+| Transaction constants | LAST_GOOD_ROOT=/var/lib/doh-health-monitor/last-good, HOST_LIBEXEC=/usr/local/libexec/doh-health-monitor, Telegram registration, UNIT_DIR=/etc/systemd/system | Глобальные paths не принадлежат конкретной registration-resolved installation context; multiple installs/ownership boundaries не описаны |
+| Shell constants | /usr/local/libexec, /var/lib, /etc/systemd/system, /run, /run/lock, /usr/local/bin/dhm, legacy x-ui paths | Скрипт имеет собственный resolver и legacy panel discovery. В standalone все paths должны исходить из одной installation record или явного platform contract |
+| systemd-generated environment/arguments | Bot/Broker units передают data, script, binary, UID/GID, socket paths; backup service передаёт package root | Service definitions могут пережить release switch; arguments и ExecStart должны ссылаться на stable install/current or explicit persistent/runtime roots, not stale release paths |
+| Bot environment | DOH_TELEGRAM_BOT_CONFIG, DOH_TELEGRAM_BOT_STATE_FILE, DOH_MANAGEMENT_SOCKET | Разделить protected secret/config, persistent offset и ephemeral IPC; не хранить secret внутри immutable release |
+| Broker CLI arguments | --socket, --plugin-management, --plugin-binary, --plugin-data, identity UID/GID and socket GID | Нужен product-native configuration/identity contract и обновление Broker вместе с unit; absolute path validation remains |
+
+#### 4.29.2. Целевые root classes и operation ownership
+
+| Target root class | Какие текущие операции/объекты относятся сюда | Инварианты |
+|---|---|---|
+| Stable installation root | installation registration, release inventory, releases/, current, stable service identity | Не выводится из executable path; canonical, root-owned; не удаляется обычным update; служит основой containment checks |
+| Immutable release root | Core/Bot/Broker binaries, release-owned scripts, config schema/build metadata, read-only defaults | Candidate staged and verified before publication; published release immutable; no persistent secrets/config/state written into it |
+| Persistent config/data root | config.json, DNS source files, user settings, SRC/SmartDNS generations, optional user secrets after dedicated policy | Binary update never overwrites user data; migrations are explicit and generation-aware; permissions by data class |
+| Durable transaction/state root | installation registration, new transaction/bootstrap journal, installed/update state compatibility, last-good references, generation backup references | Atomic writes, fsync, strict schemas, durable ownership; accessible to recovery before main release starts |
+| Recovery root | standalone recovery executable and only recovery-critical metadata/resources | Outside releases/current; independently validated; usable if current is absent, malformed or points to a bad candidate |
+| Runtime root | daemon lock/PID, Broker socket, Bot runtime bind, transient process data | Ephemeral, per-installation, service-manager/runtime lifecycle; not part of release or persistent config backup |
+| Host-owned resources | systemd unit files, created accounts/groups, explicit host integration files, ownership ledger | Never overwrite/delete without verified installation ownership; changes journaled and reversible |
+| Package archive storage | daily dhm.gen-<generation>.tar.gz if retained | Separate from last-good and generation backup; excludes runtime data, secrets and logs as defined by archive contract |
+
+The table defines semantic ownership, not final filesystem path names. Exact physical roots remain open under S0-11.
+
+#### 4.29.3. Critical filesystem operations and durability differences
+
+| Operation family | Current implementation | Required standalone treatment |
+|---|---|---|
+| Transaction state/manifest write | transaction.rs::atomic_write(): same-directory temporary file, create_new, O_NOFOLLOW, write + file fsync, rename, parent-directory fsync; parent must be real and owned by effective caller | Preserve for durable transaction records; explicitly validate owner/mode and root class |
+| Config source replacement | config_sources::atomic_write_limited() and atomic_replace_regular_file(): temporary sibling, file sync, rename, parent-directory sync; reject symlink/non-regular target and symlink parent | Preserve for mutable config/source publication; test mode/owner retention and concurrent writers |
+| Initial default creation | config_sources::atomic_create(): temp file with create_new, file sync, hard-link temp to destination to avoid overwriting existing file, then remove temp; unlike replacement helpers, no explicit parent-directory fsync is present | Audit durability contract. Do not assume every helper named atomic has identical power-loss guarantees; decide whether parent fsync is required for FreshInstall defaults |
+| JSON state publication | write_json() delegates to transaction atomic writer with mode 0600 | New state schema must preserve strict decoding, bounded sizes and durable parent sync |
+| Snapshot publication | staged directory copy, integrity manifest, rename/slot rotation and parent sync/recovery helpers | For release architecture use immutable release publication and atomic current symlink replacement; keep last-good host snapshot limited to changed host resources |
+| File copy/install | Safe source resolution, regular-file checks, copy to temporary/target, mode/owner setting, checksum; host satellite installation is atomic per file | Standalone artifact installation must verify full inventory before publication and maintain durable ownership of each host resource |
+| Tree restore | Existing staged plugin restore mutates/replaces entries in package root while preserving data/backup/log | Replace with current-pointer switch; do not copy previous release over target release |
+| Lock/PID | Daemon flock file and PID marker are in data root; config lock is separate flock file; cleanup/panel API have independent locks | Locks must be keyed to installation identity and stored in appropriate runtime roots; preserve descriptor lifetime and PID compare-before-delete |
+| Unix socket | Broker binds /run/doh-health-monitor/management.sock, validates/removes only stale root-owned socket, sets mode 0660 and management group | Per-install runtime path; verify socket type, owner, group, mode and peer credentials; no socket in persistent/release roots |
+| Secret publication | Bot config written by shell through temp file/rename with root:bot-group 0640; mounted read-only into Bot runtime dir | Protected persistent secret root, explicit owner/mode, atomic replacement and read-only Bot access; never package/release archive |
+| Archive publication | package-backup helper writes temp archive, verifies tar, chmod/chown, renames final, then deletes older generations | Preserve verified publish-before-prune order; keep exclusions and distinction from user backup/last-good |
+| Cleanup/removal | Current cleanup watcher removes units, host files, run directories, users/groups after repeated package-root absence | Replace trigger with explicit uninstall intent and ownership journal; cleanup only resources recorded as owned, retryable and idempotent |
+
+#### 4.29.4. Path safety and containment requirements
+
+- Resolve installation registration once into a validated immutable in-memory context; all subsystems receive that context rather than independently infer roots.
+- Canonicalize stable roots during install/bootstrap and validate expected parent/child relationships without resolving an intentionally switchable current into installation identity.
+- For current, validate that the symlink target is a permitted relative release path and resolves to a direct child under this installation's releases; reject absolute targets, traversal, unexpected nested links and external destinations.
+- Do not use canonicalize(current) as the stored installation root; canonicalization is for containment/verification, not identity derivation.
+- Keep staging and final release on the same filesystem if publication relies on rename atomicity. Cross-filesystem rename must fail closed; do not silently fall back to copy-and-delete for current switch.
+- Every temporary file used for atomic replacement should be created in the destination directory/filesystem, with collision-resistant create_new and cleanup that cannot delete another operation's temp.
+- Directory and file fsync requirements must be specified per durable boundary and validated on Ubuntu 24.04.5 target filesystem. File fsync alone does not establish durable directory-entry publication.
+- Reject symlink and special-file substitution for registration, state, manifests, config, release artifacts and recovery inputs. Where mutable directories intentionally contain symlinks, explicitly scope that exception rather than weakening a generic resolver.
+- Runtime sockets, locks and PID markers must not be included in release snapshots or persistent data backups. A stale PID file alone is not proof of a running process; lock ownership and process identity are separate checks.
+- No path-disappearance watcher may infer an authorized uninstall from a missing install directory.
+
+#### 4.29.5. Gaps and implementation prerequisites
+
+1. Build one path resolver/installation context and make Main, transaction, Broker, Bot launcher, CLI and scripts consume it.
+2. Decide exact install/config/state/recovery/runtime roots and mount constraints for Ubuntu 24.04.5; verify executable paths are on executable mounts and staging/current are same-filesystem.
+3. Audit atomic_create() parent-directory durability and all remaining direct fs::write, shell cp/install/mv/rm, tar publication and systemd file writes against the durability/ownership requirements.
+4. Identify every operation that assumes one data root or derives root by parent(), current_exe(), environment variables or hard-coded absolute paths.
+5. Define safe multi-install behavior or explicitly enforce one installation per host; fixed global unit names and socket names currently imply one installation.
+6. Add tests for symlink replacement races, path traversal, cross-device staging, missing parent, directory fsync failure, crash after file rename, crash after current symlink rename and lock/PID cleanup races.
+
+**Статус:** path inventory from §§4.19/4.24 is now connected to filesystem-operation semantics and target root classes. Exact physical layout and Ubuntu filesystem acceptance remain open. No source code or scripts changed.
