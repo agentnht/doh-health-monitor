@@ -1697,3 +1697,84 @@ Systemd unit использует стабильный путь `<install_root>/
 Не утверждены: окончательные физические пути; точное имя/формат нового state file; число сохраняемых старых релизов; точный состав host-owned resources; окончательный порядок durable commit/last-good writes; точные unit names; ABI/runtime dependencies; installer interface; migration с plugin install. Эти решения требуют завершения связанных S0 задач и отдельной проверки исходников/тестов.
 
 **Решение пользователя:** использовать versioned release directories и атомарный `current` pointer для standalone v1. **Код этим разделом не изменяется.**
+
+
+### 4.27. Пофункциональная карта текущего `transaction.rs` и границы адаптации
+
+**Основание:** повторная проверка `rust-core/src/transaction.rs` и точек вызова в `rust-core/src/main.rs` ветки `experiment/rust-quad-doh-integration`. Карта дополняет, а не дублирует §4.12 (порядок транзакции), §4.17 (failure matrix), §4.18 (host satellites/units), §4.22 (installation identity) и §4.26 (целевая versioned-release архитектура). Это инвентаризация текущего кода и план адаптации, не утверждение о реализованном standalone поведении.
+
+#### 4.27.1. Функциональные подсистемы
+
+| Подсистема | Текущие сущности/функции | Ответственность и наблюдаемое поведение | Целевое направление |
+|---|---|---|---|
+| Package/install identity | `plugin_root()`, `current_exe()`, `validate_data_directory()` | Корень package tree выводится из расположения исполняемого файла; data directory проверяется отдельно | Ввести единый проверенный installation context из installation registration. Не выводить `install_root` из физического executable path |
+| Build metadata | `BuildManifest`, `SatelliteArtifact`, `validate_manifest()`, `packaged_file()` | Проверяются build/release identity, config generation, обязательный набор пяти plugin satellite entries, source/target, scope, mode, SHA-256 и schema registry | Сохранить build identity/integrity validation; plugin-specific satellite schema и destinations заменить после классификации consumers |
+| Filesystem/security primitives | `read_json()`, `atomic_write()`, `write_json()`, `sha256_file()`, `valid_relative_path()`, `copy_regular_file_with_owner()`, `copy_tree_with_owner()`, directory sync helpers | Ограниченное чтение JSON, no-follow checks, regular-file/path validation, owner/mode enforcement, hashing, temporary publication, rename и fsync | Сохранить как базовые гарантии; проверить их применимость отдельно для release, persistent, recovery, runtime и host-owned roots |
+| Config generations | `config_generation()`, `prepare_config_migration()`, `apply_config_migration()` | Определение поколения, generation backup и миграция config 1 → 1.1 с валидацией результата и атомарной заменой | Сохранить семантику generation migration; физически отделить config и generation backup от immutable releases и transaction metadata |
+| Service lifecycle | systemctl runner/availability, unit/service inspection, `capture_services()`, `stop_update_services()`, `start_services()` | Фиксированные systemd paths/names; сохраняется исходная активность четырёх managed services, остановка/запуск и readiness учитывают прежнее состояние | Перевести на standalone-owned unit/resource contract. Сохранить правило: update не включает службы, которые до него не работали |
+| Satellite deployment | `install_satellites_with_paths()` и manifest artifact helpers | Условная установка Telegram-scoped artifacts при наличии Telegram registration; always-scoped helper устанавливается независимо; проверяются source, target, owner/mode/hash | Для каждого артефакта определить release-owned или host-owned lifecycle; добавить explicit ownership/prune/uninstall semantics |
+| Last-good snapshots | `snapshot_current_with_paths*`, host snapshot helpers, integrity manifest writers/validators, snapshot slot/rotation helpers | Копируются package tree (с исключениями) и выбранные host resources; целостность проверяется по inventory/hash/metadata; ротация имеет recovery от прерывания | Перейти к reference на immutable accepted release плюс snapshot только изменяемых host-owned resources; сохранить integrity и interrupted-rotation recovery; поддержать переход со старого snapshot формата |
+| Durable state | `InstalledState`, `UpdateState`, `ServiceState`, state read/write helpers, retry/failure persistence | Сохраняются установленная build/config identity, предыдущая/целевая сборки, фазы транзакции и прежняя активность служб | Существующие strict v1 payloads не расширять. Новые installation/transaction/bootstrap данные — отдельная versioned schema |
+| Update orchestration | `startup_gate()`, `startup_gate_with_runtime()` | Pending recovery/retry обрабатывается до обычной проверки нового package metadata; затем сравниваются installed identity/generation, готовится last-good, фиксируется intent, выполняются stop/install/migration/start | Разделить startup reconciliation и Update transaction; пути и фазы привязать к install/release/persistent/recovery roots |
+| Readiness and commit | `verify_update_readiness()`, main/satellite readiness helpers, `commit_after_ready*` | Проверяются HTTP health endpoint и состояние ранее активных satellites; commit записывает installed/committed state, публикует host helpers и завершает last-good rotation | Сохранить readiness и durable commit ordering, но проверять release identity и полный standalone inventory. Не использовать одиночный helper как доказательство полного satellite build |
+| Rollback/recovery | rollback state helpers, snapshot restore/directory swap helpers, `recover_rollback_with_paths()`, `recover_pending_rollback_with_paths()`, `reexec_after_rollback()` | Восстанавливаются package tree, host resources, config generation, installed state и прежняя активность служб; отдельный recovery entrypoint позволяет работать при проблеме с основным executable | Для versioned releases переключать `current` на проверенный previous release; recovery binary должен быть вне releases/current; host restore ограничить ownership ledger |
+| Test harness | unit, injected-host-path, child-process crash/recovery и E2E tests внутри файла | Проверяются filesystem integrity, snapshot rotation, directory swap, state compatibility, migration, readiness, external recovery и startup update path | Сохранить применимые тесты и добавить отдельные standalone suites: immutable release/current switch, FreshInstall bootstrap, new state compatibility, ownership/GC и systemd lifecycle на Ubuntu baseline |
+
+#### 4.27.2. Главные точки вызова в Core
+
+Текущий daemon startup в `main.rs` вызывает транзакционный код в следующем порядке:
+
+1. Recovery CLI path вызывает `recover_pending_rollback()` до обычного daemon lifecycle.
+2. `run_daemon()` получает data directory из `LUCX_PLUGIN_DATA`, создаёт/валидирует его и инициализирует config source files.
+3. Вызывает `startup_gate()` до запуска DNS/HTTP/background workers.
+4. При результате RolledBack выполняет `reexec_after_rollback()`.
+5. Если update pending, запускает health HTTP endpoint, вызывает `verify_update_readiness()`, затем `commit_after_ready()`.
+6. Та же readiness/commit связка присутствует в setup-mode ветке, где DNS listeners ещё не активны.
+
+Следствие: нельзя автономизировать только `transaction.rs`. Startup path в `main.rs`, CLI recovery entrypoint и конфигурация daemon должны перейти на общий installation context. В частности, обязательный `LUCX_PLUGIN_DATA` и LucX event socket listener — самостоятельные старые runtime dependencies, которые не исчезнут от одной замены путей в transaction engine.
+
+#### 4.27.3. Семантика, которую необходимо сохранить
+
+- Проверять pending rollback/recovery до валидации candidate metadata, чтобы повреждённый новый release не блокировал восстановление.
+- До первого внешнего update side effect долговечно записывать transaction intent.
+- Сохранять предыдущую активность служб и запускать после update/rollback только те службы, которые были активны до операции.
+- Делать generation backup до изменения config; не смешивать его с last-good или package archive.
+- Проверять целостность всего recovery input до destructive restore.
+- Использовать атомарную публикацию, проверку владельцев/режимов и fsync на критических durable boundaries.
+- Сохранять retryable/terminal distinction и ограниченную readiness retry policy, если после отдельной проверки standalone она остаётся подходящей.
+- Делать recovery идемпотентным и пригодным для повторного запуска после process crash.
+- Не выполнять GC как часть обычного Stop/Start; не удалять release, используемый active process или незавершённой транзакцией.
+
+#### 4.27.4. Plugin-specific assumptions, которые не являются standalone requirements
+
+- `plugin_root = current_exe()/bin/..` и вывод установки из физического пути daemon.
+- Один `data_dir` как источник installation context и место для разнородных state/config artifacts.
+- Plugin overlay/adoption semantics и предположение, что package tree уже размещён до startup gate.
+- Пять обязательных satellite entries с plugin-specific source/target и scope.
+- `/usr/local/libexec/doh-health-monitor`, `/etc/systemd/system`, legacy registration paths и текущие plugin unit names.
+- Snapshot всего plugin tree и host libexec как универсальная модель last-good.
+- `satellites_build_id` как будто это идентификатор полного внешнего inventory: текущая commit-time проверка существования одного helper file не доказывает полноту/целостность набора.
+- Любые panel/LucX lifecycle hooks. Они не должны превращаться в optional standalone mode.
+
+#### 4.27.5. Уже зафиксировано ранее; повторно не дублировать
+
+| Найденное | Существующая фиксация |
+|---|---|
+| Порядок startup gate, adoption, update phases, readiness, commit и rollback | §4.12 |
+| Forward/recovery crash boundaries и недостающие crash-injection cases | §4.17 |
+| Пять satellites, scope gating, семь unit names, четыре managed services, host ownership/prune вопросы | §4.18 |
+| Разделение installation identity и executable path | §4.22 |
+| Versioned releases, atomic current, FreshInstall, новая state schema, last-good reference, recovery вне releases | §4.26 |
+| Root manifest vs build-manifest, plugin ZIP vs standalone artifact | §4.1/§4.26 и рабочий индекс |
+
+Эта карта дополняет существующие разделы и не переопределяет их. Если между историческим inventory и целевым решением есть расхождение, исторический код описывается как факт, а standalone contract задаётся более поздними подтверждёнными решениями пользователя и §4.26.
+
+#### 4.27.6. Остаток карт, который требуется завершить
+
+1. **Satellite consumer/ownership map:** для каждого из пяти manifest entries — builder source, runtime consumer, installer/installer helper, unit/process consumer, update/rollback/cleanup consumer, data/secret dependencies, целевой владелец и release-vs-host placement.
+2. **Path and filesystem operation map:** все чтения/записи/rename/copy/remove/lock/socket/PID/temp operations в Core, Broker, Bot и scripts; классификация по install root, release root, persistent data/config/state, recovery root, runtime root и host-owned resources.
+3. **State transition and compatibility map:** фактические readers/writers каждого state/config/registration/backup file, writer ordering, strict schemas, legacy readers, crash reconciliation и безопасный upgrade.
+4. **Systemd and privilege map:** все units, ExecStart/Environment/StateDirectory/RuntimeDirectory, user/group/capabilities, enabled/active semantics, ownership и порядок создания/удаления.
+5. **Builder/release artifact map:** связь build script, workflow, manifests, binaries/scripts, tests и runtime dependencies с будущим standalone artifact.
+
+**Статус:** функциональная карта transaction engine зафиксирована как анализ текущей реализации. Никакие Rust source files, scripts или workflows этим разделом не изменяются.
