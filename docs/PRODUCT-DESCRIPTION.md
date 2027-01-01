@@ -297,7 +297,7 @@ Telegram Bot и Management Broker являются отдельным админ
 - Проверка ownership/mode для product directories, host helpers, service units, sockets, tokens, lock/PID и transaction state.
 - Установщик изменяет только ресурсы, зарегистрированные как принадлежащие продукту.
 - Проверка, что чужие units, файлы, пользователи/группы и каталоги не удаляются и не перезаписываются.
-- Проверки symlink, non-regular files, path traversal, подмены manifest и checksum.
+- Проверки symlink, non-regular files, path traversal, подмены release metadata и checksum.
 - Проверка атомарной записи, восстановления временных файлов и безопасного поведения при нехватке места/прав.
 - Проверка privilege separation: DNS runtime не получает права lifecycle installer без необходимости; broker сохраняет whitelist и ограничения доступа.
 
