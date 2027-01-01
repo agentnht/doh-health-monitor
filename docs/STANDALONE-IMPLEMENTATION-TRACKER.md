@@ -95,7 +95,7 @@ These are source observations at the branch head stated above, not design propos
 | S0-02 | Enumerate repository components and artifacts | **Done — initial inventory** | Recursive Git tree; component table above | Every executable, script, config/default, service, test and release artifact classified. Detailed service/resource inventory remains open. |
 | S0-03 | Trace Rust Core runtime paths and startup lifecycle | **In progress — initial trace done** | main.rs, config_sources.rs, http_server.rs, lucx_events.rs, plugin_check.rs, transaction.rs. Initial env inventory: LUCX_PLUGIN_DATA, LUCX_PLUGIN_ID, LUCX_PLUGIN_VERSION, LUCX_PLUGIN_SOCKET; HTTP diagnostics also read DOH_PLUGIN_PORT, DOH_STATUS_URL, DOH_SKIP_PLUGIN_HEALTH_CHECK. | Full list of required/optional env vars, paths, files, sockets, processes, startup/shutdown behavior; enumerate module-level data paths and all CLI call sites. |
 | S0-04 | Trace transaction/update/rollback resource ownership | **In progress** | transaction.rs; config-generation-and-transactional-updates.md | Map every snapshot, installed artifact, unit, registration and state file to create/update/restore/remove behavior. |
-| S0-05 | Trace all admin menu operations and panel API use | **In progress** | scripts/plugin-management.sh; plugin_check.rs; http_server.rs | Every action classified as product, panel adapter, external diagnostic or obsolete; no operation lost. |
+| S0-05 | Trace all admin menu operations and panel API use | **In progress — top-level menu classified** | Main menu: read-only plugin/Xray diagnostics; product initialization; Web UI over SSH tunnel; Smart Hosts; LucX API/autostart submenu; Telegram administration. | Trace each operation's full call path, side effects, service control target and dependencies; classify every nested action. |
 | S0-06 | Reconcile systemd unit inventory and service state model | **In progress — roles reconciled from source** | plugin-management.sh declares nine distinct names: four Telegram, two backup, one panel autostart, two legacy direct-systemd healthcheck units. transaction.rs snapshots seven and tracks four persistent active services/timers. | Verify every generation, enablement, disablement, snapshot/restore and uninstall path; confirm actual installed state on a clean test system. |
 | S0-07 | Trace Telegram/Broker registration, config, IPC and cleanup | **In progress — initial flow traced** | Bot config/env, Broker args and allowlist, registration schema, generated units and cleanup script inspected. | Complete all failure/rollback paths, secret backup policy, and conditional removal of created users/groups. |
 | S0-08 | Establish backup vs last-good scope and recovery | **In progress — scope distinction confirmed** | Admin backup excludes data/, backup/ and plugin.log; transaction last-good covers package tree/host helpers/units; config migration has a separate config backup. | Verify restore implementation and end-to-end recoverability, including user data and secrets; document exact backup promise. |
@@ -107,7 +107,22 @@ These are source observations at the branch head stated above, not design propos
 | S0-14 | Define migration from existing plugin installation | Not started | Existing paths/data flow identified at high level | Repeatable migration preserves config/data/credentials/registration and prevents dual service ownership/port collision. |
 | S0-15 | Stage 0 review and contract approval | Not started | Depends on S0-01 through S0-14 | All unresolved choices listed; product contract ready before Stage 1. |
 
-### 4.4. Runtime environment and service inventory — current source facts
+### 4.4. Administrative menu classification — initial source trace
+
+The current top-level SSH menu in scripts/plugin-management.sh exposes six functional areas:
+
+| Menu item | Existing behavior | Initial classification | Follow-up |
+|---|---|---|---|
+| Check plugin and Xray DNS policy | Runs Rust preflight plus bundled read-only Xray DNS integration check | Product diagnostics plus panel/environment preflight adapter | Split generic product health checks from panel service checks; preserve Xray check as read-only. |
+| Initialize plugin / choose DNS port / restart | Initializes product config and applies the selected DNS listener settings | Product administration | Trace restart target and ensure standalone mode uses the product's own lifecycle control. |
+| Web UI through SSH tunnel | Starts temporary Web UI process and builds SSH forwarding workflow | Product administration | Preserve secure tunnel/session behavior; remove mandatory panel stdin supervisor only from standalone mode. |
+| Smart Hosts | Calls Rust CLI for status/enable/disable | Product administration | Preserve existing CLI/API behavior. |
+| LucX-UI API and autostart | Plugin start/stop/restart, panel status, API Host override, panel autostart unit | Panel adapter | Keep as optional LucX integration; do not make these actions the standalone control plane. |
+| Telegram Bot | Activates/configures/starts/stops/restarts Bot and Broker | Product optional administration | Preserve activation, security and lifecycle; replace plugin-specific targets. |
+
+The nested LucX submenu is explicitly panel-specific. The Telegram submenu contains product functions but currently derives paths and identity from plugin installation. The Smart Hosts submenu calls Rust Core directly with LUCX_PLUGIN_DATA. This is a preliminary classification: individual function side effects and failure/rollback paths remain part of S0-05.
+
+### 4.5. Runtime environment and service inventory — current source facts
 
 **Environment variables observed in the inspected primary files**
 
@@ -139,7 +154,7 @@ These are source observations at the branch head stated above, not design propos
 
 The transaction snapshot inventory intentionally covers seven unit files (Telegram four, backup two, panel autostart one). Its active-state structure tracks four persistent services/timers (bot, broker, cleanup timer, backup timer). The two oneshot services are waited idle; the legacy direct-systemd service and healthcheck units are not part of that snapshot list. This source-level reconciliation is not yet a runtime installation audit.
 
-### 4.5. Initial resource ownership matrix
+### 4.6. Initial resource ownership matrix
 
 This is a discovery matrix, not an approved path layout. Complete exact file lists and policies during Stage 0.
 
@@ -159,7 +174,7 @@ This is a discovery matrix, not an approved path layout. Complete exact file lis
 | External resources | Xray config, LucX-UI files/units, Plugin Manager state | External owner | Read-only diagnostics; never modify/delete during standalone lifecycle. |
 | Transient files | staging dirs, temp files, lock files | Operation that creates them | Atomic publication, crash recovery and safe cleanup. |
 
-### 4.6. Open questions before Stage 0 exit
+### 4.7. Open questions before Stage 0 exit
 
 1. What is the authoritative list of all systemd units actually generated, installed, enabled and managed? Why do the transaction inventory and service-state model have different cardinalities?
 2. Which current units are product-owned, and which are specifically tied to panel autostart or Plugin Manager?
