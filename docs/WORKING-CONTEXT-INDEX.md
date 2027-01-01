@@ -740,3 +740,13 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - Current activation has partial-side-effect windows: accounts/config/files/units are created before durable registration; then daemon-reload, enable and start/restart. Standalone activation/bootstrap needs durable intent and per-resource ownership checkpoints before side effects.
 - Current update captures/restores only prior active service state; preserve active vs enabled distinction. Validate unit fragment, MainPID, cgroup and executable identity before operating on host units/processes.
 - Ubuntu 24.04.5 LTS + systemd is the accepted baseline; exact unit set, unit names, hardening, healthcheck and daily archive timer still require decisions/tests. No unit/source files changed.
+## 24. Builder, workflow and release artifact graph (§4.32)
+
+- Tracker §4.32 maps build inputs, toolchain/target flags, executables, scripts, manifests, ZIP staging, test gates and CI artifact upload.
+- Current builder is a plugin ZIP builder: version/id are coupled to root manifest.json, README and management menu; it stages three binaries, four scripts, config-schema.json, root manifest.json and generated build-manifest.json; it uploads no standalone installer/release.
+- Target is x86_64-unknown-linux-musl with -C target-cpu=x86-64 and generic x86-64 CFLAGS. No ELF INTERP is checked for Core/Broker/Bot; explicit readelf -n ISA baseline scan currently checks only main Core, not Broker/Bot.
+- Important correction: builder script comments out runtime host/emulator smoke and preservation checks, but rust-core.yml runs runtime E2E and host-state preservation as later workflow steps. These checks are in the whole workflow, not inside the builder.
+- CI runner is ubuntu-latest, not pinned to Ubuntu 24.04.5 LTS; actual baseline acceptance remains required. Live Quad9 benchmark is best-effort, not a gate.
+- Workflow uploads ZIP + SHA-256 as an Actions artifact (30-day retention); it does not publish a GitHub Release or standalone artifact. Current ZIP is written directly at final dist path, so standalone publication should stage/validate then atomically publish.
+- Existing plugin-specific version coupling, root manifest, ZIP assertions, cleanup watcher, satellite targets and stale systemd path filters must be replaced only alongside standalone equivalents.
+- No source/build/workflow changes. Main tracker §4.32.4 lists implementation prerequisites.
