@@ -954,7 +954,7 @@ Registration schema v1 содержит plugin root/data paths, missing-check co
 | `webui-admin-check.log` | Локальный журнал admin checks, читается Logs API | Диагностический лог | Отдельная retention/rotation policy; не смешивать с daemon journal |
 | `doh-health-monitor.lock`, `doh-health-monitor.pid` | Эксклюзивный daemon flock и PID marker | Runtime coordination | Lock/PID должны быть привязаны к instance runtime identity; PID marker удаляется при штатном завершении |
 | `installed-state.json`, `update-state.json` | Установленная build identity и durable transaction/recovery phase | Критическое транзакционное состояние | Сохранять и мигрировать строго по versioned compatibility contract; не считать disposable cache |
- 
+
 #### 4.19.2. Данные вне основного data directory
 
 | Текущий путь | Назначение / владелец | Класс | Требование к standalone |
@@ -969,14 +969,14 @@ Registration schema v1 содержит plugin root/data paths, missing-check co
 | `/etc/systemd/system/` (product `.service` и `.timer` files) | Product daemon, healthcheck, Telegram, cleanup, backup и отдельный panel adapter units | Host service configuration | Управлять только units, ownership которых доказан для конкретной установки |
 | `/run/lock/doh-health-monitor-panel-api.lock`, Telegram cleanup lock и Broker/Bot runtime directories/sockets | Взаимная блокировка и IPC/runtime coordination | Ephemeral runtime state | Использовать отдельный runtime root per installation; удалять только после проверки типа, владельца и отсутствия процессов |
 | systemd journal / stderr | Основной поток Rust Core `logging::emit` пишет timestamped lines в stderr; systemd собирает их | Системный журнал | Не создавать обязательный plugin.log для daemon; standalone unit должен сохранять journal visibility |
- 
+
 #### 4.19.3. Что не является persistent file
 
 - DNS response cache в `dns_cache_store.rs`, ActiveDoH failure caches, Quad failure cache, in-flight resolver/probe state и большинство runtime counters хранятся в памяти процесса. Они пересоздаются при старте и не требуют migration/backup.
 - Временные файлы атомарной записи создаются рядом с целевым файлом с PID/sequence suffix и после rename удаляются; незавершённые temp files — recovery debris, а не пользовательские данные. Конкретные write paths должны оставаться на той же filesystem, что и target, чтобы rename оставался атомарным.
 - Daemon log lines пишутся в stderr, а не в `plugin.log`; `plugin.log` — отдельный файл package/admin environment. Нельзя смешивать эти источники или предполагать, что standalone daemon обязан писать в старый файл.
 - `status-api.token` создаётся заново при каждом запуске daemon. Его нельзя трактовать как долговременный API credential, переносимый между версиями.
- 
+
 #### 4.19.4. Классификация для update, rollback и uninstall
 
 1. **Binary/package replacement:** заменяются release binaries и принадлежащие поставке неизменяемые файлы. Пользовательские config/source catalogues, secrets и SRC/source data не перезаписываются просто потому, что вышла новая версия.
@@ -987,7 +987,7 @@ Registration schema v1 содержит plugin root/data paths, missing-check co
 6. **Logs:** daemon journal, package/admin log и Web UI admin-check log — разные источники; их retention не должна влиять на rollback или DNS startup.
 7. **Ephemeral runtime:** locks, PID, sockets и временные файлы не мигрируют как user data. Перед удалением runtime root требуется остановить владельцев и проверить отсутствие живых процессов/открытых ресурсов.
 8. **Telegram persistent state:** Bot update offset/StateDirectory и registration — не часть основного Rust data root. Их сохранение при update и удаление при uninstall требуют явной политики, а не неявного поведения cleanup watcher.
- 
+
 #### 4.19.5. Незакрытые вопросы S0-03/S0-10
 
 - Проверить полный список source generation files и точные правила очистки старых generations; не предполагать, что каталог можно удалять целиком.
@@ -997,5 +997,5 @@ Registration schema v1 содержит plugin root/data paths, missing-check co
 - Уточнить фактические mode/owner для каждого secret и state file на create/read/write paths; не выводить permissions из общего факта, что data root mode 0700.
 - Сверить package archive exclusions с новым release layout, не расширяя архив до runtime data и не подменяя им last-good.
 - На основании этой таблицы составить единую ownership matrix: creator, authoritative owner, persistence class, update behavior, rollback behavior, migration behavior, uninstall behavior, permissions, recovery after interruption.
- 
+
 **Статус:** это закрывает значительную часть файлового inventory, но не S0-03 целиком. Необходимо завершить socket/env/temp/retention проверку и сверить admin flows. S0-10 остаётся открытым до единой матрицы владения и согласованной uninstall policy.
