@@ -1907,3 +1907,63 @@ The table defines semantic ownership, not final filesystem path names. Exact phy
 6. Add tests for symlink replacement races, path traversal, cross-device staging, missing parent, directory fsync failure, crash after file rename, crash after current symlink rename and lock/PID cleanup races.
 
 **Статус:** path inventory from §§4.19/4.24 is now connected to filesystem-operation semantics and target root classes. Exact physical layout and Ubuntu filesystem acceptance remain open. No source code or scripts changed.
+### 4.30. State readers/writers, transition semantics и compatibility map
+
+**Основание:** §§4.12, 4.17, 4.19, 4.24 и 4.26 уже фиксируют update order, crash matrix, persistent data и целевую versioned-release schema. Этот раздел сводит конкретные state artifacts, их readers/writers и переходы; он не заменяет эти нормативные разделы.
+
+#### 4.30.1. Реестр state и metadata artifacts
+
+| Artifact | Текущие writers | Текущие readers/consumers | Семантика и standalone disposition |
+|---|---|---|---|
+| build-manifest.json | build-rust-core-release.sh генерирует в staged package | transaction.rs validate_manifest; plugin-backup.sh читает config_generation; tests/restore используют snapshot copy | Build/release identity + config generation + five plugin satellite deployment entries. Сохранить build identity/integrity role; адаптировать schema после consumer map; не удалять без замены consumers |
+| config-schema.json | release builder copies product schema | transaction.rs validates schema_version/current_generation against build manifest; config validation is separate | Product config contract, release-owned read-only metadata; сохранить generation consistency check |
+| installed-state.json | transaction.rs write_installed_state; plugin-management.sh creates initial baseline JSON during adoption/bootstrap helper | transaction.rs read_installed_state; startup gate compares build/release/config generation and satellites identity | Frozen strict v1 payload: installed_build_id, release_id, config_generation, satellites_build_id. Не расширять; shell writer и Rust reader должны оставаться согласованными до миграции |
+| update-state.json | transaction.rs write_update_state and retry/failure helpers | startup_gate, external recovery, rollback, readiness/commit; plugin-management.sh reads status/phase to gate panel start/recovery | Frozen strict v1 payload: status/phase, previous/target build/release/config identity, previous satellites identity, saved service state, config_backup, rollback_attempted. Новая standalone transaction schema — отдельный файл/format version |
+| last-good snapshot + integrity.json | transaction snapshot/rotation code; shell pre-update baseline helper has a separate legacy snapshot writer | startup gate validates snapshot/build ID; rollback validates entire tree before restore; interrupted rotation reconciled | Current snapshot contains package tree + host libexec + units. Target is accepted immutable release reference + snapshots of changed host-owned resources; preserve old-format recovery during migration |
+| config.json.gen-1.bak | transaction prepare_config_migration before 1 → 1.1 migration | rollback reads only if update state references exact allowed filename | Transactional generation source copy; keep until transaction/compatibility policy permits; not a user backup |
+| config.json.bak | http_server config/feature/Web UI writers before atomic config replacement | config recovery/admin paths and tests | Separate local config recovery copy; not generation backup or last-good |
+| telegram-bot-registration.json | plugin-management.sh after accounts/config/host files/units have already been created; cleanup watcher rewrites missing_checks and removes registration last | transaction.rs uses existence + root ownership as Telegram scope gate; plugin-management validates schema/root and reads created account flags; cleanup watcher reads ownership flags and root | Current schema records plugin_root/data_dir, created user/group flags, unit names and missing_checks. No durable activation phases/per-file ledger; new standalone registration must key off installation_id and have intent/checkpoints before side effects |
+| telegram-bot.env | plugin-management.sh credential prompt/configure writes token + allowed user IDs through temp/rename | Bot reads via DOH_TELEGRAM_BOT_CONFIG after systemd read-only bind mount | Protected secret/config, currently in package root. Move outside immutable release; preserve root:bot-group 0640-equivalent access and Bot read-only boundary |
+| Telegram update offset | Bot persist_offset() writes offset before handling command side effects | Bot load_persisted_offset() skips previously acknowledged updates | Persistent Bot state; private regular file, temp+fsync+rename+parent fsync. At-most-once behavior is intentional to avoid replaying destructive commands after acknowledgement failure |
+| status-api.token | Core http_server::write_status_token creates fresh random token at daemon startup | status/Web UI client authorization; Broker settings status CLI can query runtime status | Runtime bearer credential, not stable product secret or release metadata. Keep protected and rotate/recreate under current semantics |
+| daily package archive | plugin-backup.sh writes dhm.gen-<config_generation>.tar.gz | Operator/support/update tooling; helper validates archive before publication and keeps one | Internal package archive excludes data/, backup/, plugin.log. Preserve distinction from last-good and generation backup |
+
+#### 4.30.2. Current update state machine
+
+| Durable status | Phase / transition | Writer and meaning | Startup/recovery behavior |
+|---|---|---|---|
+| update_pending | prepared | startup_gate_with_runtime writes previous/target identities and pre-update ServiceState before service side effects | Pending transaction is recovered/rolled back if interrupted |
+| update_pending | satellites_stopped | Written after stop_update_services succeeds | Recovery restores previous package/host/config/service state |
+| update_pending | satellites_installed | Written after conditional manifest artifact installation | Recovery restores previous host artifacts and package snapshot |
+| update_pending | config_backup_created | Written after prepare_config_migration; config_backup may reference config.json.gen-1.bak | Recovery restores generation backup when present and referenced |
+| migration_applied | migration_applied | Written after apply_config_migration succeeds | Still pending until startup/readiness and commit complete |
+| starting | readiness_pending | Written after previously active services are started | First transient readiness failure remains pending for one process restart retry |
+| starting | readiness_retry | startup_gate durably claims the single retry before next readiness attempt | A further transient or terminal failure moves to rollback_pending |
+| rollback_pending | readiness_failed or rollback_started | Persisted on terminal/second readiness failure or before destructive rollback | External recovery may resume; full snapshot validation precedes service stop/restore |
+| rollback_failed | rollback_failed/manual recovery required | Persisted for terminal rollback failure | Automatic start/retry is blocked pending manual recovery |
+| committed | committed | installed-state is written first, then update-state committed; last-good rotation follows | Startup reconciliation may complete snapshot rotation if commit record exists but rotation was interrupted |
+| rolled_back | rollback_complete | Written after previous package/host/config/installed state and service activity are restored | No further external rollback required |
+
+Important ordering: `commit_after_ready_with_paths()` writes installed-state first, then update-state committed, then rotates last-good. The previous last-good must remain available until durable commit is recorded; postcommit snapshot completion must be recoverable. `recover_pending_rollback_with_paths()` does not consume the one readiness retry when status is starting/readiness_pending.
+
+#### 4.30.3. Readers/writers and compatibility constraints
+
+- InstalledState and UpdateState use strict deserialization with deny_unknown_fields. Older recovery binaries cannot safely read an expanded legacy object; keep these payloads frozen and introduce a separate versioned transaction/bootstrap record.
+- The shell adoption helper writes installed-state.json using jq and the same four legacy keys; changes to the legacy schema affect both Rust and shell writers/readers.
+- The transaction's config_backup field currently accepts only the literal config.json.gen-1.bak. A new migration scheme must not treat arbitrary state-provided paths as trusted filesystem paths.
+- satellites_build_id is not a reliable complete inventory identity: commit currently sets it based on whether host_libexec/plugin-backup.sh exists. Do not reuse it for standalone release identity.
+- Telegram registration is not an installation registration. It is an optional component ownership record, currently written after multiple host side effects and used as a scope gate. Keep these concepts separate.
+- Bot offset has at-most-once semantics: it is persisted before command handling. Changing to at-least-once would risk replaying stop/restart/settings actions and requires a deliberate protocol redesign.
+- Daily package archive, last-good, config-generation backup and config.json.bak are four distinct artifacts with different readers, exclusions, retention and rollback roles.
+- status-api.token is regenerated at daemon startup and is not equivalent to Telegram Bot token; do not merge their secret lifecycle.
+
+#### 4.30.4. Standalone state design prerequisites
+
+1. Define separate versioned installation registration, transaction journal, bootstrap journal and optional-component ownership record; each needs strict schema/version and atomic writer contract.
+2. Define state transition invariants for FreshInstall, Update, Rollback, Recovery and Uninstall; state must be sufficient to reconcile filesystem, current pointer, systemd state and host ownership after any crash boundary.
+3. Specify old/new recovery compatibility: which binary reads which state formats, when new-format state may be published, and how rollback remains possible if the new daemon cannot start.
+4. Define retention/deletion conditions for generation backups, last-good references, Bot offset, Telegram secret and package archive independently.
+5. Add child-process crash injection after each durable state write and immediately before/after each corresponding side effect; test repeated recovery for idempotence.
+6. Preserve at-most-once Bot command semantics unless user explicitly chooses a different delivery guarantee.
+
+**Статус:** current state artifacts, writers/readers and update transitions are mapped. New standalone schema, migration order and recovery binary compatibility remain design work. No source code or scripts changed.
