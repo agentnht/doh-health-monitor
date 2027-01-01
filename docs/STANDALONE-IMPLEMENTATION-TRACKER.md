@@ -232,3 +232,83 @@ Add one entry per meaningful implementation batch. Keep it factual and link comm
 - Approve standalone paths, ownership, privilege/init model, manifest and migration contract.
 
 **Exit review:** do not mark Stage 0 complete until S0-01 through S0-15 are done or explicitly dispositioned with an approved decision. Do not begin Stage 1 source implementation against guessed paths or ownership rules.
+
+
+### 4.8. Detailed runtime and transaction trace — second discovery batch
+
+The following findings were verified directly against the current branch source during the next Stage 0 pass. They refine, rather than replace, the initial inventory above.
+
+#### Rust Core data-root and startup contract
+
+1. `main.rs::plugin_data_dir()` is the central CLI resolver and currently returns an error unless `LUCX_PLUGIN_DATA` is set. The daemon and temporary Web UI have separate direct reads of the same variable. This means removing the variable requires consolidating all three entry paths, not just changing one helper.
+2. CLI operations depending on the data root include feature status/configuration, Smart Hosts enable/disable, and DNS explanation. The standalone contract must cover daemon, Web UI and every CLI invocation.
+3. The data root is used for:
+   - `config.json`;
+   - `doh-servers.txt`, `tst-domen.txt`, `local-hosts.txt`;
+   - `status-api.token`;
+   - `doh-health-monitor.lock` and `doh-health-monitor.pid`;
+   - `config.json.bak`, `config.json.lock`;
+   - `installed-state.json`, `update-state.json`, `config.json.gen-1.bak`;
+   - runtime subtrees used by cache, Smart Hosts/SRC and updater generations (module-level enumeration remains open).
+4. `config_sources::initialize_files()` creates the data directory as mode 0700 and creates the four default configuration/source files only when absent. Existing files are not treated as disposable package content.
+5. The HTTP configuration editor writes a protected `config.json.bak` before atomically replacing the config. Feature CLI and Web UI share this managed-config path. This is a separate backup from both the package archive and last-good snapshot.
+6. `transaction::validate_data_directory()` currently requires a real root-owned directory. Standalone runtime-user design must preserve safe access while deciding whether the daemon remains root or receives a narrower ownership model; do not casually change this validation.
+7. Process locking is inside the data root. A path migration must prevent two binaries using different data roots from both acquiring independent locks against the same product installation.
+
+#### Transaction state, snapshots and recovery
+
+1. Transaction state is persisted in the data root:
+   - `installed-state.json` records installed build/release/config generation and satellites build identity;
+   - `update-state.json` records previous/target identities, phase/status, active service state, optional config backup name and rollback-attempt state.
+   Both are versioned on-disk compatibility contracts; the source explicitly warns that adding fields to the frozen v1 structs can break rollback by older binaries.
+2. Last-good is not under the data root. It is fixed at `/var/lib/doh-health-monitor/last-good`. Host helpers are fixed at `/usr/local/libexec/doh-health-monitor`; systemd units at `/etc/systemd/system`; Telegram registration at `/var/lib/doh-health-monitor/telegram-bot-registration.json`.
+3. A last-good snapshot contains:
+   - a copy of the package tree under `plugin/`, with runtime data skipped;
+   - host libexec contents under `host/libexec/`;
+   - the seven explicitly listed managed unit files under `host/systemd/`;
+   - a snapshot integrity manifest with path, type, mode, uid/gid, size and file SHA-256.
+4. Snapshot publication is staged and validated before rotation. The current snapshot is preserved as a previous slot during publication; recovery logic handles interrupted directory swaps. Rollback validates the complete snapshot before stopping services or mutating package/host state.
+5. Rollback restores package tree, host libexec tree and captured unit files, restores the prior config generation from the migration backup when required, rewrites installed state, restores previously active Bot/Broker/timers, and records rollback completion. Retryable failures leave durable rollback-pending state; terminal rollback failure requires manual recovery.
+6. The startup gate validates the package manifest and satellites, ensures a baseline snapshot for a first accepted installation, records an update transaction, stops previously active satellites/timers, installs required satellite artifacts, migrates config, restores the previous active service state and then waits for main HTTP/satellite readiness before commit.
+7. Commit persists installed identity before rotating last-good. A later startup reconciles the snapshot against installed identity if the process stopped between these writes. This ordering and crash recovery are product guarantees to preserve.
+8. The transaction engine invokes `systemctl` directly and assumes systemd paths. It captures active state for four persistent services/timers (Bot, Broker, cleanup timer, backup timer), while the seven-unit snapshot also contains cleanup/backup oneshots and panel autostart. The latter is a snapshot of files, not proof that those services are active or product-owned.
+9. External rollback recovery is deliberately designed to run from host libexec when the package executable is absent or replaced. Any standalone installer must preserve an independently executable recovery path and its safe target validation.
+
+#### Admin script: standalone and panel modes coexist in source
+
+A more detailed pass found that `plugin-management.sh` already contains both panel-specific and standalone-related branches; the initial menu classification alone understated this.
+
+1. `detect_plugin_service()` checks both `lucx-plugin-doh-health-monitor` and the standalone `SYSTEMD_SERVICE_NAME`. It refuses to proceed if both are active, and also refuses to guess if both units are installed but inactive. This dual-owner guard is an existing invariant.
+2. Panel API autostart is a distinct optional adapter: its generated unit depends on `x-ui.service`, injects `LUCX_PLUGIN_DATA`, and calls the Plugin Manager API. Its menu actions include start/stop/restart, API status, Host override and enabling/disabling this panel autostart unit.
+3. The panel-autostart migration path removes legacy direct-systemd daemon/healthcheck units before installing the panel API unit. This is not a generic standalone uninstall path and must not be reused to remove standalone service definitions.
+4. Daily package backup creates a separate systemd service/timer. The helper archives the package tree and excludes `data/`, `backup/` and `plugin.log`; this archive is not a full data backup.
+5. Web UI launch explicitly runs `LUCX_PLUGIN_DATA="$PLUGIN_DATA_DIR" "$PLUGIN_BIN" web` under a coprocess and closes the pipe to stop it. The standalone CLI contract can keep the stdin supervisor behavior as a supported mode, but must not require LucX to provide the pipe.
+6. Smart Hosts administration invokes the Rust CLI with `LUCX_PLUGIN_DATA` explicitly. This is a second concrete call path to convert alongside the daemon and Web UI.
+7. Telegram activation creates/validates service accounts and groups, writes `telegram-bot.env` under the package root, stages Bot/Broker/management/cleanup binaries and four systemd units in host locations, and writes a root-only registration record. Activation is explicit and opt-in.
+8. The cleanup watcher is not a simple immediate delete hook. It requires six consecutive five-minute checks with the plugin directory absent, resets the counter if the directory returns, disables Bot/Broker, checks for active processes, conditionally removes only accounts/groups it created, and removes cleanup units/registration only after successful cleanup. It is currently coupled to package-directory absence; standalone uninstall needs an explicit product-owned removal signal while retaining retry safety and ownership checks.
+
+#### Backup scopes — do not conflate
+
+| Mechanism | Current scope | Does not establish |
+|---|---|---|
+| Web UI / feature config backup | Previous `config.json` as `config.json.bak` | Full source lists, tokens, caches, Telegram credentials or package restore. |
+| Config-generation migration backup | Pre-migration `config.json` as `config.json.gen-1.bak`, referenced from transaction state | General user-data backup or long-term retention. |
+| Last-good transaction snapshot | Package tree (excluding runtime data), host libexec, seven managed unit files, integrity manifest | A copy of runtime data root; secrets/config files stored outside captured package/data boundaries need separate policy. |
+| Admin package backup | Package tree excluding `data/`, `backup/`, `plugin.log`; one verified archive retained | User configuration/data restore. It is a package archive, not a complete product backup. |
+
+A complete standalone backup/restore contract therefore remains an explicit Stage 0 decision. The implementation must not silently expand or shrink any existing archive promise.
+
+### 4.9. Refined Stage 0 findings and remaining checks
+
+| Item | Newly confirmed | Still open before completion |
+|---|---|---|
+| S0-03 runtime paths | Central and direct `LUCX_PLUGIN_DATA` call sites; CLI/Web UI/daemon paths; config/source files; token, lock/PID and transaction state; root-owned data-root validation | Enumerate every module subdirectory and all filesystem paths in runtime modules; inventory every environment variable across all executables/scripts and distinguish tests. |
+| S0-04 transaction | State files, hardcoded host paths, snapshot contents/integrity, staging/rotation, config migration backup, rollback and independent recovery flow | Map all failure boundaries and cleanup effects to resource ownership; validate compatibility of state schema and exact satellite replacement/removal rules. |
+| S0-05 admin | Standalone-vs-panel service detection, dual-active refusal, panel API autostart and legacy-unit removal, Web UI and Smart Hosts env call sites, Telegram activation flow | Trace initialization/restart and read-only diagnostics fully; verify all menu actions' side effects and standalone lifecycle command. |
+| S0-06 systemd | Seven snapshot units vs four active-state entries; generated Bot/Broker/cleanup and backup units; separate panel-autostart and legacy units | Inspect exact standalone unit template, runtime identity, dependencies, install/enable/disable/upgrade/uninstall flows and test fixture coverage. |
+| S0-07 Telegram/Broker | Registration ownership flags, root-only file, env/config placement, unit staging, cleanup retry logic and conditional account/group deletion | Full Broker command dispatch and exact IPC directory/socket permissions; all activation partial-failure/rollback cases; credentials/state backup and migration policy. |
+| S0-08 backup | Four distinct backup/recovery mechanisms and their non-overlapping scopes documented | Find any additional restore path; define complete product backup policy for data, secrets, Telegram state and transaction metadata. |
+| S0-09 release/CI | Three executables/four scripts and fixed satellite destinations verified; host recovery helper is installed during commit | Full archive-vs-runtime dependency closure, workflow jobs and intentionally skipped smoke/preservation checks. |
+
+**Important correction to the initial inventory:** the admin script already contains a standalone service detection branch and explicitly rejects simultaneous active panel and standalone managers. This does not mean the complete standalone install/update/uninstall contract is finished; it means Stage 0 must preserve and complete an existing dual-owner safeguard rather than inventing one later.
+
