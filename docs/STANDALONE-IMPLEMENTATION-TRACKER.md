@@ -193,7 +193,7 @@ Add one entry per meaningful implementation batch. Keep it factual and link comm
 
 | Date (UTC) | Stage / item | Change | Commit | Verification | Result |
 |---|---|---|---|---|---|
-| — | Stage 0 discovery | Initial source/tree inventory recorded; no application source changed. | Tracker commit pending | Documentation workflow after commit | Pending |
+| 2027-01-01 | Stage 0 discovery / S0-01–S0-09 | Initial repository, runtime, transaction, service, package and admin inventory recorded; application source unchanged. | [6925c805](https://github.com/agentnht/doh-health-monitor/commit/6925c80529470fd6184a70b5e4449cb7246625fa) | [Documentation checks, run 190](https://github.com/agentnht/doh-health-monitor/actions/runs/53133457769) | Passed (Markdown diff/whitespace and UTF-8 checks).
 
 ## 7. Stage completion record
 
