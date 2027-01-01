@@ -109,7 +109,7 @@ Telegram Bot и Management Broker являются отдельным админ
 - заменить обязательную зависимость от LUCX_PLUGIN_DATA на собственный resolver каталогов и явные CLI/config interfaces;
 - заменить plugin-root discovery на однозначное определение корня установленного продукта и его release metadata;
 - адаптировать transaction.rs к standalone layout и составу релиза, сохранив транзакционную модель и гарантии восстановления;
-- заменить plugin build manifest на формат манифеста продукта, сохранив inventory, checksum, scope и проверку целостности компонентов;
+- убрать обязательную зависимость от plugin build manifest; выделить только действительно необходимые transaction/build identity и integrity данные. Отдельный формат или файл вводить лишь при подтверждённой необходимости;
 - перенести операции установки/обновления host-компонентов и собственных systemd units в самостоятельный installer/updater или отдельный lifecycle service, не исключая их из продукта;
 - сохранить Telegram Bot, Management Broker, регистрацию, их IPC и cleanup lifecycle, заменив только те операции, которые адресованы Plugin Manager или plugin-specific состоянию;
 - сделать LucX event socket и панельный stdin supervisor contract необязательными интеграциями;
