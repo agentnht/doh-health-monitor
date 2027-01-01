@@ -1366,3 +1366,96 @@ FreshInstall не имеет предыдущей принятой устано�
 7. Зафиксировать точный layout только после этих проверок и обновить S0-07/S0-06 так, чтобы registration и lifecycle ссылались на согласованные пути и соответствующий service manager.
 
 **Принято:** основной daemon первой standalone-версии работает от `root`; общий путь рассматривается как `/opt/etc/doh-health-monitor`; `libexec` остаётся предварительным логическим каталогом и требует платформенной проверки. **Не принято:** утверждение об универсальной исполнимости `libexec`, окончательный физический layout всех каталогов и универсальность systemd. Исходный код не изменён.
+
+
+### 4.24. Первичная карта ресурсов и жизненного цикла путей — S0-11
+
+**Статус: первичная инвентаризация выполнена по текущим исходникам; целевые физические пути и права ещё не утверждены.** Ниже разделены наблюдаемое текущее размещение, назначение ресурса и требуемое поведение standalone. Это не готовая схема каталогов и не разрешение переносить все ресурсы под один общий корень.
+
+#### 4.24.1. Принцип классификации
+
+Каждый ресурс относится к одной из следующих категорий:
+
+1. **Release tree** — исполняемые файлы, скрипты и defaults конкретной версии. Обновляются как единый проверенный комплект; не должны содержать изменяемые пользовательские данные.
+2. **Persistent product data** — настройки и пользовательские источники DNS/Smart Hosts. Не заменяются при обновлении бинарников.
+3. **Derived/runtime data** — кеши, опубликованные поколения SRC/SmartDNS и служебное состояние работы функций. Их можно пересоздавать только там, где это подтверждено контрактом конкретного компонента.
+4. **Transaction state and recovery artifacts** — installed/update state, last-good, generation/config snapshots и внутренние package archives. Каждый тип имеет собственную семантику; объединять их в одну «резервную копию» нельзя.
+5. **Host resources** — service-manager units, host helpers, installation/Telegram registration, service accounts/groups.
+6. **Ephemeral runtime resources** — sockets, временные файлы и другие объекты, срок жизни которых ограничен запуском/операцией.
+7. **Logs** — диагностический вывод и журналы; не являются пользовательскими данными и не должны попадать в last-good как часть package tree.
+
+#### 4.24.2. Release tree и поставляемые файлы
+
+| Текущий объект | Назначение / наблюдение | Целевое обращение |
+|---|---|---|
+| `bin/doh-health-monitor` | Основной Rust Core; из расположения `bin` определяется текущий plugin root | Остаётся исполняемым файлом релиза. Путь должен быть зарегистрирован как canonical executable path; замена — транзакционная |
+| `bin/doh-health-monitor-telegram-bot`, `bin/doh-health-monitor-management-broker` / текущие host copies | Дополнительные компоненты; сейчас часть поставки разворачивается в host libexec | Сохранить компоненты и их отдельные privilege/IPC contracts. Решить, запускать ли непосредственно из release tree или публиковать host copies; не переносить автоматически текущий путь |
+| `scripts/plugin-management.sh` | Смешивает SSH-меню и продуктовые операции с panel discovery/API/autostart | Сохранить продуктовые административные операции; panel-specific части удалить. Физическое имя/путь уточнить после разделения функций |
+| `scripts/telegram-bot-cleanup.sh` | Cleanup Telegram ресурсов; сейчас зависит от systemd и фиксированных host paths | Сохранить безопасную очистку только принадлежащих продукту ресурсов; привязать к отдельному lifecycle/uninstall contract |
+| `scripts/plugin-backup.sh` | Создаёт один проверенный package archive в `<release-root>/backup/dhm.gen-<generation>.tar.gz`; исключает `data/`, `backup/`, `plugin.log` | Сохранить как внутренний update/support artifact. Не считать пользовательским backup. Место хранения и способ запуска пересмотреть для standalone |
+| `defaults/*` | Исходные defaults для начального создания файлов данных | Должны оставаться частью релиза и копироваться только при FreshInstall/отсутствии соответствующего файла; не перезаписывать существующие настройки |
+| `config-schema.json` | Схема конфигурации | Сохранить как продуктовый контракт; не путать с Plugin Manager metadata |
+| `build-manifest.json` | Сейчас содержит build identity/config generation и plugin satellite deployment entries; читается transaction code | Не переносить текущую схему как есть. Оставить только после отдельного определения минимальных standalone release identity/integrity fields |
+| корневой `manifest.json` | Plugin Manager/LucX package metadata | Не является standalone release requirement; не включать в целевой release tree без отдельного потребителя |
+
+#### 4.24.3. Persistent product data и derived state
+
+Текущий Rust Core использует один `LUCX_PLUGIN_DATA` как общий data root. По исходникам подтверждены следующие объекты:
+
+| Текущий объект внутри data root | Назначение | Требуемая политика standalone |
+|---|---|---|
+| `config.json` | Основная конфигурация продукта | Persistent; бинарное обновление не заменяет. Изменение схемы — отдельная контролируемая миграция |
+| `doh-servers.txt`, `tst-domen.txt`, `local-hosts.txt` | Пользовательские/операторские DNS-источники и hosts | Persistent; не перезаписывать при update |
+| `config.json.bak` | Отдельная recovery copy Web UI/config management | Сохранить отдельную семантику; не смешивать с generation backup или package archive |
+| `config.json.gen-1.bak` | Исходная конфигурация перед переходом поколения конфигурации | Сохранять по generation migration contract и ссылке из transaction state; не удалять как обычный cache |
+| `config.json.lock` | Координация операций изменения конфигурации | Проверить, должен ли lock оставаться в persistent data root либо перейти в runtime path; не удалять активный lock |
+| `installed-state.json` | Текущая принятая build/config-generation identity; frozen v1 schema | Durable transaction state. Схему v1 не расширять: recovery binaries используют strict deserialization |
+| `update-state.json` | Durable update/rollback phase and pending state; frozen v1 schema | Durable transaction state. Сохранять crash-recovery semantics и совместимость rollback |
+| `doh-health-monitor.lock`, `doh-health-monitor.pid` | Межпроцессная блокировка и PID marker; сейчас находятся в data root | Lock и PID должны иметь однозначную идентичность установки. Физическое размещение можно изменить только сохранив защиту от двух daemon на одних данных |
+| `smart-hosts-builder-state.json`, `smart-hosts-sources.json`, `smartdns-prewarmer-state.json` | Builder catalog/state и Prewarmer state | Derived durable state; классифицировать отдельно от пользовательского config и не терять при бинарном update без обоснованной миграции |
+| `smart-hosts-builder-sources/*.txt`, `github-token.txt` | Снимки загруженных источников и необязательный GitHub token | Снимки — cache/derived source data с проверкой целостности; token — secret, требует отдельного защищённого хранения и прав, не должен попадать в package archive/logs |
+| `smart-hosts-src-generations/<id>/*`, `smart-hosts-src-current` | Immutable SRC generations и активный указатель | Согласованный generation store; публикация атомарна, активное поколение определяется pointer, а не наличием compatibility mirror |
+| `smartdns-list-generations/<id>/*`, `smartdns-list-current` | Immutable SmartDNS list generations и pointer | Аналогично SRC: сохранить атомарную публикацию и generation identity |
+| `smart-hosts-source.txt`, `smart-hosts-src.txt`, `smartdns-list.txt`, `smart-hosts-cache.txt`, `smart-hosts-runtime-cache.json`, `smart-hosts-builder-state.json` | Compatibility mirrors, legacy inputs и runtime cache | Не удалять по одному факту наличия новых generations. Для каждого файла определить writer/reader, compatibility window и допустимость пересоздания |
+| `plugin.log`, `webui-admin-check.log` (если создаются текущим runtime) | Логи | Отделить от persistent user data и recovery snapshots; определить единый log destination/rotation |
+
+Инвентаризация показывает, что текущий data root смешивает настройки, служебные состояния транзакций, кеши, поколения данных, lock/PID и секрет. Поэтому механически переименовать его в `data/` или разделить на `config/`, `data/`, `state/` без пофайловой миграционной схемы нельзя.
+
+#### 4.24.4. Transaction и recovery resources
+
+| Текущий путь/объект | Фактическое назначение | Целевая граница |
+|---|---|---|
+| `/var/lib/doh-health-monitor/last-good` | Принятый snapshot release tree плюс host libexec и systemd units; не пользовательский data backup | Отдельное durable transaction/recovery storage. Может физически находиться вне release tree; должен быть доступен recovery executable до запуска новой версии |
+| `<data-root>/installed-state.json`, `update-state.json` | Текущий build identity и фазы update/rollback | Согласовать с installation registration, но не объединять их схемы и не менять frozen payload |
+| `<data-root>/config.json.gen-1.bak` | Generation migration source copy | Отдельный generation backup с durable reference в update state |
+| `<release-root>/backup/dhm.gen-*.tar.gz` | Один проверенный архив package tree, исключающий data/ и backup/ | Внутренний package archive; не last-good и не user backup |
+| `<data-root>/config.json.bak` | Web UI config recovery copy | Отдельный механизм, не часть package backup |
+
+**Критически важное следствие:** last-good нельзя бездумно перемещать внутрь каталога, который заменяется при обновлении. Recovery path и исполняемый recovery helper должны быть доступны в течение всего окна, когда основной release tree может быть частично заменён. Точный physical layout выбирается после проверки bootstrap/recovery flow.
+
+#### 4.24.5. Host, Telegram и ephemeral resources
+
+| Текущий объект | Назначение | Что требуется для standalone |
+|---|---|---|
+| `/usr/local/libexec/doh-health-monitor/*` | Host copies Telegram Bot, Broker, cleanup/backup/recovery helpers и скриптов | Сохранить требуемые helper capabilities, но согласовать единое install ownership/path. Не считать `/usr/local/libexec` обязательным для всех платформ |
+| `/etc/systemd/system/*.service|*.timer` | Основной daemon, healthcheck, Telegram/Broker, cleanup/backup и исторический panel-autostart units | Состав целевых units определить по реальным продуктовым функциям. Panel-autostart unit исключить; service manager path принадлежит адаптеру платформы |
+| `/var/lib/doh-health-monitor/telegram-bot-registration.json` | Durable ownership registration Telegram resources | Сохранить отдельно от installation registration; добавить durable activation journal/ownership checkpoints до первого внешнего side effect |
+| `/var/lib/doh-health-monitor-telegram-bot/update-offset` | Долговечное состояние Telegram long polling | Сохранить между перезапусками/обновлениями; определить uninstall retention |
+| `<release-root>/telegram-bot.env` и `/run/doh-health-monitor-telegram-bot/bot.env` | Сейчас исходный secret/config и read-only runtime binding | Secret не должен оставаться в заменяемом release tree; перенести в защищённое persistent secret storage, runtime binding оставить временным и read-only |
+| `/run/doh-health-monitor/management.sock` | Broker Unix socket | Ephemeral runtime resource; физический run path задаётся платформенным runtime-dir contract, не под `/opt/etc` |
+| `/run/lock/doh-health-monitor-telegram-cleanup.lock`, временные `.tmp` | Операционные lock/temp files | Различать transient locks и атомарные temp files. Temp рядом с durable target может быть необходим для atomic rename/fsync и не равен runtime socket/PID |
+
+#### 4.24.6. Исключаемые panel-only ресурсы
+
+В целевой standalone архитектуре не должно быть ресурсов или поведения, предназначенных для LucX/Plugin Manager: обнаружение x-ui process/cwd, вычисление plugin data path, `LUCX_*` environment contract, panel API credentials/token/lock, panel autostart unit, plugin package manifest и `/usr/local/bin/dhm` symlink как побочный эффект установки. Смешанный текущий admin script нельзя удалять целиком: из него предварительно выделяются и сохраняются самостоятельные продуктовые операции.
+
+#### 4.24.7. Выводы и следующие проверки
+
+1. Один текущий data root не означает, что весь его состав должен остаться в одном физическом каталоге. Но разделение на config/data/state допустимо только после определения зависимостей между writers/readers и migration semantics.
+2. `/opt/etc/doh-health-monitor` пока является направлением общего корня, но его нельзя автоматически назначить одновременно install root, executable root, persistent data root и runtime root. Назначение `/opt/etc` как config-oriented location требует проверки на каждой целевой платформе.
+3. Installation registration из §4.22, installed/update state, last-good, Telegram registration и Telegram offset — разные ресурсы с разными схемами, владельцами и сроками жизни. Их физическое размещение можно согласовать, но нельзя объединять семантически.
+4. Основной daemon v1 работает от root; это не означает, что Bot получает доступ на запись к config/state/secret. Broker и Bot сохраняют отдельные privilege/IPC boundaries.
+5. Следующий пакет S0-11 должен определить для каждой подтверждённой целевой платформы: доступные постоянные/исполняемые файловые системы, mount options, canonical install/data/state/backup/run paths, owner/mode, atomic rename/fsync semantics, service manager и поведение после reboot.
+6. После этой проверки следует утвердить минимальный physical layout и обновить §4.21 (lifecycle), §4.22 (registration) и §4.23 (общий корень). Только затем можно начинать реализацию path resolver и installer.
+
+**Не принято этим разделом:** окончательное размещение любого каталога; перенос last-good внутрь `/opt/etc`; обязательность физического `libexec/`; размещение secrets в release tree; универсальная поддержка systemd/procd/Entware. Исходный код не изменён.
