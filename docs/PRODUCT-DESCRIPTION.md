@@ -331,7 +331,7 @@ Telegram Bot и Management Broker являются отдельным админ
 
 ### 12.6. Release/CI
 
-- Проверять standalone manifest и checksums для каждого артефакта и компонента.
+- Проверять release identity и checksums каждого артефакта/компонента по принятому standalone contract; отдельный manifest-файл не является обязательным.
 - Проверять полноту release bundle: Rust Core, defaults, broker/bot/helpers по утверждённому scope, units/templates и installer.
 - Проверять отсутствие секретов и файлов, не входящих в release inventory.
 - Shell syntax check, ShellCheck и тесты installer на mock-командах/root filesystem.
