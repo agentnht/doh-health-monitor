@@ -635,3 +635,10 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - После проверки зафиксировать physical layout и lifecycle; OpenWrt/Entware вынесены за пределы Stage 0 первой версии.
 - Нормативный источник: tracker §4.25. Код не изменён этим решением.
 
+### Baseline первой standalone-версии
+
+- Пользователь подтвердил **Ubuntu 24.04.5 LTS x86_64 с systemd** как baseline первой standalone-версии.
+- Это исходная среда разработки, сборки и acceptance-проверок, а не заявление о поддержке любого Linux x86_64.
+- ABI/runtime dependencies, минимальные версии системных компонентов, пути, mount options, permissions, atomic rename/fsync и crash/reboot recovery ещё требуют проверки.
+- Нормативный источник: tracker §4.25.5.
+
