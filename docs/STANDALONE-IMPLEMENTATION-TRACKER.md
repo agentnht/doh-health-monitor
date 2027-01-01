@@ -94,7 +94,7 @@
 | S0-01 | Изучить инструкции репозитория и зафиксировать исходное состояние ветки | **Выполнено** | AGENTS.md; исходная ревизия ветки b11e3aec2f1630886897b18e011819437c48644c | Работа соответствует правилам ветки/CI; переключения ветки нет. |
 | S0-02 | Перечислить компоненты и артефакты репозитория | **Выполнено — первичная инвентаризация** | Рекурсивное дерево Git; таблица компонентов выше | Классифицированы все executable, scripts, config/default, services, tests и release artifacts. Детальная инвентаризация служб/ресурсов остаётся открытой. |
 | S0-03 | Проследить runtime-пути и жизненный цикл запуска Rust Core | **В работе — инвентаризация data paths расширена** | Помимо основных файлов выявлены persistent-файлы Smart Hosts/SRC/updater/prewarmer, status token и config lock; DNS response cache в dns_cache_store.rs — in-memory, а не файл. Три точки чтения LUCX_PLUGIN_DATA подтверждены. | Завершить исчерпывающий поиск runtime env/path по всем production-модулям, включая logging и updater временные файлы; сверить Web UI/CLI/daemon call sites. |
-| S0-04 | Проследить владение ресурсами при транзакциях/обновлении/rollback | **В работе** | transaction.rs; config-generation-and-transactional-updates.md | Для каждого snapshot, установленного артефакта, unit, registration и state file определить действия создания/обновления/восстановления/удаления. |
+| S0-04 | Проследить владение ресурсами при транзакциях/обновлении/rollback | **В работе — основные границы транзакции прослежены** | Подтверждены startup phases, conditional satellite install, config migration backup, readiness retry, commit ordering, last-good rotation и внешний recovery executable. | Осталось завершить полный failure-boundary matrix, проверку очистки/замены артефактов и связать все тесты с crash points. |
 | S0-05 | Проследить все пункты админ-меню и использование panel API | **В работе — побочные эффекты инициализации/Telegram уточнены** | Инициализация редактирует config.json под lock, сохраняет backup и при неподтверждённом restart/listener readiness восстанавливает исходную конфигурацию; Telegram units генерируются прямо в shell-функции. | Завершить разбор всех вложенных пунктов, диагностики и ошибок управления сервисами; отделить продуктовые операции от panel API. |
 | S0-06 | Сверить список systemd units и модель состояния служб | **В работе — генерация units уточнена** | Четыре Telegram units генерируются функцией telegram_bot_write_unit_files; backup service/timer также генерируются скриптом. Panel autostart — отдельный шаблон в скрипте. Отдельного каталога systemd/ в ветке нет; doh-health-monitor.service и healthcheck units — legacy identifiers, которые удаляются при переходе на panel API autostart, а не шаблоны текущей автономной установки. | Проверить все generated unit contents и backup unit generation, ownership/permissions, enable/disable, snapshot/restore/uninstall; отдельно определить автономный daemon unit contract. |
 | S0-07 | Проследить Telegram/Broker registration, config, IPC и cleanup | **В работе — первичный поток прослежен** | Проверены Bot config/env, аргументы и allowlist Broker, схема registration, генерируемые units и cleanup script. | Завершить разбор всех failure/rollback paths, политики резервирования секретов и условного удаления созданных пользователей/групп. |
@@ -405,3 +405,57 @@ Workflow .github/workflows/rust-core.yml имеет jobs rust-format и telegram
 - Изменён только этот Markdown tracker; исходники, скрипты и workflow не менялись.
 
 - Commit: f5549179dbfcd0b9a198aa0d8677ce75dbbfb138. Docs-only CI run #199 (53140532699) — success: Markdown diff checks passed. Run: https://github.com/agentnht/doh-health-monitor/actions/runs/53140532699.
+
+
+### 4.12. Пятый пакет исследования — точные границы update/rollback
+
+Трассировка выполнена по transaction.rs: startup_gate_with_runtime(), install_satellites_with_paths(), stop_update_services(), start_services(), snapshot_current_with_paths_and_hooks(), recover_rollback_with_paths(), recover_pending_rollback_with_paths() и commit_after_ready_with_paths().
+
+#### Запуск транзакции и порядок операций
+
+1. startup_gate() вызывается из daemon startup до запуска DNS/HTTP/background workers. Он требует root:root data directory, вычисляет plugin root из current_exe()/bin/.. и использует фиксированные host paths. Это не внешний installer transaction: он стартует после того, как новый package tree уже оказался в plugin root (сегодня это делает Plugin Manager overlay).
+2. При отсутствии installed-state первая adoption делает baseline snapshot текущего package tree и существующих host files. Важно: это уже текущее дерево пакета, а не гарантированно прежняя версия до overlay. Такой snapshot позволяет откатить host/data migration в рамках первой регистрации, но не является rollback к отсутствовавшему ранее пакету.
+3. При обновлении существующей установки до любых изменений проверяется наличие last-good и совпадение его build_id с installed-state. Несовпадение или отсутствие snapshot блокирует update как небезопасный.
+4. До остановки сервисов атомарно записывается update-state с status=update_pending, phase=prepared, предыдущей и целевой build/release/config identities и снимком active state. После этого останавливаются только ранее активные Bot/Broker/cleanup timer/backup timer; cleanup и backup oneshot должны завершиться, прежде чем продолжать.
+5. Satellite installation определяется registration file: артефакты scope=telegram пропускаются, если root-owned Telegram registration отсутствует; scope=always (plugin-backup helper) устанавливается независимо. Каждый файл копируется атомарно с проверкой owner/mode и SHA-256. Текущий код не делает manifest-driven prune произвольных дополнительных файлов в host libexec — этот аспект нужно отдельно учесть в uninstall/upgrade design.
+6. Создаётся config generation backup (если нужна миграция), его имя фиксируется в update-state; затем миграция применяется атомарно. После этого запускается ранее активный набор служб и транзакция переходит в status=starting/phase=readiness_pending.
+
+#### Readiness, commit и recovery
+
+- Readiness проверяет HTTP /healthz основного daemon (200), активность тех satellite units, которые были активны до update, отсутствие роста restart counters Bot/Broker, завершение cleanup/backup oneshot и наличие Broker socket, если Broker был активен.
+- Первая transient readiness failure сохраняет pending для одной попытки после перезапуска процесса. Startup gate долговечно отмечает retry как использованный; повторный transient failure или terminal failure переводит транзакцию в rollback_pending. Это намеренная одноразовая retry policy.
+- Commit после readiness копирует текущие management script и recovery executable в host libexec, проверяет build identity, записывает installed-state, затем update-state=committed и только после durable commit record ротирует last-good. Если процесс остановился между commit record и snapshot rotation, следующий startup gate завершает snapshot, сравнив build_id.
+- Rollback сначала записывает rollback_pending, затем полностью валидирует last-good (integrity manifest, дерево, владельцы/права) до остановки служб и любых восстановительных изменений. Восстанавливаются package tree, host libexec, семь unit files, прежняя config generation из config.json.gen-1.bak при необходимости, installed-state и прежнее active state служб.
+- Host recovery entrypoint работает из host libexec и не вычисляет plugin root через current_exe(). Если live plugin executable отсутствует, проверенный host recovery binary может временно восстановить ожидаемый executable slot; после rollback daemon re-exec запускает восстановленный root-owned executable.
+- Ошибка rollback классифицируется: retryable systemd/D-Bus failure оставляет rollback_pending для повторного восстановления; terminal failure записывает rollback_failed/manual_recovery_required и блокирует автоматический старт до ручного вмешательства.
+- installed-state и update-state — frozen v1 on-disk contracts с deny_unknown_fields. Нельзя просто добавлять поля: старый recovery binary не сможет прочитать изменённую структуру. Новые поля требуют отдельного версионируемого файла/миграции.
+
+#### Ресурсные границы, которые автономизация обязана сохранить
+
+| Ресурс | Что делает текущая транзакция | Следствие для автономного контракта |
+|---|---|---|
+| Package tree | Snapshot без data/, backup/, plugin.log; staged restore и атомарная замена дерева | Нужен однозначный install root и сохранение crash-safe directory swap. |
+| Runtime data root | installed/update state и config migration backup; целиком в last-good не копируется | Данные/секреты требуют отдельного backup contract, не подменять last-good. |
+| Host libexec | Устанавливает satellites и при commit сохраняет management/recovery helpers; snapshot всего дерева | Нужны owner manifest и политика удаления только ресурсов, которыми владеет продукт. |
+| Systemd unit files | Snapshot семи имён; active state четырёх постоянных служб/timers; daemon-reload при восстановлении | Отделить файлы определения от фактического active/enabled state; не считать все семь активными. |
+| Telegram registration | Определяет, можно ли ставить Telegram-scoped satellites | Registration — переключатель scope, а не доказательство здоровья Bot/Broker. |
+| Last-good | Временная staging копия, integrity manifest, ротация current/previous, recovery после прерванной ротации | Сохранить staging/validation/fsync/rotation semantics при смене путей. |
+| Recovery executable | Отдельная host-level копия вне заменяемого package tree | Автономное обновление обязано иметь recovery path, независимый от новой/повреждённой версии пакета. |
+
+Ключевое ограничение текущей реализации: транзакция привязана к root-owned data/package directories, systemctl, /etc/systemd/system и фиксированным /var/lib и /usr/local/libexec paths. Поэтому её нельзя объявлять автономной только после снятия LUCX_PLUGIN_DATA; потребуется согласованная замена host resource contract при сохранении описанного порядка операций.
+
+#### Открытые проверки после трассировки
+
+1. Проверить каждую точку отказа между записями фаз и side effects: stop services, satellite copy, config backup/migration, start services, readiness, recovery helper publication, installed-state, committed state и snapshot rotation.
+2. Проверить поведение при лишних/устаревших satellite files в host libexec и определить, когда их разрешено удалять.
+3. Сопоставить тесты transaction.rs с указанными crash points; проверить ignored tests, baseline reader compatibility и актуальные CI результаты.
+4. Согласовать, кто и когда выполняет pre-start staging/activation для standalone installer, чтобы первая транзакция не принимала уже overlay-нутый package tree за старую версию.
+
+
+### Журнал пакета исследования 5 — транзакционные границы
+
+- Прослежены startup gate, первая adoption, update phases, satellite scope gating, readiness retry, commit ordering, last-good rotation и rollback recovery.
+- Подтверждено, что текущий startup transaction запускается после появления package tree в plugin root; первая adoption snapshot-ит текущее дерево, а не гарантированно предыдущую версию.
+- Уточнено, что Telegram satellites ставятся только при наличии root-owned registration, а always-scoped backup helper — независимо.
+- Подтверждена независимая host-level recovery копия и frozen v1 compatibility contract для installed/update state.
+- Остались failure-boundary matrix, prune policy host satellites и согласование pre-start staging standalone installer.
