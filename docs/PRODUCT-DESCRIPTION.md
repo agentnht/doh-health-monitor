@@ -284,7 +284,7 @@ Telegram Bot и Management Broker являются отдельным админ
 
 ### 12.2. Транзакции, целостность и восстановление
 
-- Проверка release identity, manifest schema, component inventory, checksum, mode и scope.
+- Проверка release identity и integrity metadata, состава bundle, checksum и прав файлов. Проверять schema/scope только для реально принятого standalone metadata contract.
 - Установка и обновление каждого always-компонента; включение/отключение optional Telegram-scoped компонентов.
 - Snapshot/last-good создаётся до изменения установленного состояния; rollback восстанавливает бинарники, host helpers, конфигурационные миграции и service state в согласованном виде.
 - Проверки отказа на каждом шаге транзакции: staging, остановка служб, установка компонентов, миграция, запуск, readiness, commit.
