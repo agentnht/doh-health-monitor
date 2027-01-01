@@ -596,15 +596,15 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - NO PANEL: никаких LucX/Plugin Manager API, token, Host, cwd/process discovery, autostart, adapters или modes.
 - XRAY: external; read-only diagnostics; routing настраивает оператор.
 - V1 DAEMON: root.
-- COMMON PATH DIRECTION: /opt/etc/doh-health-monitor; физический layout ещё не полностью утверждён.
+- INSTALL LAYOUT: user confirmed versioned releases/<build-id>/ plus atomic current symlink and independent recovery/; exact physical paths still open. Earlier /opt/etc/doh-health-monitor is only a direction, not a frozen path.
 - LIBEXEC: logical directory only; execution verify per platform.
-- PLATFORMS: общий directory direction для Entware/OpenWrt/Linux; service managers differ, support not yet proven.
+- PLATFORMS: first standalone v1 baseline is Ubuntu 24.04.5 LTS x86_64 + systemd; OpenWrt/Entware are out of v1 scope.
 - PACKAGE: no ZIP.
 - FIRST INSTALL: FreshInstall; no pre-ZIP baseline/adoption assumption.
 - UPDATE: replace binaries; migrate config only if needed; preserve data.
 - STATE: installed-state/update-state v1 frozen; separate installation registration.
 - BACKUPS: package archive != last-good != config generation backup != config.json.bak; none is a full user backup.
-- MANIFEST: root manifest.json is Plugin Manager artifact; build-manifest satellite schema not automatically standalone.
+- MANIFEST: root manifest.json is Plugin Manager artifact; build-manifest.json is actively consumed by transaction.rs for build/config identity and satellite integrity/install. Preserve its transaction role and adapt plugin-coupled schema/targets to standalone; do not remove it without replacing consumers.
 - TELEGRAM/BROKER: preserve as product capabilities; opt-in; durable ownership journal before side effects; Bot least privilege, Broker restricted root.
 - TRANSACTION: pending state before side effects; readiness before commit; validate snapshot before destructive rollback; one transient readiness retry; fail closed on terminal recovery failure.
 - TESTS: forward crash matrix, commit/rollback boundaries, Stop/Start preservation, FreshInstall/uninstall fault injection, target platform/VPS E2E.
@@ -642,3 +642,29 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - ABI/runtime dependencies, минимальные версии системных компонентов, пути, mount options, permissions, atomic rename/fsync и crash/reboot recovery ещё требуют проверки.
 - Нормативный источник: tracker §4.25.5.
 
+
+## 17. Versioned release architecture and transaction specification (§4.26)
+
+- User explicitly confirmed: standalone v1 uses immutable versioned release directories `releases/<build-id>/` and an atomically switched `current` symlink.
+- Stable installation identity (`install_root`) is distinct from active release root. Never derive install_root from `current_exe()`: Linux may expose the physical executable path inside the resolved release directory.
+- `current` is constrained to a verified release directly under this installation's `releases/`; temporary symlink + atomic rename/replace + parent-directory fsync. Exact filesystem behavior must be tested on Ubuntu 24.04.5.
+- Recovery executable remains outside releases/current and must be usable if current is missing, malformed or points to an uncommitted release.
+- Persistent product data, installation registration, transaction state, last-good metadata and secrets remain outside immutable release directories; exact physical paths are still undecided.
+- Update flow: resolve identity; validate candidate manifest/hashes; stage and fsync; atomically publish immutable release; persist transaction intent before service side effects; quiesce previously active product services; migrate config only if required with generation backup; atomically switch current; restart previously active services; readiness; durable commit; only then permit retention/GC.
+- A running process does not change executable when current switches; controlled restart is required. Recovery uses previous/target build IDs and durable transaction state, not symlink value alone.
+- Rollback switches current back to verified previous release; restores config generation and changed host resources as required; restores prior service activity and verifies readiness. FreshInstall has no previous release and must not fabricate last-good.
+- Last-good transitions from a mandatory full release-tree copy to a durable reference to an accepted immutable release plus snapshots of host-owned resources that actually change during update. Backward compatibility with existing snapshots must be designed before migration.
+- FreshInstall is a separate bootstrap transaction with durable intent/ownership checkpoints before side effects; compensation removes only resources created by that bootstrap.
+- Existing InstalledState/UpdateState structs are frozen strict v1 payloads (`deny_unknown_fields`): do not add fields. New transaction/bootstrap metadata requires a separate versioned schema and explicit old/new recovery compatibility.
+- Critical correction: `build-manifest.json` is consumed by current Rust Core transaction code to validate build identity/config generation and satellite artifacts. Preserve that consumer contract while adapting plugin-specific satellite schema/targets; root `manifest.json` and ZIP remain Plugin Manager artifacts.
+- `satellites_build_id` currently does not represent a full release inventory; commit-time logic checks for one helper file. Do not reuse it as standalone release identity without redesign.
+- GC must never remove active, pending target, previous/last-good, or process-in-use releases. Stop/Start without update must not switch current or mutate release/state/backup/config generation.
+- Normative specification: tracker §4.26. It records confirmed architecture plus target contract and open decisions; it does not mean code is implemented.
+- No source code changed. Tracker updated first, then this index. Docs CI status must be checked for the resulting commits before claiming success.
+
+### Immediate follow-up
+1. Inspect remaining transaction/recovery functions and tests against §4.26; map every current fixed-root assumption to install_root, active_release_root, persistent roots or recovery root.
+2. Design versioned transaction/bootstrap state schema and exact crash-reconciliation algorithm without changing frozen v1 structs.
+3. Map each current build-manifest satellite to release-owned vs host-owned standalone artifact; identify every consumer before schema adaptation.
+4. Reconcile last-good snapshot format and backward-compatible recovery transition.
+5. Complete S0-11 path/filesystem contract and S0-12 systemd/privilege contract before code implementation.
