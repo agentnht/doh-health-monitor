@@ -223,7 +223,7 @@ Telegram Bot и Management Broker являются отдельным админ
 - Сохранить transaction.rs как основу безопасного применения релизов; не отключать startup/update gates без равноценной замены.
 - Выделить интерфейсы хранения transaction state, product layout, release/build metadata, inventory компонентов, host operations и service control. Формат metadata определить по реальным потребителям, а не наследовать plugin manifest.
 - Заменить plugin-root discovery через current_exe()/bin/../ на product installation root и release metadata.
-- Перевести manifest с plugin ZIP contract на standalone product manifest, сохранив checksums, modes, component scopes, targets и проверку состава.
+- Удалить зависимость standalone lifecycle от plugin ZIP manifest и sidecar contract. Отдельно установить, какие build identity и integrity данные действительно нужны транзакциям; component scopes/targets проектировать только при наличии самостоятельного потребителя.
 - Сохранить snapshot/last-good, build identity checks, migration, transaction journal/state, service stop/restore, readiness checks, commit, rollback и recovery после прерывания.
 - Перенести host mutations в собственный lifecycle/installer контур с минимально необходимыми правами; сохранить установку и обновление host helpers и управление только собственными systemd units.
 - Обеспечить согласованное обновление Rust Core, Broker, Telegram Bot и других включённых компонентов. Optional satellites должны устанавливаться/активироваться по явно заданной политике, а не по наличию panel-specific файлов.
