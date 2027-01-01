@@ -696,3 +696,12 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - Proposed placement: Core/Bot/Broker and suitable runtime helpers are candidates for immutable release ownership; units, registration, runtime socket, protected secrets and recovery are installation/host-owned. Exact path/layout is not frozen by this map.
 - Remaining maps: all path/filesystem operations; state readers/writers and compatibility; systemd/privilege inventory; builder/workflow/release artifact graph.
 - Tracker §§4.18 and 4.27 remain authoritative for previously mapped unit/satellite lifecycle and transaction engine; §4.28 adds the cross-component consumer graph and preliminary disposition.
+
+
+## 20. Path and filesystem operation map — in progress
+
+- Existing path/data inventory is already documented in tracker §§4.19 and 4.24. Do not duplicate those file catalogs; the remaining task is to map each reader/writer and filesystem operation to the future installation/release/persistent/recovery/runtime/host-owned roots.
+- Transaction-specific path dependencies are mapped in §4.27: current_exe-derived plugin_root, fixed last-good/host-libexec/registration/unit roots, data-root state/config, and Broker socket readiness.
+- Satellite and external component paths are mapped in §4.28: Bot config/offset/runtime bind, Broker socket, host helper copies, backup archive, Telegram registration and systemd units.
+- The next path-map addition should focus on operation semantics: atomic temp+rename+fsync vs ordinary write/copy/delete; lock/PID/socket lifetimes; symlink/canonical containment; cross-filesystem rename constraints; and which files are durable user/config state versus regenerable runtime/cache.
+- Physical paths remain open until S0-11 validates Ubuntu 24.04.5 LTS x86_64 filesystem/mount/permissions semantics. No path should be frozen from the legacy plugin layout by copying its current absolute pathname.
