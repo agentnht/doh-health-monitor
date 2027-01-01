@@ -682,3 +682,17 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - The function map is an inventory of current implementation, not a standalone implementation claim. No Rust source, scripts or workflow files changed.
 - Remaining maps are tracked in tracker §4.27.6: satellite consumers/ownership; complete path and filesystem operations; state readers/writers/compatibility; systemd/privileges; builder/release artifact graph.
 - Docs CI for the preceding index commit 8060b783df26a78ac120674aca75abb5d05a05fe (run 53202071213) was subsequently verified as success.
+
+
+## 19. Satellite artifact consumer and ownership map (§4.28)
+
+- Main tracker §4.28 traces all five current build-manifest satellite entries through builder, transaction installer, management script, Broker/Bot, systemd units, registration, backup and cleanup.
+- The five entries are not five equivalent "Telegram satellites": management script is a mixed admin/lifecycle surface; package backup is always-scoped; cleanup is a plugin-root disappearance watcher; Bot and Broker are optional product services.
+- Recovery executable is a separate host-level artifact published from the Core binary, not one of the five manifest entries. Management script is also copied separately for legacy host consumers.
+- Current Bot is unprivileged and reads a protected token/allowlist config; Broker runs root with restricted capabilities and enforces Unix peer UID/allowlist/deadline/output/process-group controls. Preserve these security boundaries while replacing LucX lifecycle calls.
+- Current Broker lifecycle operations call plugin-management CLI paths backed by LucX API. Its settings operations call Core CLI with LUCX_PLUGIN_DATA and drop privileges. Both are migration points; no optional panel adapter is allowed in standalone.
+- Cleanup watcher interprets repeated missing plugin-root checks as uninstall and may remove units, binaries, users/groups and registration. Do not carry this trigger into standalone; move ownership-safe cleanup into explicit uninstall transaction/journal.
+- Daily package archive is distinct from last-good and generation backup; it excludes data/, backup/, plugin.log, verifies the archive and retains one generation-specific package archive. Preserve this distinction; whether the timer remains mandatory in standalone v1 is still open.
+- Proposed placement: Core/Bot/Broker and suitable runtime helpers are candidates for immutable release ownership; units, registration, runtime socket, protected secrets and recovery are installation/host-owned. Exact path/layout is not frozen by this map.
+- Remaining maps: all path/filesystem operations; state readers/writers and compatibility; systemd/privilege inventory; builder/workflow/release artifact graph.
+- Tracker §§4.18 and 4.27 remain authoritative for previously mapped unit/satellite lifecycle and transaction engine; §4.28 adds the cross-component consumer graph and preliminary disposition.
