@@ -311,4 +311,3 @@ A complete standalone backup/restore contract therefore remains an explicit Stag
 | S0-09 release/CI | Three executables/four scripts and fixed satellite destinations verified; host recovery helper is installed during commit | Full archive-vs-runtime dependency closure, workflow jobs and intentionally skipped smoke/preservation checks. |
 
 **Important correction to the initial inventory:** the admin script already contains a standalone service detection branch and explicitly rejects simultaneous active panel and standalone managers. This does not mean the complete standalone install/update/uninstall contract is finished; it means Stage 0 must preserve and complete an existing dual-owner safeguard rather than inventing one later.
-
