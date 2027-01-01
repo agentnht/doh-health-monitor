@@ -93,13 +93,13 @@
 |---|---|---|---|---|
 | S0-01 | Изучить инструкции репозитория и зафиксировать исходное состояние ветки | **Выполнено** | AGENTS.md; исходная ревизия ветки b11e3aec2f1630886897b18e011819437c48644c | Работа соответствует правилам ветки/CI; переключения ветки нет. |
 | S0-02 | Перечислить компоненты и артефакты репозитория | **Выполнено — первичная инвентаризация** | Рекурсивное дерево Git; таблица компонентов выше | Классифицированы все executable, scripts, config/default, services, tests и release artifacts. Детальная инвентаризация служб/ресурсов остаётся открытой. |
-| S0-03 | Проследить runtime-пути и жизненный цикл запуска Rust Core | **В работе — первичная трассировка выполнена** | main.rs, config_sources.rs, http_server.rs, lucx_events.rs, plugin_check.rs, transaction.rs. Первоначальный список env: LUCX_PLUGIN_DATA, LUCX_PLUGIN_ID, LUCX_PLUGIN_VERSION, LUCX_PLUGIN_SOCKET; HTTP diagnostics также читают DOH_PLUGIN_PORT, DOH_STATUS_URL, DOH_SKIP_PLUGIN_HEALTH_CHECK. | Полный список обязательных/необязательных env, путей, файлов, сокетов, процессов и поведения запуска/остановки; перечислить пути данных по модулям и все CLI call sites. |
+| S0-03 | Проследить runtime-пути и жизненный цикл запуска Rust Core | **В работе — инвентаризация data paths расширена** | Помимо основных файлов выявлены persistent-файлы Smart Hosts/SRC/updater/prewarmer, status token и config lock; DNS response cache в dns_cache_store.rs — in-memory, а не файл. Три точки чтения LUCX_PLUGIN_DATA подтверждены. | Завершить исчерпывающий поиск runtime env/path по всем production-модулям, включая logging и updater временные файлы; сверить Web UI/CLI/daemon call sites. |
 | S0-04 | Проследить владение ресурсами при транзакциях/обновлении/rollback | **В работе** | transaction.rs; config-generation-and-transactional-updates.md | Для каждого snapshot, установленного артефакта, unit, registration и state file определить действия создания/обновления/восстановления/удаления. |
-| S0-05 | Проследить все пункты админ-меню и использование panel API | **В работе — верхний уровень меню классифицирован** | Главное меню: read-only диагностика плагина/Xray; инициализация продукта; Web UI через SSH tunnel; Smart Hosts; подменю LucX API/autostart; администрирование Telegram. | Проследить полный call path, побочные эффекты, цель управления службами и зависимости каждой операции; классифицировать все вложенные действия. |
-| S0-06 | Сверить список systemd units и модель состояния служб | **В работе — роли сверены по исходникам** | plugin-management.sh объявляет девять разных имён: четыре Telegram, два backup, один panel autostart, два legacy direct-systemd healthcheck units. transaction.rs сохраняет snapshot семи и отслеживает четыре постоянные активные службы/timers. | Проверить каждый путь генерации, enable/disable, snapshot/restore и uninstall; подтвердить фактическое состояние на чистой тестовой системе. |
+| S0-05 | Проследить все пункты админ-меню и использование panel API | **В работе — побочные эффекты инициализации/Telegram уточнены** | Инициализация редактирует config.json под lock, сохраняет backup и при неподтверждённом restart/listener readiness восстанавливает исходную конфигурацию; Telegram units генерируются прямо в shell-функции. | Завершить разбор всех вложенных пунктов, диагностики и ошибок управления сервисами; отделить продуктовые операции от panel API. |
+| S0-06 | Сверить список systemd units и модель состояния служб | **В работе — генерация units уточнена** | Четыре Telegram units генерируются функцией telegram_bot_write_unit_files; backup service/timer также генерируются скриптом. Panel autostart — отдельный шаблон в скрипте. Отдельного каталога systemd/ в ветке нет; doh-health-monitor.service и healthcheck units — legacy identifiers, которые удаляются при переходе на panel API autostart, а не шаблоны текущей автономной установки. | Проверить все generated unit contents и backup unit generation, ownership/permissions, enable/disable, snapshot/restore/uninstall; отдельно определить автономный daemon unit contract. |
 | S0-07 | Проследить Telegram/Broker registration, config, IPC и cleanup | **В работе — первичный поток прослежен** | Проверены Bot config/env, аргументы и allowlist Broker, схема registration, генерируемые units и cleanup script. | Завершить разбор всех failure/rollback paths, политики резервирования секретов и условного удаления созданных пользователей/групп. |
 | S0-08 | Установить различия backup и last-good, проверить восстановление | **В работе — различия областей подтверждены** | Admin backup исключает data/, backup/ и plugin.log; transaction last-good включает package tree/host helpers/units; у миграции конфигурации отдельная копия. | Проверить реализацию restore и сквозное восстановление, включая пользовательские данные и секреты; точно описать обещаемый состав backup. |
-| S0-09 | Проверить состав релиза и покрытие CI | **В работе — состав пакета прослежен** | Сборщик упаковывает три binary и четыре script, manifest/schema и генерируемый build manifest; workflow CI и отключённые runtime checks выявлены. | Сопоставить все runtime/script reads с содержимым пакета; перечислить все jobs и пропущенные тесты, проверить фактический запуск workflow. |
+| S0-09 | Проверить состав релиза и покрытие CI | **В работе — workflow сопоставлен со сборщиком** | Сам build-rust-core-release.sh не запускает runtime smoke/preservation; однако .github/workflows/rust-core.yml после сборки ZIP отдельно запускает Xray/SmartDNS/Quad DoH E2E и host-state preservation. Следовательно, комментарий сборщика нельзя трактовать как отключение этих workflow jobs. | Сверить все jobs и результаты актуального workflow run; отдельно установить, какие проверки выполняются только workflow, а какие — при самостоятельном вызове builder. |
 | S0-10 | Составить матрицу владения ресурсами и жизненного цикла | Не начато | Зависит от S0-03 — S0-09 | Каждый путь/ресурс отнесён к продукту, пользовательским данным, внешней системе, panel adapter или временным ресурсам; определены правила create/update/backup/restore/uninstall. |
 | S0-11 | Определить каталоги, идентичность и конфигурационный контракт автономного продукта | Не начато | Требуется полная инвентаризация | Согласованы пути, user/group, приоритет env/config/CLI, идентичность релиза и поведение миграции. |
 | S0-12 | Определить жизненный цикл/init и границу привилегий | Не начато | Текущая интеграция systemd изучена; автономный контракт не согласован | Согласованы init/service manager, привилегии установщика, runtime user, привилегии Broker/lifecycle и владение ресурсами. |
@@ -329,3 +329,77 @@
 10. Проверенные в этом пакете env/path call sites ещё не образуют исчерпывающий реестр. В частности, нужно завершить инвентаризацию всех модулей runtime data (cache, Smart Hosts/SRC/updater generations), всех unit templates и всех переменных в Telegram Bot и workflows.
 
 **Следствие для проектирования:** нельзя сводить автономизацию к простой замене имени переменной окружения. Требуется единый контракт путей продукта для Core/CLI/Web UI, отдельный контракт host-level ресурсов для транзакций и служб, отдельный runtime IPC contract для Broker и отдельный необязательный адаптер LucX. Эти границы должны ссылаться на одни и те же утверждённые каталоги и владельцев, но не обязаны физически находиться в одном каталоге.
+
+
+### 4.11. Четвёртый пакет исследования — runtime data, generated units и CI
+
+#### Runtime data: долговечные данные и вычисляемое состояние
+
+Проверены config_sources.rs, smart_hosts.rs, smart_hosts_builder.rs, dns_cache_store.rs, http_server.rs, main.rs и telegram-bot/src/main.rs.
+
+| Файл/каталог относительно data root | Назначение | Предварительная политика |
+|---|---|---|
+| config.json | Основная конфигурация | Пользовательские данные; сохранять при update и миграции. |
+| doh-servers.txt, tst-domen.txt, local-hosts.txt | Источники DoH, health checks и локальных hosts | Пользовательские данные; создавать из embedded defaults только при отсутствии. |
+| status-api.token | Bearer token локального status API | Секрет; mode 0600, не включать в release package. |
+| doh-health-monitor.lock, doh-health-monitor.pid | Эксклюзивная блокировка и PID daemon | Runtime-only; lock удерживается до очистки PID, чтобы не удалить marker нового процесса. |
+| config.json.lock | Блокировка редактирования конфигурации Web UI | Runtime-only; рядом с config. |
+| config.json.bak | Предыдущая конфигурация после изменения через Web UI | Восстановительная копия; не заменяет полную резервную копию. |
+| config.json.gen-1.bak | Конфигурация до migration config generation | Транзакционная копия; ссылка может храниться в update state. |
+| smart-hosts-src-generations/, smart-hosts-src-current | Неизменяемые SRC generations и текущий указатель | Долговечные данные updater; публикация поколений должна переживать update. |
+| smartdns-list-generations/, smartdns-list-current | Поколения производного SmartDNS списка | Производные данные; требуется согласованное восстановление вместе с SRC generation. |
+| smart-hosts-runtime-cache.json, legacy smart-hosts-cache.txt | Runtime AUTO-CACHE Smart Hosts | Восстанавливаемое/пересоздаваемое состояние; typed cache валидируется относительно источника. |
+| smart-hosts-builder-state.json | Состояние SRC updater | Долговечная служебная информация о проверке/публикации источников. |
+| smart-hosts-sources.json, smart-hosts-builder-sources/ | Пользовательский каталог источников и сохранённые исходные feeds | Смешанные данные: конфигурация источников пользовательская, feed snapshots производные, но полезные для восстановления. |
+| smartdns-prewarmer-state.json | Состояние SmartDNS Prewarmer | Долговечное служебное состояние. |
+| smart-hosts-source.txt, smart-hosts-src.txt, smartdns-list.txt | Legacy/compatibility inputs | Нужны для миграции и обратной совместимости; нельзя удалять без проверки старых установок. |
+| installed-state.json, update-state.json | Идентичность установленной сборки и незавершённой транзакции | Критичные transaction metadata; сохранять совместимость frozen v1 schema и recovery path. |
+| Gemini key file (путь из config) | API key, путь относительно data root | Секрет; разрешён только внутри data root, с защитой от symlink/path traversal. |
+
+DNS response cache в dns_cache_store.rs хранится в памяти процесса; не следует добавлять его в backup/restore contract как persistent file. Smart Hosts AUTO-CACHE — отдельный persistent cache в data root, его не путать с DNS response cache.
+
+Список выше подтверждает конкретные пути, но ещё не является полным файловым аудитом всех временных файлов, логов и модулей. Для окончательного завершения S0-03 требуется глобальный поиск всех production file operations и env reads.
+
+#### Telegram Bot и Broker: runtime contract
+
+- Bot требует абсолютный путь DOH_TELEGRAM_BOT_CONFIG; конфигурация содержит только DOH_TELEGRAM_BOT_TOKEN и DOH_TELEGRAM_ALLOWED_USER_IDS, читается как regular file с ограничением размера и безопасными правами.
+- Путь IPC задаётся DOH_MANAGEMENT_SOCKET, default: /run/doh-health-monitor/management.sock.
+- Durable update offset задаётся DOH_TELEGRAM_BOT_STATE_FILE, default: /var/lib/doh-health-monitor-telegram-bot/update-offset. Запись атомарная с fsync файла и родительского каталога.
+- DOH_TELEGRAM_TEST_API_BASE_URL — тестовая подмена Telegram API endpoint, не production setting.
+- В генерируемом Bot unit используется отдельный пользователь/группа, RuntimeDirectory и StateDirectory; env с credentials bind-mounted read-only в runtime dir. Broker работает от root с ограниченным capability set, отдельной management group и ограниченными ReadWritePaths.
+- При этом Broker пока запускает product binary с LUCX_PLUGIN_DATA и вызывает plugin-management script с plugin-specific arguments. Broker остаётся связан с прежним management entrypoint.
+- Telegram activation валидирует артефакты и зависимости, проверяет identity, обеспечивает service accounts, сохраняет/проверяет credentials, устанавливает binaries/scripts и четыре units, пишет root-only registration, делает daemon-reload и включает/запускает службы. При частичном отказе registration намеренно остаётся для повторной диагностики/cleanup; activation не является одной атомарной транзакцией.
+- Registration schema v1 хранит plugin root/data path, missing checks, ownership flags для созданных user/group и имена units. Она не хранит Bot token: секрет остаётся в telegram-bot.env в package root.
+
+#### Systemd: фактическая генерация и legacy контур
+
+1. Репозиторий не содержит каталога systemd/ и готовых unit templates на текущей ветке; units генерируются функциями в scripts/plugin-management.sh.
+2. telegram_bot_write_unit_files() генерирует Bot, Broker, cleanup oneshot и cleanup timer. install_daily_backup_timer() отдельно генерирует backup service/timer. Panel API autostart unit формируется отдельной функцией и привязан к x-ui.service.
+3. Константы doh-health-monitor.service, doh-health-monitor-healthcheck.service и doh-health-monitor-healthcheck.timer относятся к legacy direct-systemd manager. remove_legacy_standalone_autostart() отключает и удаляет их перед включением panel API autostart. Это не текущий автономный installer и не доказательство существования поддерживаемого standalone daemon unit template.
+4. Broker unit содержит прямой LUCX_PLUGIN_DATA; Bot unit использует /run и /var/lib paths. Service generation — самостоятельная часть автономизации, а не только перенос Rust Core resolver.
+
+#### CI: уточнение к комментарию release builder
+
+Workflow .github/workflows/rust-core.yml имеет jobs rust-format и telegram-bot (второй зависит от первого). В telegram-bot выполняются TX-05 baseline reader compatibility, shell syntax/ShellCheck, Web UI readiness и management contract, examples, UI rendering, Bot formatting/check/test/Clippy/integration, полный release ZIP build, Xray checker, runtime isolation guard, runtime E2E и host-state preservation. Live Quad9 benchmark — best-effort (continue-on-error).
+
+Важно различать два уровня: при самостоятельном запуске build-rust-core-release.sh runtime E2E и preservation не запускаются; сам скрипт содержит комментарий об их исключении из builder. В GitHub Actions workflow эти проверки выполняются отдельными шагами после сборки ZIP. Поэтому утверждение, что runtime smoke/preservation checks полностью отключены в CI, неверно. Их реальное прохождение нужно проверять по конкретному workflow run.
+
+В PR path filter workflow перечисляет systemd/* и config/telegram-bot/*, но этих каталогов в текущем дереве ветки нет. Это признак устаревших путей в trigger policy и должно быть пересмотрено при изменении workflow.
+
+#### Обновлённые выводы и незавершённые пункты
+
+- S0-03: инвентаризация долговечных data files существенно расширена; остаётся глобальный поиск всех production paths/env и временных файлов.
+- S0-05: подтверждён rollback конфигурации при неуспешном restart/readiness; остальные пункты меню ещё требуют полного side-effect trace.
+- S0-06: Telegram/backup/panel units генерируются из shell, а standalone daemon unit template в текущей ветке не обнаружен. Это отдельный открытый контракт, а не готовая реализация.
+- S0-07: установлены точные Bot env defaults, secret config path, Bot runtime/state dirs и порядок activation. Остались partial-failure paths, полная Broker dispatch matrix и policy backup/migration credentials.
+- S0-09: runtime E2E и host-state preservation запускаются workflow отдельно от builder. Нужна проверка актуального run result и mapping каждого теста на гарантию продукта.
+
+
+### Журнал пакета исследования 4 — runtime data, generated units и CI
+
+- Проверены: rust-core/src/main.rs, config_sources.rs, smart_hosts.rs, smart_hosts_builder.rs, dns_cache_store.rs, http_server.rs, gemini.rs, telegram-bot/src/main.rs, rust-core/src/bin/management-broker.rs, scripts/plugin-management.sh, telegram-bot-cleanup.sh, plugin-backup.sh, .github/workflows/rust-core.yml.
+- Подтверждены persistent Smart Hosts/SRC/updater/prewarmer файлы и отделён in-memory DNS response cache от persistent AUTO-CACHE.
+- Подтверждены Bot env defaults, secret file handling, runtime/state directories, ownership registration и неатомарные failure boundaries активации.
+- Выяснено, что systemd units генерируются скриптом; отдельного systemd/ каталога и действующего standalone daemon unit template в текущем дереве нет. Legacy direct-systemd identifiers удаляются при миграции на panel API autostart.
+- Уточнено CI: builder отдельно не запускает runtime E2E/preservation, но workflow запускает их отдельными шагами после сборки.
+- Изменён только этот Markdown tracker; исходники, скрипты и workflow не менялись.
