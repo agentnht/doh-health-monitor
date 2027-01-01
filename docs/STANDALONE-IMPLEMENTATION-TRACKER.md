@@ -721,7 +721,7 @@ Daily helper `plugin-backup.sh`:
 1. Child-process crash matrix для **forward update** durable phases: prepared, satellites_stopped, satellites_installed, config_backup_created, migration_applied, readiness_pending. Сейчас отдельный child `_exit` suite есть для snapshot rotation и для отдельных этапов rollback recovery, но не для каждой forward phase.
 2. Crash window между каждым внешним side effect и записью следующей phase: остановка каждого unit, публикация каждого host artifact, config backup/reference, config rename, каждый service start.
 3. Commit boundary: после installed-state, после committed, до/во время/после last-good rotation. Текущий код явно рассчитан на восстановление snapshot publication после durable committed; нужен отдельный child-process test этой границы и доказательство, что rollback не запускается.
-4. Повреждённый новый manifest при pending transaction: rollback обязан предшествовать manifest validation.
+4. Повреждённые release metadata нового пакета при pending transaction: rollback обязан предшествовать их validation.
 5. Полная классификация satellite readiness errors: retryable/terminal, число retry и конечный durable status.
 6. Terminal rollback failure: rollback_failed, fail-closed и отсутствие запуска DNS/background workers. Часть state classification уже покрыта `tx03_daemon_reload_failure_keeps_rollback_pending_for_retry`; отдельно подтвердить интеграционно, что main startup gate не запускает workers при terminal state.
 7. Adoption interruption/retry matrix. Это проверка текущей adoption, не FreshInstall.
