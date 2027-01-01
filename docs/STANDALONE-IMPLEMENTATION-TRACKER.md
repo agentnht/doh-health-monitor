@@ -1193,3 +1193,111 @@ Lifecycle не выполняет установку/обновление/уда
 8. Update/rollback regression: прежний active state, stop/start ordering, readiness, last-good restore и durable phases не меняются.
 
 **Статус:** целевой контракт определён для единственного standalone lifecycle. S0-06 не закрыт до реализации `StandaloneSystemd`, durable installation registration и прохождения перечисленных проверок. Все panel/Plugin Manager runtime paths являются предметом удаления, а не совместимости. Source code не изменялся.
+
+### 4.22. Идентичность и durable registration самостоятельной установки — S0-07
+
+**Статус: контракт определён; реализация не начата.** Раздел основан на проверке `rust-core/src/transaction.rs`, `rust-core/src/main.rs` и `scripts/plugin-management.sh` текущей ветки. Он описывает только самостоятельную установку DoH Health Monitor; сторонние приложения и panel deployment не поддерживаются.
+
+#### 4.22.1. Что уже существует и почему этого недостаточно
+
+1. `InstalledState` сериализуется в `installed-state.json` внутри data directory и содержит только `installed_build_id`, `release_id`, `config_generation`, `satellites_build_id`.
+2. `UpdateState` в `update-state.json` описывает фазы транзакции, предыдущую/целевую сборку, конфигурацию, snapshot backup и состояние управляемых дополнительных служб. Это журнал update/rollback, а не идентичность установки.
+3. Оба JSON-контракта помечены `serde(deny_unknown_fields)`. Предыдущие recovery-бинарники не смогут прочитать payload с добавленными полями. Их v1 shape заморожен; расширять эти структуры полями installation identity запрещено.
+4. `transaction::plugin_root()` выводит корень из `current_exe()` по схеме `bin/..` и проверяет root:root directory. Это историческая package layout assumption, не durable identity.
+5. Rust Core требует `LUCX_PLUGIN_DATA`; `plugin_data_dir()` не имеет standalone fallback. Daemon создаёт/валидирует этот data directory, затем берёт process lock и запускает transaction gate.
+6. Текущий shell helper обнаруживает cwd процесса `x-ui`, использует `/usr/local/x-ui` fallback и вычисляет plugin data/root. Это поведение не переносится в standalone и подлежит удалению вместе с остальными panel assumptions.
+7. Основной unit в текущем shell-коде называется `doh-health-monitor.service`; healthcheck и дополнительные Telegram/backup units — отдельные службы. Фактические standalone unit template и финальная install/data paths должны быть определены автономным installer contract, а не унаследованы из panel script.
+
+#### 4.22.2. Разделение трёх видов состояния
+
+| Объект | Ответственность | Правило |
+|---|---|---|
+| Installation registration | Идентичность одной установленной копии продукта и её фиксированные host paths/unit | Новый отдельный versioned файл; создаётся FreshInstall до enable/start |
+| `installed-state.json` | Принятая build/release/config-generation identity | Существующий v1 формат не меняется; не добавлять installation ID, paths или unit owner |
+| `update-state.json` | Durable update/rollback phases и предыдущая/целевая build state | Существующий v1 формат не меняется; регистрация не заменяет transaction journal |
+| Telegram registration | Владение только Telegram-specific host resources | Остаётся отдельным объектом; не использовать как регистрацию основной установки |
+
+Registration не является backup, last-good snapshot, build manifest или release manifest. Она не хранит секреты, пользовательскую конфигурацию, токены, build payload и состояние Telegram.
+
+#### 4.22.3. Место и формат регистрации
+
+Целевое расположение: `/var/lib/doh-health-monitor/installation.json`, отдельно от заменяемого application tree и от пользовательского data directory. Родительский каталог — root:root, mode 0700; registration — regular file, root:root, mode 0600. Запрещены symlink, hardlink substitution, неожиданные owner/mode и неатомарная запись.
+
+Минимальная versioned schema:
+
+| Поле | Назначение и ограничения |
+|---|---|
+| `format_version` | Целое число; первая standalone schema — 1 |
+| `installation_id` | Случайный UUID, созданный один раз при FreshInstall; неизменен при обычных обновлениях |
+| `product_id` | Фиксированное значение `doh-health-monitor`; не задаётся внешней средой |
+| `install_root` | Абсолютный канонический путь к immutable/release application tree |
+| `data_root` | Абсолютный канонический путь к постоянным пользовательским/runtime данным |
+| `unit_name` | Фиксированное имя собственного основного systemd unit; не произвольное значение из окружения |
+| `executable_path` | Абсолютный канонический путь к основному daemon executable внутри install root |
+| `created_at` | UTC timestamp создания регистрации; диагностическое поле, не источник доверия |
+
+Не включать owner/adapter selector: у продукта ровно один lifecycle и один тип установки. Не включать изменяемый build ID как installation identity — он принадлежит `installed-state.json`. Не включать хеш полного unit file как неизменный identity token: корректное обновление может легально менять unit template. Unit integrity проверяется по структурным инвариантам и допустимым product-owned значениям.
+
+#### 4.22.4. Проверка владения unit и путями
+
+Перед start/stop/restart и перед использованием installation paths проверяется совокупность условий:
+
+1. Registration читается без следования по symlink, ограничена по размеру, строго разбирается по версии и полям, имеет root:root ownership и требуемые modes.
+2. `install_root`, `data_root` и `executable_path` — абсолютные канонические пути; недопустимы traversal, неожиданные symlink-компоненты и выход executable за install root.
+3. Install root и executable принадлежат root и не доступны на запись непривилегированным пользователям; data root имеет отдельно определённые права для daemon identity и не подменяется symlink.
+4. `unit_name` соответствует единственному фиксированному имени продукта. Unit file находится в ожидаемом systemd unit directory, является regular root-owned file с безопасным mode.
+5. Разобранные `ExecStart` и data-directory environment в unit точно соответствуют зарегистрированным executable/data paths; запрещены дополнительные команды, shell wrappers и неоднозначные override/drop-in, меняющие executable или data root.
+6. `systemctl show`/unit properties подтверждают фактический fragment path и загруженную конфигурацию. Одна лишь запись в registration или `is-active` не доказывает ownership.
+7. После проверки процесса/сокетов подтверждается, что активный MainPID принадлежит ожидаемому unit/cgroup и executable identity; совпадение только имени процесса или порта недостаточно.
+
+При любом несоответствии lifecycle fail-closed: не подбирает другой unit, не исправляет чужой unit автоматически, не останавливает посторонний процесс и не перезаписывает регистрацию. Диагностика сообщает конкретный конфликт и требует явного repair/reinstall действия.
+
+#### 4.22.5. Создание регистрации при FreshInstall
+
+FreshInstall не имеет предыдущей принятой установки и last-good. Поэтому регистрация создаётся в отдельной bootstrap transaction с собственной компенсацией, а не через update rollback.
+
+Обязательный порядок:
+
+1. Проверить платформенные prerequisites и доступность systemd; убедиться, что целевой install/data path не занят чужими объектами или существующей регистрацией.
+2. Создать новый installation ID и подготовить install/data roots с требуемыми owner/mode. Не перезаписывать существующие пользовательские данные.
+3. Разместить и проверить release files/executable и необходимые host helpers.
+4. Создать unit template с фиксированными executable/data paths; до активации проверить его содержимое и ownership.
+5. Создать registration через temp file в том же каталоге, fsync файла, atomic rename и fsync parent directory. До этого момента unit не enable/start.
+6. Выполнить daemon-reload, проверить unit ownership через systemd, выполнить начальную инициализацию данных/config согласно отдельному FreshInstall contract.
+7. Включить и запустить unit, проверить readiness и фактическую service identity.
+8. Только после подтверждённой readiness отметить FreshInstall завершённой; build transaction state и last-good инициализируются по отдельному согласованному bootstrap/update контракту.
+
+Падение между любыми двумя шагами должно быть обнаруживаемым при повторном запуске installer. Installer продолжает только если все уже опубликованные объекты принадлежат той же незавершённой installation ID и соответствуют ожидаемым путям/содержимому. При несовпадении — остановка с диагностикой, без автоматического захвата чужих ресурсов.
+
+#### 4.22.6. Компенсация, повтор и удаление
+
+- До публикации registration installer может безопасно удалить только свои временные staging objects.
+- После публикации registration installer читает её и сверяет installation ID с bootstrap journal/ожидаемым запуском; повторный запуск идемпотентен только для той же установки.
+- Если enable/start/readiness завершается ошибкой, FreshInstall выполняет компенсирующую остановку только собственного unit, disable и удаление только созданных этим запуском host artifacts. Пользовательские data и ранее существовавшие объекты не удаляются.
+- Если компенсация не может доказать ownership или не может остановить собственный процесс, регистрация и диагностические артефакты сохраняются для ручного восстановления; нельзя объявлять установку удалённой.
+- Uninstall сначала проверяет registration и unit ownership, останавливает собственный daemon и дополнительные product-owned services, проверяет отсутствие живых процессов, затем удаляет unit/helpers/application tree и registration. Политика сохранения/удаления data root должна быть отдельным явным параметром uninstall; по умолчанию пользовательские данные сохраняются.
+- Обычный update сохраняет installation ID и registration. Изменение install/data paths или unit identity не является обычным update и требует отдельной миграционной транзакции с явным решением.
+
+#### 4.22.7. Взаимодействие с остальными контрактами
+
+- Lifecycle S0-06 читает registration и управляет только указанным собственным unit.
+- Transaction S0-04 продолжает использовать `installed-state.json`, `update-state.json` и last-good по существующему durable contract. Registration не меняет фазовую модель update/rollback.
+- S0-03 data inventory определяет содержимое/retention data root; registration только указывает на этот root.
+- Build/release metadata описывает поставляемую сборку и целостность release files, но не заменяет installation ID.
+- Telegram registration остаётся отдельной; её отсутствие не влияет на основную установку или lifecycle.
+- В runtime нет обращения к сторонним приложениям, обнаружения их процессов/cwd, panel API или panel-specific paths.
+
+#### 4.22.8. Проверки S0-07
+
+1. Strict schema: valid v1, unknown version/field, malformed JSON, oversize, duplicate/invalid identity fields.
+2. Filesystem security: symlink registration/parent/path component, wrong owner/group/mode, hardlink substitution, non-regular files, path traversal and executable outside install root.
+3. Unit ownership: correct unit, wrong FragmentPath, wrong ExecStart, wrong data root, override/drop-in substitution, unsafe unit owner/mode, unit absent, systemd unavailable.
+4. Process identity: MainPID belongs to expected cgroup/executable; stale PID, replaced executable, unrelated listener and port conflict are rejected safely.
+5. Atomic publication: crash before temp fsync, after temp fsync, after rename and before parent fsync; no partial JSON accepted.
+6. FreshInstall fault injection after each external side effect, including unit publication, registration publication, daemon-reload, enable, start and readiness.
+7. Retry: same installation ID resumes safely; foreign/mismatched resources cause fail-closed; repeated successful install does not create another ID or overwrite data.
+8. Compensation/uninstall: only owned resources are removed; user data is preserved by default; failed compensation retains enough registration/diagnostics for repair.
+9. Update compatibility: registration unchanged across update/rollback; old v1 installed/update state remains readable by recovery binary.
+10. Negative tests: no panel/third-party process discovery, API calls, tokens, cwd fallback or service-name guessing.
+
+**Открытый архитектурный вопрос перед реализацией:** точные значения `install_root`, `data_root` и имя unit должны быть закреплены вместе с release layout и systemd template. Предложенная registration location/schema и проверки ownership являются целевым контрактом; нельзя начинать реализацию, пока release layout не согласован. S0-07 остаётся открытым до fault-injection и installer tests. Исходный код не изменён.
