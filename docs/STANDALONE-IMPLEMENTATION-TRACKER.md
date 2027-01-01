@@ -859,7 +859,7 @@ Registration schema v1 содержит plugin root/data paths, missing-check co
 
 | Ресурс | Текущий владелец/создатель | Update/rollback сейчас | Cleanup сейчас | Требование к standalone |
 |---|---|---|---|---|
-| Packaged Bot/Broker/helpers | Release package; условно активируются Telegram registration | Manifest SHA + per-file publish; rollback через весь libexec snapshot | Только часть файлов удаляется Telegram watcher | Условная feature activation; manifest scope + explicit prune policy |
+| Packaged Bot/Broker/helpers | Текущий plugin release package; условно активируются Telegram registration | Текущий build-manifest SHA + per-file publish; rollback через весь libexec snapshot | Только часть файлов удаляется Telegram watcher | Самостоятельная feature activation и ownership; не переносить plugin manifest scopes автоматически |
 | plugin-backup.sh | Product, scope always | Устанавливается при update; входит в host snapshot | Telegram watcher не удаляет | Сохранить daily archive capability; включить в общий product uninstall |
 | Host libexec directory | Текущая установка продукта по фиксированному пути | Whole-directory snapshot и staged swap | Частично очищается Telegram watcher | Изолированный installation-owned directory; не трогать чужие файлы |
 | Telegram Bot/Broker units | Opt-in Telegram activation | Снимок/восстановление среди семи units; active-state среди четырёх | Удаляются watcher-ом | Удалять только при доказанном ownership данного installation |
