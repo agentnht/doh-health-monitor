@@ -351,5 +351,5 @@ Telegram Bot и Management Broker являются отдельным админ
 - чужие службы, panel files и Xray configuration не изменяются;
 - README и release assets соответствуют реальному standalone контракту.
 
-**Порядок реализации:** этап 0 → этапы 1–3 → этап 4 → этап 5. Installer не должен закреплять новый layout до утверждения inventory, ownership, каталогов, manifest и transaction contract.
+**Порядок реализации:** этап 0 → этапы 1–3 → этап 4 → этап 5. Installer не должен закреплять новый layout до утверждения inventory, ownership, каталогов, release metadata (если они нужны) и transaction contract.
 
