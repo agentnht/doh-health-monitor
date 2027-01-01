@@ -564,7 +564,7 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 16. Как мигрировать plugin install, сохранив config, secrets, Telegram registration и исключив double service/port ownership?
 
 ### Data/admin/sidecars
-17. Завершить data/temp/socket/env inventory и точные owner/modes/retention.
+17. Первичная карта ресурсов добавлена в tracker §4.24: release tree, persistent data, derived generations/cache, transaction/recovery artifacts, host resources, ephemeral resources и logs классифицированы. Остались platform filesystem/mount/service-manager checks и точные owner/modes/retention.
 18. Telegram durable activation journal, secret path, StateDirectory migration/retention/uninstall.
 19. Admin/Broker negative tests: нет panel CLI/API/token/Host/cwd fallback.
 20. Xray read-only tests и единый service identity для SSH/Web UI.
@@ -609,3 +609,17 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - TRANSACTION: pending state before side effects; readiness before commit; validate snapshot before destructive rollback; one transient readiness retry; fail closed on terminal recovery failure.
 - TESTS: forward crash matrix, commit/rollback boundaries, Stop/Start preservation, FreshInstall/uninstall fault injection, target platform/VPS E2E.
 - RULE: never claim source/CI/test success without current evidence.
+
+
+## 15. Новая инвентаризация ресурсов и путей (§4.24)
+
+- Tracker §4.24 добавлен в commit `67baba33a57b811c6184fae61f85a7aa369e79c7`; S0-11 status row обновлён в `aa9c35c01ffd74096d80753cc7dfbfbdd423bf50`.
+- Первичная карта основана на актуальных исходниках ветки, а не только на прежних заметках.
+- Классы ресурсов: release tree; persistent product data; derived/runtime data; transaction/recovery artifacts; host resources; ephemeral runtime resources; logs.
+- Data root сейчас смешивает: `config.json`, DNS input files, config recovery copies, frozen `installed-state.json`/`update-state.json`, lock/PID, Smart Hosts builder state/source catalog, GitHub token, SRC/SmartDNS immutable generations/pointers, compatibility mirrors и caches.
+- Текущий `last-good` находится отдельно в `/var/lib/doh-health-monitor/last-good` и включает release snapshot + host helpers + systemd units; нельзя перемещать его внутрь заменяемого release tree без сохранения recovery availability.
+- Текущий package archive создаётся в `<release-root>/backup/dhm.gen-<generation>.tar.gz`, исключает `data/`, `backup/`, `plugin.log`; это внутренний package/update artifact, не пользовательский backup.
+- Telegram registration, Telegram long-poll offset, Telegram secret/config, Broker socket и service units — отдельные ресурсы; не объединять их схемы с installation registration.
+- `/opt/etc/doh-health-monitor` остаётся направлением общего корня, но не утверждено одновременно как install root, executable root, persistent data root и runtime root. `/opt/etc` нельзя считать исполняемым/постоянным без проверки mount options и платформ.
+- S0-11 теперь **в работе**: первичная инвентаризация сделана, platform filesystem/mount/service-manager checks и согласование точных путей/прав остаются.
+- Код не изменялся. Документация — только tracker и этот индекс.
