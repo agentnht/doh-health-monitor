@@ -97,7 +97,7 @@
 | S0-04 | Проследить владение ресурсами при транзакциях/обновлении/rollback | **В работе — основные границы транзакции прослежены** | Подтверждены startup phases, conditional satellite install, config migration backup, readiness retry, commit ordering, last-good rotation и внешний recovery executable. | Осталось завершить полный failure-boundary matrix, проверку очистки/замены артефактов и связать все тесты с crash points. |
 | S0-05 | Проследить все пункты админ-меню и использование panel API | **В работе — выявлена скрытая panel-зависимость инициализации** | Инициализация корректно меняет config и откатывает её при ошибке, но restart вызывает panel_api_action и требует LucX-UI API даже при обнаруженной standalone-службе. | Разобрать остальные вложенные пункты и оформить целевой split: product lifecycle vs optional panel adapter; не допускать panel API в автономных операциях. |
 | S0-06 | Сверить список systemd units и модель состояния служб | **В работе — генерация units уточнена** | Четыре Telegram units генерируются функцией telegram_bot_write_unit_files; backup service/timer также генерируются скриптом. Panel autostart — отдельный шаблон в скрипте. Отдельного каталога systemd/ в ветке нет; doh-health-monitor.service и healthcheck units — legacy identifiers, которые удаляются при переходе на panel API autostart, а не шаблоны текущей автономной установки. | Проверить все generated unit contents и backup unit generation, ownership/permissions, enable/disable, snapshot/restore/uninstall; отдельно определить автономный daemon unit contract. |
-| S0-07 | Проследить Telegram/Broker registration, config, IPC и cleanup | **В работе — первичный поток прослежен** | Проверены Bot config/env, аргументы и allowlist Broker, схема registration, генерируемые units и cleanup script. | Завершить разбор всех failure/rollback paths, политики резервирования секретов и условного удаления созданных пользователей/групп. |
+| S0-07 | Проследить Telegram/Broker registration, config, IPC и cleanup | **В работе — dispatch и границы Broker уточнены** | Составлена карта команд Bot→Broker; lifecycle команды вызывают panel API CLI, settings команды запускают Rust features CLI; peer UID и лимиты IPC подтверждены. | Завершить все partial-failure paths activation/cleanup, migration/backup policy секретов и точную схему ownership для всех созданных ресурсов. |
 | S0-08 | Установить различия backup и last-good, проверить восстановление | **В работе — различия областей подтверждены** | Admin backup исключает data/, backup/ и plugin.log; transaction last-good включает package tree/host helpers/units; у миграции конфигурации отдельная копия. | Проверить реализацию restore и сквозное восстановление, включая пользовательские данные и секреты; точно описать обещаемый состав backup. |
 | S0-09 | Проверить состав релиза и покрытие CI | **В работе — workflow сопоставлен со сборщиком** | Сам build-rust-core-release.sh не запускает runtime smoke/preservation; однако .github/workflows/rust-core.yml после сборки ZIP отдельно запускает Xray/SmartDNS/Quad DoH E2E и host-state preservation. Следовательно, комментарий сборщика нельзя трактовать как отключение этих workflow jobs. | Сверить все jobs и результаты актуального workflow run; отдельно установить, какие проверки выполняются только workflow, а какие — при самостоятельном вызове builder. |
 | S0-10 | Составить матрицу владения ресурсами и жизненного цикла | Не начато | Зависит от S0-03 — S0-09 | Каждый путь/ресурс отнесён к продукту, пользовательским данным, внешней системе, panel adapter или временным ресурсам; определены правила create/update/backup/restore/uninstall. |
@@ -488,3 +488,40 @@ Workflow .github/workflows/rust-core.yml имеет jobs rust-format и telegram
 - Выявлена скрытая зависимость: restart в initialize_plugin() безусловно использует LucX-UI API, несмотря на наличие standalone service detection.
 - Отделены panel-only операции (API token, start/stop/restart, Host override, x-ui autostart и удаление legacy manager) от продуктовых функций (Web UI, Smart Hosts, DNS config, read-only Xray diagnostics).
 - Изменён только Markdown tracker; исходники и скрипты не менялись.
+
+
+### 4.14. Седьмой пакет исследования — Telegram Bot и Broker dispatch
+
+#### Разрешённые операции и фактические исполнители
+
+| Broker operation | Bot command/confirmation | Исполнитель Broker | Зависимость |
+|---|---|---|---|
+| plugin.status | /status, /plugin_status | plugin-management.sh --plugin-api-status | LucX-UI API |
+| plugin.start | /plugin_start | plugin-management.sh --plugin-api-start | LucX-UI API |
+| plugin.stop | /confirm_plugin_stop (после отдельного подтверждения) | plugin-management.sh --plugin-api-stop | LucX-UI API |
+| plugin.restart | /confirm_plugin_restart (после отдельного подтверждения) | plugin-management.sh --plugin-api-restart | LucX-UI API |
+| settings.status | /settings | Rust CLI features status --json | LUCX_PLUGIN_DATA и текущий data root |
+| settings.smart_hosts.enable | /smart_hosts_on | Rust CLI features smart-hosts enable | LUCX_PLUGIN_DATA и текущий data root |
+| settings.smart_hosts.disable | /confirm_smart_hosts_off | Rust CLI features smart-hosts disable | LUCX_PLUGIN_DATA и текущий data root |
+
+Неизвестные операции отклоняются. Bot не отправляет stop/restart/disable до отдельной подтверждающей команды; state-changing Telegram update старше пяти минут или без даты не исполняется. Bot принимает только приватные чаты и user IDs из allowlist.
+
+#### IPC и модель привилегий
+
+- Broker принимает только фиксированный Operation enum; request line ограничен 4096 bytes, command output — 16 KiB, одновременные соединения — 16, timeout запроса — 10 секунд.
+- До чтения команды Broker проверяет Unix peer UID против единственного allowed UID. Socket — root-owned, mode 0660, с выделенной management group; parent directory должен быть root-owned и не writable для group/others. Stale path заменяется только если это root-owned Unix socket; произвольные файлы не удаляются.
+- Bot unit работает от отдельного непривилегированного bot user/group; Broker unit работает от root с ограниченным capability set. Credentials Bot доступны через read-only bind mount; Bot state offset хранится отдельно в StateDirectory.
+- Для feature commands Broker запускает фиксированный plugin binary с очищенным environment и LUCX_PLUGIN_DATA, затем задаёт plugin UID/GID (текущая конфигурация требует root:root). Для lifecycle commands он запускает root-owned management script с одним фиксированным аргументом. Оба subprocess ограничены process group, deadline и output cap.
+- Текущая архитектура фактически смешивает два контура: Smart Hosts/settings команды вызывают продуктовый Rust CLI, а plugin lifecycle команды идут через LucX Plugin Manager API. Поэтому Telegram Bot/Broker не является автономным lifecycle manager, несмотря на отдельный Broker daemon и socket.
+
+#### Следствие для автономизации
+
+Нельзя просто убрать LUCX_PLUGIN_DATA из Broker unit и оставить прежний dispatch. Нужно сохранить неизменными peer credential validation, allowlist, confirmation flow, stale-update rejection, request/output/time limits и privilege separation, но заменить исполнителя plugin.start/stop/restart/status на утверждённый автономный service lifecycle API. Panel API операции должны остаться в отдельном необязательном адаптере. До этого Telegram activation в standalone режиме будет частично работоспособна: settings могут вызываться через CLI после смены path contract, но lifecycle commands останутся привязаны к LucX.
+
+
+### Журнал пакета исследования 7 — Broker dispatch и security boundary
+
+- Составлена точная таблица семи разрешённых Broker operations и Bot command/confirmation mapping.
+- Подтверждены IPC limits, peer UID enforcement, socket owner/mode, stale socket validation и privilege separation Bot/Broker.
+- Выявлено, что четыре plugin lifecycle operations Broker вызывают panel API CLI, а три settings operations — Rust features CLI. Автономизация требует смены lifecycle executor без расширения allowlist и без ослабления IPC security.
+- Изменён только Markdown tracker; исходники и scripts не менялись.
