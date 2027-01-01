@@ -608,3 +608,9 @@ Daily helper `plugin-backup.sh`:
 - Подтверждён scope daily package archive и тестовое покрытие его исключений/атомарной публикации; archive не является data backup.
 - В изученных backup helper/tests/admin call paths restore workflow не найден; требуется repository-wide search.
 - Изменён только Markdown tracker; исходники и scripts не менялись.
+
+
+### Дополнение к пакету 8 — поиск restore entrypoints и проверка документации
+
+- Выполнен repository-wide GitHub code search по restore backup/archive, restore plugin backup, tar extraction, backup restore data и import backup. Найдены только config backup/migration paths и их tests; entrypoint восстановления daily package archive в результатах поиска не обнаружен. Вывод остаётся ограниченным поисковой индексацией: перед проектированием restore нужен дополнительный ручной проход по всем CLI/API commands.
+- Commit 44e6b46cb187b1a7c1ef30cea1a09a88a821ca85 — Docs-only CI run #205 (53154867183): success, Markdown diff checks passed. https://github.com/agentnht/doh-health-monitor/actions/runs/53154867183
