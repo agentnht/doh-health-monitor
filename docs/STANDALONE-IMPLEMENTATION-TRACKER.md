@@ -94,13 +94,13 @@
 | S0-01 | Изучить инструкции репозитория и зафиксировать исходное состояние ветки | **Выполнено** | AGENTS.md; исходная ревизия ветки b11e3aec2f1630886897b18e011819437c48644c | Работа соответствует правилам ветки/CI; переключения ветки нет. |
 | S0-02 | Перечислить компоненты и артефакты репозитория | **Выполнено — первичная инвентаризация** | Рекурсивное дерево Git; таблица компонентов выше | Классифицированы все executable, scripts, config/default, services, tests и release artifacts. Детальная инвентаризация служб/ресурсов остаётся открытой. |
 | S0-03 | Проследить runtime-пути и жизненный цикл запуска Rust Core | **В работе — инвентаризация data paths расширена** | Помимо основных файлов выявлены persistent-файлы Smart Hosts/SRC/updater/prewarmer, status token и config lock; DNS response cache в dns_cache_store.rs — in-memory, а не файл. Три точки чтения LUCX_PLUGIN_DATA подтверждены. | Завершить исчерпывающий поиск runtime env/path по всем production-модулям, включая logging и updater временные файлы; сверить Web UI/CLI/daemon call sites. |
-| S0-04 | Проследить владение ресурсами при транзакциях/обновлении/rollback | **В работе — основные границы транзакции прослежены** | Подтверждены startup phases, conditional satellite install, config migration backup, readiness retry, commit ordering, last-good rotation и внешний recovery executable. | Осталось завершить полный failure-boundary matrix, проверку очистки/замены артефактов и связать все тесты с crash points. |
+| S0-04 | Проследить владение ресурсами при транзакциях/обновлении/rollback | **В работе — failure matrix и host satellite lifecycle исследованы** | Сверены manifest scopes, пять packaged artifacts, host libexec snapshot/restore, семь unit files, четыре active-state units, conditional install и Telegram cleanup. Выявлено, что install scope не задаёт prune/uninstall policy. | Закрыть forward-update crash matrix, проверить Stop/Start regression и согласовать ownership/prune contract для standalone paths. |
 | S0-05 | Проследить все пункты админ-меню и использование panel API | **В работе — выявлена скрытая panel-зависимость инициализации** | Инициализация корректно меняет config и откатывает её при ошибке, но restart вызывает panel_api_action и требует LucX-UI API даже при обнаруженной standalone-службе. | Разобрать остальные вложенные пункты и оформить целевой split: product lifecycle vs optional panel adapter; не допускать panel API в автономных операциях. |
-| S0-06 | Сверить список systemd units и модель состояния служб | **В работе — генерация units уточнена** | Четыре Telegram units генерируются функцией telegram_bot_write_unit_files; backup service/timer также генерируются скриптом. Panel autostart — отдельный шаблон в скрипте. Отдельного каталога systemd/ в ветке нет; doh-health-monitor.service и healthcheck units — legacy identifiers, которые удаляются при переходе на panel API autostart, а не шаблоны текущей автономной установки. | Проверить все generated unit contents и backup unit generation, ownership/permissions, enable/disable, snapshot/restore/uninstall; отдельно определить автономный daemon unit contract. |
-| S0-07 | Проследить Telegram/Broker registration, config, IPC и cleanup | **В работе — обнаружено окно незарегистрированной частичной активации** | Cleanup использует root-only registration и ownership flags, но activation записывает registration только после создания accounts, credentials, host files и units. Ошибка до registration может оставить ресурсы без durable ownership record. | Спроектировать durable intent/journal до первого host side effect; описать recovery для каждого прерванного шага и повторной активации. |
+| S0-06 | Сверить список systemd units и модель состояния служб | **В работе — состав и роли семи snapshot units сопоставлены** | Сверены семь UNITS, четыре MANAGED_SERVICES, Bot/Broker restart counters, readiness ожидание двух oneshot services, четыре Telegram-generated units, backup service/timer и отдельный panel-autostart unit. | Проверить полный install/enable/disable/upgrade/uninstall flow и реальные unit contents/permissions; определить автономный daemon unit contract и политику panel adapter. |
+| S0-07 | Проследить Telegram/Broker registration, config, IPC и cleanup | **В работе — activation и cleanup lifecycle прослежены** | Подтверждены ownership flags только для трёх account/group ресурсов, поздняя запись registration, шесть проверок отсутствия package root, cleanup Bot/Broker и ограничения cleanup watcher. Он не является общим uninstall продукта. | Спроектировать durable intent/journal до первого host side effect; определить владение всеми файлами/units/runtime state, повторную активацию и полный uninstall. |
 | S0-08 | Сверить назначение package archive, last-good и generation backup | **Выполнено — контракт подтверждён спецификацией и кодом** | `docs/config-generation-and-transactional-updates.md` и `transaction.rs` подтверждают три разных механизма: ежедневный package archive, транзакционный last-good и копию config перед миграцией поколения. Исключение `data/` из package archive и last-good является намеренным. | Зафиксировать эти границы в автономном lifecycle; не вводить пользовательский backup/restore как требование этого перехода. Проверить, что update/rollback сохраняют согласованность комплекта и поколения config. |
 | S0-09 | Проверить состав релиза и покрытие CI | **В работе — workflow сопоставлен со сборщиком** | Сам build-rust-core-release.sh не запускает runtime smoke/preservation; однако .github/workflows/rust-core.yml после сборки ZIP отдельно запускает Xray/SmartDNS/Quad DoH E2E и host-state preservation. Следовательно, комментарий сборщика нельзя трактовать как отключение этих workflow jobs. | Сверить все jobs и результаты актуального workflow run; отдельно установить, какие проверки выполняются только workflow, а какие — при самостоятельном вызове builder. |
-| S0-10 | Составить матрицу владения ресурсами и жизненного цикла | Не начато | Зависит от S0-03 — S0-09 | Каждый путь/ресурс отнесён к продукту, пользовательским данным, внешней системе, panel adapter или временным ресурсам; определены правила create/update/backup/restore/uninstall. |
+| S0-10 | Составить матрицу владения ресурсами и жизненного цикла | **В работе — host resources и sidecar ownership инвентаризированы** | Добавлена матрица packaged satellites, host libexec, семи systemd units, Telegram accounts/registration, runtime state и cleanup watcher. | Дополнить runtime/data paths из S0-03, admin/panel effects из S0-05 и все systemd/service identities; затем согласовать standalone ownership и uninstall policy. |
 | S0-11 | Определить каталоги, идентичность и конфигурационный контракт автономного продукта | Не начато | Требуется полная инвентаризация | Согласованы пути, user/group, приоритет env/config/CLI, идентичность релиза и поведение миграции. |
 | S0-12 | Определить жизненный цикл/init и границу привилегий | Не начато | Текущая интеграция systemd изучена; автономный контракт не согласован | Согласованы init/service manager, привилегии установщика, runtime user, привилегии Broker/lifecycle и владение ресурсами. |
 | S0-13 | Определить manifest и scopes автономного релиза | Не начато | Текущие sidecar и build manifests изучены | Схема описывает сохраняемые компоненты, зависимости, целевые пути, права, scopes, checksums и необязательную активацию. |
@@ -742,3 +742,144 @@ Daily helper `plugin-backup.sh`:
 - Имена существующих тестов приведены для трассировки в rust-core/src/transaction.rs.
 - «Недостающая проверка» означает отсутствие найденного отдельного сценария для указанной crash boundary, а не отсутствие тестов всей соседней логики.
 - S0-04 остаётся **в работе** до добавления недостающих fault-injection/process-crash tests и завершения mapping test → durable phase → recovery result.
+
+### 4.18. Host satellites, systemd resources и ownership lifecycle
+
+Исследование выполнено по rust-core/src/transaction.rs, scripts/build-rust-core-release.sh, scripts/plugin-management.sh и scripts/telegram-bot-cleanup.sh. Это описание текущего LucX/plugin deployment, а не готовая спецификация standalone путей. Host paths и unit names ниже фиксируют наблюдаемое поведение; переносить их в автономный контракт без отдельного решения нельзя.
+
+#### 4.18.1. Packaged satellites и scope
+
+Release builder создаёт build-manifest.json с пятью записями. Rust валидирует формат v1, обязательные имена/scope/source/target, уникальность имён и target paths, безопасные relative source paths, SHA-256 и mode 0755; каждый packaged source сверяется с manifest hash.
+
+| Manifest name | Scope | Package source | Текущий host target | Назначение |
+|---|---|---|---|---|
+| telegram-bot | telegram | bin/doh-health-monitor-telegram-bot | /usr/local/libexec/doh-health-monitor/doh-health-monitor-telegram-bot | Необязательный Telegram Bot |
+| management-broker | telegram | bin/doh-health-monitor-management-broker | /usr/local/libexec/doh-health-monitor/doh-health-monitor-management-broker | Необязательный privileged Broker |
+| plugin-management | telegram | scripts/plugin-management.sh | /usr/local/libexec/doh-health-monitor/plugin-management.sh | Host helper для Bot/Broker lifecycle |
+| telegram-cleanup | telegram | scripts/telegram-bot-cleanup.sh | /usr/local/libexec/doh-health-monitor/telegram-bot-cleanup.sh | Cleanup watcher |
+| plugin-backup | always | scripts/plugin-backup.sh | /usr/local/libexec/doh-health-monitor/plugin-backup.sh | Daily package archive helper |
+
+Фактические правила install_satellites_with_paths:
+
+1. Наличие Telegram registration определяется по самому факту существования root:root regular file по фиксированному registration path. Symlink, не-файл и не-root ownership приводят к отказу. В этом месте Rust не проверяет schema/content и не проверяет mode 0600; более строгая проверка schema/ownership flags выполняется shell helper при его собственных операциях.
+2. Артефакты scope telegram пропускаются, если registration отсутствует. plugin-backup со scope always устанавливается независимо от Telegram.
+3. Каждый разрешённый файл публикуется отдельно через copy_regular_file, затем сверяется установленный SHA-256. Это не единая атомарная публикация всего комплекта.
+4. После цикла сохраняется фаза satellites_installed. До неё durable state остаётся satellites_stopped; авария в середине набора должна приводить к rollback по last-good.
+5. В текущем коде нет общего prune прохода по предыдущему manifest: scope управляет тем, какие файлы устанавливаются, но не удаляет файлы прежнего scope/версии. Нет и отдельного ownership ledger для каждого target.
+
+Текущая схема содержит ровно пять обязательных записей, поэтому отсутствие prune не означает, что текущий builder сегодня выпускает произвольные дополнительные satellites. Это означает, что изменение состава, отключение Telegram или эволюция manifest потребуют отдельного правила удаления и проверки владельца, а не простого исключения записи из нового manifest.
+
+#### 4.18.2. Host libexec и transactional rollback
+
+Текущий каталог — /usr/local/libexec/doh-health-monitor.
+
+- В нём размещаются manifest satellites, host recovery executable doh-health-monitor-recovery, а также helper-файлы, которые могут публиковаться другими функциями admin script.
+- Telegram activation отдельно устанавливает Bot, Broker, plugin-management и cleanup scripts; backup setup отдельно устанавливает plugin-backup.sh.
+- Last-good snapshot копирует весь host libexec directory как дерево, а не только пять manifest entries. Проверяются root ownership, типы файлов и отсутствие symlinks.
+- Rollback восстанавливает каталог через staged directory swap. Если snapshot не содержал host libexec, публикуется пустой каталог. Таким образом, rollback может убрать все новые файлы, появившиеся в этом каталоге после snapshot, а не только файлы, перечисленные в manifest.
+- Это безопасно только при чёткой эксклюзивности каталога за данным экземпляром продукта. Для standalone требуется уникальный product-owned каталог или эквивалентная изоляция. Нельзя заменять общий host libexec directory целиком, если там могут находиться чужие файлы/ресурсы.
+
+#### 4.18.3. Семь systemd unit files в snapshot
+
+UNITS в Rust содержит семь имён. Snapshot сохраняет только эти unit files; остальные unit files в /etc/systemd/system не входят в этот список и не должны затрагиваться этой функцией restore.
+
+| Unit | Кто создаёт/публикует | Роль |
+|---|---|---|
+| doh-health-monitor-telegram-bot.service | Telegram activation | Bot process, отдельный unprivileged user |
+| doh-health-monitor-management-broker.service | Telegram activation | Root Broker, restricted capabilities, management socket |
+| doh-health-monitor-telegram-bot-cleanup.service | Telegram activation | Root oneshot cleanup watcher |
+| doh-health-monitor-telegram-bot-cleanup.timer | Telegram activation | Периодический uninstall detection |
+| doh-health-monitor-panel-autostart.service | Отдельный opt-in panel API adapter | Запуск через LucX-UI API после x-ui.service |
+| doh-health-monitor-backup.service | install_daily_backup_timer | Daily package archive oneshot |
+| doh-health-monitor-backup.timer | install_daily_backup_timer | Daily archive schedule |
+
+Правило восстановления unit files:
+
+- Для каждого из семи имён файл из snapshot публикуется атомарно, а если в snapshot его не было — текущий файл с этим именем удаляется.
+- Восстановление повторяемо при прерывании между отдельными unit publications; после восстановления вызывается systemd daemon-reload.
+- Это не означает, что Rust устанавливает все семь units. Rust управляет snapshot/restore и частью service lifecycle; генераторы и opt-in flows находятся в shell admin script.
+
+#### 4.18.4. Четыре active-state units — не то же самое, что семь snapshot units
+
+MANAGED_SERVICES содержит только четыре units:
+
+- Bot service;
+- Broker service;
+- Telegram cleanup timer;
+- package backup timer.
+
+Именно для них сохраняются признаки active/inactive. Для Bot и Broker дополнительно фиксируется NRestarts. При update останавливаются только ранее активные managed services и после установки возвращаются только ранее активные.
+
+Дополнительные readiness checks:
+
+- каждый ранее активный unit должен снова стать active;
+- для Bot/Broker не допускается рост NRestarts;
+- если cleanup oneshot unit существует, ожидается его завершение (до 60 секунд);
+- если backup oneshot unit существует, ожидается его завершение (до 300 секунд);
+- если Broker должен работать, проверяется management socket.
+
+Следовательно, cleanup service и backup service входят в snapshot и readiness quiescence, но не входят в active-state snapshot. Panel autostart unit входит в snapshot, но не в четыре managed active-state units. Эти различия нужно сохранить явно, не превращая семь имён в одну недифференцированную группу.
+
+#### 4.18.5. Telegram activation и ownership record
+
+Текущий opt-in activation flow:
+
+1. Проверяет packaged Bot/Broker/cleanup artifacts и системные зависимости.
+2. Определяет UID/GID plugin binary и проверяет root ownership/permissions package root.
+3. Создаёт или проверяет Bot user, Bot group и management group; фиксирует три boolean ownership flags — созданы ли они именно этим activation.
+4. Запрашивает отдельный Bot Token и Telegram allowlist; пишет telegram-bot.env в package root с owner/group/mode root:bot-group 0640.
+5. Публикует четыре host binaries/scripts и четыре Telegram-related units; копирует cleanup service/timer definitions в libexec как backups.
+6. Только после перечисленных side effects пишет внешнюю registration /var/lib/doh-health-monitor/telegram-bot-registration.json (root:root 0600, directory root:root 0700).
+7. Делает daemon-reload, enables cleanup timer/Broker/Bot, запускает timer и перезапускает Broker/Bot.
+
+Registration schema v1 содержит plugin root/data paths, missing-check counter, три account/group ownership flags и имена четырёх Telegram units. В ней нет уникального installation ID и полного per-file/per-unit ownership inventory.
+
+**Подтверждённое окно частичной активации:** account/group creation, credentials, libexec publication и unit publication происходят до записи durable registration. Отказ/kill до последнего шага может оставить host resources без registration, по которой cleanup watcher распознаёт их как принадлежащие установке. Это остаётся S0-07 blocker; переносить такую последовательность в standalone нельзя без intent/journal до первого host side effect.
+
+#### 4.18.6. Cleanup watcher — ограниченный Telegram cleanup, не общий uninstall
+
+Текущий watcher запускается timer-ом каждые пять минут и использует шесть последовательных проверок отсутствия package root. Возвращение каталога сбрасывает счётчик. Он использует root-only registration, lock и ownership flags; при ошибке оставляет registration для повторной попытки.
+
+После подтверждения отсутствия каталога watcher:
+
+- отключает Bot/Broker и проверяет, что они остановлены;
+- повторно проверяет, не появился ли package root; если появился, пытается вернуть Bot/Broker;
+- удаляет Bot/Broker unit files и выполняет daemon-reload;
+- удаляет Bot/Broker binaries, host plugin-management helper и recovery executable;
+- удаляет два runtime каталога в /run;
+- удаляет Bot user/group и management group только если соответствующий ownership flag равен true и дополнительные проверки процессов/членства пройдены;
+- удаляет cleanup service/timer и их libexec backups; при ошибке daemon-reload восстанавливает watcher;
+- удаляет registration последней.
+
+Это намеренно ограниченная очистка Telegram integration, а не uninstall всего продукта. В частности, текущий watcher не удаляет backup service/timer и plugin-backup.sh, не удаляет panel-autostart unit, не задаёт политику удаления Bot persistent StateDirectory (/var/lib/doh-health-monitor-telegram-bot) и не реализует общий uninstall daemon/config/data. Нельзя выдавать его за готовый uninstall автономного Rust продукта.
+
+Также cleanup registration не является достаточным ownership proof для multi-instance: имена units, libexec directory, account names и registration path глобальные и фиксированные. Нужна явная политика эксклюзивности либо installation-specific namespaces.
+
+#### 4.18.7. Матрица ownership и требуемого standalone поведения
+
+| Ресурс | Текущий владелец/создатель | Update/rollback сейчас | Cleanup сейчас | Требование к standalone |
+|---|---|---|---|---|
+| Packaged Bot/Broker/helpers | Release package; условно активируются Telegram registration | Manifest SHA + per-file publish; rollback через весь libexec snapshot | Только часть файлов удаляется Telegram watcher | Условная feature activation; manifest scope + explicit prune policy |
+| plugin-backup.sh | Product, scope always | Устанавливается при update; входит в host snapshot | Telegram watcher не удаляет | Сохранить daily archive capability; включить в общий product uninstall |
+| Host libexec directory | Текущая установка продукта по фиксированному пути | Whole-directory snapshot и staged swap | Частично очищается Telegram watcher | Изолированный installation-owned directory; не трогать чужие файлы |
+| Telegram Bot/Broker units | Opt-in Telegram activation | Снимок/восстановление среди семи units; active-state среди четырёх | Удаляются watcher-ом | Удалять только при доказанном ownership данного installation |
+| Cleanup service/timer | Opt-in Telegram activation | Snapshot/restore; timer active-state tracked | Watcher удаляет себя последним | Сохранить retryable cleanup, но запускать от явного uninstall intent |
+| Backup service/timer | Admin script при включении daily archive | Snapshot/restore; timer active-state tracked; oneshot quiescence wait | Telegram watcher не удаляет | Отдельно управлять как product-owned ресурсом |
+| Panel autostart unit | Отдельный opt-in LucX adapter | Входит в snapshot, не входит в active-state model | Telegram watcher не удаляет; отдельное disable удаляет unit | Не устанавливать в standalone; не удалять без adapter ownership proof |
+| Bot user/groups | Telegram activation, ownership flags | Не являются частью last-good snapshot | Удаляются только если созданы этой установкой и проверки пройдены | Сохранить ownership flags; учитывать совместное использование и UID/GID |
+| telegram-bot.env | Секреты Telegram integration, package root | Файл находится в package root и попадает в package snapshot | Исчезает вместе с package root при текущем watcher trigger; отдельного secure erase нет | Явная политика сохранения/удаления секретов при update/migration/uninstall |
+| Bot persistent StateDirectory | systemd создаёт /var/lib/doh-health-monitor-telegram-bot | Не входит в package/host libexec snapshot | Не удаляется текущим watcher | Утвердить retention или удаление при подтверждённом uninstall |
+| Registration и cleanup backups | Telegram activation | Registration не является частью package manifest; cleanup сохраняет её до конца | Registration удаляется последней | Версионированный ownership journal с installation ID и идемпотентной очисткой |
+| Runtime sockets/dirs/lock | Broker/Bot/cleanup | Временные runtime paths; readiness проверяет Broker socket | Удаляются частично из /run, lock удаляется в конце | Отдельный runtime root per installation; stale resource validation |
+
+#### 4.18.8. Выводы и незакрытые проверки
+
+1. **Manifest scope — это install condition, не ownership lifecycle.** Нужны правила удаления устаревших артефактов и защиты от удаления чужих файлов.
+2. **Rollback имеет более широкий охват, чем manifest.** Он заменяет весь host libexec directory и восстанавливает семь конкретных units. Standalone paths должны обеспечить эксклюзивность этого дерева либо перейти на granular ownership.
+3. **Snapshot units и active-state units — разные множества.** Семь unit files сохраняются, четыре units участвуют в active-state restoration; два oneshot дополнительно проверяются на quiescence.
+4. **Telegram cleanup нельзя переименовывать в product uninstall.** Он не очищает backup/panel resources и Bot persistent state; не имеет общей installation identity.
+5. **Activation не имеет durable intent до первого внешнего side effect.** Нужен отдельный crash/retry matrix для аккаунтов, credentials, файлов, units, daemon-reload и enable/start.
+6. **Остаются тесты:** scope без registration; повреждённая/невалидная registration; отказ посреди каждого artifact copy; отказ между публикациями четырёх units; restart/enable partial failure; cleanup повторно после каждого удаления; чужие файлы/units и shared accounts; uninstall с активным backup timer/panel adapter; сохранение/удаление Bot StateDirectory по утверждённой политике.
+7. Текущий фиксированный layout предполагает одну установку. Multi-instance не поддержан доказанным ownership contract; standalone должен либо явно запретить несколько экземпляров, либо namespace-ить units, libexec, registration, runtime socket/lock и account resources.
+
+**Статус после исследования:** S0-04 дополнен сведениями о host install/rollback/cleanup, но остаётся открыт из-за forward crash matrix и Stop/Start regression. S0-06 получил точное сопоставление unit sets, но standalone service contract не определён. S0-07 остаётся открыт из-за отсутствия durable activation intent и неполного ownership record. S0-10 начат; эта секция покрывает host-level resources, но ещё не всю runtime/data/admin матрицу.
