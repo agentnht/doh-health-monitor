@@ -999,3 +999,120 @@ Registration schema v1 содержит plugin root/data paths, missing-check co
 - На основании этой таблицы составить единую ownership matrix: creator, authoritative owner, persistence class, update behavior, rollback behavior, migration behavior, uninstall behavior, permissions, recovery after interruption.
 
 **Статус:** это закрывает значительную часть файлового inventory, но не S0-03 целиком. Необходимо завершить socket/env/temp/retention проверку и сверить admin flows. S0-10 остаётся открытым до единой матрицы владения и согласованной uninstall policy.
+
+### 4.20. Инвентаризация административных операций и побочных эффектов — S0-05
+
+Инвентаризация выполнена по текущему коду ветки `experiment/rust-quad-doh-integration`: `scripts/plugin-management.sh`, `rust-core/src/main.rs`, `rust-core/src/http_server.rs`, `rust-core/src/bin/management-broker.rs` и `scripts/telegram-bot-cleanup.sh`. Цель — разделить собственные операции продукта, интеграцию с LucX-UI, host lifecycle и необязательные sidecar-интеграции. Это анализ существующего поведения, не предложение удалять административные возможности.
+
+#### 4.20.1. Product-native операции
+
+| Операция / интерфейс | Реализация сейчас | Изменяемые ресурсы и побочные эффекты | Требование к standalone |
+|---|---|---|---|
+| Проверка состояния, `dhm check` / пункт меню 1 | Rust CLI `check` с выбранным service name; затем поставляемый `check-dns-integration.sh` | Read-only проверки daemon/service/listeners и Xray DNS policy; внешняя конфигурация Xray не меняется | Сохранить диагностику. Service identity должна поступать от выбранного lifecycle adapter, а не быть зашита как panel unit |
+| Первичная инициализация DNS listener, пункт меню 2 | Shell `initialize_plugin`: проверяет инструменты/каталог, при отсутствии создаёт default config, проверяет UDP/TCP bind, пишет `config.json.bak`, атомарно заменяет `config.json` | Меняет только config и локальную recovery copy; затем требует restart и проверяет оба listener-а. При ошибке восстанавливает config из backup и пытается повторно применить её | Сохранить весь config transaction и readiness/compensation. Restart должен идти через lifecycle adapter выбранной установки, а не непосредственно через LucX API |
+| Web UI: чтение/изменение config | Rust HTTP API `/api/v1/config`, `/api/v1/config/defaults` | Валидирует конфигурацию, пишет backup и атомарно заменяет config; изменения источников синхронизирует с source files | Product-native; сохранить в standalone без зависимости от панели |
+| Web UI: source lists | `/api/v1/sources` | Валидирует provider/check/local-host rows, применяет source files и config, создаёт локальные backups | Product-native; сохранить |
+| Web UI: SRC builder catalogue | `/api/v1/builder-sources` | Меняет `smart-hosts-sources.json` через защищённую запись; дальнейший fetch/build выполняют product workers | Product-native; сохранить catalogue и updater lifecycle |
+| Web UI: Gemini key | `/api/v1/gemini-key` | Сохраняет ключ в приватный файл mode 0600; содержимое обратно не возвращает | Product-native; сохранить секрет в private data root и исключить из release/package |
+| Web UI: cache, logs, status | `/api/v1/smart-hosts-cache`, `/api/v1/logs`, `/api/v1/status` | Read-only доступ к runtime cache, admin-check log, конфигурационному и runtime status | Product-native; сохранить |
+| Web UI: admin tests | `/api/v1/tests/run` | Запускает preflight, проверки listener/process lock, DNS/HTTP и read-only Xray policy check; дочерние процессы ограничены timeout/process group/output | Product-native diagnostics, но часть preflight сейчас жёстко привязана к panel service; отвязать service identity |
+| Web UI: integration | `/api/v1/integration` | Разрешает только `action=check`; Integrate/Remove возвращают 410 и не меняют Xray | Сохранить read-only диагностику. Не возвращать автоматическое редактирование Xray |
+| CLI Smart Hosts | `features status`, `features smart-hosts enable/disable` | Меняет только управляемое поле config; daemon подхватывает его по reload interval, restart не нужен | Product-native; сохранить |
+| CLI DNS explain | `dns explain <name>` | Читает config/SRC и объясняет решение DNS; побочных host side effects нет | Product-native; сохранить |
+
+Все перечисленные Web UI endpoints требуют собственную аутентификацию Web UI. Их работа не требует Plugin Manager API. `LUCX_PLUGIN_DATA` сейчас выступает способом передать Rust Core путь к data directory, но это не означает, что сами операции принадлежат панели: standalone должен заменить переменную/контракт пути, сохранив операции и их права доступа.
+
+#### 4.20.2. Panel-only adapter: LucX-UI API и автозапуск
+
+Следующие функции принадлежат только интеграционному адаптеру LucX-UI и не должны становиться обязательными для standalone:
+
+- `panel_api_discover`, `panel_api_begin/request/finish`, `panel_api_read_plugin_state`, `panel_api_action` — обнаруживают локальный CLI `x-ui`, читают panel settings, выпускают временный admin API token, выполняют запросы к `/panel/api/plugins/doh-health-monitor/*`, проверяют JSON success и ожидаемое состояние.
+- `configure_panel_api_host` и `panel-api-host` — panel-specific Host override для API, а не продуктовая настройка DNS.
+- `install_panel_api_autostart`, `disable_panel_api_autostart`, `panel_api_start_on_boot` и unit `doh-health-monitor-panel-autostart.service` — запускают Rust через Plugin Manager после `x-ui.service`.
+- CLI `--plugin-api-status/start/stop/restart` и `--panel-api-start-on-boot` — внутренние команды этого адаптера, а не общий product lifecycle API.
+- `detect_panel_cwd` и fallback на `/usr/local/x-ui` — обнаружение panel data root; не может оставаться способом разрешения standalone data path.
+
+Panel API helper выполняет дополнительные host side effects: создаёт временный curl config и lock в `/run`, управляет зарезервированным API token панели, а перед API lifecycle action вызывает `remove_legacy_standalone_autostart`. Последняя функция отключает старые standalone timer/service, удаляет их unit files и healthcheck executable, затем делает daemon-reload. Это не нейтральная API-операция: она переключает владельца процесса и удаляет legacy host artifacts. В standalone этот путь не должен вызываться.
+
+**Подтверждённая скрытая связь:** `initialize_plugin` вызывает `panel_api_action restart` непосредственно после изменения config и при компенсационном восстановлении. Следовательно, standalone не сможет выполнить первичную настройку без LucX-UI API, даже если его daemon уже обслуживается отдельным systemd unit. Требуется общий lifecycle contract с операциями start/stop/restart/status и выбранным владельцем службы; panel adapter и standalone systemd adapter — реализации одного контракта. Инициализация должна использовать выбранный adapter для основного restart и для rollback restart. Нельзя просто заменить первую команду и оставить компенсационную ветку panel-specific.
+
+Panel API autostart должен остаться только опциональной panel integration для старого способа распространения. Его unit, token, Host override и переключение legacy service не должны создаваться, проверяться как обязательные prerequisites или удаляться generic standalone installer-ом.
+
+#### 4.20.3. Service identity и диагностические привязки
+
+Сейчас `detect_plugin_service` различает `lucx-plugin-doh-health-monitor` и `doh-health-monitor.service`: отказывает при двух одновременно активных владельцах; если активен только один, выбирает его; если оба установлены, но неактивны, не угадывает. Это полезный safety invariant, который нужно сохранить в adapter/ownership detection.
+
+Однако есть дополнительные panel assumptions:
+
+1. При отсутствии `systemctl` функция возвращает panel unit name, чтобы Rust checker выдал preflight error. Для standalone отсутствие service manager должно сообщать реальную проблему окружения, а не подменять identity.
+2. Если ни один unit не активен, fallback по умолчанию отдаёт panel unit даже если ни одного unit не установлено. Для standalone выбор должен быть явным и однозначным.
+3. `run_webui_plugin_preflight` в Rust жёстко проверяет `lucx-plugin-doh-health-monitor` и его MainPID, а затем проверяет ownership TCP/UDP listener-ов. Это означает, что Web UI Admin Tests остаются panel-bound даже при запуске standalone service.
+4. Xray policy checker передаёт `LUCX_PLUGIN_DATA` дочернему скрипту, но сам checker работает read-only. Нужно отделить путь к данным и service identity от содержимого/логики Xray advisory checker.
+5. Shell checker и Rust preflight должны получать один и тот же service identity из активного installation/lifecycle contract, иначе SSH check и Web UI tests могут давать разные результаты.
+
+Не менять принцип «один активный владелец процесса». При обнаружении одновременно активных panel и standalone services проверка должна завершаться отказом, а не автоматически останавливать один из них или выбирать произвольный.
+
+#### 4.20.4. Host-level функции административного скрипта
+
+| Функция | Побочные эффекты сейчас | Классификация / целевое место |
+|---|---|---|
+| `ensure_dhm_symlink` | Может создать `/usr/local/bin/dhm` только если скрипт запущен из установленного package scripts dir; не перезаписывает чужой объект | Удобство CLI; ответственность standalone installer/package integration, не Rust Core |
+| `install_daily_backup_timer` | Создаёт package `backup/`, копирует `plugin-backup.sh` в libexec, генерирует service/timer, daemon-reload, enable --now | Сохранить внутренний ежедневный package/update archive. Это не user-data backup. Установка/удаление timer — host installer responsibility; обычный Stop/Start не должен повторять provisioning |
+| `prepare_transactional_update_baseline` | Создаёт first-update last-good snapshot, публикует recovery executable и management helper, при наличии обновляет panel autostart unit, пишет installed-state | Исторический adoption/baseline helper для уже разложенного package, не FreshInstall. Его panel helper/unit work должен быть отделён от общего transactional update. Существующую транзакционную гарантию сохранить |
+| `remove_legacy_standalone_autostart` | Останавливает и удаляет старые daemon/healthcheck units и executable | Только контролируемый переход на panel ownership; запрещён в generic product lifecycle и standalone |
+| Telegram dependency preflight | Может установить OS packages через apt/dnf/yum/apk; проверяет curl/python/getent/account tools и др. | Только opt-in Telegram activation. Общие системные зависимости не должны автоматически удаляться при uninstall |
+| Telegram account setup | Создаёт management/Bot groups и отдельного unprivileged Bot user; фиксирует три ownership flags только в shell memory до registration | Opt-in sidecar. Сохранить least privilege и ownership checks; до первого side effect нужен durable activation intent/journal |
+| Telegram credentials | Запрашивает Bot token/allowlist, пишет `telegram-bot.env` с ограниченными правами | Opt-in secret; отдельный persistent secret location и явная update/uninstall policy |
+| Telegram host publication | Копирует Bot/Broker/helper/cleanup в libexec; генерирует и публикует четыре systemd units и cleanup backups | Opt-in sidecar; installation-owned paths/units и crash-safe activation journal обязательны |
+| Telegram service controls | start/stop/restart/status для Bot/Broker/cleanup timer через systemctl | Сохранить как управление необязательным sidecar, независимо от DNS daemon lifecycle |
+| Telegram cleanup watcher | Удаляет только Telegram-owned subset после подтверждённого исчезновения package root; не является product uninstall | Не переиспользовать как общий standalone uninstall |
+
+Пункт меню с daily backup timer сейчас выполняется при каждом обычном старте административного меню. Это host provisioning side effect, а не read-only открытие меню. В целевой архитектуре его следует перенести в install/upgrade или явную команду управления feature, чтобы обычный просмотр/использование админки не менял systemd units. Сама возможность ежедневного внутреннего архива сохраняется.
+
+#### 4.20.5. Broker: смешанный lifecycle и product settings API
+
+Текущий Broker allowlist разделён по фактическому executor:
+
+| Broker operation | Текущий executor | Фактическое действие | Standalone target |
+|---|---|---|---|
+| `plugin.status` | `plugin-management.sh --plugin-api-status` | Запрашивает LucX-UI Plugin Manager API; это не прямой статус Rust daemon | Общий lifecycle adapter status |
+| `plugin.start` | `plugin-management.sh --plugin-api-start` | Start через LucX-UI API | Общий lifecycle adapter start |
+| `plugin.stop` | `plugin-management.sh --plugin-api-stop` | Stop через LucX-UI API; Bot требует confirmation | Общий lifecycle adapter stop; сохранить подтверждение |
+| `plugin.restart` | `plugin-management.sh --plugin-api-restart` | Restart через LucX-UI API; Bot требует confirmation | Общий lifecycle adapter restart; сохранить подтверждение |
+| `settings.status` | Rust CLI `features status --json` | Конфигурационный и runtime status Smart Hosts/DNS subsystem | Оставить product-native Rust CLI |
+| `settings.smart_hosts.enable` | Rust CLI `features smart-hosts enable` | Обновляет config; daemon reload применяет настройку | Оставить product-native Rust CLI |
+| `settings.smart_hosts.disable` | Rust CLI `features smart-hosts disable` | Обновляет config; daemon reload применяет настройку; Bot требует confirmation | Оставить product-native Rust CLI; сохранить confirmation |
+
+IPC security не зависит от того, кто управляет daemon: peer UID проверяется до чтения команды; operation allowlist фиксирован; дочерние процессы ограничены deadline, process group и output size. Это сохранить без ослабления. Меняется только lifecycle executor для четырёх `plugin.*` операций; не нужно превращать Broker в произвольный systemctl/API proxy.
+
+Отдельно: `settings.*` операции запускают Rust binary от plugin UID/GID с очищенным environment и явно заданным data path. В standalone нужно подставлять standalone data identity и сохранять тот же credential drop. Нельзя запускать все settings команды от root только потому, что новый installer работает от root.
+
+#### 4.20.6. Границы влияния на Xray и панель
+
+- Ни SSH admin script, ни Web UI integration endpoint не должны автоматически изменять Xray config. Текущий integration endpoint допускает только read-only `check`; Integrate/Remove возвращают 410.
+- Xray DNS outbound/routing и Geosite rules пользователь настраивает вручную в LucX-UI. Продукт может объяснять ожидаемую конфигурацию и диагностировать её, но не становится владельцем panel/Xray config.
+- Panel API lifecycle и Xray config — разные вещи. Удаление зависимости от Plugin Manager не означает перенос управления Xray в Rust.
+- Web UI admin tests и SSH checker должны оставаться advisory/read-only относительно Xray. Не добавлять перезапуск Xray, правку routing или импорт panel settings в standalone installer.
+
+#### 4.20.7. Целевое разбиение ответственности
+
+1. **Rust Core / product-native admin:** config и source editing, validation, local backups, Gemini secret, Smart Hosts controls, status/cache/logs, DNS explain, health/admin diagnostics. Это функциональность продукта и сохраняется.
+2. **Lifecycle adapter:** единственная граница start/stop/restart/status основного DNS daemon. Выбор adapter определяется установленным владельцем службы; standalone реализация управляет собственным systemd unit, panel реализация остаётся совместимым adapter-ом для panel deployment. Admin initialization, Broker lifecycle и diagnostics используют один выбранный contract.
+3. **Standalone installer/updater/remover:** установка бинарников, systemd units, host helper paths, daily archive timer, ownership journal, package prerequisites и общая установка/удаление. Операции provisioning не должны скрыто выполняться при открытии меню или обычном Stop/Start.
+4. **Optional Telegram sidecar manager:** Bot/Broker accounts, credentials, binaries, units, IPC, activation/recovery/cleanup. Telegram остаётся возможностью продукта, но не обязательной частью FreshInstall и не должен зависеть от LucX Plugin Manager API.
+5. **Optional LucX-UI adapter:** только panel-specific API, token/Host discovery, panel autostart и совместимость существующего panel deployment. В standalone отсутствует; никакой product-native operation не должен вызывать его без явного выбора panel adapter.
+
+#### 4.20.8. Требуемые проверки до закрытия S0-05
+
+- Lifecycle contract tests для panel и standalone adapters: status/start/stop/restart, неактивный/отсутствующий unit, timeout, неуспешная команда, одновременная активность двух владельцев.
+- `initialize_plugin` fault matrix: отказ основного restart, listener readiness timeout, восстановление исходного config, отказ компенсационного restart; подтвердить, что standalone path не вызывает panel API.
+- Web UI preflight tests для обоих service identities; проверить PID/listener ownership и отсутствие hardcoded panel unit.
+- Xray checker tests: read-only, не пишет Xray config и не вызывает restart; корректно получает standalone data path.
+- Broker tests: `plugin.*` направлены в lifecycle adapter, `settings.*` остаются Rust CLI; confirmations и IPC security invariants сохранены.
+- Admin menu tests: открытие меню не устанавливает/не включает backup timer; отдельный provisioning command идемпотентен и проверяет ownership.
+- Panel adapter regression: panel API token/Host override/autostart продолжают работать только в panel mode; не затрагивают standalone units без явного migration action.
+- Telegram activation fault-injection до/после каждого account/file/unit/registration/systemctl side effect; retry не теряет ownership и не удаляет ранее существовавшие shared resources.
+- Проверить uninstall с включённым backup timer и Telegram sidecar; каждый удаляемый host resource должен иметь доказуемого owner-а.
+- Проверить, что release/update/rollback не удаляет user config, source catalogues, SRC generations и secrets; package archive, last-good и config generation backup остаются разными механизмами.
+
+**Статус:** S0-05 инвентаризация операций и основных side effects выполнена на уровне текущих реализаций. Этап не закрыт: остаются lifecycle contract, service identity abstraction, fault-injection и host-level tests. Выявлена критическая panel dependency в `initialize_plugin` и Web UI preflight; также подтверждено, что ежедневный backup timer сейчас provisioning-ится при открытии меню. Source code не изменялся.
