@@ -23,10 +23,10 @@
 
 | Тема | Договорённость |
 |---|---|
-| Идентичность продукта | DoH Health Monitor — самостоятельный Linux-продукт; LucX-UI не определяет его архитектуру. |
+| Идентичность продукта | DoH Health Monitor — самостоятельный Linux-продукт без интеграции с панелью или зависимости от сторонних приложений. |
 | Сохранение возможностей | Сохраняем runtime, администрирование, транзакции обновления/восстановления, host helpers, управление службами, backup/restore, Telegram Bot и Management Broker. |
 | Сторонние приложения | Не являются частью архитектуры или обязательными runtime-зависимостями DoH Health Monitor. Продукт самостоятельно устанавливается, запускается, обновляется, администрируется и удаляется. |
-| Xray | Внешняя система. DNS-маршрутизацию оператор настраивает вручную. Продукт может выполнять диагностические проверки только для чтения; он не переписывает конфигурацию Xray или панели. |
+| Xray | Внешняя система. DNS-маршрутизацию оператор настраивает независимо от DoH Health Monitor. Продукт может выполнять диагностические проверки Xray только для чтения; он не управляет Xray и не меняет его конфигурацию. |
 | Поддерживаемые платформы | Адаптеры Keenetic, Entware, OpenWrt и общая многоплатформенность в рамках этого перехода не разрабатываются. |
 | Первая автономная платформа | Текущая реализация и выпуск ориентированы на Linux x86_64. Конкретную ОС и контракт init/service manager необходимо согласовать на этапе 0. |
 | Стратегия архитектуры | Адаптировать существующую реализацию и её границы; не переписывать продукт с нуля. |
@@ -347,8 +347,7 @@
 | config.json.bak | Предыдущая конфигурация после изменения через Web UI | Восстановительная копия; не заменяет полную резервную копию. |
 | config.json.gen-1.bak | Конфигурация до migration config generation | Транзакционная копия; ссылка может храниться в update state. |
 | smart-hosts-src-generations/, smart-hosts-src-current | Неизменяемые SRC generations и текущий указатель | Долговечные данные updater; публикация поколений должна переживать update. |
-| smartdns-list-generations/, smartdns-list-current | Поколения производного SmartDNS списка | Производные данные; требуется согласованное восстановление вместе с SRC generation. || smart-hosts-runtime-cache.json, legacy smart-hosts-cache.txt | Runtime AUTO-CACHE Smart Hosts | Восстанавливаемое/пересоздаваемое состояние; typed cache валидируется относительно источника. |
-| smart-hosts-builder-state.json | Состояние SRC updater | Долговечная служебная информация о проверке/публикации источников. |
+| smartdns-list-generations/, smartdns-list-current | Поколения производного SmartDNS списка | Производные данные; требуется согласованное восстановление вместе с SRC generation. || smart-hosts-runtime-cache.json, legacy smart-hosts-cache.txt | Runtime AUTO-CACHE Smart Hosts | Восстанавливаемое/пересоздаваемое состояние; typed cache валидируется относительно источника. || smart-hosts-builder-state.json | Состояние SRC updater | Долговечная служебная информация о проверке/публикации источников. |
 | smart-hosts-sources.json, smart-hosts-builder-sources/ | Пользовательский каталог источников и сохранённые исходные feeds | Смешанные данные: конфигурация источников пользовательская, feed snapshots производные, но полезные для восстановления. |
 | smartdns-prewarmer-state.json | Состояние SmartDNS Prewarmer | Долговечное служебное состояние. |
 | smart-hosts-source.txt, smart-hosts-src.txt, smartdns-list.txt | Legacy/compatibility inputs | Нужны для миграции и обратной совместимости; нельзя удалять без проверки старых установок. |
@@ -698,7 +697,6 @@ Daily helper `plugin-backup.sh`:
 | Rollback config/installed state | Backup отсутствует/повреждён/невалиден; crash во время восстановления config/installed state | Config валидируется, generation сверяется с previous generation; pending rollback допускает повтор | tx03_external_recovery_restores_plugin_host_config_and_installed_state содержит child-process `_exit` после plugin, host и config restoration и последующий recovery; tx03_external_recovery_preserves_readiness_retry_checkpoint; tx03_daemon_reload_failure_keeps_rollback_pending_for_retry | Нужно точечно подтвердить, что child crash-after-config расположен именно между config publication и installed-state publication; если нет — добавить отдельный hook на эту границу. Также отдельно покрыть повреждённый/отсутствующий generation backup |
 | Возврат служб/rollback complete | Не удалось запустить ранее активную службу; crash до rollback_complete | При ошибке запуска rollback не объявляется завершённым; terminal failure переводится в rollback_failed/manual_recovery_required. Успешный rollback фиксируется durable и re-exec-ит старый binary | tx03_external_recovery_restores_plugin_host_config_and_installed_state; tx03_daemon_reload_failure_keeps_rollback_pending_for_retry; тестовые stop/start callbacks в этом блоке | Отдельный process-crash hook непосредственно после успешного старта служб и до записи rollback_complete; реальный systemd start failure/reboot acceptance || Retryable / terminal rollback failure | Временная системная ошибка или невосстановимое нарушение snapshot/compatibility | Retryable оставляет rollback_pending; terminal записывает rollback_failed и gate закрывает startup до ручного вмешательства | tx03_daemon_reload_failure_keeps_rollback_pending_for_retry; tx03_external_recovery_* | Полная terminal matrix и доказательство, что workers не запускаются |
 | Обычный Stop/Start | Build/config identity совпадают, pending transaction отсутствует | Обычный путь: без update transaction, миграции, установки satellites и изменения last-good/archive | Startup gate short path; Config validation tests | Regression test с hash/mtime package archive, last-good, generation backup и satellites до/после |
-
 #### 4.17.2. Существующее покрытие и точная сила тестов
 
 По актуальному перечню тестов `transaction.rs` (54 теста в текущем файле) подтверждены следующие классы:
@@ -1048,7 +1046,6 @@ Panel API autostart, его unit, token, Host override, CLI и переключ�
 4. Xray policy checker передаёт `LUCX_PLUGIN_DATA` дочернему скрипту, но сам checker работает read-only. Нужно отделить путь к данным и service identity от содержимого/логики Xray advisory checker.5. Shell checker и Rust preflight должны получать один и тот же service identity из активного installation/lifecycle contract, иначе SSH check и Web UI tests могут давать разные результаты.
 
 Не менять принцип «один активный владелец процесса». При обнаружении одновременно активных panel и standalone services проверка должна завершаться отказом, а не автоматически останавливать один из них или выбирать произвольный.
-
 #### 4.20.4. Host-level функции административного скрипта
 
 | Функция | Побочные эффекты сейчас | Классификация / целевое место |
@@ -1086,10 +1083,9 @@ IPC security не зависит от того, кто управляет daemon
 
 #### 4.20.6. Границы влияния на Xray и панель
 
-- Ни SSH admin script, ни Web UI integration endpoint не должны автоматически изменять Xray config. Текущий integration endpoint допускает только read-only `check`; Integrate/Remove возвращают 410.
-- Xray DNS outbound/routing и Geosite rules пользователь настраивает вручную в LucX-UI. Продукт может объяснять ожидаемую конфигурацию и диагностировать её, но не становится владельцем panel/Xray config.
-- Panel API lifecycle и Xray config — разные вещи. Удаление зависимости от Plugin Manager не означает перенос управления Xray в Rust.
-- Web UI admin tests и SSH checker должны оставаться advisory/read-only относительно Xray. Не добавлять перезапуск Xray, правку routing или импорт panel settings в standalone installer.
+- Ни SSH admin script, ни Web UI diagnostics не изменяют Xray config. Endpoint допускает только read-only `check`; Integrate/Remove возвращают 410.
+- DNS outbound/routing и Geosite rules пользователь настраивает самостоятельно средствами управления Xray. DoH Health Monitor не является владельцем этой конфигурации и не интегрируется с панелями управления.
+- Web UI admin tests и SSH checker остаются advisory/read-only относительно Xray. Не добавлять перезапуск Xray, правку routing или импорт внешних настроек в standalone installer.
 
 #### 4.20.7. Целевое разбиение ответственности
 
