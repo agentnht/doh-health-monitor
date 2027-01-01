@@ -623,3 +623,15 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - `/opt/etc/doh-health-monitor` остаётся направлением общего корня, но не утверждено одновременно как install root, executable root, persistent data root и runtime root. `/opt/etc` нельзя считать исполняемым/постоянным без проверки mount options и платформ.
 - S0-11 теперь **в работе**: первичная инвентаризация сделана, platform filesystem/mount/service-manager checks и согласование точных путей/прав остаются.
 - Код не изменялся. Документация — только tracker и этот индекс.
+
+## 16. Подтверждённая платформенная граница первой версии (§4.25)
+
+- Пользователь подтвердил: первая standalone-версия — **только обычный Linux x86_64**.
+- OpenWrt и Entware не входят в критерии первой версии; 'procd' и Entware init adapters сейчас не проектируются.
+- Ранее обсуждавшееся единое направление каталогов для Entware/OpenWrt/Linux не означает, что все эти платформы должны поддерживаться в первом релизе.
+- Не считать автоматически выбранными: конкретный дистрибутив/версию, 'systemd', 'glibc'/'musl', минимальные системные зависимости или физические каталоги.
+- Текущий release builder с 'x86_64-unknown-linux-musl' сам по себе не доказывает совместимость с произвольным Linux x86_64.
+- Следующий шаг: определить минимальную Linux target environment, затем проверить ABI, service manager, executable/persistent/runtime filesystem properties, mount options, ownership/modes, atomic rename/fsync и reboot persistence.
+- После проверки зафиксировать physical layout и lifecycle; OpenWrt/Entware вынесены за пределы Stage 0 первой версии.
+- Нормативный источник: tracker §4.25. Код не изменён этим решением.
+
