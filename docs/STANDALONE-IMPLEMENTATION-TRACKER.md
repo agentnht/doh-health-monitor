@@ -97,8 +97,8 @@
 | S0-04 | Проследить владение ресурсами при транзакциях/обновлении/rollback | **В работе — основные границы транзакции прослежены** | Подтверждены startup phases, conditional satellite install, config migration backup, readiness retry, commit ordering, last-good rotation и внешний recovery executable. | Осталось завершить полный failure-boundary matrix, проверку очистки/замены артефактов и связать все тесты с crash points. |
 | S0-05 | Проследить все пункты админ-меню и использование panel API | **В работе — выявлена скрытая panel-зависимость инициализации** | Инициализация корректно меняет config и откатывает её при ошибке, но restart вызывает panel_api_action и требует LucX-UI API даже при обнаруженной standalone-службе. | Разобрать остальные вложенные пункты и оформить целевой split: product lifecycle vs optional panel adapter; не допускать panel API в автономных операциях. |
 | S0-06 | Сверить список systemd units и модель состояния служб | **В работе — генерация units уточнена** | Четыре Telegram units генерируются функцией telegram_bot_write_unit_files; backup service/timer также генерируются скриптом. Panel autostart — отдельный шаблон в скрипте. Отдельного каталога systemd/ в ветке нет; doh-health-monitor.service и healthcheck units — legacy identifiers, которые удаляются при переходе на panel API autostart, а не шаблоны текущей автономной установки. | Проверить все generated unit contents и backup unit generation, ownership/permissions, enable/disable, snapshot/restore/uninstall; отдельно определить автономный daemon unit contract. |
-| S0-07 | Проследить Telegram/Broker registration, config, IPC и cleanup | **В работе — dispatch и границы Broker уточнены** | Составлена карта команд Bot→Broker; lifecycle команды вызывают panel API CLI, settings команды запускают Rust features CLI; peer UID и лимиты IPC подтверждены. | Завершить все partial-failure paths activation/cleanup, migration/backup policy секретов и точную схему ownership для всех созданных ресурсов. |
-| S0-08 | Установить различия backup и last-good, проверить восстановление | **В работе — различия областей подтверждены** | Admin backup исключает data/, backup/ и plugin.log; transaction last-good включает package tree/host helpers/units; у миграции конфигурации отдельная копия. | Проверить реализацию restore и сквозное восстановление, включая пользовательские данные и секреты; точно описать обещаемый состав backup. |
+| S0-07 | Проследить Telegram/Broker registration, config, IPC и cleanup | **В работе — обнаружено окно незарегистрированной частичной активации** | Cleanup использует root-only registration и ownership flags, но activation записывает registration только после создания accounts, credentials, host files и units. Ошибка до registration может оставить ресурсы без durable ownership record. | Спроектировать durable intent/journal до первого host side effect; описать recovery для каждого прерванного шага и повторной активации. |
+| S0-08 | Установить различия backup и last-good, проверить восстановление | **В работе — scope backup уточнён** | Daily archive включает package tree, но исключает data/, backup/ и plugin.log; тест проверяет исключение runtime secret. Last-good также исключает runtime data. В изученных backup helper/menu call paths restore workflow не обнаружен. | Проверить restore entrypoints во всём репозитории; определить отдельную политику backup/restore data root и secrets, а также uninstall preservation. |
 | S0-09 | Проверить состав релиза и покрытие CI | **В работе — workflow сопоставлен со сборщиком** | Сам build-rust-core-release.sh не запускает runtime smoke/preservation; однако .github/workflows/rust-core.yml после сборки ZIP отдельно запускает Xray/SmartDNS/Quad DoH E2E и host-state preservation. Следовательно, комментарий сборщика нельзя трактовать как отключение этих workflow jobs. | Сверить все jobs и результаты актуального workflow run; отдельно установить, какие проверки выполняются только workflow, а какие — при самостоятельном вызове builder. |
 | S0-10 | Составить матрицу владения ресурсами и жизненного цикла | Не начато | Зависит от S0-03 — S0-09 | Каждый путь/ресурс отнесён к продукту, пользовательским данным, внешней системе, panel adapter или временным ресурсам; определены правила create/update/backup/restore/uninstall. |
 | S0-11 | Определить каталоги, идентичность и конфигурационный контракт автономного продукта | Не начато | Требуется полная инвентаризация | Согласованы пути, user/group, приоритет env/config/CLI, идентичность релиза и поведение миграции. |
@@ -532,3 +532,79 @@ Workflow .github/workflows/rust-core.yml имеет jobs rust-format и telegram
 - Commit 5fff7db07ed268bc2a73099efc7da20e6e506969 — docs-only CI run #200 (53140585831): success, Markdown diff checks passed. https://github.com/agentnht/doh-health-monitor/actions/runs/53140585831
 - Commit b77a52826bf322430c57d91e01f7aab8b3ec4b12 — docs-only CI run #201 (53140718221): success, Markdown diff checks passed. https://github.com/agentnht/doh-health-monitor/actions/runs/53140718221
 - Commit 09b467d6009b1bd7a3f61afd7b0ba8b1c3d411c2 — docs-only CI run #202 (53140802714): success, Markdown diff checks passed. https://github.com/agentnht/doh-health-monitor/actions/runs/53140802714
+
+
+### 4.15. Восьмой пакет исследования — partial activation, cleanup и backup scope
+
+#### Telegram activation: порядок side effects и незакрытое окно
+
+Функция `telegram_bot_activate()` выполняет действия в следующем порядке:
+
+1. Проверяет release artifacts и system dependencies; эти проверки не должны менять ownership продукта.
+2. Проверяет plugin root/data/binary ownership и permissions.
+3. Создаёт недостающие management group, bot group и bot user. Флаги `TELEGRAM_CREATED_*` пока находятся только в памяти shell-процесса.
+4. Создаёт или валидирует `telegram-bot.env` с token и allowlist.
+5. Копирует Bot/Broker/management/cleanup binaries/scripts в host libexec и последовательно устанавливает четыре unit files плюс две unit backups.
+6. Только после этого пишет root-only registration, где сохраняются plugin root/data path и ownership flags.
+7. Выполняет daemon-reload, enable units, запускает cleanup timer, перезапускает Broker и Bot и проверяет active state.
+
+Критическое failure window находится между шагами 3 и 6. Если процесс завершается после создания одной или нескольких учётных записей, после записи credentials или после частичной установки host files/units, но до `telegram_bot_write_registration()`, durable ownership record ещё нет. Cleanup watcher читает только registration и потому не может достоверно определить, какие ресурсы принадлежат незавершённой активации. Это может оставить orphan accounts, credentials, helper binaries или units. Если registration уже записана, последующие ошибки оставляют запись намеренно — это корректно обеспечивает retry, но не закрывает более раннее окно.
+
+Повторный запуск активации также требует особой осторожности: существующие accounts могут быть созданы предыдущим неудачным запуском, однако без registration новый запуск увидит их как существующие и запишет ownership flag=false. Тем самым происхождение ресурсов может быть потеряно окончательно.
+
+**Требование к standalone installer:** до первого host side effect должен существовать durable transaction/intent record с уникальным installation identity, ownership flags и фазой. Каждая операция должна быть идемпотентной либо иметь компенсирующее действие. Завершение activation фиксирует committed state; recovery продолжает или откатывает незавершённую фазу. Нельзя считать сам факт наличия system account доказательством владения продуктом.
+
+#### Cleanup: подтверждённые гарантии и границы
+
+- Cleanup запускается только от root, проверяет root:root mode 0600 registration и mode 0700 родительского каталога, блокирует параллельный запуск через flock.
+- Отсутствие plugin root должно наблюдаться шесть последовательных запусков таймера с интервалом пять минут. Возвращение каталога сбрасывает счётчик; повторная проверка после остановки Bot/Broker отменяет cleanup и восстанавливает службы, если каталог вернулся.
+- Bot/Broker сначала отключаются и останавливаются. Если любой остаётся active, cleanup прекращается, registration остаётся для retry.
+- Затем удаляются их unit files, host executables/scripts и runtime directories. Пользователь удаляется только если его создал продукт и нет процесса с его UID; группы — только если они созданы продуктом и не имеют членов.
+- Cleanup units и их host backups удаляются в конце. При неудачном daemon-reload cleanup units восстанавливаются из host backups и timer повторно включается. Registration удаляется последней, после успешного завершения всех проверок/удалений.
+- Registration сохраняет только ownership трёх account resources (bot user, bot group, management group), но не имеет отдельных ownership flags для каждого helper/unit/runtime directory. Сейчас это приемлемо лишь при предположении, что эти имена и пути эксклюзивно принадлежат одной установке. Для standalone multi-instance/upgrade design ownership должен быть явным и namespaced.
+- Cleanup watcher трактует отсутствие plugin root как uninstall только после длительного периода, но это всё равно косвенный сигнал от внешней системы распространения. У автономного installer должен быть явный uninstall intent, а cleanup должен проверять installation identity, а не только path absence.
+
+#### Backup: что реально сохраняется
+
+Daily helper `plugin-backup.sh`:
+- Проверяет абсолютный non-symlink package root, `build-manifest.json` и `config_generation`.
+- Создаёт один архив `backup/dhm.gen-<generation>.tar.gz`, mode 0600 root:root.
+- Исключает `./data`, `./backup`, `./plugin.log`; проверяет читаемость архива через `tar -tzf`.
+- Сначала атомарно публикует новый архив и только затем удаляет предыдущие поколения. При ошибке до публикации прежний архив остаётся.
+- Behavioral test проверяет permissions, package contents, исключение runtime secret/log, замену поколения, отказ на invalid/missing/symlink manifest, symlink backup dir и отсутствие jq.
+
+Это package archive, а не полноценный backup установки. Он не включает runtime data root, config, status API token, Gemini key, Telegram credentials (`telegram-bot.env`), Telegram update offset, installed/update transaction state, host libexec и systemd units. Last-good также исключает `data/backup/plugin.log` и не заменяет пользовательский backup. Web UI `config.json.bak` и config migration `config.json.gen-1.bak` — отдельные config recovery copies.
+
+В изученных `plugin-backup.sh`, его behavioral tests и admin menu не обнаружен механизм извлечения/восстановления daily archive. Это вывод по проверенным call paths, а не окончательное доказательство отсутствия restore functionality во всём репозитории; требуется repository-wide поиск restore/import commands.
+
+#### Предварительная матрица lifecycle/ownership
+
+| Ресурс | Создание/обновление | Восстановление/удаление | Открытый контракт |
+|---|---|---|---|
+| Bot user/group | telegram_bot_ensure_accounts() | cleanup удаляет только при ownership flag и отсутствии процессов/членов | Durable intent до создания; collision и reuse policy. |
+| Management group | telegram_bot_ensure_accounts() | cleanup удаляет только созданную и пустую группу | Учитывать внешние accounts, присоединённые позже. |
+| telegram-bot.env | prompt credentials, package root, root:bot-group 0640 | Cleanup сам файл не удаляет; он исчезает вместе с package tree при внешнем uninstall | Секрет должен быть в отдельном persistent secret store и иметь независимую backup/rotation policy. |
+| Bot/Broker binaries и management/cleanup helpers | Stage в host libexec | Cleanup удаляет fixed filenames; transaction last-good сохраняет libexec tree | Нужен per-install manifest с hash/owner/mode и safe prune. |
+| Bot/Broker/cleanup units | Генерируются и устанавливаются shell script | Cleanup удаляет Bot/Broker units, затем собственные units; transaction восстанавливает snapshot | Генерация должна быть версионируемой и отделённой от panel adapter. |
+| RuntimeDirectory /run/... | systemd RuntimeDirectory или cleanup | Удаляется cleanup после остановки | Runtime-only, не backup. |
+| Bot StateDirectory /var/lib/... | systemd StateDirectory; атомарный update offset | Cleanup текущим скриптом явно не удаляет persistent StateDirectory | Нужна retention policy для update offset и uninstall. |
+| Telegram registration | Пишется после stage host files | Удаляется последней | Добавить intent/phase и расширить ownership manifest с backward-compatible migration. |
+| Daily package archive | Timer + plugin-backup.sh | Автоматическое restore не найдено в изученных call paths | Определить формат, CLI restore и проверку до публикации восстановленного дерева. |
+| Runtime data/secrets | Core и admin features | Last-good/package archive исключают data | Отдельный пользовательский backup/restore contract. |
+
+#### Новые обязательные проверки
+
+1. Inject failure после создания каждой группы и пользователя, после записи token, после каждого host file/unit install, после registration, после daemon-reload, enable, timer start, Broker restart и Bot restart.
+2. После каждого отказа повторный activation/cleanup должен определить ownership без утечки и без удаления ранее существовавших системных accounts/resources.
+3. Проверить uninstall при plugin root отсутствует/возвращается во время cleanup, Bot/Broker не останавливаются, user process остаётся, group имеет внешнего участника, cleanup unit backup отсутствует, daemon-reload падает.
+4. Проверить, удаляет ли systemd StateDirectory после disable/remove units; не предполагать, что удаление unit очищает persistent state автоматически.
+5. Сделать отдельный restore design и тесты для package archive и user data; не восстанавливать secrets автоматически без явной политики.
+
+
+### Журнал пакета исследования 8 — activation/cleanup и backup
+
+- Подтверждён порядок Telegram activation и найдено окно до durable registration, в котором возможны orphan resources и потеря ownership flags.
+- Прослежены шесть cleanup checks, reappearance cancellation, stop verification, ownership-gated user/group removal, cleanup unit restoration и финальное удаление registration.
+- Подтверждён scope daily package archive и тестовое покрытие его исключений/атомарной публикации; archive не является data backup.
+- В изученных backup helper/tests/admin call paths restore workflow не найден; требуется repository-wide search.
+- Изменён только Markdown tracker; исходники и scripts не менялись.
