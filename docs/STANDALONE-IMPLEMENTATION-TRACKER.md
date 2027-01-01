@@ -593,7 +593,7 @@ Daily helper `plugin-backup.sh`:
 | Bot/Broker/cleanup units | Генерируются и устанавливаются shell script | Cleanup удаляет Bot/Broker units, затем собственные units; transaction восстанавливает snapshot | Генерация должна быть версионируемой и отделённой от panel adapter. |
 | RuntimeDirectory /run/... | systemd RuntimeDirectory или cleanup | Удаляется cleanup после остановки | Runtime-only, не backup. |
 | Bot StateDirectory /var/lib/... | systemd StateDirectory; атомарный update offset | Cleanup текущим скриптом явно не удаляет persistent StateDirectory | Нужна retention policy для update offset и uninstall. |
-| Telegram registration | Пишется после stage host files | Удаляется последней | Добавить intent/phase и расширить ownership manifest с backward-compatible migration. |
+| Telegram registration | Пишется после stage host files | Удаляется последней | Добавить intent/phase и расширить ownership journal с backward-compatible migration. |
 | Daily package archive | Timer + plugin-backup.sh | Автоматическое restore не найдено в изученных call paths | Определить формат, CLI restore и проверку до публикации восстановленного дерева. |
 | Runtime data/secrets | Core и admin features | Last-good/package archive исключают data | Отдельный пользовательский backup/restore contract. |
 
