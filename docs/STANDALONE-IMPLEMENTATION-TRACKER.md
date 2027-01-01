@@ -2019,3 +2019,60 @@ Current transaction constants contain seven UNITS names, but MANAGED_SERVICES ca
 8. Test unit reload and start/stop crash boundaries on Ubuntu 24.04.5, including reboot, systemd job timeout, partially enabled units, missing runtime directory and socket recreation.
 
 **Статус:** current unit inventory, privilege boundaries and transaction service semantics mapped. Standalone unit names/content, healthcheck/backup timer inclusion and exact systemd hardening remain to be decided/tested. No source code or unit files changed.
+### 4.32. Release builder, workflow и artifact graph map
+
+**Основание:** scripts/build-rust-core-release.sh, .github/workflows/rust-core.yml, Rust Cargo manifests/lockfiles и тестовые/упаковочные scripts текущей ветки. Этот раздел связывает build inputs, tests, ZIP contents и CI artifact. Текущий workflow — plugin ZIP pipeline, а не standalone release pipeline.
+
+#### 4.32.1. Build inputs → outputs
+
+| Stage | Текущее поведение | Standalone consequence |
+|---|---|---|
+| Host/target gate | Builder требует Linux host и uname -m x86_64; проверяет cargo, rustup, musl-gcc, readelf, file, zip/unzip, jq, sha256sum | Это host-side gate, но не acceptance test на Ubuntu 24.04.5. Новый pipeline должен быть pinned/tested на согласованном baseline |
+| Version identity | Читает id/version из root manifest.json; сверяет Cargo package version, README version и plugin-management menu version | Plugin metadata/version source must be decoupled; standalone identity should not depend on Plugin Manager manifest |
+| Rust validation | cargo fmt --check, cargo test --locked, cargo clippy --all-targets -D warnings for rust-core; Bot checks occur separately in workflow | Preserve format/test/lint gates; pin toolchain and runner environment explicitly |
+| Cross build | Adds x86_64-unknown-linux-musl; exports -C target-cpu=x86-64, CC_x86_64_unknown_linux_musl=musl-gcc and CFLAGS -march=x86-64 -mtune=generic; builds Core bins and Bot | Current musl target is promising but does not prove runtime compatibility with Ubuntu or other Linux distributions; confirm native-root CA runtime dependency and system packages |
+| Executable checks | Checks file and absence of ELF INTERP for Core, Broker and Bot; Core main binary also receives readelf -n x86-64 baseline note check | ELF INTERP absence is checked for all three executables, but explicit x86-64 ISA-note scan currently targets only main Core. Extend/check all shipped executables |
+| Stage contents | bin/: Core, Broker, Bot; scripts/: plugin-management.sh, check-dns-integration.sh, telegram-bot-cleanup.sh, plugin-backup.sh; root manifest.json, config-schema.json, generated build-manifest.json | Reclassify every file. Do not copy root Plugin Manager manifest or legacy cleanup watcher into standalone without a consumer; preserve config schema and build integrity functions |
+| Build metadata | build-manifest format_version=1, build_id, release_id, config_generation hardcoded 1.1 and five satellite entries with SHA-256/mode/scope/source/target | Keep standalone build identity and integrity metadata; replace plugin deployment destinations and hardcoded policy with explicit release metadata contract |
+| ZIP output | Writes versioned plugin ZIP under dist, validates with unzip -t and exact required file list, tests backup helper and Telegram package, writes external SHA-256 file | Standalone package format/installer is not yet defined. Stage and validate output before atomic publication to avoid exposing partial final package |
+
+Current builder stages the root Core binary as bin/<manifest id> (currently doh-health-monitor), plus Broker and Bot. build-manifest satellite hashes cover Bot, Broker and three scripts, but not the main Core executable as a satellite. The final ZIP SHA-256 covers the complete package artifact.
+
+#### 4.32.2. Workflow gates and actual test coverage
+
+| Workflow family | Current coverage | Caveat for standalone |
+|---|---|---|
+| Rust formatting | cargo fmt --check for Core; Bot and TX-05 baseline reader formatting checked | CI runs on ubuntu-latest, not explicitly pinned Ubuntu 24.04.5 image |
+| TX-05 baseline reader | Format, clippy, build, and current writer → frozen baseline reader compatibility test | Preserve reader compatibility test during state schema transition |
+| Shell/management contracts | bash -n, ShellCheck subset, Web UI readiness, unified management UI contract, examples, Web UI render check | Management contract contains panel-era concepts; update tests with no-panel standalone semantics |
+| Telegram Bot | fmt, cargo check/test/clippy, integration-test feature, integration binary and black-box tests | Preserve optional Bot behavior and security/offset tests |
+| Plugin package | Installs jq/zip/unzip/file/binutils/openssl/iproute2/CA/curl/util-linux/coreutils/grep/sed/python venv/ShellCheck; installs musl toolchain; builds/tests ZIP | Package dependencies and zip-specific assertions are not standalone installer acceptance |
+| DNS checker | Tests check-dns-integration.sh | Keep read-only Xray diagnostics; ensure no Xray config mutation or panel discovery |
+| Quad DoH benchmark | Live Quad9 admission benchmark is best-effort, continue-on-error, warning on network failure | Not a release gate; deterministic runtime tests still run |
+| Runtime isolation | CI guard for test isolation | Preserve to prevent host/network side effects outside controlled test harness |
+| Runtime E2E | Xray DNS → SmartDNS and Quad DoH end-to-end with hard timeout and controlled sudo environment | This step is present in workflow after builder; do not state runtime E2E is absent from the whole workflow because builder script comments it out |
+| Host-state preservation | Separate test-rust-core-runtime-preservation.sh runs after E2E | Also present in workflow; adapt to standalone install roots and preserve host state |
+| Artifact upload | Uploads versioned ZIP + SHA-256 as GitHub Actions artifact, retention 30 days | Workflow does not publish a GitHub Release or standalone package; it uploads a CI artifact only |
+
+Workflow identity is named Telegram bot development. Push triggers cover the two experiment branches except Markdown-only changes; pull-request path filters include several systemd/*.service paths, although no unit files/templates currently exist in repository tree. Clean up this path-filter mismatch when standalone unit sources/templates are introduced or obsolete filters are removed.
+
+#### 4.32.3. Corrections to the initial builder assessment
+
+1. The builder script itself comments out runtime host/emulator smoke and preservation checks during Quad DoH integration, but rust-core.yml runs runtime E2E and host-state preservation as later workflow steps. These checks are not absent from the complete workflow; they are outside the builder script.
+2. No-ELF-INTERP validation covers all three shipped executables. The explicit readelf -n ISA baseline scan currently covers only the main Core daemon, not Broker and Bot; standalone CI should close that gap.
+3. The workflow runner is ubuntu-latest, not pinned to Ubuntu 24.04.5 LTS. It cannot alone serve as acceptance evidence on the confirmed baseline.
+4. Existing pipeline builds a plugin ZIP and uploads it as an Actions artifact. It does not create/publish the standalone installer/release format.
+5. Current release archive is built directly at its final dist ZIP path after removing the previous file; package validation and SHA creation follow. For standalone release publication, stage and validate the final artifact before atomic publication.
+
+#### 4.32.4. Standalone builder/CI work items
+
+1. Introduce standalone release metadata independent of root Plugin Manager manifest.json; preserve build ID, release ID, config generation and per-file integrity inventory.
+2. Decide whether Broker, Bot and optional admin helpers ship in the core release or separate optional artifacts; align build-manifest consumers, unit definitions and update ownership.
+3. Apply x86-64 ISA baseline checks to every shipped executable; retain no-INTERP checks where static musl remains chosen, and test actual execution on Ubuntu 24.04.5.
+4. Pin Rust toolchain, runner image and required package versions; verify native CA certificates and other runtime dependencies.
+5. Add standalone install/update/remove integration tests on Ubuntu 24.04.5, including FreshInstall, interrupted staging, current symlink switch, recovery, rollback, secrets preservation and explicit uninstall.
+6. Keep runtime E2E and host-state preservation checks as workflow gates adapted to standalone paths; do not rely on builder-local comments as the workflow test inventory.
+7. Validate complete artifact inventory, hashes, modes and metadata before atomically publishing release output; upload artifact only after all required gates pass.
+8. Remove obsolete Plugin Manager manifest/version/menu coupling, ZIP-only tests and stale systemd path filters only after replacement standalone checks are present.
+
+**Статус:** current builder/workflow/artifact graph mapped. Initial assessment corrected: E2E and host preservation are workflow steps after builder; explicit ISA-note validation is only for Core, while INTERP absence is checked for all three executables. No source, workflow or build script changed.
