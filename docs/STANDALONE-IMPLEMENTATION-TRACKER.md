@@ -883,3 +883,14 @@ Registration schema v1 содержит plugin root/data paths, missing-check co
 7. Текущий фиксированный layout предполагает одну установку. Multi-instance не поддержан доказанным ownership contract; standalone должен либо явно запретить несколько экземпляров, либо namespace-ить units, libexec, registration, runtime socket/lock и account resources.
 
 **Статус после исследования:** S0-04 дополнен сведениями о host install/rollback/cleanup, но остаётся открыт из-за forward crash matrix и Stop/Start regression. S0-06 получил точное сопоставление unit sets, но standalone service contract не определён. S0-07 остаётся открыт из-за отсутствия durable activation intent и неполного ownership record. S0-10 начат; эта секция покрывает host-level resources, но ещё не всю runtime/data/admin матрицу.
+
+#### 4.18.9. Что реально проверяют текущие host/package tests
+
+Сверены scripts/test-telegram-bot-integration.py, scripts/test-telegram-package.py и scripts/test-plugin-backup.sh.
+
+- Bot black-box test запускает настоящий Bot binary против fake Telegram API и тестового Broker socket. Он проверяет authorization, command mapping, confirmations, replies и повторную доставку старого update. Он не выполняет root activation, создание systemd units, registration, account ownership или cleanup.
+- Package test проверяет состав ZIP, executable modes, manifest entries/targets/hash/scope, отсутствие runtime credentials в архиве, статические признаки cleanup policy и preservation runtime config при overlay extraction. Проверки cleanup в основном подтверждают наличие ожидаемых строк/фрагментов в shell script; это не выполнение cleanup watcher в изолированной системе.
+- Backup helper test запускается от root в temp tree и поведенчески проверяет archive exclusions, root:root 0600 output, одну копию по поколениям, сохранение последнего корректного архива при invalid/missing/symlink manifest и отказ работать через symlink backup directory.
+- В найденном наборе нет end-to-end host activation test, который инъецирует отказ после каждого account/file/unit/registration/systemctl side effect и затем проверяет восстановление или повторную активацию. Нет и полного uninstall test, который проверяет backup/panel units, plugin-backup helper, Bot StateDirectory и все оставшиеся host paths.
+
+Следовательно, package smoke и Bot protocol tests нельзя использовать как доказательство корректности host resource lifecycle. Для S0-07/S0-10 нужны отдельные rootless/fake-systemd harness tests либо disposable VM tests с контролируемыми account database, filesystem и systemd responses.
