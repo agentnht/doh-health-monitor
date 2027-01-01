@@ -874,7 +874,7 @@ Registration schema v1 содержит plugin root/data paths, missing-check co
 
 #### 4.18.8. Выводы и незакрытые проверки
 
-1. **Manifest scope — это install condition, не ownership lifecycle.** Нужны правила удаления устаревших артефактов и защиты от удаления чужих файлов.
+1. **Manifest scope — это install condition, не ownership lifecycle.** Для текущего plugin deployment нужны правила удаления устаревших артефактов и защиты от удаления чужих файлов.
 2. **Rollback имеет более широкий охват, чем manifest.** Он заменяет весь host libexec directory и восстанавливает семь конкретных units. Standalone paths должны обеспечить эксклюзивность этого дерева либо перейти на granular ownership.
 3. **Snapshot units и active-state units — разные множества.** Семь unit files сохраняются, четыре units участвуют в active-state restoration; два oneshot дополнительно проверяются на quiescence.
 4. **Telegram cleanup нельзя переименовывать в product uninstall.** Он не очищает backup/panel resources и Bot persistent state; не имеет общей installation identity.
