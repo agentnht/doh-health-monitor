@@ -669,3 +669,74 @@ Daily helper `plugin-backup.sh`:
 - Проверены спецификация `docs/config-generation-and-transactional-updates.md` и перечисленные выше production source files на текущем HEAD ветки.
 - Сверка документирует соответствие/границы реализации; исходники и runtime поведение не изменялись.
 - Изменён только `docs/STANDALONE-IMPLEMENTATION-TRACKER.md`; проверки Rust Core не запускаются этой документационной правкой, требуется Docs CI.
+
+### 4.17. Матрица отказов и восстановления транзакционного обновления
+
+**Область:** текущая реализация rust-core/src/transaction.rs и startup orchestration в rust-core/src/main.rs. Матрица относится к Update уже зарегистрированной установки и отдельно отмечает первую adoption. Это не спецификация FreshInstall и не подтверждение VPS-приёмки.
+
+#### 4.17.1. Failure-boundary matrix
+
+| Фаза / durable state | Возможный отказ или crash boundary | Текущее защитное поведение / recovery | Существующие тесты | Недостающая проверка |
+|---|---|---|---|---|
+| Чтение update state | Файл отсутствует, повреждён, неизвестный status/schema | Незавершённый state обрабатывается до проверки нового manifest; неизвестный status и rollback_failed закрывают startup | update_state_only_treats_incomplete_statuses_as_pending; tx05_state_v1_is_bidirectionally_compatible_with_frozen_previous_schema | Повреждённая/оборванная запись и fail-closed до workers |
+| Проверка manifest | Manifest/artifact нового пакета повреждён при pending transaction | Pending rollback выполняется раньше manifest validation; без pending state невалидный manifest блокирует запуск | Manifest/path/hash validation tests в transaction.rs | Child-process test: corrupt manifest + pending state → rollback раньше validation |
+| Проверка installed identity | Нет installed state, generation расходится с config, last-good отсутствует/не совпадает | Несовпадение generation блокирует update; зарегистрированный Update без соответствующего last-good запрещается | tx05_baseline_reader_reads_current_writer_state; tx05_state_v1_is_bidirectionally_compatible_with_frozen_previous_schema | Полная таблица комбинаций installed state / config / last-good |
+| Первая adoption | Snapshot текущего package/host tree не завершён | Ошибка останавливает gate до регистрации транзакции; snapshot не является предыдущей версией. Это не FreshInstall | Общие snapshot integrity/rotation tests | Crash/retry matrix для adoption на каждом шаге snapshot |
+| Подготовка last-good | Snapshot отсутствует, повреждён, содержит symlink или не соответствует installed build | Update отказывается начинаться; полный snapshot валидируется до destructive rollback | last_good_integrity_detects_modified_added_removed_and_mode_changed_files; snapshot_validation_rejects_nested_symlink_before_restore_mutation | Отдельный integration test на несовпадение build ID |
+| Snapshot staging/rotation | Ошибка copy, manifest write, rename или fsync; crash между current/previous slot | Staging валидируется; rename/rotation сохраняет предыдущий slot для восстановления | snapshot_rotation_recovers_previous_slot_after_interrupted_publish; last_good_integrity_detects_modified_added_removed_and_mode_changed_files | Реальный power-loss/fs semantics на целевой FS |
+| Запись update_pending/prepared | Ошибка atomic state write или crash сразу после durable state | До durable state внешние side effects не должны начаться; после него startup видит pending transaction | Atomic writer и frozen-state tests | Child-process kill сразу после prepared и до stop services |
+| Остановка служб | Stop одного unit/timer завершается ошибкой; crash в середине остановки | Pending state остаётся; recovery восстанавливает прежнее active state; ранее inactive units не включаются | tx03 injected stop/start failures и service masks; e2e01_startup_gate_executes_update_with_injected_host_paths | Crash после остановки каждого отдельного unit до записи satellites_stopped |
+| Установка host artifacts | Небезопасный source/path, symlink, hash/mode mismatch, ошибка temp write/rename или частичная публикация | Allowlist manifest, SHA, temporary files и rename; pending rollback восстанавливает host libexec/units | packaged_sources_reject_symlinked_parent_directories; relative_manifest_paths_reject_absolute_and_parent_components; staged restore tests | Crash после публикации каждого отдельного host artifact |
+| Generation backup | Backup не создан или ссылка на него не стала durable; crash между созданием файла и записью ссылки | Migration должна начинаться только после durable ссылки; лишний неиспользуемый backup безопаснее изменения config без recovery reference | config_migration_backs_up_generation_one_before_atomic_upgrade; migration_does_not_create_backup_for_an_unchanged_generation | Crash между backup creation и update-state reference |
+| Config migration | Невалидный config, неподдерживаемая generation, atomic replace failure или crash около rename | Rust валидирует результат; pending rollback восстанавливает backup, указанный в durable state | invalid_migration_never_replaces_working_config; generation_one_config_without_dns_listeners_migrates_as_uninitialized; migration_does_not_override_explicit_uninitialized_state | Child-process crash до/после config rename и fsync |
+| Повторный запуск служб | Не удалось запустить Bot/Broker/timers; crash после частичного старта | Pending state ведёт к rollback; запускаются только units, активные до транзакции | tx03 injected start/stop failures; e2e01 успешный injected-path сценарий | Crash после старта каждого unit и до readiness_pending |
+| Main readiness | HTTP недоступен, timeout, malformed/truncated response, status не 200 | Первая retryable ошибка сохраняет durable retry checkpoint; следующая попытка после нового запуска; затем rollback | tx03_main_readiness_*; tx03_readiness_failure_allows_one_durable_restart_retry; tx03_startup_gate_retry_checkpoint_survives_process_restart | Проверить отсутствие запуска DNS/background workers на всех отказах |
+| Satellite readiness | Ранее активный unit inactive; NRestarts вырос; Broker socket отсутствует; oneshot не завершился | Ошибки делятся на retryable/terminal; readiness проверяет только прежние active units и quiescence jobs | tx03_readiness_failure_classification_controls_retry_and_rollback; проверки verify_satellite_readiness | Отдельный integration case на каждое условие и каждую классификацию |
+| Commit/recovery publication | Ошибка копирования management/recovery helper, записи installed state/committed или snapshot rotation; crash между ними | Сначала readiness, helper, installed state, durable committed, затем last-good rotation. После committed startup завершает snapshot publication, а не откатывает принятую сборку | e2e01_startup_gate_executes_update_with_injected_host_paths; commit_after_ready_with_paths | Crash после installed state, после committed и на каждой границе last-good rotation |
+| Rollback preflight | Last-good отсутствует/повреждён/не проходит integrity | Весь snapshot проверяется до остановки служб и destructive mutations | snapshot_validation_rejects_nested_symlink_before_restore_mutation; last_good_integrity_detects_modified_added_removed_and_mode_changed_files | Проверка, что при каждой ошибке preflight services и live tree не меняются |
+| Rollback package restore | Ошибка staging/rename или crash между directory swaps | Staged restore повторяется из immutable snapshot; после восстановления выполняется re-exec восстановленного binary | staged_directory_restore_recovers_each_rename_boundary; staged_plugin_restore_preserves_runtime_state_and_resumes_interrupted_swaps; tx02_rollback_reexecutes_restored_binary_after_live_executable_is_replaced | Crash tests на реальной FS и проверка executable после reboot |
+| Rollback host/systemd restore | Ошибка публикации unit, crash между unit files, daemon-reload failure | Staging пересобирается из immutable snapshot; retryable daemon-reload failure сохраняет rollback_pending | systemd_unit_restore_replays_after_interruption_between_publications; tx03_daemon_reload_failure_keeps_rollback_pending_for_retry | Полная проверка каждого unit и daemon-reload на целевом systemd |
+| Rollback config/installed state | Backup отсутствует/повреждён/невалиден; crash между config restore и installed-state write | Config валидируется, generation сверяется с previous generation; pending rollback допускает повтор | tx03_external_recovery_restores_plugin_host_config_and_installed_state | Crash между config atomic write и installed-state write |
+| Возврат служб/rollback complete | Не удалось запустить ранее активную службу; crash до rollback_complete | State остаётся pending и recovery повторяется; успешный rollback фиксируется durable и re-exec-ит старый binary | tx03 external recovery process tests; service event/mask tests | Реальный systemd start failure и reboot recovery |
+| Retryable / terminal rollback failure | Временная системная ошибка или невосстановимое нарушение snapshot/compatibility | Retryable оставляет rollback_pending; terminal записывает rollback_failed и gate закрывает startup до ручного вмешательства | tx03_daemon_reload_failure_keeps_rollback_pending_for_retry; tx03_external_recovery_* | Полная terminal matrix и доказательство, что workers не запускаются |
+| Обычный Stop/Start | Build/config identity совпадают, pending transaction отсутствует | Обычный путь: без update transaction, миграции, установки satellites и изменения last-good/archive | Startup gate short path; Config validation tests | Regression test с hash/mtime package archive, last-good, generation backup и satellites до/после |
+
+#### 4.17.2. Существующее покрытие
+
+По исходникам и тестам подтверждены следующие классы проверок:
+
+- Snapshot integrity: изменение, добавление, удаление файлов, mode mismatch, symlink и небезопасные пути.
+- Атомарная ротация snapshot и staged directory restore на rename boundaries.
+- Восстановление systemd units при прерывании между публикациями.
+- Config migration 1 → 1.1, generation backup, сохранение initialized и отказ без замены рабочего config.
+- HTTP readiness: только 200, parser, deadline, malformed/truncated headers.
+- Одна durable readiness retry между отдельными процессами.
+- External recovery из host-level executable, восстановление package/host/config/installed state и retry при daemon-reload failure.
+- Проверка service-state masks и успешный injected-path update.
+
+#### 4.17.3. Недостающие тесты до закрытия S0-04
+
+1. Child-process crash matrix для durable phases: prepared, satellites_stopped, satellites_installed, config_backup_created, migration_applied, readiness_pending, committed, rollback_started, rollback_complete.
+2. Crash window между каждым внешним side effect и записью следующей phase: остановка каждого unit, публикация каждого host artifact, config backup/reference, config rename, каждый service start.
+3. Commit boundary: после installed-state, после committed, до/во время/после last-good rotation. После durable committed rollback не должен запускаться.
+4. Повреждённый новый manifest при pending transaction: rollback обязан предшествовать manifest validation.
+5. Полная классификация satellite readiness errors: retryable/terminal, число retry и конечный durable status.
+6. Terminal rollback failure: rollback_failed, fail-closed и отсутствие запуска DNS/background workers.
+7. Adoption interruption/retry matrix. Это проверка текущей adoption, не FreshInstall.
+8. Stop/Start regression: неизменность package archive, last-good, generation backup, host satellites и их active state при совпадающем build/config identity.
+9. Отдельная VPS-приёмка: systemd transitions, ownership/modes, daemon-reload, process kill/power-loss, UDP/TCP DNS E2E и reboot.
+
+#### 4.17.4. Границы для standalone
+
+- Переносится failure-boundary модель транзакции, но не текущие фиксированные LucX/plugin paths и имена unit files.
+- FreshInstall исключён из этой матрицы Update. Для него нужна отдельная bootstrap/compensation matrix без previous build и last-good.
+- Durable state v1 frozen. Любое изменение формата требует совместимого версионирования с учётом старого recovery binary.
+- Runtime data не становится частью package rollback автоматически. Для каждого data migration нужен собственный обратимый контракт; generation backup сохраняет исходный config только при реальной миграции поколения.
+- Daily package archive не является rollback source и в транзакции не участвует.
+
+#### Журнал сверки failure matrix
+
+- Матрица составлена по реализации текущей ветки; исходники не менялись.
+- Имена существующих тестов приведены для трассировки в rust-core/src/transaction.rs.
+- «Недостающая проверка» означает отсутствие найденного отдельного сценария для указанной crash boundary, а не отсутствие тестов всей соседней логики.
+- S0-04 остаётся **в работе** до добавления недостающих fault-injection/process-crash tests и завершения mapping test → durable phase → recovery result.
