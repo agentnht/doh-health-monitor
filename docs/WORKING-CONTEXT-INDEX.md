@@ -668,3 +668,17 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 3. Map each current build-manifest satellite to release-owned vs host-owned standalone artifact; identify every consumer before schema adaptation.
 4. Reconcile last-good snapshot format and backward-compatible recovery transition.
 5. Complete S0-11 path/filesystem contract and S0-12 systemd/privilege contract before code implementation.
+
+
+## 18. Transaction engine functional map (§4.27)
+
+- Main tracker §4.27 now contains the function-level map of current `rust-core/src/transaction.rs`, its responsibilities, main.rs call sites, semantics to preserve, plugin-specific assumptions to remove, and remaining maps.
+- This is additive to existing §4.12 (transaction sequence/adoption), §4.17 (failure matrix), §4.18 (satellite/host ownership), §4.22 (installation identity) and §4.26 (target versioned-release architecture). Do not duplicate those specifications; cross-reference them.
+- Current transaction responsibilities are grouped into: installation/package identity; build manifest validation; filesystem/security primitives; config-generation migration; systemd service lifecycle; satellite deployment; last-good integrity/snapshot; durable installed/update state; update orchestration; readiness/commit; rollback/external recovery.
+- Core call sites are in main.rs: recovery CLI; daemon data-dir bootstrap and validation; startup_gate before workers; re-exec after rollback; readiness and commit in normal and setup-mode startup.
+- Critical integration boundary: transaction.rs cannot be made standalone in isolation. main.rs still requires LUCX_PLUGIN_DATA and retains the LucX event socket listener; these are separate runtime dependencies to remove, not merely path aliases.
+- Preserve transaction invariants: recovery before candidate metadata validation; durable intent before side effects; restore only previously active services; config-generation backup before migration; validate recovery input before destructive restore; atomic publication/fsync/ownership checks; idempotent retryable recovery.
+- Plugin-specific assumptions include current_exe-derived plugin_root, overlay/adoption, five fixed satellite destinations/scopes, legacy host paths/unit names, package-tree snapshot model, and the weak satellites_build_id commit heuristic.
+- The function map is an inventory of current implementation, not a standalone implementation claim. No Rust source, scripts or workflow files changed.
+- Remaining maps are tracked in tracker §4.27.6: satellite consumers/ownership; complete path and filesystem operations; state readers/writers/compatibility; systemd/privileges; builder/release artifact graph.
+- Docs CI for the preceding index commit 8060b783df26a78ac120674aca75abb5d05a05fe (run 53202071213) was subsequently verified as success.
