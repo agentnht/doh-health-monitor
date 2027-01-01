@@ -525,3 +525,10 @@ Workflow .github/workflows/rust-core.yml имеет jobs rust-format и telegram
 - Подтверждены IPC limits, peer UID enforcement, socket owner/mode, stale socket validation и privilege separation Bot/Broker.
 - Выявлено, что четыре plugin lifecycle operations Broker вызывают panel API CLI, а три settings operations — Rust features CLI. Автономизация требует смены lifecycle executor без расширения allowlist и без ослабления IPC security.
 - Изменён только Markdown tracker; исходники и scripts не менялись.
+
+
+### Журнал проверок документации — пакет исследований 4–7
+
+- Commit 5fff7db07ed268bc2a73099efc7da20e6e506969 — docs-only CI run #200 (53140585831): success, Markdown diff checks passed. https://github.com/agentnht/doh-health-monitor/actions/runs/53140585831
+- Commit b77a52826bf322430c57d91e01f7aab8b3ec4b12 — docs-only CI run #201 (53140718221): success, Markdown diff checks passed. https://github.com/agentnht/doh-health-monitor/actions/runs/53140718221
+- Commit 09b467d6009b1bd7a3f61afd7b0ba8b1c3d411c2 — docs-only CI run #202 (53140802714): success, Markdown diff checks passed. https://github.com/agentnht/doh-health-monitor/actions/runs/53140802714
