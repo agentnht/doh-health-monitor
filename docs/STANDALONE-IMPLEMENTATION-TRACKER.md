@@ -1281,7 +1281,7 @@ FreshInstall не имеет предыдущей принятой устано�
 #### 4.22.7. Взаимодействие с остальными контрактами
 
 - Lifecycle S0-06 читает registration и управляет только указанным собственным unit.
-- Transaction S0-04 продолжает использовать `installed-state.json`, `update-state.json` и last-good по существующему durable contract. Registration не меняет фазовую модель update/rollback.
+- Frozen plugin-era `InstalledState`/`UpdateState` не расширяются и не объявляются standalone source of truth. Standalone transaction/bootstrap journals проектируются отдельно в §4.36; совместимый active-release projection сохраняется только при доказанном consumer. Registration не хранит update phases.
 - S0-03 data inventory определяет содержимое/retention data root; registration только указывает на этот root.
 - Build/release metadata описывает поставляемую сборку и целостность release files, но не заменяет installation ID.
 - Telegram registration остаётся отдельной; её отсутствие не влияет на основную установку или lifecycle.
@@ -1290,7 +1290,7 @@ FreshInstall не имеет предыдущей принятой устано�
 #### 4.22.8. Проверки S0-07
 
 1. Strict schema: valid v1, unknown version/field, malformed JSON, oversize, duplicate/invalid identity fields.
-2. Filesystem security: symlink registration/parent/path component, wrong owner/group/mode, hardlink substitution, non-regular files, path traversal and executable outside install root.
+2. Filesystem security: symlink registration/parent/path component, wrong owner/group/mode, hardlink substitution, non-regular files, path traversal, product_root/data_root escape and current target outside releases/.
 3. Unit ownership: correct unit, wrong FragmentPath, wrong ExecStart, wrong data root, override/drop-in substitution, unsafe unit owner/mode, unit absent, systemd unavailable.
 4. Process identity: MainPID belongs to expected cgroup/executable; stale PID, replaced executable, unrelated listener and port conflict are rejected safely.
 5. Atomic publication: crash before temp fsync, after temp fsync, after rename and before parent fsync; no partial JSON accepted.
