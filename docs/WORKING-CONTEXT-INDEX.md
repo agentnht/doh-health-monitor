@@ -809,3 +809,6 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 
 
 - Recovery upgrade ordering clarification: write the update intent in the currently supported journal format first; snapshot the old recovery executable; stage and self-check the candidate recovery; atomically publish it; only then advance to a newer transaction schema. The new recovery must read the on-disk and immediately previous standalone journal formats. This removes the circular dependency where a new journal would otherwise be written before the recovery capable of reading it is installed.
+
+
+- S0-07 was reconciled with §4.36: registration path is product_root/state/installation.json under /opt/etc/doh-health-monitor, with stable product_root and current-based executable path; old /var/lib registration path is not the standalone target. Frozen plugin-era InstalledState/UpdateState are not expanded or treated as standalone source of truth; §4.36 defines the separate standalone journals.
