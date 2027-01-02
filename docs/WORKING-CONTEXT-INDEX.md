@@ -759,3 +759,12 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - Tracker §4.32 maps builder inputs, three executables/four scripts, manifests, ZIP packaging, CI test gates and artifact upload. It corrects two important points: runtime E2E and host preservation run later in the workflow; explicit ELF ISA-note baseline validation currently checks only Core, while no-INTERP checks cover all three binaries.
 - Tracker §4.27.6 now marks this map set complete. This means current implementation inventory is complete enough to proceed to target contract design; it does not mean open physical paths, state schema, unit set, optional components, installer format or test acceptance decisions are already resolved.
 - All changes in this map sequence are documentation-only. No Rust source, shell script, workflow or runtime configuration was modified.
+## 26. Proposed standalone filesystem/path contract (§4.33)
+
+- Tracker §4.33 proposes semantic root separation for immutable release, host-owned recovery/systemd resources, persistent configuration/data, durable lifecycle state and ephemeral runtime.
+- Default path candidates: /opt/doh-health-monitor (install/releases/current), /usr/libexec/doh-health-monitor/doh-health-monitor-recovery, /etc/doh-health-monitor, /var/lib/doh-health-monitor, /run/doh-health-monitor and /etc/systemd/system. These are proposals, not frozen paths.
+- The proposal does not use /opt/etc as a common root. It requires file-by-file classification before moving current contents out of the shared plugin data root.
+- Installation registration remains separate at a fixed trusted bootstrap location, with stable installation UUID and canonical roots. Current release identity is resolved from validated current symlink/release metadata and transaction journal, not current_exe() or duplicated mutable registration fields.
+- Default /opt must be checked for executable mount semantics; noexec means explicit preflight failure, not silent fallback. Same-filesystem staging/current switch, rename/fsync durability, symlink containment, ownership/mode and RuntimeDirectory behavior require Ubuntu 24.04.5 acceptance tests.
+- Open: approve default paths, decide configurable install root, recovery executable placement, exact config/data/state file classification and daily package archive retention/location.
+- This is a target-contract proposal only; no source, installer, unit or workflow files changed.
