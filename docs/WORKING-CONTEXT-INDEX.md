@@ -806,3 +806,6 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - Recovery compatibility is a hard gate: independently located recovery executable must understand the new and immediately previous journal schema before the transaction writes it; main unit runs recovery before Core.
 - Current source inspection confirms frozen strict plugin-era InstalledState/UpdateState payloads and current_exe-derived plugin_root/LUCX_PLUGIN_DATA assumptions; standalone state must not extend frozen payloads or retain panel coupling.
 - B remains a proposal. Open decisions include data_root derivation, exact unit set, recovery protocol/version compatibility, ownership fingerprints, terminal journal retention, recovery-of-recovery and disk-space preflight. No source changes.
+
+
+- Recovery upgrade ordering clarification: write the update intent in the currently supported journal format first; snapshot the old recovery executable; stage and self-check the candidate recovery; atomically publish it; only then advance to a newer transaction schema. The new recovery must read the on-disk and immediately previous standalone journal formats. This removes the circular dependency where a new journal would otherwise be written before the recovery capable of reading it is installed.
