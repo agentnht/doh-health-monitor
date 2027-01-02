@@ -770,3 +770,14 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - Обязательные acceptance gates: parent/root ownership, executable mount (noexec => явный fail, без скрытого fallback), same-filesystem staging/current atomic switch, rename + fsync durability, reboot/runtime cleanup, socket path length, recovery при повреждённом current, secret permissions, update/rollback/GC.
 - Для OpenWrt/Entware общая структура должна переиспользоваться; platform adapters ограничиваются init/system integration и требованиями ОС. Это не означает, что эти платформы уже поддерживаются или прошли тесты.
 - Окончательная классификация файлов, права, optional logs/archive, configurable root и исключения из product root остаются открытыми. Это target contract; source/installer/units/workflow не менялись.
+
+
+## 27. File ownership matrix and last-good copy decision (§4.34)
+
+- Tracker §4.34 maps current package/runtime/config/data/state/host artifacts to their writers, readers, target ownership class, update/rollback behavior and deletion authority.
+- User approved excluding the legacy daily package archive, `plugin-backup.sh` and daily timer from standalone v1. No user-facing backup/restore feature is introduced.
+- User clarified that a permanently retained previous build tree is unnecessary: immediately before update, snapshot the validated current working release into last-good; then stage/activate the new release. Keep one verified last-good copy until the next update replaces it, and only publish replacement after full validation. Do not keep build A as a second permanent immutable release solely for rollback.
+- This revises the earlier proposal that last-good merely references an immutable release. The v1 target is an independently verified copy of the previous release tree plus only the host-owned resources the update may change. It excludes config, data, runtime, secrets and logs.
+- Active release remains under `releases/<build-id>/`; previous accepted build is held in last-good. FreshInstall has no previous build and must not fabricate last-good. Recovery executable remains outside current/release.
+- Matrix covers Core/Broker/Bot, build-manifest/config-schema/default seeds, excluded Plugin Manager manifest and legacy scripts, config and secrets, Smart Hosts/SRC/SmartDNS data, Telegram offset/registration, installation/transaction state, runtime credentials/socket/PID/locks, systemd units/users/groups, recovery, diagnostics and logs.
+- Exact physical paths, modes/UID/GID, Bot optional packaging, healthcheck retention, source-generation GC and last-good crash/disk-space acceptance remain open. No source/scripts/units/workflow changed.
