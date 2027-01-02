@@ -2188,3 +2188,127 @@ Resolver должен исходить из одного доверенного 
 **Не заморожено до acceptance:** окончательный список подкаталогов и распределение каждого существующего артефакта; права на каждый файл; хранение эфемерного runtime в product root или системном volatile path; необходимость отдельного внешнего recovery copy; наличие файлового logs; сохранение daily package archive в v1; возможность configurable root; подтверждение mount/noexec и atomic durability на Ubuntu; проверки OpenWrt/Entware до объявления их поддерживаемыми.
 
 Схема остаётся target contract, а не описанием уже реализованного поведения. Изменения этого раздела сами по себе не означают изменений Rust source, installer, units или workflow.
+
+
+### 4.34. File ownership matrix: current artifacts → standalone lifecycle
+
+**Назначение:** свести существующие файлы/каталоги, их фактических writers/readers и целевое владение в standalone. Это классификация по текущему исходному коду и scripts, а не утверждение, что целевые пути или installer уже реализованы.
+
+**Новые решения, принятые при составлении матрицы:**
+- Daily package archive, `plugin-backup.sh` и его daily timer не входят в standalone v1. В текущем коде архив создаётся и проверяется, но не является источником автоматического rollback; его единственная отдельная гарантия — дополнительная локальная копия package tree, которая в целевой модели не нужна.
+- Предыдущий build не требуется постоянно держать вторым immutable release. Непосредственно перед обновлением текущий проверенный release копируется в last-good; новый build публикуется отдельно. Last-good — одна защищённая копия последней принятой версии плюс необходимые host-owned snapshots. После успешного обновления она остаётся до следующего обновления; при следующем обновлении заменяется только после полной проверки новой last-good.
+- Это уточняет предыдущую идею last-good как ссылки на immutable release: целевая модель для v1 — самостоятельная проверенная копия предыдущего рабочего release tree, потому что старый release tree может быть удалён после переключения. Нельзя считать snapshot готовым до проверки полного содержимого, метаданных и durable publication.
+- Каталог `backup/` не обязателен только ради daily archive. Generation backup `config.json.gen-1.bak` остаётся рядом с config либо в отдельном versioned config-backup subdirectory; точное имя/путь фиксируется в migration contract. Web UI `config.json.bak` остаётся отдельной короткоживущей копией конфигурации.
+
+#### 4.34.1. Классы владения и lifecycle
+
+| Класс | Владелец и writer | Обновление / rollback | Удаление и защита |
+|---|---|---|---|
+| Immutable release | Installer/release publisher создаёт staging и публикует уникальный build tree; Core только читает | Не изменяется после публикации. Update создаёт новый release, затем переключает `current` | GC удаляет только неактивные, неиспользуемые и незащищённые staging/release trees |
+| Persistent config | Пользователь/Web UI/Core; defaults только seed для FreshInstall | Сохраняется при binary update; меняется только явной config migration или пользовательским действием | Не удалять при update/rollback. При uninstall — сохранять по умолчанию |
+| Persistent data | Core/Bot и внутренние builders | Сохраняется при binary update и rollback; несовместимые производные данные обновляются отдельно и безопасно пересоздаются | Удалять только по явной политике/подтверждённому uninstall; не включать в last-good |
+| Durable state | Installer/Core/Broker/Bot в рамках своих протоколов | Transaction/bootstrap state обеспечивает recovery; installation identity стабильна между update; last-good заменяется транзакционно | Нельзя вручную удалять незавершённое состояние; uninstall очищает только записи своей установки |
+| Runtime | Daemon/Broker/Web UI process создаёт при запуске | Не переносится между builds и не восстанавливается из last-good; пересоздаётся при старте | Удаляется после проверки отсутствия соответствующего процесса/владельца |
+| Host integration | Installer владеет созданными им systemd units, users/groups и host files; ОС владеет account database | Last-good содержит только те host-owned файлы, которые update действительно изменяет; update восстанавливает только их и предыдущее active/enabled состояние | Удалять только при доказанном ownership по installation journal; чужие одноимённые ресурсы не трогать |
+| Build inputs / repository-only | CI/build system; исходники и тесты | Не устанавливаются как runtime files, если не являются явно поставляемым helper | Не включать в package по совпадению имени или расположения |
+
+#### 4.34.2. Release и build metadata
+
+| Текущий артефакт | Фактическое использование / consumer | Целевая категория и путь | Lifecycle / disposition |
+|---|---|---|---|
+| Core daemon executable | Main service, CLI, DNS/DoH runtime, Web UI/status support | `releases/<build-id>/bin/doh-health-monitor` | Immutable; обновляется только новым release; main daemon остаётся root для v1 |
+| Management Broker executable | Telegram Bot IPC и привилегированные lifecycle/settings commands | `releases/<build-id>/bin/doh-health-monitor-management-broker` | Immutable; unit запускает через стабильный `current` path; сохранить peer-credential/allowlist/timeout/output/process-group controls |
+| Telegram Bot executable | Telegram polling и пользовательские команды | `releases/<build-id>/bin/doh-health-monitor-telegram-bot` | Immutable optional component; unit запускает unprivileged user; секрет не хранится в release |
+| Product lifecycle/admin helpers | Текущие scripts содержат смешанные product и Plugin Manager обязанности | `releases/<build-id>/scripts/` только после переписывания под standalone contract | Не переносить `plugin-management.sh` как есть; убрать LucX API, plugin discovery и panel assumptions. Read-only DNS/Xray diagnostic helper может остаться после отделения panel-specific paths |
+| `build-manifest.json` | Builder создаёт; `transaction.rs::validate_manifest` читает build/release/config identity и проверяет package artifact hashes/targets | Release root | Сохранить роль integrity/build identity, адаптировать schema под standalone inventory; не считать root Plugin Manager manifest |
+| `config-schema.json` | Transaction validator сверяет schema_version/current_generation с build manifest | Release root | Immutable metadata; не пользовательская конфигурация |
+| `defaults/config.json` | Embedded/package seed при создании начальной config | Release seed input (возможно embedded в Core) | Не заменяет существующий пользовательский config при update |
+| `defaults/doh-servers.txt`, `defaults/tst-domen.txt`, `defaults/local-hosts.txt` | `config_sources` создаёт пользовательские source files из встроенных defaults при первом bootstrap | Release seed inputs; активные копии — config | Seed только при FreshInstall/отсутствии соответствующего файла; не перезаписывать изменения пользователя |
+| Root `manifest.json` | Plugin Manager metadata/version/package identity | Не устанавливается | Исключить из standalone package и runtime |
+| `plugin-backup.sh`, backup service/timer | Daily verified package archive; в standalone отдельного consumer не выявлено | Не включать в v1 | Удалить из standalone builder/unit inventory; не путать с last-good или config migration backup |
+| `telegram-bot-cleanup.sh` | Polls for plugin-root disappearance and treats it as uninstall | Не включать | Заменить explicit journaled uninstall; root disappearance никогда не является авторизацией удаления |
+| `plugin-management.sh` | Содержит plugin discovery, LucX API, lifecycle, Telegram setup, config operations, unit generation, baseline/update helper | Не включать как legacy script | Разделить функции между installer, Core, Broker и самостоятельными product helpers; сохранить продуктовые возможности, убрать panel integration |
+| `webui/index.html`, `webui/app.js` | Web UI build/embed inputs; embedded assets served by Core | Build inputs; если runtime external assets потребуются — release | Не класть исходники в runtime без необходимости; embedded UI versioned вместе с Core |
+| `rust-core/src/lucx_events.rs` | Optional LucX event socket listener из Core main | Не устанавливать | Удалить LucX event integration из standalone Core; не оставлять optional panel mode |
+
+#### 4.34.3. Config и секреты
+
+| Артефакт | Writer / reader | Целевая категория | Сохранение и backup |
+|---|---|---|---|
+| `config.json` | Core config parser, Web UI, CLI feature toggles | `config/` | Пользовательский persistent config; не заменять бинарным update; миграция отдельно |
+| `doh-servers.txt` | Core config_sources parser/Web UI editor | `config/` | Пользовательский source config; сохранять |
+| `tst-domen.txt` | Core health-check config parser | `config/` | Пользовательский source config; сохранять |
+| `local-hosts.txt` | Core local-hosts parser/Web UI editor | `config/` | Пользовательский source config; сохранять |
+| `smart-hosts-sources.json` | Smart Hosts Builder source catalog; Core/Web UI управляют | `config/` | User-managed catalog; сохранять при update/rollback |
+| `config.json.bak` | Web UI config write path сохраняет предыдущий JSON перед заменой | Рядом с `config.json` | Отдельная локальная config recovery copy; не last-good и не generation backup |
+| `config.json.gen-<N>.bak` | Transaction migration сохраняет исходную config generation до изменения | Config migration backup | Durable migration source; UpdateState ссылается на него; не заменять до commit/recovery |
+| `gemini_api_key` (или значение `gemini_api.key_file`) | Core Gemini client читает key file | Защищённый secret file под `config/secrets/` (путь требует path-contract адаптации) | Не включать в release, last-good package copy или обычные artifacts; сохранить при update |
+| Telegram `bot.env` / текущий `telegram-bot.env` | Bot читает `DOH_TELEGRAM_BOT_TOKEN` и allowlist из `DOH_TELEGRAM_ALLOWED_USER_IDS`; systemd передаёт read-only | Защищённый config secret вне release, доступный Bot через read-only mount/credential mechanism | Не копировать в release/last-good; ownership/mode и способ выдачи Bot фиксируются в unit contract |
+| Root/owner/mode | Config и secret readers должны проверять regular-file/no-follow и права | Устанавливаются FreshInstall и проверяются при каждом чувствительном чтении | Конкретные UID/GID/mode по каждому файлу требуют отдельного security matrix; не наследовать права из старого plugin root автоматически |
+
+#### 4.34.4. Persistent data и derived state
+
+| Артефакт / семейство | Writer / reader | Целевая категория | Lifecycle |
+|---|---|---|---|
+| Smart Hosts Builder state: `smart-hosts-builder-state.json` | `smart_hosts_builder` load/save; содержит source commits, source states, SRC generation metadata | `data/` | Durable derived operational state; сохранять между update/rollback |
+| Builder source snapshots: `smart-hosts-builder-sources/<source-id>.txt` | Builder хранит per-source last-known-good source snapshots | `data/` | Сохранять; не заменять release update |
+| SRC immutable generations: `smart-hosts-src-generations/` | Smart Hosts публикует immutable membership snapshots | `data/` | Durable generation store; GC только по reference/lease policy, не при простом update |
+| SRC current pointer: `smart-hosts-src-current` | Smart Hosts atomic pointer to active SRC generation | `data/` | Сохранять и атомарно обновлять; восстановление должно проверять target generation |
+| SRC compatibility inputs: `smart-hosts-src.txt`, legacy `smart-hosts-source.txt` | Legacy/compatibility readers and migration paths | `data/` | Пока сохранять для совместимости; удалить только после аудита всех readers и migration coverage |
+| SmartDNS list generations: `smartdns-list-generations/`, pointer `smartdns-list-current` | Smart Hosts/Prewarmer publishes verified derived list generations | `data/` | Сохранять; не смешивать с config catalog |
+| SmartDNS compatibility mirror: `smartdns-list.txt` | Non-authoritative mirror for compatibility | `data/` | Пересоздаваемая производная копия; authoritative generation/pointer важнее |
+| Smart Hosts cache: `smart-hosts-runtime-cache.json`, legacy `smart-hosts-cache.txt` | Runtime verified cache writer/reader; legacy fallback | `data/` | Derived/disposable data; может быть безопасно пересоздана; не включать в last-good |
+| SmartDNS prewarmer state: `smartdns-prewarmer-state.json` | Prewarmer state load/save | `data/` | Сохранять для operational continuity; invalid/stale state may be rebuilt according to current validation |
+| DNS in-memory response cache | Core process memory only | Runtime memory | Не персистить и не snapshot; естественно теряется при restart |
+| Telegram update offset | Bot читает/атомарно сохраняет offset; запись выполняется до side effect command (at-most-once semantics) | `state/telegram/update-offset` | Durable; сохранить при update/rollback, не сбрасывать при перезапуске; не менять at-most-once гарантию молча |
+| Telegram registration/ownership record | Installer/Broker lifecycle; текущая запись хранит plugin_root и created user/group flags | `state/ownership/telegram.json` (имя предварительное) | Versioned ownership journal с checkpoints; не является installation identity; не удалять до завершения explicit uninstall |
+| Installation registration | FreshInstall создаёт; Core/installer/recovery читают | `state/installation.json` | Стабильный installation_id на всём сроке установки; не включать в release/last-good copy |
+| Bootstrap/update transaction records | Installer/Core пишут; recovery читает | `state/bootstrap/`, `state/transaction/` | Durable versioned schemas; frozen legacy InstalledState/UpdateState не расширять; не удалять до terminal state и recovery retention |
+| Installed/update legacy payloads | Current Core reads/writes strict v1 `installed-state.json`, `update-state.json` under old data root | Target `state/` after explicit compatibility design | Не менять deny_unknown_fields schema; standalone state contract separate; compatibility migration/recovery remains open |
+
+#### 4.34.5. Runtime, host integration и logs
+
+| Артефакт | Writer / consumer | Целевой класс/путь | Правило |
+|---|---|---|---|
+| Main daemon lock/PID | Core process lock and startup gate | `runtime/` | Ephemeral; stale PID never trusted without process/executable identity validation |
+| Config lock `config.json.lock` | Web UI config atomic edit serialization | `runtime/` или соседний transient lock path | Не является пользовательской config; очистка только после проверки lock ownership |
+| `status-api.token` | Core generates fresh bearer token; Broker/Web UI/status client reads | `runtime/` | Runtime credential, не Telegram secret; regenerate safely on daemon startup; не включать в last-good |
+| Broker Unix socket | Broker creates; Bot/Core client connects | `runtime/` | Ephemeral; peer UID/GID/socket mode checks retained; recreate after boot |
+| Web UI bootstrap/session tokens | Temporary Web UI process generates | Process memory/temporary runtime | Short-lived; не сохранять в release, persistent config или last-good |
+| systemd units/drop-ins | FreshInstall installer publishes; systemd reads | Outside root in system unit directory on Ubuntu | Host-owned only after journal proves this installation created/owns them; stable ExecStart via `current` |
+| OS users/groups | Installer creates; Bot/Broker/systemd consume | OS account database | Ownership journal records whether installer created each identity; do not delete pre-existing/shared accounts |
+| Recovery executable | Installer publishes independent Core recovery mode; systemd/recovery invokes | `recovery/doh-health-monitor-recovery` inside product root by default | Outside `current` and every replaceable release; protect against tampering; update transaction may replace atomically only after validating new recovery-capable binary |
+| DNS integration checker | Read-only diagnostic script reads daemon status and externally supplied Xray config if explicitly requested | Candidate release helper | Remove defaults that point to LucX paths or discover panel; no writes to Xray config, no panel API, no auto-mutation |
+| Healthcheck helper/timer | Current plugin management generates service/timer; reads daemon health | Host integration + release helper if retained | Retention in v1 remains open; no panel discovery; must be explicit read-only healthcheck |
+| `webui-admin-check.log` | Existing admin helper log | `logs/` only if file logging retained | Journald preferred; avoid duplicate logs without operational need |
+| `plugin.log` | Legacy plugin/panel log | Not carried | Standalone daemon logs to stderr/journald; no plugin.log compatibility promise |
+| Daily archive `dhm.gen-*.tar.gz` | Legacy daily package archive timer | Not present in standalone v1 | Explicitly excluded; no user-facing backup feature introduced |
+
+#### 4.34.6. Last-good copy contract and update sequence
+
+1. Validate installation registration, active `current` target, release metadata, full release inventory/hash/modes and process identity. If the running tree is inconsistent, fail closed; do not snapshot questionable files.
+2. Quiesce only services/processes that the update contract requires; main daemon transition must have a defined safe point. Do not copy a tree while it is being modified.
+3. Build a new temporary last-good snapshot from the exact validated current release tree, preserving required file modes/ownership and rejecting symlinks/special files. Do not include `config/`, `data/`, `runtime/`, secrets, logs or mutable transaction records.
+4. Snapshot only host-owned artifacts that this update may replace/change (for example, installer-owned unit files or dedicated host helper files). Record ownership and hashes. Do not snapshot unrelated host resources.
+5. Write integrity inventory; fsync files/directories; validate snapshot by reading it back; atomically publish last-good metadata/root. Previous last-good remains intact until the new snapshot is fully verified and published.
+6. Only then stage and validate target release B, atomically switch `current`, perform required config migration separately, and run readiness.
+7. If update fails, restore release A from last-good into a new release/staging location or directly through a validated atomic recovery protocol; restore only host-owned resources and prior service activity. Do not restore config/data wholesale.
+8. On success, B becomes active; last-good A remains protected until the next update. At the next update, replace A snapshot only after the current B snapshot is complete and verified.
+9. Recovery executable is outside current/release and must remain usable if release tree, current symlink or transaction candidate is corrupt.
+10. FreshInstall has no previous A and must not fabricate a last-good. Bootstrap rollback uses its own ownership journal and compensation rules.
+
+**Important distinction:** last-good is a single rollback generation, not a second permanently installed release and not a user backup. The active release lives under `releases/<build-id>/`; the previous accepted release exists as a verified copy under `state/last-good/` (or another final path selected by state/layout contract). The exact physical last-good path is not yet frozen.
+
+#### 4.34.7. Open decisions and acceptance gates
+
+- Exact paths for legacy installed/update state, last-good payload/metadata and generation backup after migration.
+- Whether Broker and Bot always ship in core release or Bot remains separately optional; matrix assumes versioned with Core when included.
+- Exact secret ownership/modes and systemd credential/read-only mount strategy for Gemini and Telegram.
+- Whether healthcheck timer/helper remains in v1; daily package backup is decided absent.
+- Which admin/diagnostic scripts remain after panel-specific logic is removed.
+- Exact source/data GC policy for SRC and SmartDNS generations.
+- Last-good replacement crash points, disk-space preflight, snapshot durability, interrupted copy cleanup, rollback materialization and recovery executable update.
+- Uninstall retention/deletion policy for config/data; default is preserve user data.
+- Validate on Ubuntu 24.04.5 LTS x86_64; future OpenWrt/Entware must reuse logical classes and prove filesystem/init constraints independently.
+
+**Статус:** file ownership/lifecycle matrix drafted from current source and prior maps. This is a target proposal, not implementation. No source, scripts, unit files or workflow changed.
