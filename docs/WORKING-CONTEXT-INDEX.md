@@ -793,3 +793,16 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - Legacy panel-supervisor/panel-diagnostic statements in early inventory are observations of old implementation, not standalone requirements; no panel adapter/mode is permitted.
 - Last-good payload + integrity metadata publication still needs a concrete crash-safe representation in B; no two-step non-atomic publication. Recovery executable stays independent of candidate/current releases.
 - Review is complete; next design package B covers versioned standalone installation, bootstrap and transaction state schemas, transitions and crash reconciliation. No source/scripts/units/workflow changed.
+
+
+## 29. B — standalone state/bootstrap/transaction schema proposal (§4.36)
+
+- Tracker §4.36 proposes separate versioned installation registration, FreshInstall bootstrap journal, host ownership journal, update transaction journal and last-good snapshot metadata/pointer.
+- Installation registration target is product-root/state/installation.json under the agreed /opt/etc/doh-health-monitor root; stable identity is separate from active release identity.
+- Active release source of truth is the validated current symlink plus its build-manifest; avoid a second competing active-build pointer without an atomic protocol.
+- FreshInstall has its own intent/checkpoint/compensation journal and no fabricated last-good. Update journal records previous/target identities, last-good snapshot ID, service active+enabled state, config migration backup, host resource changes and bounded readiness retry.
+- Last-good is a verified independent copy of A plus only changed owned host resources. Proposed crash-safe publication: immutable snapshot directory + integrity inventory + atomically replaced current pointer; old snapshot remains until pointer and journal reconcile.
+- Temporary build-A/build-B staging trees are transaction-owned and retained while state is non-terminal; successful commit cleanup removes them and old release A only after process/unit/reference checks.
+- Recovery compatibility is a hard gate: independently located recovery executable must understand the new and immediately previous journal schema before the transaction writes it; main unit runs recovery before Core.
+- Current source inspection confirms frozen strict plugin-era InstalledState/UpdateState payloads and current_exe-derived plugin_root/LUCX_PLUGIN_DATA assumptions; standalone state must not extend frozen payloads or retain panel coupling.
+- B remains a proposal. Open decisions include data_root derivation, exact unit set, recovery protocol/version compatibility, ownership fingerprints, terminal journal retention, recovery-of-recovery and disk-space preflight. No source changes.
