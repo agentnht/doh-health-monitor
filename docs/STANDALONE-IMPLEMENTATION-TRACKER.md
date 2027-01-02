@@ -2149,13 +2149,112 @@ Custom install root можно поддержать отдельной installer
 
 До классификации нельзя механически перемещать все текущие файлы в /etc или /var/lib. Нужно сохранить существующие семантики и миграции, разделяя физические roots там, где это не меняет поведение и обеспечивает корректную permission model.
 
-#### 4.33.6. Открытые решения
+#### 4.33. Целевой общий filesystem/layout contract: единый product root
 
-- Утвердить ли default roots /opt/doh-health-monitor, /etc/doh-health-monitor, /var/lib/doh-health-monitor и /run/doh-health-monitor.
-- Нужен ли configurable install root в v1; если да, определить mount/owner/mode constraints.
-- Утвердить место recovery executable: /usr/libexec либо отдельный стабильный recovery subtree под install root (в обоих случаях вне releases/current).
-- Завершить file-by-file классификацию config/data/state и определить, какие каталоги доступны Bot и Broker.
-- Решить, сохраняется ли daily package archive в v1 и где он хранится.
-- Проверить предложенные пути и crash durability на Ubuntu 24.04.5 до замораживания.
+##### 4.33.1. Решение по направлению
 
-**Статус блока:** предложены root roles и default path candidates; физические пути не утверждены, baseline tests ещё не выполнены. Это документация-проект, не реализация. Следующий блок — bootstrap/transaction state schema и crash reconciliation.
+В качестве основного общего корня продукта принимается:
+
+`/opt/etc/doh-health-monitor/`
+
+Это целевой default product root для standalone-развёртываний на Linux, OpenWrt и Entware. Требование относится к общей логической структуре и стремлению использовать один физический корень для максимально возможного числа файлов продукта. Оно не означает, что все host-интеграционные артефакты должны физически находиться внутри него.
+
+Первая standalone-версия по-прежнему поддерживает только Ubuntu 24.04.5 LTS x86_64 + systemd. Выбор общего корня — архитектурное требование для переносимого layout, а не заявление о готовой поддержке OpenWrt/Entware. До добавления этих платформ их реальные filesystem, mount и init ограничения должны быть проверены.
+
+Принцип: **сначала размещать продуктовые файлы в общем product root; выносить файл за его пределы только при наличии конкретного технического или системного требования и документировать такое исключение.** Не возвращаться автоматически к раздельной FHS-схеме `/opt`, `/etc`, `/var/lib`, `/run` как обязательной для каждой платформы.
+
+##### 4.33.2. Целевая логическая структура
+
+Предварительная структура (имена каталогов и окончательная классификация отдельных файлов ещё подлежат проверке):
+
+```text
+/opt/etc/doh-health-monitor/
+  releases/
+    <build-id-A>/
+    <build-id-B>/
+  current -> releases/<active-build-id>
+  recovery/
+    doh-health-monitor-recovery
+  config/
+    ...
+  data/
+    ...
+  state/
+    installation.json
+    installed-state.json
+    update-state.json
+    transaction/
+    last-good/
+    ownership/
+  runtime/
+    ...
+  backup/
+    ...
+  logs/
+    ...
+```
+
+Семантика:
+- `releases/<build-id>/` — опубликованные immutable release trees; каждый build ID уникален, содержимое опубликованного release не перезаписывается.
+- `current` — относительная symlink только на проверенный release внутри `releases/`; переключение атомарное, staging и target находятся на одном filesystem.
+- `recovery/` — recovery executable вне replaceable release tree, чтобы восстановление не зависело от целостности `current`.
+- `config/` — конфигурация продукта, сохраняемая при обновлении; секреты — с отдельными строгими owner/mode и без попадания в release.
+- `data/` — долговечные данные продукта и компонентные данные, которые не заменяются при обновлении бинарников.
+- `state/` — installation identity, lifecycle/transaction/bootstrap state, ownership journal, last-good metadata и иные durable control records. Замороженные legacy payload schemas не расширять; новые standalone records имеют отдельные versioned schemas.
+- `runtime/` — только эфемерные socket/PID/lock и временные runtime objects. Они не являются durable state; должны безопасно очищаться/восстанавливаться при boot и после аварийного завершения. Проверить длины Unix socket paths и права доступа.
+- `backup/` — только те внутренние update/compatibility artifacts, которые будут подтверждены для v1. Не трактовать это как user-facing backup продукта и не смешивать daily package archive, last-good и config-generation backup.
+- `logs/` — кандидат для файловых логов только если journald или платформенный logging adapter недостаточен; не создавать дублирующее хранение без необходимости.
+
+Каталоги `config`, `data`, `state`, `runtime`, `backup` и `logs` — смысловые роли, а не окончательное решение о том, что каждый из них обязательно должен существовать или содержать отдельный файл. При file-by-file классификации допускается объединение физического размещения, если это не смешивает разные политики доступа, долговечности и обновления.
+
+##### 4.33.3. Что может оставаться вне product root
+
+Вне `/opt/etc/doh-health-monitor` по природе могут находиться только host integration artifacts, управляемые системным менеджером или ОС:
+- systemd unit files и drop-ins в системном unit search path на Ubuntu;
+- соответствующие init/procd integration files на будущих OpenWrt/Entware адаптерах;
+- системные user/group database entries и прочие записи, которые ОС требует вести через свои механизмы;
+- системный журнал, если используется journald/syslog;
+- runtime directory под `/run`, только если конкретный init manager или security contract требует именно системный volatile runtime location.
+
+Это не повод выносить туда продуктовые конфигурацию, данные, регистрацию установки или transaction state. Если runtime можно безопасно держать в общем root и обеспечить корректную очистку при старте, предпочтителен общий root. Для systemd решение о `RuntimeDirectory=` против product-root runtime принимается по результатам проверки socket permissions, boot cleanup и sandboxing.
+
+Recovery executable по умолчанию также планируется внутри `<product_root>/recovery/`, а не в `/usr/libexec`. Внешнее размещение допустимо только если конкретная платформа требует его или общий root не обеспечивает необходимую исполняемость/доступность; такой вариант должен быть отдельным обоснованным adapter exception.
+
+##### 4.33.4. Installation identity и path resolver
+
+Installation registration размещается внутри общего root: предварительный путь `<product_root>/state/installation.json`. Это уточняет прежнее предложение §4.22 о `/var/lib/doh-health-monitor/installation.json`; прежний FHS-путь не является целевым standalone default.
+
+Минимальная identity-модель §4.22 сохраняется: format_version, случайный installation_id, product_id, canonical install_root, canonical data_root (если data_root физически отделён), fixed unit_name и created_at для диагностики. Поля config_root/state_root/runtime_root/recovery_path можно хранить только если их независимость и необходимость подтверждены; не дублировать вычисляемые значения без нужды. Frozen InstalledState/UpdateState не расширять.
+
+Resolver должен исходить из одного доверенного product root и проверять:
+- registration schema/version, размер, owner/mode и отсутствие неожиданных symlink/special-file components;
+- canonical identity product root и containment всех внутренних roots;
+- что `current` разрешается только в непосредственный допустимый release child;
+- что release metadata/build identity соответствует target/current transaction state;
+- owner/mode и отсутствие writable-by-untrusted компонентов;
+- host unit ExecStart/Environment и service-manager fragment path соответствуют регистрации;
+- никакой путь не выводится из `current_exe()`, cwd или наличия каталога; `LUCX_*` environment не является источником standalone path identity.
+
+Если для конкретной платформы product root настраиваемый, значение задаётся только при FreshInstall и затем фиксируется в registration. Update не должен самопроизвольно перемещать root или выбирать альтернативный путь. Default остаётся `/opt/etc/doh-health-monitor`.
+
+##### 4.33.5. Filesystem и platform acceptance gates
+
+До фиксации физической схемы и реализации проверить на Ubuntu 24.04.5 LTS x86_64:
+1. `/opt/etc` существует или может быть создан installer-ом безопасно; права и владельцы родительских каталогов не позволяют подмену root.
+2. Фактический mount для `/opt/etc` не имеет `noexec` для release и recovery binaries. При невозможности исполнения installer должен завершиться явной ошибкой; скрытый fallback в другой root запрещён.
+3. `/opt/etc` допускает требуемые atomic rename/symlink replace и directory fsync; staging и releases/current находятся на одном filesystem.
+4. Поведение после reboot: runtime objects удаляются/восстанавливаются, durable state остаётся; аварийно оставшиеся socket/PID/lock не блокируют запуск без проверки владельца и процесса.
+5. Unix socket path lengths, systemd sandboxing, service account/group access, secret file permissions и read-only mounts.
+6. Восстановление при повреждённом/отсутствующем `current`, повреждённом release и доступном recovery executable.
+7. Update, rollback, crash injection и GC не затрагивают config/data и не удаляют active/last-good/pending/process-used releases.
+8. Проверить, что будущие OpenWrt/Entware варианты могут использовать ту же относительную структуру и тот же product root без копирования бизнес-логики; platform adapters отвечают только за init/system integration и ограничения ОС.
+
+Требования к durability сохраняются из §4.29: sibling temporary files, file sync, atomic rename, parent-directory sync для durable records; no-follow/special-file validation; fail-closed при cross-filesystem switch. Отдельно исправить/аудировать отличие `config_sources::atomic_create()`, где ранее не было явного parent-directory fsync.
+
+##### 4.33.6. Решения и открытые пункты
+
+**Зафиксировано как направление:** общий default root `/opt/etc/doh-health-monitor`; максимально возможное размещение продуктовых файлов внутри него; общая логическая структура между платформами; host integration остаётся за пределами root только по необходимости.
+
+**Не заморожено до acceptance:** окончательный список подкаталогов и распределение каждого существующего артефакта; права на каждый файл; хранение эфемерного runtime в product root или системном volatile path; необходимость отдельного внешнего recovery copy; наличие файлового logs; сохранение daily package archive в v1; возможность configurable root; подтверждение mount/noexec и atomic durability на Ubuntu; проверки OpenWrt/Entware до объявления их поддерживаемыми.
+
+Схема остаётся target contract, а не описанием уже реализованного поведения. Изменения этого раздела сами по себе не означают изменений Rust source, installer, units или workflow.
