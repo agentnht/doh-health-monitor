@@ -5,7 +5,7 @@
 **Текущий этап:** 0 — инвентаризация и согласование контракта продукта
 **Общий статус:** в работе
 
-> Основной принцип: устраняем зависимость от среды распространения, а не возможности самого продукта. Сохраняем существующие DNS-функции, администрирование, транзакционное обновление и восстановление, резервное копирование и дополнительные компоненты, если их изменение отдельно не согласовано.
+> Основной принцип: устраняем зависимость от среды распространения, а не возможности самого продукта. Сохраняем существующие DNS-функции, администрирование, транзакционное обновление и восстановление, механизмы сохранения конфигурации при миграции и дополнительные компоненты, если их изменение отдельно не согласовано.
 
 ## 1. Правила ведения работ
 
@@ -24,7 +24,7 @@
 | Тема | Договорённость |
 |---|---|
 | Идентичность продукта | DoH Health Monitor — самостоятельный Linux-продукт без интеграции с панелью или зависимости от сторонних приложений. |
-| Сохранение возможностей | Сохраняем runtime, администрирование, транзакции обновления/восстановления, host helpers, управление службами, backup/restore, Telegram Bot и Management Broker. |
+| Сохранение возможностей | Сохраняем runtime, администрирование, транзакции обновления/восстановления, host helpers, управление службами, last-good и config-generation recovery, Telegram Bot и Management Broker. Пользовательский backup/restore продукта не входит в v1. |
 | Сторонние приложения | Не являются частью архитектуры или обязательными runtime-зависимостями DoH Health Monitor. Продукт самостоятельно устанавливается, запускается, обновляется, администрируется и удаляется. |
 | Xray | Внешняя система. DNS-маршрутизацию оператор настраивает независимо от DoH Health Monitor. Продукт может выполнять диагностические проверки Xray только для чтения; он не управляет Xray и не меняет его конфигурацию. |
 | Первая автономная платформа | Только обычный Linux x86_64; baseline первой версии — Ubuntu 24.04.5 LTS x86_64 с systemd. OpenWrt и Entware не входят в v1; их layout и init adapters не проектируются в рамках этого выпуска. |
@@ -38,7 +38,7 @@
 | 0. Инвентаризация и контракт продукта | **В работе** | Полная карта компонентов и ресурсов, владельцев и жизненного цикла; согласованные автономные пути и интерфейсы, контракт поставки, предположения о службах/init и политика миграции. |
 | 1. Автономная идентичность и пути Rust Core | Не начат | Rust Core и CLI работают без обязательных переменных LUCX_* и установки панели. |
 | 2. Транзакционный жизненный цикл | Не начат | Автономный жизненный цикл сохраняет проверку целостности, last-good, readiness, commit, rollback и восстановление после аварийного прерывания. |
-| 3. Интерфейсы администрирования | Не начат | Admin, Broker, Telegram, диагностика и резервное копирование работают без Plugin Manager. |
+| 3. Интерфейсы администрирования | Не начат | Admin, Broker, Telegram и диагностика работают без Plugin Manager; механизмы транзакционного восстановления конфигурации сохранены. |
 | 4. Автономный выпуск и установщик GitHub | Не начат | Проверенный пакет автономной установки, обновления и удаления с управлением жизненным циклом. |
 | 5. Документация и переход | Не начат | Эксплуатационная документация и процедуры миграции/выпуска соответствуют реализации. |
 
@@ -2204,7 +2204,7 @@ Resolver должен исходить из одного доверенного 
 
 | Класс | Владелец и writer | Обновление / rollback | Удаление и защита |
 |---|---|---|---|
-| Immutable release | Installer/release publisher создаёт staging и публикует уникальный build tree; Core только читает | Не изменяется после публикации. Update создаёт новый release, затем переключает `current` | GC удаляет только неактивные, неиспользуемые и незащищённые staging/release trees |
+| Immutable release | Installer/release publisher создаёт временный candidate tree в staging/<transaction-id>/, проверяет и публикует уникальный build tree; Core только читает | Не изменяется после публикации. Update создаёт новый release, затем переключает current | После commit прежний release A удаляется из releases/ только после проверки, что его больше не использует ни один процесс/unit; его проверенная копия остаётся в last-good. Временные build-A/build-B staging-каталоги удаляются после terminal state и проверки отсутствия ссылок/процессов. При незавершённой транзакции их удаляет только recovery после reconciliation. GC удаляет только неактивные, неиспользуемые и незащищённые staging/release trees |
 | Persistent config | Пользователь/Web UI/Core; defaults только seed для FreshInstall | Сохраняется при binary update; меняется только явной config migration или пользовательским действием | Не удалять при update/rollback. При uninstall — сохранять по умолчанию |
 | Persistent data | Core/Bot и внутренние builders | Сохраняется при binary update и rollback; несовместимые производные данные обновляются отдельно и безопасно пересоздаются | Удалять только по явной политике/подтверждённому uninstall; не включать в last-good |
 | Durable state | Installer/Core/Broker/Bot в рамках своих протоколов | Transaction/bootstrap state обеспечивает recovery; installation identity стабильна между update; last-good заменяется транзакционно | Нельзя вручную удалять незавершённое состояние; uninstall очищает только записи своей установки |
@@ -2287,13 +2287,13 @@ Resolver должен исходить из одного доверенного 
 #### 4.34.6. Last-good copy contract and update sequence
 
 1. Validate installation registration, active `current` target, release metadata, full release inventory/hash/modes and process identity. If the running tree is inconsistent, fail closed; do not snapshot questionable files.
-2. Quiesce only services/processes that the update contract requires; main daemon transition must have a defined safe point. Do not copy a tree while it is being modified.
+2. The release tree is immutable after publication. Copying it does not by itself require stopping the daemon or other readers. Quiesce only services/processes that the update contract must stop for host-resource changes, configuration migration or the controlled `current` switch; define the safe point explicitly.
 3. Build a new temporary last-good snapshot from the exact validated current release tree, preserving required file modes/ownership and rejecting symlinks/special files. Do not include `config/`, `data/`, `runtime/`, secrets, logs or mutable transaction records.
 4. Snapshot only host-owned artifacts that this update may replace/change (for example, installer-owned unit files or dedicated host helper files). Record ownership and hashes. Do not snapshot unrelated host resources.
 5. Write integrity inventory; fsync files/directories; validate snapshot by reading it back; atomically publish last-good metadata/root. Previous last-good remains intact until the new snapshot is fully verified and published.
-6. Only then stage and validate target release B, atomically switch `current`, perform required config migration separately, and run readiness.
-7. If update fails, restore release A from last-good into a new release/staging location or directly through a validated atomic recovery protocol; restore only host-owned resources and prior service activity. Do not restore config/data wholesale.
-8. On success, B becomes active; last-good A remains protected until the next update. At the next update, replace A snapshot only after the current B snapshot is complete and verified.
+6. Only then stage and validate target release B in a transaction-scoped temporary directory, atomically publish it under releases/<build-id-B>/, switch current, perform required config migration separately, and run readiness.
+7. If update fails, restore release A from last-good into a new release/staging location or directly through a validated atomic recovery protocol; restore only host-owned resources and prior service activity. Do not restore config/data wholesale. Preserve all transaction staging material until recovery reaches a terminal state.
+8. On success, B becomes active and last-good A remains protected until the next update. After readiness/commit, remove the old active release A from releases/ only after proving no process/unit references it. Remove transaction-scoped build-A/build-B temporary directories only after commit, durable terminal state and reference checks. At the next update, replace last-good A only after the current B snapshot is complete, verified and durably published.
 9. Recovery executable is outside current/release and must remain usable if release tree, current symlink or transaction candidate is corrupt.
 10. FreshInstall has no previous A and must not fabricate a last-good. Bootstrap rollback uses its own ownership journal and compensation rules.
 
@@ -2308,7 +2308,27 @@ Resolver должен исходить из одного доверенного 
 - Which admin/diagnostic scripts remain after panel-specific logic is removed.
 - Exact source/data GC policy for SRC and SmartDNS generations.
 - Last-good replacement crash points, disk-space preflight, snapshot durability, interrupted copy cleanup, rollback materialization and recovery executable update.
+- Atomic publication of last-good payload plus integrity metadata still needs a concrete representation (for example, immutable snapshot directory plus atomically replaced pointer); do not implement a two-step non-atomic payload/metadata replacement.
+- Exact staging layout and cleanup journal: temporary build-A/build-B trees are transaction-owned, retained while transaction state is non-terminal, and garbage-collected only after recovery/commit proves they are unreferenced. No unconditional cleanup on process exit.
 - Uninstall retention/deletion policy for config/data; default is preserve user data.
 - Validate on Ubuntu 24.04.5 LTS x86_64; future OpenWrt/Entware must reuse logical classes and prove filesystem/init constraints independently.
 
 **Статус:** file ownership/lifecycle matrix drafted from current source and prior maps. This is a target proposal, not implementation. No source, scripts, unit files or workflow changed.
+
+
+### 4.35. Проверка полноты и непротиворечивости матрицы §4.34
+
+**Результат проверки:** матрица охватывает основные release, config, data, state, runtime, host-owned и recovery artifacts. Найденные замечания уточнены ниже; это не меняет утверждённые границы продукта.
+
+1. **Временные build-A/build-B.** Это transaction-owned staging/work directories, а не постоянные releases и не last-good. При успешном commit временные каталоги удаляются после durable terminal state и проверки, что процессы/units/указатели на них не ссылаются. Прежний active release A удаляется из releases/ после readiness/commit и проверки ссылок; проверенная копия A остаётся в last-good. При незавершённой транзакции staging сохраняется до recovery reconciliation; cleanup при обычном выходе процесса запрещён.
+2. **Immutable release и остановка служб.** Само копирование неизменяемого опубликованного release tree в last-good не требует остановки daemon/readers. Останавливаются только компоненты, которым это необходимо для изменяемых host resources, config migration или контролируемого переключения current. Список и safe point должны быть заданы отдельно.
+3. **Backup terminology.** Daily package archive, plugin-backup.sh и timer исключены. Пользовательский backup/restore продукта не входит в v1. Сохраняются только внутренние механизмы: last-good для rollback обновления, generation backup перед config migration и локальная config.json.bak Web UI. Эти механизмы не являются полной резервной копией продукта или пользовательских данных.
+4. **Panel independence.** Старые упоминания panel supervisor, panel diagnostics, Plugin Manager API и panel-owned lifecycle в ранней инвентаризации являются описанием legacy source behavior, не target requirements. В standalone нет panel adapter/mode; продуктовый daemon lifecycle принадлежит самому продукту.
+5. **Last-good atomic publication.** Формулировка «атомарно опубликовать payload/metadata» ещё не определяет физическую операцию. B должен выбрать crash-safe representation (например, immutable snapshot directory с integrity inventory и атомарно заменяемым pointer). Нельзя публиковать payload и metadata двумя независимыми заменами с промежуточным несогласованным состоянием.
+6. **Recovery executable.** Он находится вне current и replaceable releases. Его обновление требует отдельной проверенной и атомарной процедуры; нельзя делать recovery зависимым от candidate release, который recovery должен исправлять.
+7. **FreshInstall / update distinction.** FreshInstall не имеет A/last-good. Его bootstrap compensation опирается на durable ownership journal. Update обязан иметь проверенный last-good до первой необратимой модификации host resources или switch current.
+8. **Data/config boundaries.** Config, secrets, persistent data, runtime credentials и Telegram offset не входят в last-good release copy. Config migration имеет собственный generation backup; runtime credentials пересоздаются; data сохраняется при update/rollback.
+
+**Оставшиеся вопросы для B:** точная схема snapshot pointer и его fsync/rename ordering; staging path и имена transaction-owned dirs; reference detection для процессов/units; момент остановки/старта каждой службы; retention terminal transaction records; disk-space preflight и interrupted-copy cleanup. Эти вопросы нельзя считать решёнными одним фактом завершения матрицы.
+
+**Статус:** review §4.34 выполнен; матрица уточнена и готова служить входом для проектирования versioned standalone installation/bootstrap/transaction state schemas (следующий пакет B). Изменения пока только в документации.
