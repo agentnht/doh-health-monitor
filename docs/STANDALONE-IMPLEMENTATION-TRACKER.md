@@ -2458,17 +2458,18 @@ state/last-good/
 #### 4.36.7. Transaction and cleanup ordering
 
 1. Validate registration, product root, active current target, release manifest/full inventory, host ownership and running process/unit identity.
-2. Persist update intent with previous/target identity before side effects.
-3. Copy current immutable A into a new last-good snapshot; verify and atomically publish last-good pointer. No daemon stop is required merely to copy immutable release files.
-4. Stage B under transaction-owned temporary directory; validate all files/metadata; publish immutable releases/B by same-filesystem rename.
-5. Stage and self-check new recovery executable. Snapshot old recovery first if it will be replaced; atomically publish new recovery before writing state that requires its schema. Recovery must support the current and immediately previous journal schema. Systemd invokes recovery before main daemon.
-6. Capture active AND enabled state for every managed product unit. Stop only services required for host changes/config migration/current switch; record each completed transition.
-7. Apply only required config-generation migration after durable backup and journal reference.
-8. Atomically replace current pointer; fsync product root; reconcile actual pointer against transaction intent.
-9. Start only services that were active before update; enabled state is preserved independently. Run readiness with bounded retry.
-10. Commit durable terminal transaction state. Only then remove transaction staging/build-A/build-B directories and old release A, after proving no process/unit/pointer references them. Keep last-good A.
-11. If interrupted before terminal state, do not clean staging or snapshots. Recovery resolves actual current pointer, journal phase, snapshot integrity, service state and host ownership before deciding continue/rollback.
-12. On next update, new B snapshot is completely verified and published before replacing prior last-good A. FreshInstall path never fabricates A.
+2. Persist the update intent in the currently supported recovery-journal schema, including previous/target identity and the planned recovery-binary transition. This journal version must be readable by the recovery executable that is active before the update.
+3. Copy current immutable A into a new last-good snapshot, including the previous recovery executable and only the host files this update will replace; verify and atomically publish last-good pointer. No daemon stop is required merely to copy immutable release files.
+4. Stage B and its recovery executable under transaction-owned temporary directories; validate all files/metadata and self-check the candidate recovery binary.
+5. Atomically publish the new recovery executable only after the old one is protected in last-good. The new recovery must read the journal format currently on disk and the immediately previous standalone format. Only after the new recovery is active may the transaction journal advance to a newer schema version, if this update requires one. Systemd invokes independent recovery before main daemon.
+6. Stage and validate B as an immutable release; publish it under releases/B by same-filesystem rename.
+7. Capture active AND enabled state for every managed product unit. Stop only services required for host changes/config migration/current switch; record each completed transition.
+8. Apply only required config-generation migration after durable backup and journal reference.
+9. Atomically replace current pointer; fsync product root; reconcile actual pointer against transaction intent.
+10. Start only services that were active before update; enabled state is preserved independently. Run readiness with bounded retry.
+11. Commit durable terminal transaction state. Only then remove transaction staging/build-A/build-B directories and old release A, after proving no process/unit/pointer references them. Keep last-good A.
+12. If interrupted before terminal state, do not clean staging or snapshots. Recovery resolves actual current pointer, journal phase, snapshot integrity, service state and host ownership before deciding continue/rollback.
+13. On next update, new B snapshot is completely verified and published before replacing prior last-good A. FreshInstall path never fabricates A.
 
 #### 4.36.8. Recovery compatibility gate
 
