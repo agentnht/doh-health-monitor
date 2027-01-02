@@ -781,3 +781,15 @@ Stage 0 нельзя объявлять завершённым, пока каж�
 - Active release remains under `releases/<build-id>/`; previous accepted build is held in last-good. FreshInstall has no previous build and must not fabricate last-good. Recovery executable remains outside current/release.
 - Matrix covers Core/Broker/Bot, build-manifest/config-schema/default seeds, excluded Plugin Manager manifest and legacy scripts, config and secrets, Smart Hosts/SRC/SmartDNS data, Telegram offset/registration, installation/transaction state, runtime credentials/socket/PID/locks, systemd units/users/groups, recovery, diagnostics and logs.
 - Exact physical paths, modes/UID/GID, Bot optional packaging, healthcheck retention, source-generation GC and last-good crash/disk-space acceptance remain open. No source/scripts/units/workflow changed.
+
+
+## 28. Matrix review and staging cleanup contract (§4.35)
+
+- Tracker §4.35 records the completeness/consistency review of §4.34; it does not change the agreed product scope.
+- Temporary build-A/build-B directories are transaction-owned staging workspaces, not permanent releases or last-good. Remove them only after durable commit/terminal state and reference checks; retain them while recovery is required.
+- After successful readiness/commit, remove old release A from releases/ only after proving no process/unit references it. The verified A copy remains in last-good until the next update safely replaces it.
+- Copying a published immutable release into last-good does not itself require stopping daemon/readers. Stop only services required for host-resource changes, config migration or the controlled current switch.
+- Clarified backup scope: no daily package archive and no user-facing product backup/restore in v1. Retain last-good update rollback, config-generation migration backup and Web UI config.json.bak as distinct internal recovery mechanisms.
+- Legacy panel-supervisor/panel-diagnostic statements in early inventory are observations of old implementation, not standalone requirements; no panel adapter/mode is permitted.
+- Last-good payload + integrity metadata publication still needs a concrete crash-safe representation in B; no two-step non-atomic publication. Recovery executable stays independent of candidate/current releases.
+- Review is complete; next design package B covers versioned standalone installation, bootstrap and transaction state schemas, transitions and crash reconciliation. No source/scripts/units/workflow changed.
