@@ -1221,7 +1221,7 @@ Registration не является backup, last-good snapshot, build manifest и
 
 #### 4.22.3. Место и формат регистрации
 
-Целевое расположение: `/var/lib/doh-health-monitor/installation.json`, отдельно от заменяемого application tree и от пользовательского data directory. Родительский каталог — root:root, mode 0700; registration — regular file, root:root, mode 0600. Запрещены symlink, hardlink substitution, неожиданные owner/mode и неатомарная запись.
+Целевое расположение: `<product_root>/state/installation.json`, где согласованный default product root — `/opt/etc/doh-health-monitor/`. Registration находится внутри общего product root, но вне release tree; это не `/var/lib`-каталог. Родительский каталог — root:root, mode 0700; registration — regular file, root:root, mode 0600. Запрещены symlink, hardlink substitution, неожиданные owner/mode и неатомарная запись. Конкретный `product_root` хранится как стабильная identity установки; release root разрешается через проверенный `current` pointer.
 
 Минимальная versioned schema:
 
@@ -1230,10 +1230,10 @@ Registration не является backup, last-good snapshot, build manifest и
 | `format_version` | Целое число; первая standalone schema — 1 |
 | `installation_id` | Случайный UUID, созданный один раз при FreshInstall; неизменен при обычных обновлениях |
 | `product_id` | Фиксированное значение `doh-health-monitor`; не задаётся внешней средой |
-| `install_root` | Абсолютный канонический путь к immutable/release application tree |
-| `data_root` | Абсолютный канонический путь к постоянным пользовательским/runtime данным |
+| `product_root` | Абсолютный канонический стабильный путь к общему корню установки; не разрешается через `current` и не меняется при update |
+| `data_root` | Абсолютный канонический путь к persistent data subtree; в v1 находится внутри product root |
 | `unit_name` | Фиксированное имя собственного основного systemd unit; не произвольное значение из окружения |
-| `executable_path` | Абсолютный канонический путь к основному daemon executable внутри install root |
+| `executable_path` | Стабильный product-owned path `<product_root>/current/bin/doh-health-monitor`; проверяется как путь через контролируемый symlink, а не canonicalized target release |
 | `created_at` | UTC timestamp создания регистрации; диагностическое поле, не источник доверия |
 
 Не включать owner/adapter selector: у продукта ровно один lifecycle и один тип установки. Не включать изменяемый build ID как installation identity — он принадлежит `installed-state.json`. Не включать хеш полного unit file как неизменный identity token: корректное обновление может легально менять unit template. Unit integrity проверяется по структурным инвариантам и допустимым product-owned значениям.
@@ -1243,7 +1243,7 @@ Registration не является backup, last-good snapshot, build manifest и
 Перед start/stop/restart и перед использованием installation paths проверяется совокупность условий:
 
 1. Registration читается без следования по symlink, ограничена по размеру, строго разбирается по версии и полям, имеет root:root ownership и требуемые modes.
-2. `install_root`, `data_root` и `executable_path` — абсолютные канонические пути; недопустимы traversal, неожиданные symlink-компоненты и выход executable за install root.
+2. `product_root` и `data_root` — абсолютные канонические real paths; недопустимы traversal и неожиданные symlink-компоненты. `executable_path` — стабильный lexical path внутри product root; его `current` component проверяется отдельным release-pointer validator и обязан разрешаться только в непосредственный child `releases/`.
 3. Install root и executable принадлежат root и не доступны на запись непривилегированным пользователям; data root имеет отдельно определённые права для daemon identity и не подменяется symlink.
 4. `unit_name` соответствует единственному фиксированному имени продукта. Unit file находится в ожидаемом systemd unit directory, является regular root-owned file с безопасным mode.
 5. Разобранные `ExecStart` и data-directory environment в unit точно соответствуют зарегистрированным executable/data paths; запрещены дополнительные команды, shell wrappers и неоднозначные override/drop-in, меняющие executable или data root.
@@ -1626,18 +1626,11 @@ Rollback для versioned releases не копирует содержимое с
 
 #### 4.26.5. Last-good в versioned layout
 
-Last-good больше не должен быть обязательной полной копией release tree: immutable previous release уже является физическим rollback artifact.
+Эта ранняя формулировка superseded решением пользователя и нормативной матрицей §4.34: last-good в standalone v1 — не ссылка на постоянно хранимый предыдущий release. Перед update проверенный активный release A копируется в самостоятельный last-good snapshot; после успешного commit каталог A может быть удалён из `releases/`, если на него больше нет ссылок/процессов. Last-good содержит проверенную копию release A и только host-owned resources, которые транзакция действительно изменяет; config, data, runtime, secrets, logs и mutable transaction records исключены.
 
-Целевая семантика last-good:
-- durable reference на accepted build ID/release ID;
-- проверяемая связь с конкретным каталогом под `releases/`;
-- необходимые manifest/integrity identity;
-- snapshot только тех host-owned ресурсов и systemd units, которые действительно изменяются update transaction и не принадлежат immutable release;
-- достаточная информация для recovery без зависимости от `current`.
+Публикация snapshot должна быть crash-safe: полностью собрать и проверить immutable snapshot directory с metadata/integrity inventory, затем атомарно заменить pointer на него и fsync parent. Предыдущий last-good сохраняется до durable публикации нового pointer и завершения reconciliation. Физический pointer protocol детализируется в §4.36.
 
-Package archive, last-good, config-generation backup и Web UI `config.json.bak` сохраняют разные назначения. Ни один из них не является пользовательской полной резервной копией.
-
-Переход от текущего snapshot, содержащего release tree + host resources, к release reference + host snapshot требует отдельной проверки restore/commit ordering и backward compatibility. Старый snapshot нельзя удалять до завершения перехода и подтверждения recovery.
+Daily package archive исключён из standalone v1. Last-good, config-generation migration backup и Web UI `config.json.bak` — разные внутренние механизмы восстановления; ни один не является пользовательской полной резервной копией.
 
 #### 4.26.6. FreshInstall bootstrap transaction
 
@@ -2332,3 +2325,188 @@ Resolver должен исходить из одного доверенного 
 **Оставшиеся вопросы для B:** точная схема snapshot pointer и его fsync/rename ordering; staging path и имена transaction-owned dirs; reference detection для процессов/units; момент остановки/старта каждой службы; retention terminal transaction records; disk-space preflight и interrupted-copy cleanup. Эти вопросы нельзя считать решёнными одним фактом завершения матрицы.
 
 **Статус:** review §4.34 выполнен; матрица уточнена и готова служить входом для проектирования versioned standalone installation/bootstrap/transaction state schemas (следующий пакет B). Изменения пока только в документации.
+
+
+### 4.36. B — versioned standalone installation, bootstrap и transaction state
+
+**Статус:** проектная схема для согласования; исходники не менялись. Этот раздел сводит S0-07 (§4.22), release layout (§4.26), filesystem roots (§4.29), state map (§4.30), service map (§4.31) и ownership matrix (§4.34–4.35). Если старые формулировки §4.22/§4.26 расходятся с ним, применяются более поздние решения §4.33–4.36.
+
+#### 4.36.1. Источники истины и разделение ответственности
+
+| Объект | Единственная ответственность | Не должен выполнять |
+|---|---|---|
+| `state/installation.json` | Стабильная идентичность одной установки и её фиксированные product/unit paths | Хранить текущий build ID, фазы update, secrets или ownership отдельных sidecars |
+| `current` + release `build-manifest.json` | Определять активный release и проверяемую build/config identity | Хранить installation ID или mutable transaction state |
+| `state/bootstrap/active.json` | Незавершённый FreshInstall и checkpoints его компенсации | Представлять update/rollback существующей установки |
+| `state/transaction/active.json` | Единственная активная update/uninstall transaction и crash reconciliation | Становиться источником пользовательской config/data |
+| `state/ownership/host-resources.json` | Доказуемое владение созданными/заменёнными host resources | Угадывать ownership по имени unit, пути или наличию файла |
+| `state/last-good/current` | Атомарно выбирать единственный принятый rollback snapshot | Ссылаться на mutable release tree или заменять transaction journal |
+| Snapshot `snapshot.json` + `integrity.json` | Идентичность, состав и проверяемость last-good payload | Включать config/data/runtime/secrets/logs или mutable journals |
+
+Активный release определяется только валидированным `current` pointer и manifest в его target. Не создавать второй конкурирующий active-build state file без доказанной необходимости: дублирующий файл и symlink нельзя обновить одной атомарной операцией. `installation.json` не меняется при обычном update.
+
+#### 4.36.2. Installation registration v1
+
+Default: `<product_root>/state/installation.json`, root:root 0600; parent state directories root:root 0700. Предварительная schema:
+
+```json
+{
+  "format_version": 1,
+  "installation_id": "UUID",
+  "product_id": "doh-health-monitor",
+  "product_root": "/opt/etc/doh-health-monitor",
+  "data_root": "/opt/etc/doh-health-monitor/data",
+  "unit_name": "doh-health-monitor.service",
+  "executable_path": "/opt/etc/doh-health-monitor/current/bin/doh-health-monitor",
+  "recovery_path": "/opt/etc/doh-health-monitor/recovery/doh-health-monitor-recovery",
+  "created_at": "UTC RFC3339 timestamp"
+}
+```
+
+- `installation_id` генерируется один раз при FreshInstall и сохраняется при update/rollback.
+- `product_root` — стабильный real directory, не release target и не результат `current_exe()`. В v1 это согласованный default; смена root требует отдельной миграции.
+- `data_root` — persistent data subtree внутри product root. Config/state/runtime roots выводятся по фиксированному layout contract; не принимать их из environment или произвольного JSON.
+- `executable_path` — стабильный lexical path через `current`; проверка symlink target выполняется отдельно: только допустимый непосредственный child `releases/<build-id>/`, root-owned и immutable.
+- `unit_name` и `recovery_path` фиксированы для product v1. Не вводить panel/adapter/owner selectors.
+- `created_at` диагностический, не security identity.
+- Strict schema/version, bounded size, O_NOFOLLOW, regular-file, link-count/owner/mode checks, temp write + file fsync + atomic rename + parent fsync. Любое несовпадение — fail-closed.
+
+#### 4.36.3. FreshInstall bootstrap journal v1
+
+Файл: `state/bootstrap/active.json`. Создаётся после подготовки минимального root/state directory и до первого внешнего host side effect (unit/account publication, daemon-reload, enable/start). Для каждой операции journal сначала фиксирует intent, затем подтверждённый result; повторный запуск сверяет installation ID и fingerprint.
+
+Минимальные поля:
+- `format_version`, `transaction_id`, `installation_id`, `operation="fresh_install"`;
+- `status`: `in_progress | compensating | committed | manual_recovery_required`;
+- `phase`: `intent | layout_ready | release_published | registration_published | ownership_recorded | unit_published | daemon_reloaded | enabled | started | readiness_ok | committed`;
+- `target`: build_id, release_id, config_generation, manifest_sha256;
+- `resource_journal_ref`: ссылка на ownership journal;
+- `created_at`, `updated_at`, `last_error` (ограниченная диагностическая строка).
+
+Bootstrap invariants:
+1. FreshInstall не имеет previous build и не создаёт last-good.
+2. Installation ID и durable intent появляются до host unit/account side effects.
+3. Registration публикуется до enable/start, но наличие registration при незавершённом bootstrap не означает, что установка готова: recovery сначала обрабатывает bootstrap journal.
+4. Compensation удаляет только ресурсы, чьё создание подтверждено этим journal; чужие или pre-existing ресурсы сохраняются.
+5. Если ownership доказать нельзя, статус становится manual_recovery_required; registration/journal не удаляются.
+6. После readiness bootstrap переводится в committed; только после этого обычный update допускается.
+
+Промежуток между созданием самого product root и записью первого journal должен быть безопасным: если root пустой/содержит только ожидаемые bootstrap-created directories и registration отсутствует, повторный FreshInstall может безопасно продолжить; неизвестное содержимое означает fail-closed, не recursive cleanup.
+
+#### 4.36.4. Host ownership journal v1
+
+Файл: `state/ownership/host-resources.json`; strict versioned schema, root:root 0600. Запись на каждый внешний ресурс:
+- `resource_id`, `kind` (systemd_unit, systemd_dropin, system_user, system_group, host_file);
+- точное имя/path и допустимый product scope;
+- `ownership`: created_by_installation или preexisting_not_owned;
+- `state`: planned, create_intent, created, replace_intent, replaced, remove_intent, removed;
+- fingerprint/hash/mode/uid/gid до и после изменения (где применимо);
+- transaction_id и timestamps.
+
+Правила:
+- Не принимать одинаковое имя за доказательство владения.
+- Если unit/user/group уже существует, installer не присваивает его себе автоматически; либо использует только после строгой проверки и явного правила, либо отказывает.
+- Перед заменой своего host file сохранять предыдущий owned fingerprint и новый fingerprint; last-good snapshot содержит только файлы, которые update действительно заменяет.
+- Для каждой side effect операции: durable intent → действие → verify actual state → durable result. Recovery различает crash до действия и crash после действия.
+- Secrets, config/data, runtime socket/token и account database целиком в ownership journal не копируются; фиксируются только ownership metadata.
+
+#### 4.36.5. Update transaction journal v1
+
+Файл: `state/transaction/active.json`. Один активный update на installation ID; эксклюзивный transaction lock в runtime/state защищает от параллельного installer/Core/Broker update.
+
+Минимальная schema:
+- identity: `format_version`, `transaction_id`, `installation_id`, `operation="update"`;
+- `status`: `in_progress | rollback_pending | committed | rolled_back | manual_recovery_required`;
+- `phase`: `prepared | last_good_copying | last_good_published | candidate_staging | candidate_published | recovery_updated | services_quiesced | current_switch_intent | current_switched | config_backup_created | migration_applied | services_started | readiness_pending | readiness_retry_claimed | commit_intent | committed | rollback_intent | rollback_current_restored | rollback_config_restored | rollback_host_restored | rollback_services_restored | rolled_back`;
+- `previous`: build_id, release_id, config_generation, current_target;
+- `target`: build_id, release_id, config_generation, candidate_relative_path, manifest_sha256;
+- `last_good_snapshot_id` and expected snapshot integrity digest;
+- `service_state[]`: fixed unit name, was_active, was_enabled; optional validated restart counters only as diagnostics;
+- `config_migration`: required flag, from/to generation, exact generation-backup relative path + hash when applicable;
+- `host_resource_changes[]`: references to ownership journal records, not arbitrary paths;
+- `readiness`: attempt_count and fixed maximum (current policy is one restart retry);
+- `recovery_binary`: previous/new digest and publication state;
+- timestamps and bounded last_error.
+
+Paths inside transaction state are relative to validated product/host roots and are resolved with containment/no-follow checks. Never execute, delete or restore a path merely because JSON names it. Every referenced object is independently validated against registration, manifest and ownership journal.
+
+#### 4.36.6. Last-good snapshot and atomic pointer
+
+Proposed layout:
+
+```text
+state/last-good/
+  current -> snapshots/<snapshot-id>
+  snapshots/
+    <snapshot-id>/
+      snapshot.json
+      integrity.json
+      release/                 # exact verified copy of accepted release A
+      host/                    # only update-owned host files that update changes
+```
+
+- Snapshot ID is unique per publication. Snapshot directory is immutable after publication.
+- `snapshot.json` binds installation_id, snapshot_id, build_id, release_id, config_generation, source manifest digest, creation time and host-resource inventory reference.
+- `integrity.json` lists every payload path, type, size, SHA-256, mode, uid/gid; reject symlink, hardlink substitution and special files unless a separately justified type is added.
+- Build and verify snapshot under a transaction-owned temporary name on the same filesystem. fsync every file and directory before publication.
+- Publish by creating a temporary relative symlink next to `current`, atomically renaming it over `current`, then fsyncing the parent directory. Resolve and verify the pointer after publication.
+- Do not delete the previous snapshot until new pointer is durable and transaction journal records the published snapshot. Recovery reconciles pointer target, snapshot identity and journal phase after any crash.
+- Keep one current last-good snapshot after cleanup. Old snapshot and temporary copy are GC candidates only after transaction terminal state and successful pointer reconciliation.
+- Include recovery executable/host unit files only when update changes them and only with ownership/hash metadata. Do not copy entire systemd directories or account database.
+- Exclude config, data, runtime, secrets, logs, installation/transaction/ownership journals and all mutable state.
+
+#### 4.36.7. Transaction and cleanup ordering
+
+1. Validate registration, product root, active current target, release manifest/full inventory, host ownership and running process/unit identity.
+2. Persist update intent with previous/target identity before side effects.
+3. Copy current immutable A into a new last-good snapshot; verify and atomically publish last-good pointer. No daemon stop is required merely to copy immutable release files.
+4. Stage B under transaction-owned temporary directory; validate all files/metadata; publish immutable releases/B by same-filesystem rename.
+5. Stage and self-check new recovery executable. Snapshot old recovery first if it will be replaced; atomically publish new recovery before writing state that requires its schema. Recovery must support the current and immediately previous journal schema. Systemd invokes recovery before main daemon.
+6. Capture active AND enabled state for every managed product unit. Stop only services required for host changes/config migration/current switch; record each completed transition.
+7. Apply only required config-generation migration after durable backup and journal reference.
+8. Atomically replace current pointer; fsync product root; reconcile actual pointer against transaction intent.
+9. Start only services that were active before update; enabled state is preserved independently. Run readiness with bounded retry.
+10. Commit durable terminal transaction state. Only then remove transaction staging/build-A/build-B directories and old release A, after proving no process/unit/pointer references them. Keep last-good A.
+11. If interrupted before terminal state, do not clean staging or snapshots. Recovery resolves actual current pointer, journal phase, snapshot integrity, service state and host ownership before deciding continue/rollback.
+12. On next update, new B snapshot is completely verified and published before replacing prior last-good A. FreshInstall path never fabricates A.
+
+#### 4.36.8. Recovery compatibility gate
+
+- New standalone transaction state is separate from the current frozen plugin-era `InstalledState`/`UpdateState` structs; do not append fields to those strict payloads.
+- Before a new transaction format is written, the independently located recovery executable must already be atomically updated to a self-checked version that understands that format and the immediately previous standalone format.
+- The systemd main unit must run the independent recovery gate before starting the Core executable, so a rolled-back previous Core does not need to understand an in-flight newer transaction journal.
+- Keep a compatibility projection only if implementation proves an existing reader still requires it. Do not keep `satellites_build_id` as standalone release inventory identity; its current heuristic is not a full inventory proof.
+- Recovery executable replacement itself is a transaction-owned host change; last-good preserves a verified fallback copy. Do not restore an older recovery binary until the journal is terminal and that binary is known to understand all remaining durable state.
+- Schema version changes are explicit migrations with tests. Unknown major version, malformed journal, identity mismatch or untrusted referenced path means fail-closed/manual recovery, never guessed cleanup.
+
+#### 4.36.9. Crash-reconciliation acceptance matrix
+
+| Crash point | Required recovery decision |
+|---|---|
+| Bootstrap root exists, journal absent | Continue only if root contains no unknown objects; otherwise fail closed |
+| Bootstrap intent written, no host resources | Resume or compensate by journal ownership |
+| Host side effect happened, result checkpoint absent | Inspect exact resource fingerprint; record result only if it matches intended operation, otherwise manual recovery |
+| Last-good temp copy incomplete | Keep old current snapshot; remove incomplete temp only after journal proves no writer/process remains |
+| Last-good pointer renamed, journal phase stale | Validate pointer + snapshot identity; advance journal only when both agree |
+| B staging incomplete | Keep A/current and last-good; discard only verified transaction-owned incomplete B staging |
+| B release published, current still A | Resume activation or rollback; do not delete B before journal reconciliation |
+| Recovery binary swapped, transaction phase stale | Run new recovery self-check/schema gate; use old snapshot only if new binary is unusable and journal remains readable |
+| Current switched, phase stale | Compare current target to previous/target IDs; target is not accepted until readiness/commit |
+| Config migration interrupted | Use exact referenced generation backup; never infer from filename existence alone |
+| Readiness/commit interrupted | Follow durable retry/commit protocol; retain last-good and all transaction references |
+| Commit terminal, cleanup interrupted | Keep B active and last-good A; repeat idempotent cleanup after reference checks |
+| Rollback terminal, cleanup interrupted | Keep A active and last-good valid; repeat cleanup safely |
+| Unknown identity/schema/path | Fail closed; preserve evidence and require explicit repair |
+
+#### 4.36.10. Open decisions before implementation
+
+1. Whether `data_root` is a separately registered path or strictly derived as product_root/data for v1; avoid redundant mutable path fields.
+2. Exact fixed systemd unit set and which optional Bot/Broker resources are included in active/enabled snapshots.
+3. Whether a small stable recovery protocol is preferable to requiring recovery N to read schemas N and N-1; validate boot ordering/ExecStartPre behavior.
+4. Exact host resource fingerprint algorithm and ownership journal atomic update semantics.
+5. Retention count for terminal transaction records and diagnostics.
+6. Exact handling of interrupted recovery executable replacement and recovery-of-recovery.
+7. Disk-space preflight formula and maximum snapshot/candidate overlap.
+8. Whether active-release compatibility projection is needed for any retained consumer; source of truth must remain unambiguous.
+
+**Статус B:** first versioned schema/transition proposal prepared from the inspected source contracts. It is not yet a frozen implementation specification. Before coding, resolve the open decisions and validate all crash points with fault injection. No Rust source, scripts, unit files or workflow changed.
