@@ -27,7 +27,7 @@
 | Сохранение возможностей | Сохраняем runtime, администрирование, транзакции обновления/восстановления, host helpers, управление службами, backup/restore, Telegram Bot и Management Broker. |
 | Сторонние приложения | Не являются частью архитектуры или обязательными runtime-зависимостями DoH Health Monitor. Продукт самостоятельно устанавливается, запускается, обновляется, администрируется и удаляется. |
 | Xray | Внешняя система. DNS-маршрутизацию оператор настраивает независимо от DoH Health Monitor. Продукт может выполнять диагностические проверки Xray только для чтения; он не управляет Xray и не меняет его конфигурацию. |
-| Поддерживаемые платформы | Для Entware, OpenWrt и обычного Linux согласуется единый базовый layout каталогов. Это само по себе не означает готовность платформенных service-manager/init adapters: их поддержка и объём реализации определяются отдельно. Адаптер Keenetic и обобщённая многоплатформенность остаются вне текущего перехода. |
+| Первая автономная платформа | Только обычный Linux x86_64; baseline первой версии — Ubuntu 24.04.5 LTS x86_64 с systemd. OpenWrt и Entware не входят в v1; их layout и init adapters не проектируются в рамках этого выпуска. |
 | Первая автономная платформа | Текущая реализация и выпуск ориентированы на Linux x86_64. Конкретную ОС и контракт init/service manager необходимо согласовать на этапе 0. |
 | Стратегия архитектуры | Адаптировать существующую реализацию и её границы; не переписывать продукт с нуля. |
 
@@ -195,7 +195,7 @@
 |---|---|---|---|
 | D-01 | Сохранять возможности продукта; зависимости от среды распространения заменять или делать необязательными адаптерами. | **Подтверждено** | Основной принцип для всех этапов. |
 | D-02 | LucX-UI и Xray остаются внешними системами; Xray routing настраивается вручную. | **Подтверждено** | Продукт может выполнять read-only диагностику; автоматических изменений Xray/панели нет. |
-| D-03 | Адаптеры платформ за пределами текущей Linux-цели не входят в объём работ. | **Подтверждено** | В рамках этого перехода не разрабатываем Keenetic/Entware/OpenWrt. |
+| D-03 | Первая standalone версия поддерживает только обычный Linux x86_64; baseline — Ubuntu 24.04.5 LTS + systemd. | **Подтверждено** | OpenWrt и Entware вне v1; это не утверждение о совместимости с произвольным Linux-дистрибутивом. |
 | D-04 | Структура автономных каталогов и модель user/group. | Ожидает решения | Определить по полной инвентаризации ресурсов. |
 | D-05 | Контракт systemd/init первой автономной версии. | Ожидает решения | Сначала проверить поведение текущих units, затем согласовать. |
 | D-06 | Поставка и активация Telegram/Broker. | Ожидает решения | Функции сохраняются; согласовать детали упаковки/активации. |
@@ -2079,3 +2079,83 @@ Workflow identity is named Telegram bot development. Push triggers cover the two
 8. Remove obsolete Plugin Manager manifest/version/menu coupling, ZIP-only tests and stale systemd path filters only after replacement standalone checks are present.
 
 **Статус:** current builder/workflow/artifact graph mapped. Initial assessment corrected: E2E and host preservation are workflow steps after builder; explicit ISA-note validation is only for Core, while INTERP absence is checked for all three executables. No source, workflow or build script changed.
+### 4.33. Целевой filesystem/path contract standalone v1 — проект для согласования
+
+**Статус:** архитектурное предложение, ещё не утверждённое физическое размещение. Основание: Ubuntu 24.04.5 LTS x86_64 + systemd; карты §§4.19, 4.24, 4.29–4.31; versioned-release архитектура §4.26. Ниже отделены согласованные инварианты от предлагаемых путей.
+
+#### 4.33.1. Классы владения
+
+Standalone v1 должна разделять пять классов:
+1. **Release-owned immutable files** — бинарники и поставляемые runtime-ресурсы конкретной сборки; опубликованный release не изменяется.
+2. **Installation-owned host resources** — systemd units, recovery entry point и другие ресурсы хоста, меняемые только транзакцией установки/обновления/удаления.
+3. **Persistent product configuration/data** — конфигурация и пользовательские/операционные данные, переживающие замену release.
+4. **Durable lifecycle state** — installation registration, bootstrap/update journal, last-good references и ownership ledger; отдельно от пользовательских данных и release.
+5. **Ephemeral runtime** — сокеты, PID/lock и временные файлы; не являются источником installation identity.
+
+Ни один runtime-путь не выводится из current_exe(), cwd, наличия каталога или LUCX_* environment. Все корни разрешаются из одного проверенного installation context. Пути из state повторно проверяются на containment, canonical identity, owner/mode и ожидаемое назначение.
+
+#### 4.33.2. Предлагаемые default roots на Ubuntu baseline
+
+| Роль | Предлагаемый путь | Предварительные права | Требования |
+|---|---|---|---|
+| Stable install root | /opt/doh-health-monitor | root:root 0755 | Стабильная identity установки; filesystem должна допускать исполнение; пользовательские данные не размещать здесь |
+| Versioned releases | /opt/doh-health-monitor/releases/<build-id>/ | root:root; каталог 0755, файлы по manifest mode | Staging и publication до переключения; опубликованный release immutable по политике продукта |
+| Active release pointer | /opt/doh-health-monitor/current | Symlink, изменяемый только transaction/recovery | Только относительная ссылка на проверенный release child; atomic replace на том же filesystem |
+| Recovery executable | /usr/libexec/doh-health-monitor/doh-health-monitor-recovery | root:root 0755 | Вне releases/current; отдельная host-owned копия; работает при отсутствующем/повреждённом current |
+| Product configuration | /etc/doh-health-monitor/ | root-owned; предварительно каталог 0750, обычные файлы 0640 | Не заменяется при update; secret files имеют отдельные owner/group/mode |
+| Persistent product data | /var/lib/doh-health-monitor/ | root:root, предварительно 0750 | Долговечные данные и компонентное состояние; не входит в release |
+| Lifecycle registration/state | /var/lib/doh-health-monitor/installation.json и /var/lib/doh-health-monitor/state/ | root:root; registration/journals 0600 | Installation identity, bootstrap/update journal, last-good metadata и ownership ledger |
+| Runtime | /run/doh-health-monitor/ | root-owned; отдельная IPC group с минимальными правами | RuntimeDirectory либо эквивалентный проверенный bootstrap; socket/PID/lock только здесь |
+| Systemd units | /etc/systemd/system/doh-health-monitor*.service и *.timer | root:root 0644 | Host-owned; проверять fragment path; менять только units, принадлежащие installation |
+| Logs | journald как основной канал | systemd-managed | Не хранить логи в release; отдельный файл только при доказанной необходимости |
+| Package archive | Путь пока не предлагается | — | Сначала решить, сохраняется ли daily package archive в v1; не смешивать с last-good или config backup |
+
+Предложение сознательно не использует /opt/etc как единый корень: конфигурация, изменяемые данные, runtime и release имеют разные роли и политики замены. /usr/local/libexec из старой plugin-схемы не переносится автоматически: recovery предлагается разместить в /usr/libexec, остальные helpers — по фактическому месту потребления.
+
+#### 4.33.3. Installation identity и root resolver
+
+Предлагается сохранить отдельную регистрацию установки в /var/lib/doh-health-monitor/installation.json. Минимальные поля согласуются с §4.22:
+- format_version;
+- installation_id — случайный UUID, создаётся один раз при FreshInstall и сохраняется при update/rollback;
+- product_id = doh-health-monitor;
+- canonical absolute install_root, config_root и data_root;
+- фиксированный unit_name;
+- canonical absolute recovery_path;
+- created_at только для диагностики.
+
+active_release_root/current/build_id не должны становиться вторым изменяемым источником истины в registration: активная версия проверяется по current symlink и release metadata, переходы — по transaction journal. Registration хранит стабильный install root, а не физический путь бинарника из конкретного release.
+
+Resolver обязан читать registration из фиксированного доверенного bootstrap location; проверять schema/version, размер, root ownership и mode; canonicalize roots; отвергать traversal, неожиданные symlink components, special files, writable-by-untrusted paths и пересечение root roles; проверять, что current разрешается только в release child данного install root. Install root нельзя принимать из environment, cwd или current executable.
+
+Custom install root можно поддержать отдельной installer option только если он сохраняется в registration и проходит те же проверки. Автоматический fallback в другой каталог при ошибке выбранного root запрещён.
+
+#### 4.33.4. Filesystem и atomicity acceptance
+
+До фиксации путей необходимо проверить на Ubuntu 24.04.5 LTS:
+1. mount options для /opt, /usr и /var, включая noexec/nosuid/nodev;
+2. что install root, releases и current находятся на одной filesystem и rename symlink атомарен;
+3. rename/replacement при существующем symlink и корректную обработку отсутствующего/неожиданного current;
+4. fsync parent directory после rename/unlink/mkdir/link;
+5. crash/power-loss границы staging, manifest publication, current switch, registration/journal writes и systemd daemon-reload;
+6. symlink/hardlink/special-file атаки, owner/mode и path traversal;
+7. RuntimeDirectory behavior при stop/start/reboot и очистке /run;
+8. возможность запуска recovery без current и без доступа к release tree.
+
+Если default /opt смонтирован noexec, FreshInstall должен завершиться явной диагностикой до host side effects; silent fallback запрещён. Допустимость configurable install root и mount constraints нужно согласовать до реализации installer.
+
+#### 4.33.5. Разделение configuration и data — миграционный риск
+
+Перенос текущего общего LUCX_PLUGIN_DATA root на config_root и data_root — не простая замена переменной. Для каждого текущего файла нужна классификация: операторская конфигурация; defaults; runtime/cache/state; secrets; generation backup/migration snapshots; Telegram offset/ownership; transaction/last-good metadata.
+
+До классификации нельзя механически перемещать все текущие файлы в /etc или /var/lib. Нужно сохранить существующие семантики и миграции, разделяя физические roots там, где это не меняет поведение и обеспечивает корректную permission model.
+
+#### 4.33.6. Открытые решения
+
+- Утвердить ли default roots /opt/doh-health-monitor, /etc/doh-health-monitor, /var/lib/doh-health-monitor и /run/doh-health-monitor.
+- Нужен ли configurable install root в v1; если да, определить mount/owner/mode constraints.
+- Утвердить место recovery executable: /usr/libexec либо отдельный стабильный recovery subtree под install root (в обоих случаях вне releases/current).
+- Завершить file-by-file классификацию config/data/state и определить, какие каталоги доступны Bot и Broker.
+- Решить, сохраняется ли daily package archive в v1 и где он хранится.
+- Проверить предложенные пути и crash durability на Ubuntu 24.04.5 до замораживания.
+
+**Статус блока:** предложены root roles и default path candidates; физические пути не утверждены, baseline tests ещё не выполнены. Это документация-проект, не реализация. Следующий блок — bootstrap/transaction state schema и crash reconciliation.
